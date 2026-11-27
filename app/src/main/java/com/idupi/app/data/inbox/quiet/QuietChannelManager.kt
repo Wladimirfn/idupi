@@ -416,6 +416,7 @@ object QuietChannelManager : QuietChannelController {
         if (closureJob?.isActive == true) return
         closureJob = scope.launch {
             InboxConversationClosures.events.collect { conversationKey ->
+                QuietNoticeDedupe.shared.forget(conversationKey)
                 if (QuietNoticeRegistry.take(conversationKey)) {
                     InboxNotifier(context).cancelConversation(conversationKey)
                 }

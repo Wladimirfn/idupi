@@ -12,6 +12,7 @@ import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.calendar.CalendarReporting
 import com.idupi.app.data.health.HealthReporting
 import com.idupi.app.data.inbox.quiet.QuietChannelManager
+import com.idupi.app.data.inbox.quiet.QuietNoticeDedupe
 import com.idupi.app.data.inbox.quiet.QuietNoticeRegistry
 import com.idupi.app.data.inbox.quiet.QuietRankingChannel
 import com.idupi.app.data.phone.PhoneStatusReporting
@@ -358,6 +359,8 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
      */
     private fun postQuietNotice(captured: CapturedMessage) {
         val conversationKey = inboxConversationKey(captured.app, captured.conversation)
+        // A re-post of an already announced message must not ring again.
+        if (!QuietNoticeDedupe.shared.shouldAnnounce(conversationKey, captured.text)) return
         val contentIntent = ContentIntentRegistry.get(captured.notificationKey)?.contentIntent
             ?: ContentIntentRegistry.get(conversationKey)?.contentIntent
         QuietNoticeRegistry.mark(conversationKey)
