@@ -18,8 +18,11 @@ import com.idupi.app.data.phone.approval.ApprovalCardText
 import com.idupi.app.data.phone.approval.ApprovalDecisionFlow
 import com.idupi.app.data.phone.approval.PendingApprovalsStore
 import com.idupi.app.data.phone.approval.PhoneApprovals
+import com.idupi.app.data.phone.bubble.SuggestionBubbleHost
+import com.idupi.app.data.phone.bubble.SuggestionEligibility
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
+import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxDigest
 import com.idupi.app.domain.model.InboxDigestScope
 import com.idupi.app.domain.model.InboxDigestStatus
@@ -291,21 +294,42 @@ class AlertsViewModel(
         hasReplyAction(group.conversationKey)
 
     /**
-     * One-tap "Abrir" from Alertas (alert actions follow-up).
+     * One-tap "Abrir" from Alertas (alert actions T5).
      *
      * It behaves like tapping the Android notification: the cached content
      * intent and the notification still in the shade open the exact thread.
      * Opening an alert is never an agent interaction; if both are gone the app
      * launches and a short message says the original alert is no longer
      * available. The bubble is never opened from here.
+     *
+     * Since T5 the tap also marks the alert handled (it leaves Alertas) and,
+     * when the alert is a message with a ready reply, hands that reply to the
+     * collapsed bubble: chip, then a red dot that opens the compact copy/paste
+     * card. Mail alerts and promotions keep no suggestion.
      */
     fun openAlert(item: InboxItem) {
         val context = IduPiApp.instance
-        if (AlertOpener.openExisting(context, conversationKeyFor(item), item.notificationKey)) return
-        if (AlertOpener.launchPackage(context, item.packageName)) {
-            Toast.makeText(context, OPEN_FALLBACK_TEXT, Toast.LENGTH_SHORT).show()
-        } else {
+        val opened = AlertOpener.openExisting(
+            context,
+            conversationKeyFor(item),
+            item.notificationKey,
+        )
+        if (!opened && !AlertOpener.launchPackage(context, item.packageName)) {
             _errorMessage.value = "No se pudo abrir la app."
+            return
+        }
+        if (!opened) {
+            Toast.makeText(context, OPEN_FALLBACK_TEXT, Toast.LENGTH_SHORT).show()
+        }
+        markHandled(item)
+        val app = InboxApp.fromId(item.app) ?: InboxApp.fromPackageName(item.packageName)
+        if (SuggestionEligibility.eligible(
+                suggestedReply = item.suggestedReply,
+                promotion = item.promotion,
+                isMail = app?.isMail == true,
+            )
+        ) {
+            SuggestionBubbleHost.offer(item.suggestedReply)
         }
     }
 

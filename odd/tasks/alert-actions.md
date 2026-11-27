@@ -66,7 +66,7 @@ The phone agent is resourceful and asks only for the approvals that matter.
 - [ ] T3 Live: the Gustavo-style instruction on a real alert sends the reply;
       "Abrir" opens the Messenger/WhatsApp thread; "abre la cámara y toma una
       foto" from the bubble works.
-- [ ] T5 Suggested reply after "Abrir" (owner 2026-11-27 17:00, "como la
+- [x] T5 Suggested reply after "Abrir" (owner 2026-11-27 17:00, "como la
       burbuja de Messenger pero con nuestro estilo"): "Abrir" marks the alert
       handled (it leaves Alertas); when the alert is a message with a ready
       suggested reply, the bubble gives a light wiggle (plus a light haptic
@@ -92,7 +92,11 @@ The phone agent is resourceful and asks only for the approvals that matter.
 | Abrir fix | da13391 | Owner on 1.78: "Abrir" started the navigation turn (bubble + agent searched the WhatsApp chat and got lost on an Outlook mail); owner: "abrir no es interactuar con el agente, el usuario quiere ir por su cuenta a verlo", it must work like an Android notification tap. Removed the agent path: cached content intent -> active notification -> launch app + toast "El aviso original ya no está disponible; se abrió la app." New `NotificationOpenTargetPolicy`: never caches group summaries or aggregation rows, newest child per conversation wins, cached under conversation and notification keys, also for children not uploaded (the old last-write-wins cache could hold a home-opening intent: likely cause of WhatsApp home). App 1578 ok. 1.79 (versionCode 80) via Entregas `dlv-0aab70d1d6db`. Note: the intent cache lives in memory, like the notification itself; it empties when IDUPI is updated or the phone reboots. |
 | T3 live 1 + fixes | 3b84fdd, 60e6973 | Owner 15:57: Gustavo instruction sent the message (agent used `open-alert` + Messenger navigation, the old notification had no live reply action); "abre la cámara y toma una foto" worked. Asked: show the result in the bubble, make the handled alert disappear, and "Abrir" must land in the chat (an older WhatsApp alert opened WhatsApp home: the in-memory content-intent cache was emptied by the update). Fixes (work-1): finished alert interactions open the bubble with the answer (notification fallback), done phone interactions set the item `handled`, "Abrir" order = cached intent -> active notification -> navigation turn ("Abre la conversación «X» en <app>...") -> launcher. Server 39 ok, app 1573 ok. 1.78 (versionCode 79) published through Entregas (`dlv-a637dff3d2c0`), server restarted. |
 | T2 | e2f86b2 | worker work-1: `reply` through `ReplyActionRegistry` (`app|conversation` key, alertId fallback, "sin respuesta rápida"), content intents cached per conversation (LRU 200), `AlertOpener` (content intent with background-start opt-in, launcher fallback), "Abrir" on alert cards and the Interactuar sheet, gate accepts owner-turn grants except money, process-level `AlertInteractionTurns` registration fed by the item poll. `:app:testDebugUnitTest` 1561 ok, `assembleRelease` ok. 1.77-acciones-alertas (versionCode 78) published through Entregas (`dlv-511fb24f5820`, adb was off); server restarted 15:51. |
+| T5 | (working tree) | "Abrir" now marks the item handled after a successful open (cached intent, active notification or launcher fallback) and offers `suggestedReply` to the collapsed bubble for message alerts only. New pure `SuggestionBubblePolicy` (state machine, eligibility excluding mail/promotions, chip 70% / 4 lines) with 6 JUnit tests; process bridge `SuggestionBubbleHost`; overlay wiggle + haptic, 3 s text-sized glass chip, red dot, compact anchored card with Copiar / Pegar / X / outside dismiss; "Pegar" reuses `ApprovalScreenReader.append` with copy fallback. `:app:testDebugUnitTest` 1584 ok, `assembleRelease` ok. No version bump or commit yet. |
 
 ## Next step
 
-T1 + T2 in parallel (server worker, app worker), then live test.
+T5 live validation on a phone with a message alert that has a ready reply
+(WhatsApp/Instagram): "Abrir" leaves Alertas, the chip appears next to the
+bubble and its dot opens the compact card; "Pegar" writes into the chat input.
+Then T4 release.

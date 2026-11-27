@@ -1,7 +1,10 @@
 package com.idupi.app.data.phone.bubble
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -18,10 +21,12 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -41,6 +46,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.compose.ui.graphics.toArgb
 import com.idupi.app.MainActivity
 import com.idupi.app.R
@@ -67,8 +73,10 @@ import com.idupi.app.domain.model.PhoneApproval
 import com.idupi.app.domain.model.ThemeSettings
 import com.idupi.app.ui.theme.ThemePalettes
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -200,6 +208,17 @@ class PhoneBubbleOverlay(
     private var mark: ImageView? = null
     private var highlight: View? = null
     private var badge: TextView? = null
+
+    /** Small red dot of an armed suggested reply (alert actions T5). */
+    private var suggestionDot: View? = null
+
+    /** Pure state machine of the T5 suggestion; [SuggestionBubblePolicy]. */
+    private var suggestionState = SuggestionBubbleState.IDLE
+    private var suggestionText = ""
+    private var suggestionJob: Job? = null
+    private var wiggleAnimator: ValueAnimator? = null
+    private var chipView: View? = null
+    private var cardRoot: View? = null
     private var panel: LinearLayout? = null
     private var messagesContainer: LinearLayout? = null
     private var messagesScroll: ScrollView? = null
@@ -309,6 +328,9 @@ class PhoneBubbleOverlay(
         // answer in the same panel; a hidden bubble declines and the process
         // fallback posts the notification.
         AlertAnswerHost.attach(::offerAlertAnswer)
+        // alert-actions T5: "Abrir" on a message alert offers its suggested
+        // reply to the collapsed bubble (chip, then a red dot).
+        SuggestionBubbleHost.attach(::offerSuggestion)
     }
 
     /** Adds the window when the gate turns on, removes it when it turns off. */
@@ -421,9 +443,367 @@ class PhoneBubbleOverlay(
         return true
     }
 
+    // --- suggested reply after "Abrir" (T5) -------------------------------
+
+    /**
+     * alert-actions T5: "Abrir" on a message alert handed its ready reply to
+     * the collapsed bubble. Wiggle + haptic first, the text-sized chip after
+     * it, and a red dot when the chip goes away. Only a collapsed, visible
+     * bubble can host it; the panel must never open because of this.
+     */
+    private fun offerSuggestion(text: String): Boolean {
+        val suggestion = text.trim()
+        if (suggestion.isEmpty()) return false
+        if (!visible || root == null || mode != BubbleMode.COLLAPSED) return false
+        // A docked circle would hide half the chip; bring it back for the cue.
+        cancelDock()
+        hideSuggestionWindows()
+        suggestionText = suggestion
+        suggestionState = SuggestionBubbleStateMachine.reduce(
+            suggestionState,
+            SuggestionBubbleEvent.ARM,
+        )
+        renderPill()
+        playWiggle()
+        suggestionJob?.cancel()
+        suggestionJob = scope.launch {
+            delay(SUGGESTION_WIGGLE_MILLIS)
+            if (suggestionState != SuggestionBubbleState.ARMED) return@launch
+            suggestionState = SuggestionBubbleStateMachine.reduce(
+                suggestionState,
+                SuggestionBubbleEvent.CHIP_SHOWN,
+            )
+            showSuggestionChip()
+            renderPill()
+            delay(SUGGESTION_CHIP_MILLIS)
+            if (suggestionState != SuggestionBubbleState.CHIP) return@launch
+            suggestionState = SuggestionBubbleStateMachine.reduce(
+                suggestionState,
+                SuggestionBubbleEvent.CHIP_TIMEOUT,
+            )
+            hideChipWindow()
+            renderPill()
+            scheduleDock()
+        }
+        return true
+    }
+
+    /** A tap with the dot up opens only the compact card, never [expand]. */
+    private fun openSuggestionCard() {
+        if (suggestionState != SuggestionBubbleState.BADGE) return
+        suggestionState = SuggestionBubbleStateMachine.reduce(
+            suggestionState,
+            SuggestionBubbleEvent.TAP_BUBBLE,
+        )
+        hideChipWindow()
+        showSuggestionCard()
+        renderPill()
+    }
+
+    /** Copy/paste used the suggestion: the dot and the card go away. */
+    private fun consumeSuggestion() {
+        suggestionJob?.cancel()
+        suggestionJob = null
+        suggestionState = SuggestionBubbleStateMachine.reduce(
+            suggestionState,
+            SuggestionBubbleEvent.CONSUME,
+        )
+        removeSuggestionWindows()
+        suggestionText = ""
+        renderPill()
+        scheduleDock()
+    }
+
+    /** X, outside tap, a drag or opening the panel dismisses the cue. */
+    private fun dismissSuggestion() {
+        if (suggestionState == SuggestionBubbleState.IDLE) return
+        suggestionJob?.cancel()
+        suggestionJob = null
+        suggestionState = SuggestionBubbleStateMachine.reduce(
+            suggestionState,
+            SuggestionBubbleEvent.DISMISS,
+        )
+        removeSuggestionWindows()
+        suggestionText = ""
+        if (mode == BubbleMode.COLLAPSED) renderPill()
+        scheduleDock()
+    }
+
+    /**
+     * A ~400 ms horizontal wiggle plus one light haptic tick. It only moves
+     * `translationX`, so the idle breathing scale keeps running untouched.
+     */
+    private fun playWiggle() {
+        val circle = pill ?: return
+        circle.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        wiggleAnimator?.cancel()
+        wiggleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = SUGGESTION_WIGGLE_MILLIS
+            addUpdateListener { animator ->
+                val progress = animator.animatedValue as Float
+                circle.translationX = (sin(progress * PI * 4) * dp(3)).toFloat()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    circle.translationX = 0f
+                }
+            })
+            start()
+        }
+    }
+
+    private fun showSuggestionChip() {
+        if (chipView != null) return
+        val screen = screenSize()
+        val layout = SuggestionChipPolicy.layout(screen.first)
+        val chip = TextView(service).apply {
+            text = suggestionText
+            setTextColor(style.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            maxLines = layout.maxLines
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = glassSurface(
+                fill = style.panelFill,
+                radiusDp = SUGGESTION_CHIP_CORNER_DP,
+                strokeColor = style.panelRim,
+            )
+        }
+        chip.measure(
+            View.MeasureSpec.makeMeasureSpec(layout.maxWidthPx, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(screen.second, View.MeasureSpec.AT_MOST),
+        )
+        val width = chip.measuredWidth.coerceAtLeast(1)
+        val height = chip.measuredHeight.coerceAtLeast(1)
+        val spot = anchoredPosition(width, height)
+        val layoutParams = WindowManager.LayoutParams(
+            width,
+            height,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            BASE_FLAGS or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = spot.first
+            y = spot.second
+        }
+        chipView = chip
+        try {
+            windowManager.addView(chip, layoutParams)
+        } catch (error: Exception) {
+            // The dot still arrives when the chip times out: the owner keeps a
+            // way into the suggestion even if this window cannot be drawn.
+            Log.w(TAG, "could not add the suggestion chip: ${error.javaClass.simpleName}")
+            chipView = null
+        }
+    }
+
+    /**
+     * The compact card: only as big as the suggestion plus its two actions.
+     * It lives in a full-screen, non-focusable window so an outside tap
+     * dismisses it while the chat keeps the keyboard and the input focus that
+     * "Pegar" needs.
+     */
+    private fun showSuggestionCard() {
+        if (cardRoot != null) return
+        val screen = screenSize()
+        val maxWidth = SuggestionChipPolicy.layout(screen.first).maxWidthPx
+        val body = TextView(service).apply {
+            text = suggestionText
+            setTextColor(style.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setMaxWidth((maxWidth - dp(48)).coerceAtLeast(dp(120)))
+        }
+        val close = TextView(service).apply {
+            text = "✕"
+            setTextColor(style.textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            gravity = Gravity.CENTER
+            contentDescription = "Cerrar la sugerencia"
+            setPadding(dp(10), 0, 0, 0)
+            setOnClickListener { dismissSuggestion() }
+        }
+        val heading = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+            addView(body)
+            addView(close)
+        }
+        val copy = filledButton("Copiar") { copySuggestion() }
+        val paste = glassButton("Pegar") { pasteSuggestion() }
+        paste.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { marginStart = dp(8) }
+        val actions = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            addView(copy)
+            addView(paste)
+        }
+        val card = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassSurface(
+                fill = style.panelFill,
+                radiusDp = SUGGESTION_CARD_CORNER_DP,
+                strokeColor = style.panelRim,
+            )
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            isClickable = true
+            elevation = dp(6).toFloat()
+            addView(
+                heading,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
+                actions,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(10) },
+            )
+        }
+        card.measure(
+            View.MeasureSpec.makeMeasureSpec(maxWidth, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(screen.second, View.MeasureSpec.AT_MOST),
+        )
+        val width = card.measuredWidth.coerceAtLeast(1)
+        val height = card.measuredHeight.coerceAtLeast(1)
+        val spot = anchoredPosition(width, height)
+        val rootView = FrameLayout(service).apply {
+            isClickable = true
+            setOnClickListener { dismissSuggestion() }
+        }
+        rootView.addView(
+            card,
+            FrameLayout.LayoutParams(width, height).apply {
+                leftMargin = spot.first
+                topMargin = spot.second
+            },
+        )
+        val layoutParams = WindowManager.LayoutParams(
+            screen.first,
+            screen.second,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            BASE_FLAGS or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = 0
+        }
+        cardRoot = rootView
+        try {
+            windowManager.addView(rootView, layoutParams)
+        } catch (error: Exception) {
+            Log.w(TAG, "could not add the suggestion card: ${error.javaClass.simpleName}")
+            cardRoot = null
+        }
+    }
+
+    /**
+     * Next to the circle on the side with room; centred under it when neither
+     * side fits (small displays). Vertically centred on the circle and kept on
+     * screen.
+     */
+    private fun anchoredPosition(width: Int, height: Int): Pair<Int, Int> {
+        val screen = screenSize()
+        val size = pillSize()
+        val gap = dp(8)
+        val left = position.first
+        val top = position.second
+        val rightX = left + size + gap
+        val x = when {
+            rightX + width <= screen.first -> rightX
+            left - gap - width >= 0 -> left - gap - width
+            else -> ((screen.first - width) / 2).coerceAtLeast(0)
+        }
+        val y = (top + size / 2 - height / 2)
+            .coerceIn(0, (screen.second - height).coerceAtLeast(0))
+        return x to y
+    }
+
+    private fun copySuggestion() {
+        if (copySuggestionText()) {
+            Toast.makeText(service, "Sugerencia copiada", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(service, "No se pudo copiar la sugerencia.", Toast.LENGTH_SHORT).show()
+        }
+        consumeSuggestion()
+    }
+
+    /**
+     * "Pegar" writes into the focused (or first) editable field of the app
+     * behind through accessibility. When there is no field, the suggestion is
+     * copied and the toast says so instead of failing silently.
+     */
+    private fun pasteSuggestion() {
+        val pasted = runCatching { screenReader.append(suggestionText) }.getOrDefault(false)
+        when {
+            pasted ->
+                Toast.makeText(service, "Sugerencia pegada", Toast.LENGTH_SHORT).show()
+            copySuggestionText() ->
+                Toast.makeText(
+                    service,
+                    "No hay un campo para pegar; la sugerencia quedó copiada.",
+                    Toast.LENGTH_LONG,
+                ).show()
+            else ->
+                Toast.makeText(
+                    service,
+                    "No se pudo pegar ni copiar la sugerencia.",
+                    Toast.LENGTH_LONG,
+                ).show()
+        }
+        consumeSuggestion()
+    }
+
+    private fun copySuggestionText(): Boolean {
+        val suggestion = suggestionText
+        if (suggestion.isEmpty()) return false
+        val clipboard =
+            service.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        return runCatching {
+            clipboard.setPrimaryClip(ClipData.newPlainText("Sugerencia de IDUPI", suggestion))
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun hideChipWindow() {
+        val view = chipView ?: return
+        chipView = null
+        runCatching { windowManager.removeView(view) }
+    }
+
+    private fun hideCardWindow() {
+        val view = cardRoot ?: return
+        cardRoot = null
+        runCatching { windowManager.removeView(view) }
+    }
+
+    /** Removes the cue windows but leaves the state machine where it is. */
+    private fun hideSuggestionWindows() {
+        hideChipWindow()
+        hideCardWindow()
+        wiggleAnimator?.cancel()
+        wiggleAnimator = null
+        pill?.translationX = 0f
+    }
+
+    private fun removeSuggestionWindows() {
+        hideSuggestionWindows()
+    }
+
     /** Re-clamps the window after a rotation or a display-size change. */
     fun onConfigurationChanged() {
         if (!visible) return
+        // The suggestion windows are anchored to the old display; drop them
+        // instead of leaving a chip floating at stale coordinates.
+        dismissSuggestion()
         // A dock is measured against the old screen; drop it before re-clamping
         // so the next layout is always fully valid on the new display.
         undock(animate = false)
@@ -470,6 +850,7 @@ class PhoneBubbleOverlay(
     fun destroy() {
         BubbleRequestHost.detach()
         AlertAnswerHost.detach()
+        SuggestionBubbleHost.detach()
         visible = false
         detach()
         shutdownTts()
@@ -556,6 +937,13 @@ class PhoneBubbleOverlay(
         cancelIdleAnimation()
         dockAnimator?.cancel()
         dockAnimator = null
+        suggestionJob?.cancel()
+        suggestionJob = null
+        wiggleAnimator?.cancel()
+        wiggleAnimator = null
+        removeSuggestionWindows()
+        suggestionState = SuggestionBubbleState.IDLE
+        suggestionText = ""
         // T21/T23: the spoken loop and its speech die with the window; the
         // request text stays where the owner left it, and a routed approval
         // falls back to its notification.
@@ -573,6 +961,7 @@ class PhoneBubbleOverlay(
         mark = null
         highlight = null
         badge = null
+        suggestionDot = null
         panel = null
         messagesContainer = null
         messagesScroll = null
@@ -641,6 +1030,8 @@ class PhoneBubbleOverlay(
                 if (!visible) return@collect
                 // A palette change must repaint the live window, not only the
                 // next one: the owner can change the theme with the bubble up.
+                // The transient suggestion windows are rebuilt on the next cue.
+                hideSuggestionWindows()
                 cancelIdleAnimation()
                 rebuildContent()
             }
@@ -721,12 +1112,28 @@ class PhoneBubbleOverlay(
                 gravity = badgeGravity()
             }
         }
+        // T5: a second, smaller dot says "tengo tu sugerencia lista". It sits
+        // on the opposite corner so a pending approval keeps its own "!".
+        val dotView = View(service).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(style.error)
+            }
+            visibility = View.GONE
+            isClickable = false
+            layoutParams = FrameLayout.LayoutParams(dp(12), dp(12)).apply {
+                gravity = suggestionDotGravity()
+                setMargins(0, 0, dp(4), dp(4))
+            }
+        }
         container.addView(circle)
         container.addView(badgeView)
+        container.addView(dotView)
         pill = circle
         mark = markView
         highlight = sheen
         badge = badgeView
+        suggestionDot = dotView
         panel = null
         messagesContainer = null
         messagesScroll = null
@@ -776,6 +1183,14 @@ class PhoneBubbleOverlay(
         val size = pillSize()
         val left = BubbleOverlayPosition.snapsLeft(position.first, size, screenSize().first)
         return Gravity.TOP or (if (left) Gravity.END else Gravity.START)
+    }
+
+    /** T5 dot: same visible-side rule, opposite corner from the approval badge. */
+    private fun suggestionDotGravity(): Int {
+        if (!docked) return Gravity.BOTTOM or Gravity.END
+        val size = pillSize()
+        val left = BubbleOverlayPosition.snapsLeft(position.first, size, screenSize().first)
+        return Gravity.BOTTOM or (if (left) Gravity.END else Gravity.START)
     }
 
     // --- expanded panel ---------------------------------------------------
@@ -2122,6 +2537,9 @@ class PhoneBubbleOverlay(
                         // A drag takes over the window from the undock spring.
                         dockAnimator?.cancel()
                         dockAnimator = null
+                        // A chip anchored to the old spot must not trail the
+                        // circle across the screen.
+                        dismissSuggestion()
                     }
                     if (dragging) {
                         val screen = screenSize()
@@ -2156,7 +2574,13 @@ class PhoneBubbleOverlay(
                     } else if (event.actionMasked == MotionEvent.ACTION_UP && !touchBeganDocked) {
                         // A tap on a docked circle only un-docks it; opening the
                         // panel from a tucked edge would be a surprise.
-                        expand()
+                        // T5: with the suggestion dot up, the tap opens the
+                        // compact card instead of the big panel.
+                        if (suggestionState == SuggestionBubbleState.BADGE) {
+                            openSuggestionCard()
+                        } else {
+                            expand()
+                        }
                     }
                     dragging = false
                     touchBeganDocked = false
@@ -2168,6 +2592,8 @@ class PhoneBubbleOverlay(
     }
 
     private fun expand() {
+        // T5: opening the panel is a dismissal of the suggestion chip/badge.
+        dismissSuggestion()
         cancelDock()
         val screen = screenSize()
         collapsedPosition = position
@@ -2383,6 +2809,9 @@ class PhoneBubbleOverlay(
     private fun scheduleDock() {
         dockJob?.cancel()
         if (mode != BubbleMode.COLLAPSED) return
+        // T5: while the suggestion dot is up the circle stays fully visible,
+        // so the first tap opens its card instead of only un-docking.
+        if (SuggestionBubbleStateMachine.dotVisible(suggestionState)) return
         val armedAt = SystemClock.uptimeMillis()
         lastTouchAt = armedAt
         dockJob = scope.launch {
@@ -2409,6 +2838,8 @@ class PhoneBubbleOverlay(
 
     private fun dock() {
         if (docked || mode != BubbleMode.COLLAPSED) return
+        // A pending suggestion keeps the whole circle (and its dot) visible.
+        if (SuggestionBubbleStateMachine.dotVisible(suggestionState)) return
         docked = true
         animateDock(dockedTarget = true, spring = false)
         // The badge moves to the visible side of the tucked circle.
@@ -2488,6 +2919,10 @@ class PhoneBubbleOverlay(
         val lp = badgeView.layoutParams as? FrameLayout.LayoutParams ?: return
         lp.gravity = badgeGravity()
         badgeView.layoutParams = lp
+        val dotView = suggestionDot ?: return
+        val dotLp = dotView.layoutParams as? FrameLayout.LayoutParams ?: return
+        dotLp.gravity = suggestionDotGravity()
+        dotView.layoutParams = dotLp
     }
 
     // --- rendering --------------------------------------------------------
@@ -2501,6 +2936,8 @@ class PhoneBubbleOverlay(
 
     private fun renderPill() {
         badge?.visibility = if (approvalUi.badgeVisible) View.VISIBLE else View.GONE
+        suggestionDot?.visibility =
+            if (SuggestionBubbleStateMachine.dotVisible(suggestionState)) View.VISIBLE else View.GONE
         updateBadgePlacement()
         pill?.alpha = if (docked) style.dockedAlpha else 1f
         // phone-dashboard T7: while a turn runs the panel is tucked away as the
@@ -2720,6 +3157,12 @@ class PhoneBubbleOverlay(
         /** Idle breathing: 97% .. 100% over a slow cycle. */
         private const val IDLE_SCALE_MIN = 0.97f
         private const val IDLE_BREATH_MILLIS = 3_000L
+
+        /** T5: the wiggle cue and how long the suggestion chip stays. */
+        private const val SUGGESTION_WIGGLE_MILLIS = 400L
+        private const val SUGGESTION_CHIP_MILLIS = 3_000L
+        private const val SUGGESTION_CHIP_CORNER_DP = 16
+        private const val SUGGESTION_CARD_CORNER_DP = 18
 
         /** Fill of the semantic approval banner; the stroke carries the colour. */
         private const val WARNING_FILL_ALPHA = 0.22f
