@@ -933,7 +933,8 @@ class RealIduPiClient : IduPiClient {
         agent: String,
         model: String,
         effort: String,
-        proactive: Boolean?
+        proactive: Boolean?,
+        groupDigestMinutes: Int?
     ): InboxConfig =
         send(HttpMethod.Put, "/api/v1/inbox/config") {
             contentType(ContentType.Application.Json)
@@ -944,6 +945,7 @@ class RealIduPiClient : IduPiClient {
                 put("model", model)
                 put("effort", effort)
                 if (proactive != null) put("proactive", proactive)
+                if (groupDigestMinutes != null) put("groupDigestMinutes", groupDigestMinutes)
             })
         }.body()
 

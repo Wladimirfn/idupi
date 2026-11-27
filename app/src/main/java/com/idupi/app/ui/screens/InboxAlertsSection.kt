@@ -69,6 +69,7 @@ import com.idupi.app.data.inbox.notificationListenerSettingsIntent
 import com.idupi.app.data.inbox.requestInboxListenerRebind
 import com.idupi.app.domain.model.InboxImportance
 import com.idupi.app.domain.model.InboxSettings
+import com.idupi.app.domain.model.BubbleAlertLevel
 import com.idupi.app.ui.screens.settings.SettingsCategoryRow
 import com.idupi.app.ui.screens.settings.SettingsRoute
 import com.idupi.app.ui.screens.settings.SettingsSubScreen
@@ -161,6 +162,16 @@ fun InboxAlertsSection(
             settings = settings,
             onIntervalSelect = viewModel::setReminderInterval,
             onMinImportanceSelect = viewModel::setRemindMinImportance
+        )
+
+        BubbleAlertsCard(
+            level = settings.bubbleAlertLevel,
+            onSelect = viewModel::setBubbleAlertLevel
+        )
+
+        GroupDigestCard(
+            config = config,
+            onSelect = viewModel::setGroupDigestMinutes
         )
 
         AutoReplyCard(
@@ -791,6 +802,95 @@ private fun RemindersCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun BubbleAlertsCard(
+    level: String,
+    onSelect: (String) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        ) {
+            Text("Avisos en la burbuja", style = AppTypography.bodyLarge, color = TextPrimary)
+            Text(
+                text = "La burbuja se mueve y muestra un chip cuando llega una alerta. " +
+                    "Con la segunda opción también avisa por mensajes que ya tienen respuesta lista.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+            ) {
+                InboxChoiceChip(
+                    label = "Solo importantes",
+                    selected = level == BubbleAlertLevel.HIGH,
+                    onClick = { onSelect(BubbleAlertLevel.HIGH) }
+                )
+                InboxChoiceChip(
+                    label = "Medios e importantes + mensajes",
+                    selected = level == BubbleAlertLevel.MEDIUM_HIGH_MESSAGES,
+                    onClick = { onSelect(BubbleAlertLevel.MEDIUM_HIGH_MESSAGES) }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GroupDigestCard(
+    config: InboxAgentConfigState,
+    onSelect: (Int) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        ) {
+            Text("Resumen de grupos", style = AppTypography.bodyLarge, color = TextPrimary)
+            Text(
+                text = "Cada cuánto la PC resume los grupos abiertos. Los chats de una sola " +
+                    "persona se resumen al responder.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary
+            )
+            if (config.isLoading) {
+                Text("Cargando configuración…", style = AppTypography.bodySmall, color = TextSecondary)
+            } else {
+                MinutesChips(
+                    options = GROUP_DIGEST_INTERVAL_OPTIONS,
+                    selected = config.groupDigestMinutes,
+                    onSelect = onSelect
+                )
+            }
+            if (config.isSaving) {
+                Text("Guardando…", style = AppTypography.labelSmall, color = StatusWorking)
+            }
+            config.errorMessage?.let { message ->
+                Text(message, style = AppTypography.bodySmall, color = StatusError)
+            }
+            config.successMessage?.let { message ->
+                Text(message, style = AppTypography.bodySmall, color = StatusConnected)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun AutoReplyCard(
     settings: InboxSettings,
     onEnabledChange: (Boolean) -> Unit,
@@ -1119,3 +1219,4 @@ private fun inboxFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colo
 
 private val REMINDER_INTERVAL_OPTIONS = listOf(5, 10, 15, 30, 60)
 private val AUTO_REPLY_DELAY_OPTIONS = listOf(15, 30, 60, 120)
+private val GROUP_DIGEST_INTERVAL_OPTIONS = listOf(15, 30, 60, 120)

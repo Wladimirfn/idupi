@@ -39,6 +39,11 @@ data class InboxAgentConfigState(
      * match the server's `DEFAULT_PROACTIVE`.
      */
     val proactive: Boolean = true,
+    /**
+     * notification-flow T5: how often the PC digests open groups. Mirrors the
+     * server's `groupDigestMinutes` (default 30; 15/30/60/120 in the UI).
+     */
+    val groupDigestMinutes: Int = 30,
     val agents: List<String> = DEFAULT_AGENTS,
     val efforts: List<String> = DEFAULT_EFFORTS,
     /** Model ids cached from the server; only meaningful for opencode. */
@@ -151,6 +156,7 @@ class InboxSettingsViewModel(
                         model = config.model,
                         effort = config.effort.ifBlank { state.effort },
                         proactive = config.proactive,
+                        groupDigestMinutes = config.groupDigestMinutes,
                         agents = config.agents.ifEmpty { InboxAgentConfigState.DEFAULT_AGENTS },
                         efforts = config.efforts.ifEmpty { InboxAgentConfigState.DEFAULT_EFFORTS },
                         isLoading = false
@@ -195,6 +201,53 @@ class InboxSettingsViewModel(
      */
     fun setProactive(enabled: Boolean) {
         _agentConfig.update { it.copy(proactive = enabled) }
+    }
+
+    /**
+     * notification-flow T5: the group digest cadence is a server config, so it
+     * saves on selection through the existing config route. The rest of the
+     * analyst config is sent unchanged so the server's validation passes.
+     */
+    fun setGroupDigestMinutes(minutes: Int) {
+        if (_agentConfig.value.isSaving) return
+        val state = _agentConfig.value
+        if (state.model.isBlank()) {
+            _agentConfig.update {
+                it.copy(errorMessage = "Carga la configuración del analista primero")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _agentConfig.update {
+                it.copy(isSaving = true, errorMessage = null, successMessage = null)
+            }
+            try {
+                val config = client.updateInboxConfig(
+                    state.agent,
+                    state.model,
+                    state.effort,
+                    state.proactive,
+                    minutes
+                )
+                _agentConfig.update {
+                    it.copy(
+                        groupDigestMinutes = config.groupDigestMinutes,
+                        isSaving = false,
+                        successMessage = "Frecuencia de resumen guardada"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to save the group digest interval", e)
+                _agentConfig.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = "No se pudo guardar la frecuencia: ${e.localizedMessage}"
+                    )
+                }
+            }
+        }
     }
 
     fun clearFeedback() {
@@ -264,13 +317,20 @@ class InboxSettingsViewModel(
                 it.copy(isSaving = true, errorMessage = null, successMessage = null)
             }
             try {
-                val config = client.updateInboxConfig(agent, model, effort, state.proactive)
+                val config = client.updateInboxConfig(
+                    agent,
+                    model,
+                    effort,
+                    state.proactive,
+                    state.groupDigestMinutes
+                )
                 _agentConfig.update {
                     it.copy(
                         agent = config.agent.ifBlank { agent },
                         model = config.model.ifBlank { model },
                         effort = config.effort.ifBlank { effort },
                         proactive = config.proactive,
+                        groupDigestMinutes = config.groupDigestMinutes,
                         agents = config.agents.ifEmpty { it.agents },
                         efforts = config.efforts.ifEmpty { it.efforts },
                         isSaving = false,
@@ -361,6 +421,13 @@ class InboxSettingsViewModel(
     fun setRemindMinImportance(importance: String) {
         viewModelScope.launch {
             settingsRepository.setInboxRemindMinImportance(importance)
+        }
+    }
+
+    /** notification-flow T5: "Avisos en la burbuja" choice, persisted locally. */
+    fun setBubbleAlertLevel(level: String) {
+        viewModelScope.launch {
+            settingsRepository.setInboxBubbleAlertLevel(level)
         }
     }
 

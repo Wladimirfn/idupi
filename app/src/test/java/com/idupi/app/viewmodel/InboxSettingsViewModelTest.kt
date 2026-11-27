@@ -167,6 +167,21 @@ class InboxSettingsViewModelTest {
     }
 
     @Test
+    fun `setGroupDigestMinutes saves the interval through the config route`() = runTest {
+        fake.inboxConfigToReturn = config().copy(groupDigestMinutes = 30)
+        val viewModel = viewModel()
+        viewModel.loadConfig()
+        advanceUntilIdle()
+
+        viewModel.setGroupDigestMinutes(60)
+        advanceUntilIdle()
+
+        assertEquals(60, fake.lastInboxConfigGroupDigestMinutes)
+        assertEquals(60, viewModel.agentConfig.value.groupDigestMinutes)
+        assertEquals("Frecuencia de resumen guardada", viewModel.agentConfig.value.successMessage)
+    }
+
+    @Test
     fun `saveConfig rejects an empty model without calling the client`() = runTest {
         val viewModel = viewModel()
         viewModel.setAgent("claude")

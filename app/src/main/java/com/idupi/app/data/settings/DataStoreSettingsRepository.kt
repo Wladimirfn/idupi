@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.idupi.app.data.calendar.CalendarViewMode
+import com.idupi.app.domain.model.BubbleAlertLevel
 import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxImportance
 import com.idupi.app.domain.model.InboxSettings
@@ -69,6 +70,9 @@ class DataStoreSettingsRepository(
                 silencedConversations = (prefs[INBOX_SILENCED_CONVERSATIONS_KEY] ?: emptySet())
                     .toSet(),
                 clearCapturedFromShade = prefs[INBOX_CLEAR_CAPTURED_FROM_SHADE_KEY] ?: true,
+                bubbleAlertLevel = BubbleAlertLevel.normalize(
+                    prefs[INBOX_BUBBLE_ALERT_LEVEL_KEY]
+                ),
             )
         }
 
@@ -123,6 +127,12 @@ class DataStoreSettingsRepository(
 
     override suspend fun setInboxClearCapturedFromShade(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[INBOX_CLEAR_CAPTURED_FROM_SHADE_KEY] = enabled }
+    }
+
+    override suspend fun setInboxBubbleAlertLevel(level: String) {
+        dataStore.edit { prefs ->
+            prefs[INBOX_BUBBLE_ALERT_LEVEL_KEY] = BubbleAlertLevel.normalize(level)
+        }
     }
 
     // Missing key means ON: status reporting is opt-out, so an upgraded install
@@ -223,6 +233,14 @@ class DataStoreSettingsRepository(
          */
         val INBOX_CLEAR_CAPTURED_FROM_SHADE_KEY: Preferences.Key<Boolean> =
             booleanPreferencesKey("inbox_clear_captured_from_shade")
+
+        /**
+         * notification-flow T5: bubble alert level, stored next to the phone
+         * bubble switch. Missing means the agreed default (medium + high +
+         * messages with a ready reply).
+         */
+        val INBOX_BUBBLE_ALERT_LEVEL_KEY: Preferences.Key<String> =
+            stringPreferencesKey("inbox_bubble_alert_level")
 
         /** phone-agent T2: periodic status reporting to the PC; default ON. */
         val PHONE_STATUS_ENABLED_KEY: Preferences.Key<Boolean> =

@@ -51,7 +51,14 @@ import androidx.compose.ui.graphics.toArgb
 import com.idupi.app.MainActivity
 import com.idupi.app.R
 import com.idupi.app.data.IduPiClientProvider
+import com.idupi.app.data.inbox.AlertOpener
+import com.idupi.app.data.inbox.InboxAlertHost
+import com.idupi.app.data.inbox.InboxAlertPolicy
+import com.idupi.app.data.inbox.InboxAlertRow
+import com.idupi.app.data.inbox.InboxAlertRowKind
 import com.idupi.app.data.inbox.InboxNotifier
+import com.idupi.app.data.inbox.ReplyActionRegistry
+import com.idupi.app.data.inbox.inboxConversationKey
 import com.idupi.app.data.phone.approval.AlertAnswerHost
 import com.idupi.app.data.phone.approval.AppLabels
 import com.idupi.app.data.phone.approval.ApprovalNotifier
@@ -69,6 +76,7 @@ import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
 import com.idupi.app.domain.model.InboxInteraction
 import com.idupi.app.domain.model.InboxItem
+import com.idupi.app.domain.model.InboxItemState
 import com.idupi.app.domain.model.PhoneAgentTurnStatus
 import com.idupi.app.domain.model.PhoneApproval
 import com.idupi.app.domain.model.ThemeSettings
@@ -217,11 +225,17 @@ class PhoneBubbleOverlay(
     private var badge: TextView? = null
 
     /** Small red dot of an armed suggested reply (alert actions T5). */
-    private var suggestionDot: View? = null
+    private var suggestionDot: TextView? = null
 
     /** Pure state machine of the T5 suggestion; [SuggestionBubblePolicy]. */
     private var suggestionState = SuggestionBubbleState.IDLE
     private var suggestionText = ""
+
+    /** The F1 suggestion currently showing as a row of the Navi card. */
+    private var f1Suggestion: SuggestionOffer? = null
+
+    /** Alert ids whose chip cue was already presented to the owner. */
+    private val shownAlertIds = mutableSetOf<String>()
     private var suggestionJob: Job? = null
     private var wiggleAnimator: ValueAnimator? = null
     private var chipView: View? = null
@@ -356,6 +370,9 @@ class PhoneBubbleOverlay(
         // suggestion; the overlay consumes it when the target app is in front
         // and the bubble can show the chip. A new offer replaces the old one.
         SuggestionBubbleHost.attach(::onSuggestionAvailable)
+        // notification-flow T3: newly analyzed alerts at the owner's level feed
+        // the same chip/card; the listener is the only poller.
+        InboxAlertHost.attach(::onAlertsAvailable)
         // The gate needs the owner's bubble and phone-control switches even
         // while the window is detached, so a pending suggestion can ask for
         // the temporary session without waiting for an attach.
@@ -368,6 +385,7 @@ class PhoneBubbleOverlay(
                     bubbleEnabled = bubble
                     phoneControlEnabled = control
                     onSuggestionAvailable()
+                    onAlertsAvailable()
                 }
         }
     }
@@ -492,6 +510,12 @@ class PhoneBubbleOverlay(
      * front, so the first attempts normally wait.
      */
     fun onSuggestionAvailable() {
+        // The host can wake from the listener's IO thread; the overlay owns
+        // Views and a WindowManager and must run on the main thread.
+        scope.launch { onSuggestionAvailableNow() }
+    }
+
+    private fun onSuggestionAvailableNow() {
         val offer = SuggestionBubbleHost.peek() ?: return
         Log.i(SUGGESTION_TAG, "wake pending package=${offer.packageName}")
         schedulePendingExpiry(offer)
@@ -567,7 +591,7 @@ class PhoneBubbleOverlay(
         return decision
     }
 
-    /** Claims the offer and starts the existing wiggle/chip/badge flow. */
+    /** Claims the offer and shows it as a chip, then as a card row. */
     private fun consumePending(offer: SuggestionOffer) {
         if (!SuggestionBubbleHost.takeIfSame(offer)) return
         pendingRetryJob?.cancel()
@@ -576,10 +600,98 @@ class PhoneBubbleOverlay(
         pendingExpiryJob = null
         lastPendingWait = null
         Log.i(SUGGESTION_TAG, "suggestion consumed package=${offer.packageName}")
+        f1Suggestion = offer
+        presentCue(offer.text)
+    }
+
+    /**
+     * notification-flow T3: newly analyzed alerts wait in [InboxAlertHost].
+     * This is the single wake point (host attach, the listener's offer, a
+     * bubble visibility/mode change or the settings changing).
+     */
+    fun onAlertsAvailable() {
+        // The notification listener offers alerts from its IO poller; Views
+        // and WindowManager calls belong to the main thread.
+        scope.launch { onAlertsAvailableNow() }
+    }
+
+    private fun onAlertsAvailableNow() {
+        val alerts = InboxAlertHost.pending()
+        if (alerts.isEmpty()) {
+            // The listener can drop the last row (handled in Alertas) without a
+            // card action; keep the F1 row, badge and temporary session in sync.
+            if (cueCount() == 0) {
+                if (suggestionState == SuggestionBubbleState.BADGE ||
+                    suggestionState == SuggestionBubbleState.CARD
+                ) {
+                    refreshCueAfterRemoval()
+                }
+            } else if (cardRoot != null) {
+                rebuildBubbleCard()
+            } else {
+                renderPill()
+            }
+            return
+        }
+        val newItem = alerts.firstOrNull { it.id !in shownAlertIds }
+        if (newItem != null && cardRoot != null) {
+            shownAlertIds += newItem.id
+            rebuildBubbleCard()
+        } else if (newItem != null && visible && root != null && mode == BubbleMode.COLLAPSED) {
+            shownAlertIds += newItem.id
+            presentCue(InboxAlertPolicy.chipText(newItem))
+        }
+        ensureAlertsCue(alerts)
+        if (visible && root != null && mode == BubbleMode.COLLAPSED) {
+            if (cardRoot != null) {
+                if (newItem == null) rebuildBubbleCard()
+            } else {
+                renderPill()
+            }
+        }
+    }
+
+    /** Requests the temporary session or promotes an existing row to badge. */
+    private fun ensureAlertsCue(alerts: List<InboxItem>) {
+        if (alerts.isEmpty()) return
+        val decision = SuggestionOfferPolicy.gate(
+            ready = true,
+            bubbleVisible = visible && root != null,
+            bubbleExpanded = mode == BubbleMode.EXPANDED,
+            bubbleEnabled = bubbleEnabled,
+            phoneControlEnabled = phoneControlEnabled,
+            keyguardLocked = isKeyguardLocked(),
+            accessibilityConnected = AccessibilityControlState.connected,
+        )
+        when (decision) {
+            SuggestionDecision.Show -> {
+                if (suggestionState == SuggestionBubbleState.IDLE ||
+                    suggestionState == SuggestionBubbleState.CONSUMED
+                ) {
+                    suggestionState = SuggestionBubbleState.BADGE
+                    renderPill()
+                    scheduleDock()
+                }
+            }
+            SuggestionDecision.RequestTemporarySession -> requestTemporarySuggestionSession()
+            SuggestionDecision.Wait -> Unit
+            is SuggestionDecision.Drop -> Unit
+        }
+    }
+
+    /** Shared wiggle + 3 s chip + count badge for F1 suggestions and alerts. */
+    private fun presentCue(chipText: String) {
+        val text = chipText.trim()
+        if (text.isEmpty()) return
+        if (!visible || root == null || mode != BubbleMode.COLLAPSED) return
+        if (cardRoot != null) {
+            rebuildBubbleCard()
+            return
+        }
         // A docked circle would hide half the chip; bring it back for the cue.
         cancelDock()
-        hideSuggestionWindows()
-        suggestionText = offer.text
+        hideChipWindow()
+        suggestionText = text
         suggestionState = SuggestionBubbleStateMachine.reduce(
             suggestionState,
             SuggestionBubbleEvent.ARM,
@@ -618,7 +730,7 @@ class PhoneBubbleOverlay(
         pendingExpiryJob?.cancel()
         pendingExpiryJob = null
         lastPendingWait = null
-        if (temporarySuggestionSession) endTemporarySuggestionSession()
+        if (temporarySuggestionSession && cueCount() == 0) endTemporarySuggestionSession()
     }
 
     /** One watchdog even when the fast loop already stopped. */
@@ -652,7 +764,11 @@ class PhoneBubbleOverlay(
             delay(SuggestionOfferPolicy.TEMPORARY_SESSION_MILLIS)
             Log.i(SUGGESTION_TAG, "temporary session expired")
             dropPending(SuggestionDropReason.EXPIRED)
-            if (suggestionState != SuggestionBubbleState.IDLE) dismissSuggestion()
+            hideSuggestionWindows()
+            f1Suggestion = null
+            suggestionText = ""
+            suggestionState = SuggestionBubbleState.CONSUMED
+            if (mode == BubbleMode.COLLAPSED) renderPill()
             endTemporarySuggestionSession()
         }
     }
@@ -681,56 +797,87 @@ class PhoneBubbleOverlay(
     private fun isKeyguardLocked(): Boolean =
         runCatching { keyguardManager?.isKeyguardLocked == true }.getOrDefault(false)
 
-    /** A tap with the dot up opens only the compact card, never [expand]. */
+    /** A tap with the badge up opens only the compact list card, never [expand]. */
     private fun openSuggestionCard() {
         if (suggestionState != SuggestionBubbleState.BADGE) return
+        if (cueCount() == 0) return
         suggestionState = SuggestionBubbleStateMachine.reduce(
             suggestionState,
             SuggestionBubbleEvent.TAP_BUBBLE,
         )
         hideChipWindow()
-        showSuggestionCard()
+        showBubbleCard()
         renderPill()
     }
 
-    /** Copy/paste used the suggestion: the dot and the card go away. */
+    private fun cueCount(): Int =
+        InboxAlertHost.pending().size + if (f1Suggestion != null) 1 else 0
+
+    /**
+     * The F1 suggestion was copied/pasted: drop that row, keep any Navi rows
+     * and their badge/card alive.
+     */
     private fun consumeSuggestion() {
         suggestionJob?.cancel()
         suggestionJob = null
-        suggestionState = SuggestionBubbleStateMachine.reduce(
-            suggestionState,
-            SuggestionBubbleEvent.CONSUME,
-        )
-        removeSuggestionWindows()
+        f1Suggestion = null
         suggestionText = ""
         lastPendingWait = null
         Log.i(SUGGESTION_TAG, "suggestion used")
-        renderPill()
-        scheduleDock()
-        endTemporarySuggestionSession()
+        refreshCueAfterRemoval()
     }
 
-    /** X, outside tap, a drag or opening the panel dismisses the cue. */
+    /** Recomputes the cue after a row left the pending list. */
+    private fun refreshCueAfterRemoval() {
+        val count = cueCount()
+        if (count == 0) {
+            suggestionState = SuggestionBubbleState.CONSUMED
+            suggestionText = ""
+            hideSuggestionWindows()
+            if (mode == BubbleMode.COLLAPSED) renderPill()
+            scheduleDock()
+            endTemporarySuggestionSession()
+            return
+        }
+        hideChipWindow()
+        if (cardRoot != null) {
+            suggestionState = SuggestionBubbleState.CARD
+            rebuildBubbleCard()
+        } else {
+            suggestionState = SuggestionBubbleState.BADGE
+        }
+        renderPill()
+        scheduleDock()
+    }
+
+    /**
+     * X, outside tap, a drag or opening the panel dismisses the F1 suggestion
+     * and the chip, but keeps the Navi rows pending for the count badge.
+     */
     private fun dismissSuggestion() {
         if (suggestionState == SuggestionBubbleState.IDLE) return
         suggestionJob?.cancel()
         suggestionJob = null
-        suggestionState = SuggestionBubbleStateMachine.reduce(
-            suggestionState,
-            SuggestionBubbleEvent.DISMISS,
-        )
-        removeSuggestionWindows()
+        hideSuggestionWindows()
+        f1Suggestion = null
         suggestionText = ""
         lastPendingWait = null
-        Log.i(SUGGESTION_TAG, "suggestion dismissed")
+        val count = cueCount()
+        suggestionState = if (count > 0) {
+            SuggestionBubbleState.BADGE
+        } else {
+            SuggestionBubbleState.CONSUMED
+        }
+        Log.i(SUGGESTION_TAG, "suggestion dismissed pending=$count")
         if (mode == BubbleMode.COLLAPSED) renderPill()
         scheduleDock()
-        endTemporarySuggestionSession()
+        if (count == 0) endTemporarySuggestionSession()
     }
 
     /**
-     * A ~400 ms horizontal wiggle plus one light haptic tick. It only moves
-     * `translationX`, so the idle breathing scale keeps running untouched.
+     * A ~400 ms light wiggle plus one haptic tick. It only rotates the circle
+     * about its centre, so the idle breathing scale keeps running and the
+     * square window never clips the glass edge.
      */
     private fun playWiggle() {
         val circle = pill ?: return
@@ -802,47 +949,22 @@ class PhoneBubbleOverlay(
     }
 
     /**
-     * The compact card: only as big as the suggestion plus its two actions.
-     * It lives in a full-screen, non-focusable window so an outside tap
-     * dismisses it while the chat keeps the keyboard and the input focus that
+     * The compact Navi list card: the F1 suggestion plus pending alerts, at
+     * most four rows visible with a scroll for the rest. It lives in the same
+     * full-screen, non-focusable window as the old suggestion card, so an
+     * outside tap dismisses it while the chat keeps the input focus that
      * "Pegar" needs.
      */
-    private fun showSuggestionCard() {
+    private fun showBubbleCard() {
         if (cardRoot != null) return
+        val alerts = InboxAlertHost.pending()
+        val suggestion = f1Suggestion
+        if (alerts.isEmpty() && suggestion == null) return
         val screen = screenSize()
         val maxWidth = SuggestionChipPolicy.layout(screen.first).maxWidthPx
-        val body = TextView(service).apply {
-            text = suggestionText
-            setTextColor(style.textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setMaxWidth((maxWidth - dp(48)).coerceAtLeast(dp(120)))
-        }
-        val close = TextView(service).apply {
-            text = "✕"
-            setTextColor(style.textSecondary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            gravity = Gravity.CENTER
-            contentDescription = "Cerrar la sugerencia"
-            setPadding(dp(10), 0, 0, 0)
+        val rootView = FrameLayout(service).apply {
+            isClickable = true
             setOnClickListener { dismissSuggestion() }
-        }
-        val heading = LinearLayout(service).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
-            addView(body)
-            addView(close)
-        }
-        val copy = filledButton("Copiar") { copySuggestion() }
-        val paste = glassButton("Pegar") { pasteSuggestion() }
-        paste.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { marginStart = dp(8) }
-        val actions = LinearLayout(service).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            addView(copy)
-            addView(paste)
         }
         val card = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
@@ -851,24 +973,58 @@ class PhoneBubbleOverlay(
                 radiusDp = SUGGESTION_CARD_CORNER_DP,
                 strokeColor = style.panelRim,
             )
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             isClickable = true
             elevation = dp(6).toFloat()
+        }
+        card.addView(buildCardHeader())
+
+        val rows = LinearLayout(service).apply { orientation = LinearLayout.VERTICAL }
+        alerts.forEachIndexed { index, item ->
+            if (index > 0) rows.addView(cardSeparator())
+            val row = InboxAlertPolicy.rowOf(
+                item,
+                ReplyActionRegistry.has(inboxConversationKey(item.app, item.conversation)),
+            )
+            rows.addView(buildAlertCardRow(item, row))
+        }
+        suggestion?.let { offer ->
+            if (alerts.isNotEmpty()) rows.addView(cardSeparator())
+            rows.addView(buildSuggestionCardRow(offer))
+        }
+        val scroll = ScrollView(service).apply {
+            isFillViewport = false
             addView(
-                heading,
-                LinearLayout.LayoutParams(
+                rows,
+                FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ),
             )
-            addView(
-                actions,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(10) },
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }
+        val rowCount = alerts.size + if (suggestion != null) 1 else 0
+        if (rowCount > CARD_VISIBLE_ROWS) {
+            scroll.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(CARD_VISIBLE_ROWS * CARD_ROW_ESTIMATE_DP),
+            )
+        }
+        card.addView(scroll)
+
+        val openAlertsButton = glassButton("Ver en Alertas") {
+            openAlerts()
+            dismissSuggestion()
+        }
+        openAlertsButton.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) }
+        card.addView(openAlertsButton)
+
         card.measure(
             View.MeasureSpec.makeMeasureSpec(maxWidth, View.MeasureSpec.AT_MOST),
             View.MeasureSpec.makeMeasureSpec(screen.second, View.MeasureSpec.AT_MOST),
@@ -876,10 +1032,6 @@ class PhoneBubbleOverlay(
         val width = card.measuredWidth.coerceAtLeast(1)
         val height = card.measuredHeight.coerceAtLeast(1)
         val spot = anchoredPosition(width, height)
-        val rootView = FrameLayout(service).apply {
-            isClickable = true
-            setOnClickListener { dismissSuggestion() }
-        }
         rootView.addView(
             card,
             FrameLayout.LayoutParams(width, height).apply {
@@ -901,12 +1053,290 @@ class PhoneBubbleOverlay(
         cardRoot = rootView
         try {
             windowManager.addView(rootView, layoutParams)
-            Log.i(SUGGESTION_TAG, "card opened")
+            Log.i(SUGGESTION_TAG, "card opened rows=$rowCount")
         } catch (error: Exception) {
             Log.w(SUGGESTION_TAG, "card failed: ${error.javaClass.simpleName}")
             cardRoot = null
         }
     }
+
+    /** Re-renders an open card after a row was handled or a new alert arrived. */
+    private fun rebuildBubbleCard() {
+        val view = cardRoot ?: return
+        cardRoot = null
+        runCatching { windowManager.removeView(view) }
+        if (cueCount() > 0) showBubbleCard()
+    }
+
+    private fun buildCardHeader(): View {
+        val row = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val title = TextView(service).apply {
+            text = "Avisos"
+            setTextColor(style.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val close = TextView(service).apply {
+            text = "✕"
+            setTextColor(style.textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            gravity = Gravity.CENTER
+            contentDescription = "Cerrar avisos"
+            setPadding(dp(10), 0, 0, 0)
+            setOnClickListener { dismissSuggestion() }
+        }
+        row.addView(title)
+        row.addView(close)
+        return row
+    }
+
+    private fun buildAlertCardRow(item: InboxItem, row: InboxAlertRow): View {
+        val column = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(7), 0, dp(7))
+        }
+        val header = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            TextView(service).apply {
+                text = row.appLabel
+                setTextColor(style.primary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                setPadding(0, 0, dp(6), 0)
+            },
+        )
+        header.addView(
+            TextView(service).apply {
+                text = row.title
+                setTextColor(style.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTypeface(typeface, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            },
+        )
+        header.addView(
+            TextView(service).apply {
+                text = if (row.stackCount == 1) "1 mensaje" else "${row.stackCount} mensajes"
+                setTextColor(style.textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            },
+        )
+        column.addView(header)
+        if (row.summary.isNotEmpty()) {
+            column.addView(
+                TextView(service).apply {
+                    text = row.summary
+                    setTextColor(style.textSecondary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    maxLines = 3
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(2), 0, dp(2))
+                },
+            )
+        }
+        val actions = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        actions.addView(
+            cardAction("Responder", filled = true, enabled = row.canRespond) {
+                respondToAlert(item)
+            },
+        )
+        actions.addView(
+            cardAction("Abrir", filled = false, enabled = row.canOpen) {
+                openAlertFromRow(item)
+            },
+        )
+        actions.addView(
+            cardAction("Copiar", filled = false, enabled = row.canCopy) {
+                copyAlertRow(item)
+            },
+        )
+        column.addView(actions)
+        return column
+    }
+
+    private fun buildSuggestionCardRow(offer: SuggestionOffer): View {
+        val column = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(7), 0, dp(7))
+        }
+        val preset = offer.app.takeIf { it.isNotBlank() }?.let { appLabelForId(it) }
+            ?: offer.packageName
+        column.addView(
+            TextView(service).apply {
+                text = if (preset.isBlank()) "Sugerencia" else "Sugerencia · $preset"
+                setTextColor(style.primary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            },
+        )
+        column.addView(
+            TextView(service).apply {
+                text = offer.text
+                setTextColor(style.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                maxLines = 6
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(2), 0, dp(2))
+            },
+        )
+        val actions = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        actions.addView(
+            cardAction("Copiar", filled = false, enabled = true) { copySuggestion() },
+        )
+        actions.addView(
+            cardAction("Pegar", filled = true, enabled = true) { pasteSuggestion() },
+        )
+        column.addView(actions)
+        return column
+    }
+
+    /** Compact glass/filled action used inside the Navi card rows. */
+    private fun cardAction(
+        label: String,
+        filled: Boolean,
+        enabled: Boolean,
+        onClick: () -> Unit,
+    ): TextView = TextView(service).apply {
+        text = label
+        setTextColor(if (filled) style.onPrimary else style.textPrimary)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setTypeface(typeface, Typeface.BOLD)
+        gravity = Gravity.CENTER
+        setPadding(dp(9), dp(5), dp(9), dp(5))
+        background = if (filled) {
+            rounded(style.primary, radiusDp = 14)
+        } else {
+            glassSurface(
+                fill = style.inputFill,
+                radiusDp = 14,
+                strokeColor = style.glassOutline,
+            )
+        }
+        alpha = if (enabled) 1f else 0.45f
+        isClickable = enabled
+        isEnabled = enabled
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { marginStart = dp(6) }
+        setOnClickListener { if (enabled) onClick() }
+    }
+
+    private fun cardSeparator(): View = View(service).apply {
+        setBackgroundColor(BubbleGlassStyle.withAlpha(style.textPrimary, 0.14f))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(1),
+        ).apply {
+            topMargin = dp(2)
+            bottomMargin = dp(2)
+        }
+    }
+
+    /** One-tap "Responder": quick reply + close the whole conversation. */
+    private fun respondToAlert(item: InboxItem) {
+        val key = inboxConversationKey(item.app, item.conversation)
+        val reply = item.stackSuggestedReply
+        if (reply.isBlank()) return
+        Log.i(SUGGESTION_TAG, "alert respond app=${item.app}")
+        scope.launch {
+            val sent = withContext(Dispatchers.IO) {
+                runCatching { ReplyActionRegistry.send(service, key, reply) }.getOrDefault(false)
+            }
+            if (!sent) {
+                Log.i(SUGGESTION_TAG, "alert respond failed app=${item.app}")
+                Toast.makeText(service, "No se pudo enviar la respuesta.", Toast.LENGTH_SHORT)
+                    .show()
+                return@launch
+            }
+            withContext(Dispatchers.IO) { markConversationHandled(item) }
+            Toast.makeText(service, "Respuesta enviada", Toast.LENGTH_SHORT).show()
+            clearAlertConversation(key)
+        }
+    }
+
+    /** "Abrir": the F1 notification-like path, then handled. */
+    private fun openAlertFromRow(item: InboxItem) {
+        val key = inboxConversationKey(item.app, item.conversation)
+        val opened = AlertOpener.openExisting(service, key, item.notificationKey)
+        val launched = if (!opened) {
+            AlertOpener.launchPackage(service, item.packageName)
+        } else {
+            false
+        }
+        if (!opened && !launched) {
+            Log.i(SUGGESTION_TAG, "alert open failed app=${item.app}")
+            Toast.makeText(service, "No se pudo abrir la app.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!opened) {
+            Toast.makeText(
+                service,
+                "El aviso original ya no está disponible; se abrió la app.",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+        scope.launch { withContext(Dispatchers.IO) { markConversationHandled(item) } }
+        clearAlertConversation(key)
+    }
+
+    private suspend fun markConversationHandled(item: InboxItem) {
+        try {
+            IduPiClientProvider.configureFromStorage(service)
+            IduPiClientProvider.client.setInboxConversationState(
+                item.app,
+                item.conversation,
+                InboxItemState.HANDLED,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(SUGGESTION_TAG, "alert state update failed app=${item.app}")
+        }
+    }
+
+    /** Copies one alert row; copying never handles the conversation. */
+    private fun copyAlertRow(item: InboxItem) {
+        val text = item.stackSummary.ifBlank { item.stackSuggestedReply }.ifBlank { item.text }
+        if (text.isBlank()) return
+        if (copyText(text)) {
+            Log.i(SUGGESTION_TAG, "alert copy ok app=${item.app}")
+            Toast.makeText(service, "Sugerencia copiada", Toast.LENGTH_SHORT).show()
+        } else {
+            Log.i(SUGGESTION_TAG, "alert copy failed app=${item.app}")
+            Toast.makeText(service, "No se pudo copiar la sugerencia.", Toast.LENGTH_SHORT)
+                .show()
+        }
+    }
+
+    private fun clearAlertConversation(conversationKey: String) {
+        InboxAlertHost.removeConversation(conversationKey)
+        val suggestion = f1Suggestion
+        if (suggestion != null &&
+            suggestion.conversation.isNotBlank() &&
+            inboxConversationKey(suggestion.app, suggestion.conversation) == conversationKey
+        ) {
+            f1Suggestion = null
+        }
+        Log.i(SUGGESTION_TAG, "alert cleared pending=${InboxAlertHost.pending().size}")
+        refreshCueAfterRemoval()
+    }
+
+    private fun appLabelForId(appId: String): String =
+        com.idupi.app.domain.model.InboxApp.labelFor(appId)
 
     /**
      * Next to the circle on the side with room; centred under it when neither
@@ -931,7 +1361,8 @@ class PhoneBubbleOverlay(
     }
 
     private fun copySuggestion() {
-        if (copySuggestionText()) {
+        val text = f1Suggestion?.text.orEmpty()
+        if (copyText(text)) {
             Log.i(SUGGESTION_TAG, "copy ok")
             Toast.makeText(service, "Sugerencia copiada", Toast.LENGTH_SHORT).show()
         } else {
@@ -947,13 +1378,15 @@ class PhoneBubbleOverlay(
      * copied and the toast says so instead of failing silently.
      */
     private fun pasteSuggestion() {
-        val pasted = runCatching { screenReader.append(suggestionText) }.getOrDefault(false)
+        val text = f1Suggestion?.text.orEmpty()
+        if (text.isEmpty()) return
+        val pasted = runCatching { screenReader.append(text) }.getOrDefault(false)
         when {
             pasted -> {
                 Log.i(SUGGESTION_TAG, "paste ok")
                 Toast.makeText(service, "Sugerencia pegada", Toast.LENGTH_SHORT).show()
             }
-            copySuggestionText() -> {
+            copyText(text) -> {
                 Log.i(SUGGESTION_TAG, "paste fallback copy")
                 Toast.makeText(
                     service,
@@ -973,13 +1406,12 @@ class PhoneBubbleOverlay(
         consumeSuggestion()
     }
 
-    private fun copySuggestionText(): Boolean {
-        val suggestion = suggestionText
-        if (suggestion.isEmpty()) return false
+    private fun copyText(text: String): Boolean {
+        if (text.isEmpty()) return false
         val clipboard =
             service.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
         return runCatching {
-            clipboard.setPrimaryClip(ClipData.newPlainText("Sugerencia de IDUPI", suggestion))
+            clipboard.setPrimaryClip(ClipData.newPlainText("Sugerencia de IDUPI", text))
             true
         }.getOrDefault(false)
     }
@@ -1062,8 +1494,10 @@ class PhoneBubbleOverlay(
         BubbleRequestHost.detach()
         AlertAnswerHost.detach()
         SuggestionBubbleHost.detach()
+        InboxAlertHost.detach()
         dropPending(SuggestionDropReason.DESTROYED)
         endTemporarySuggestionSession()
+        InboxAlertHost.clear()
         visible = false
         detach()
         shutdownTts()
@@ -1129,6 +1563,7 @@ class PhoneBubbleOverlay(
         ApprovalVoiceHost.attach(::offerVoiceApproval)
         // A suggestion offered while the bubble was hidden may now be ready.
         onSuggestionAvailable()
+        onAlertsAvailable()
     }
 
     private fun detach() {
@@ -1338,16 +1773,21 @@ class PhoneBubbleOverlay(
                 gravity = badgeGravity()
             }
         }
-        // T5: a second, smaller dot says "tengo tu sugerencia lista". It sits
-        // on the opposite corner so a pending approval keeps its own "!".
-        val dotView = View(service).apply {
+        // T5: a second, smaller badge says "tengo tu sugerencia lista" or how
+        // many Navi alerts wait. It sits on the opposite corner from the "!".
+        val dotView = TextView(service).apply {
+            setTextColor(COLOR_ON_ERROR)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(style.error)
             }
             visibility = View.GONE
             isClickable = false
-            layoutParams = FrameLayout.LayoutParams(dp(12), dp(12)).apply {
+            contentDescription = "Avisos pendientes en la burbuja"
+            layoutParams = FrameLayout.LayoutParams(dp(18), dp(18)).apply {
                 gravity = suggestionDotGravity()
                 setMargins(0, 0, dp(4), dp(4))
             }
@@ -1495,9 +1935,33 @@ class PhoneBubbleOverlay(
         }
         row.addView(markView)
         row.addView(title)
-        row.addView(glassButton("Minimizar") { collapse() })
+        row.addView(headerIconButton("—", "Minimizar") { collapse() })
+        row.addView(headerIconButton("▤", "Abrir Alertas") { openAlerts() })
         installPanelDrag(row)
         return row
+    }
+
+    /** Compact glass icon button for the panel header (notification-flow T4). */
+    private fun headerIconButton(
+        glyph: String,
+        description: String,
+        onClick: () -> Unit,
+    ): TextView = TextView(service).apply {
+        text = glyph
+        contentDescription = description
+        setTextColor(style.textPrimary)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        gravity = Gravity.CENTER
+        background = glassSurface(
+            fill = style.inputFill,
+            radiusDp = 14,
+            strokeColor = style.glassOutline,
+        )
+        isClickable = true
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply {
+            marginStart = dp(6)
+        }
     }
 
     private fun buildApprovalBanner(): View {
@@ -2681,9 +3145,10 @@ class PhoneBubbleOverlay(
     /**
      * Moves the expanded window by its header (T15), clamped to the screen.
      *
-     * The header is a plain row; the Minimizar button is a clickable child and
-     * consumes its own taps before this listener sees them, so dragging can
-     * only start on the title, the mark or the empty header space.
+     * The header is a plain row; the minimize and Alertas icon buttons are
+     * clickable children and consume their own taps before this listener sees
+     * them, so dragging can only start on the title, the mark or the empty
+     * header space.
      */
     private fun installPanelDrag(header: View) {
         val touchSlop = ViewConfiguration.get(service).scaledTouchSlop
@@ -2895,8 +3360,9 @@ class PhoneBubbleOverlay(
         render()
         scheduleDock()
         // T5 follow-up: a pending suggestion that waited for the panel to
-        // close can be shown now.
+        // close can be shown now; the same for pending Navi alerts.
         onSuggestionAvailable()
+        onAlertsAvailable()
         if (!endSession) return
         // assistant-key T1: a panel opened by the system assistant lasts for
         // that session. Ending it lets the service gate hide a temporary panel
@@ -3167,8 +3633,19 @@ class PhoneBubbleOverlay(
 
     private fun renderPill() {
         badge?.visibility = if (approvalUi.badgeVisible) View.VISIBLE else View.GONE
-        suggestionDot?.visibility =
-            if (SuggestionBubbleStateMachine.dotVisible(suggestionState)) View.VISIBLE else View.GONE
+        val count = cueCount()
+        val dot = suggestionDot
+        if (dot != null) {
+            val visibleDot = count > 0 &&
+                SuggestionBubbleStateMachine.dotVisible(suggestionState)
+            dot.visibility = if (visibleDot) View.VISIBLE else View.GONE
+            dot.text = if (count > 99) "99+" else count.toString()
+            dot.contentDescription = if (count == 1) {
+                "1 aviso pendiente en la burbuja"
+            } else {
+                "$count avisos pendientes en la burbuja"
+            }
+        }
         updateBadgePlacement()
         pill?.alpha = if (docked) style.dockedAlpha else 1f
         // phone-dashboard T7: while a turn runs the panel is tucked away as the
@@ -3397,6 +3874,10 @@ class PhoneBubbleOverlay(
         private const val SUGGESTION_CHIP_MILLIS = 3_000L
         private const val SUGGESTION_CHIP_CORNER_DP = 16
         private const val SUGGESTION_CARD_CORNER_DP = 18
+
+        /** Navi card: rows visible before it scrolls, and their rough height. */
+        private const val CARD_VISIBLE_ROWS = 4
+        private const val CARD_ROW_ESTIMATE_DP = 96
 
         /** Peak rotation of the T5 wiggle, in degrees. */
         private const val WIGGLE_DEGREES = 2.5

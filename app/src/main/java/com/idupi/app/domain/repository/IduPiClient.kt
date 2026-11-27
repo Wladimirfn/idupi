@@ -142,7 +142,8 @@ interface IduPiClient {
         agent: String,
         model: String,
         effort: String,
-        proactive: Boolean? = null
+        proactive: Boolean? = null,
+        groupDigestMinutes: Int? = null
     ): InboxConfig
     /** Empty list for agents whose catalog the server does not cache yet. */
     suspend fun getInboxModels(agent: String): List<String>

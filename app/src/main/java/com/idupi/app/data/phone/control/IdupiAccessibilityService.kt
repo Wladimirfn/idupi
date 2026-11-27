@@ -24,6 +24,7 @@ import com.idupi.app.data.phone.bubble.BubbleGate
 import com.idupi.app.data.phone.bubble.BubbleRequestHost
 import com.idupi.app.data.phone.bubble.PhoneBubbleOverlay
 import com.idupi.app.data.phone.bubble.SuggestionBubbleHost
+import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.phone.tailscale.TailscaleLink
 import com.idupi.app.data.phone.tailscale.TailscaleTimeouts
 import com.idupi.app.data.settings.SettingsProvider
@@ -196,6 +197,7 @@ class IdupiAccessibilityService : AccessibilityService() {
         // reconnect needs the listener again. Attaching also drains a pending
         // offer stored while accessibility was off.
         SuggestionBubbleHost.attach { bubbleOverlay.onSuggestionAvailable() }
+        InboxAlertHost.attach { bubbleOverlay.onAlertsAvailable() }
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -233,6 +235,7 @@ class IdupiAccessibilityService : AccessibilityService() {
         // alert-actions T5: no wake may reach the overlay while the service is
         // unbound; a pending offer is kept for a reconnect or expires.
         SuggestionBubbleHost.detach()
+        InboxAlertHost.detach()
         unregisterKeyguardReceiver()
         unregisterNetworkRecovery()
         assistSessionActive.value = false
@@ -251,6 +254,7 @@ class IdupiAccessibilityService : AccessibilityService() {
         PhoneApprovalReporting.stop()
         AssistDictationHost.detach()
         SuggestionBubbleHost.detach()
+        InboxAlertHost.detach()
         unregisterKeyguardReceiver()
         unregisterNetworkRecovery()
         assistSessionActive.value = false

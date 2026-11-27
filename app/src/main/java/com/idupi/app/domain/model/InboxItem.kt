@@ -203,6 +203,12 @@ data class InboxItem(
      */
     val isGroup: Boolean = false,
     /**
+     * notification-flow T1: on an older stack member, the id of the newest item
+     * whose analysis covers it. Superseded items stay open but never get their
+     * own bubble row.
+     */
+    val supersededBy: String? = null,
+    /**
      * notification-flow T1: open messages the conversation stack covers.
      * Missing on older servers, where the local open items are the count.
      */
@@ -238,6 +244,9 @@ data class InboxItem(
     val stackImportance: String?
         get() = digest?.importance?.takeIf { it.isNotBlank() }
             ?: digestImportance?.takeIf { it.isNotBlank() }
+
+    /** True when the stack's newest analysis already covers this item. */
+    val isSuperseded: Boolean get() = !supersededBy.isNullOrBlank()
 }
 
 /**
@@ -297,6 +306,11 @@ data class InboxConfig(
     val model: String = "",
     val effort: String = "",
     val proactive: Boolean = true,
+    /**
+     * notification-flow T1/T5: how often the PC digests open group chats.
+     * Missing on older servers, which decode as the server's 30-minute default.
+     */
+    val groupDigestMinutes: Int = 30,
     val agents: List<String> = emptyList(),
     val efforts: List<String> = emptyList()
 )

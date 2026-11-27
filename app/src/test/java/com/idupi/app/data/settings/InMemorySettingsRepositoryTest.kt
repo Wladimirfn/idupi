@@ -1,5 +1,6 @@
 package com.idupi.app.data.settings
 
+import com.idupi.app.domain.model.BubbleAlertLevel
 import com.idupi.app.domain.model.InboxSettings
 import com.idupi.app.domain.model.ThemeColors
 import com.idupi.app.domain.model.ThemeMode
@@ -66,6 +67,25 @@ class InMemorySettingsRepositoryTest {
         assertEquals(InboxSettings(), settings)
         assertEquals(6, settings.followedApps.size)
         assertEquals(false, settings.autoReplyEnabled)
+    }
+
+    @Test
+    fun `the bubble alert level defaults to the second option and normalizes`() = runTest {
+        val repo = InMemorySettingsRepository()
+
+        assertEquals(
+            BubbleAlertLevel.MEDIUM_HIGH_MESSAGES,
+            repo.inboxSettings.first().bubbleAlertLevel
+        )
+
+        repo.setInboxBubbleAlertLevel(BubbleAlertLevel.HIGH)
+        assertEquals(BubbleAlertLevel.HIGH, repo.inboxSettings.first().bubbleAlertLevel)
+
+        repo.setInboxBubbleAlertLevel("not-a-level")
+        assertEquals(
+            BubbleAlertLevel.MEDIUM_HIGH_MESSAGES,
+            repo.inboxSettings.first().bubbleAlertLevel
+        )
     }
 
     @Test

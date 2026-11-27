@@ -139,6 +139,9 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     /** Item ids already announced as analyzed and important. */
     private val notifiedReady = ConcurrentHashMap.newKeySet<String>()
 
+    /** Item ids already handed to the Navi bubble (notification-flow T3). */
+    private val announcedBubbleAlerts = ConcurrentHashMap.newKeySet<String>()
+
     private val notifier by lazy { InboxNotifier(this) }
 
     override fun onListenerConnected() {
@@ -504,7 +507,8 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         // server interaction even when Alertas is not open.
         items.forEach(AlertInteractionTurns::observe)
         pruneReminderState(items)
-        notifyNewlyReady(items)
+        InboxAlertHost.retainOpen(items)
+        notifyNewlyReady(items, settings)
         executeActions(items, settings, now)
     }
 
@@ -577,19 +581,23 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     }
 
     /**
-     * Announces an important item once, when its analysis finishes.
+     * Announces an important item once, when its analysis finishes, and feeds
+     * the Navi bubble (notification-flow T3) from the same poll: the bubble is
+     * one source, not a second poller.
      *
      * Items that were already `ready` before this listener process started are
      * not announced: only a status transition seen here, or an item this
      * process captured (it has an [InboxSession] entry), is "newly analyzed".
      */
-    private fun notifyNewlyReady(items: List<InboxItem>) {
+    private fun notifyNewlyReady(items: List<InboxItem>, settings: InboxSettings) {
         val capturedItemIds = InboxSession.all().mapNotNull { it.itemId }.toSet()
+        val previousById = items.associate { item ->
+            item.id to observedStatuses.put(item.id, item.status)
+        }
         // notification-flow T2: one post per conversation, with its whole stack.
         val stacks = InboxNotificationStack.byConversation(items)
         val postedConversations = mutableSetOf<String>()
         for (item in items) {
-            val previousStatus = observedStatuses.put(item.id, item.status)
             if (item.status != InboxItemStatus.READY) continue
             // Silenced conversations keep this ping only at high importance:
             // the guard below already limits the ping to high, which is exactly
@@ -597,12 +605,36 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             if ((item.stackImportance ?: item.importance) != InboxImportance.HIGH) continue
             if (item.state != InboxItemState.OPEN) continue
             if (!notifiedReady.add(item.id)) continue
-            val isNewHere = previousStatus != null || item.id in capturedItemIds
+            val isNewHere = previousById[item.id] != null || item.id in capturedItemIds
             if (!isNewHere) continue
             val conversationKey = inboxConversationKey(item.app, item.conversation)
             if (!postedConversations.add(conversationKey)) continue
             val stack = stacks[conversationKey].orEmpty()
             if (stack.isNotEmpty()) notifier.showImportantReady(stack)
+        }
+
+        // notification-flow T3: the bubble has its own level and includes chat
+        // messages with a ready reply. Superseded members and repeated offers
+        // are filtered by the policy and the host.
+        val freshReady = items.filter { item ->
+            if (item.status != InboxItemStatus.READY) return@filter false
+            if (item.id in announcedBubbleAlerts) return@filter false
+            val previousStatus = previousById[item.id]
+            // A first-seen ready item was already ready before this process
+            // unless the phone captured it here. A status change into ready
+            // (analyzing/failed -> ready) is new for the bubble too.
+            val isNewHere = (previousStatus != null && previousStatus != InboxItemStatus.READY) ||
+                item.id in capturedItemIds
+            isNewHere
+        }
+        val selected = InboxAlertPolicy.select(
+            items = freshReady,
+            level = settings.bubbleAlertLevel,
+            alreadyAnnounced = announcedBubbleAlerts
+        )
+        if (selected.isNotEmpty()) {
+            selected.forEach { announcedBubbleAlerts += it.id }
+            InboxAlertHost.offer(selected)
         }
     }
 
@@ -612,6 +644,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         reminderStates.keys.retainAll(ids)
         observedStatuses.keys.retainAll(ids)
         notifiedReady.retainAll(ids)
+        announcedBubbleAlerts.retainAll(ids)
     }
 
     private fun reminderState(itemId: String): ReminderState =

@@ -552,6 +552,7 @@ class FakeIduPiClient : IduPiClient {
     var lastRequestedInboxLimit: Int? = null
     var lastInboxConfigUpdate: Triple<String, String, String>? = null
     var lastInboxConfigProactive: Boolean? = null
+    var lastInboxConfigGroupDigestMinutes: Int? = null
     var lastRequestedInboxModelsAgent: String? = null
 
     override suspend fun postInboxMessage(message: InboxMessageRequest): InboxItem {
@@ -629,16 +630,19 @@ class FakeIduPiClient : IduPiClient {
         agent: String,
         model: String,
         effort: String,
-        proactive: Boolean?
+        proactive: Boolean?,
+        groupDigestMinutes: Int?
     ): InboxConfig {
         maybeFail()
         lastInboxConfigUpdate = Triple(agent, model, effort)
         lastInboxConfigProactive = proactive
+        lastInboxConfigGroupDigestMinutes = groupDigestMinutes
         inboxConfigToReturn = inboxConfigToReturn.copy(
             agent = agent,
             model = model,
             effort = effort,
-            proactive = proactive ?: inboxConfigToReturn.proactive
+            proactive = proactive ?: inboxConfigToReturn.proactive,
+            groupDigestMinutes = groupDigestMinutes ?: inboxConfigToReturn.groupDigestMinutes
         )
         return inboxConfigToReturn
     }

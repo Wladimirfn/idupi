@@ -256,6 +256,7 @@ class InboxModelsTest {
               "agent": "opencode",
               "model": "opencode-go/deepseek-v4.1-flash",
               "effort": "max",
+              "groupDigestMinutes": 60,
               "agents": ["opencode", "claude", "codex", "pi"],
               "efforts": ["low", "medium", "high", "max"]
             }
@@ -266,8 +267,25 @@ class InboxModelsTest {
         assertEquals("opencode", config.agent)
         assertEquals("opencode-go/deepseek-v4.1-flash", config.model)
         assertEquals("max", config.effort)
+        assertEquals(60, config.groupDigestMinutes)
         assertEquals(listOf("opencode", "claude", "codex", "pi"), config.agents)
         assertEquals(listOf("low", "medium", "high", "max"), config.efforts)
+    }
+
+    @Test
+    fun `an old config decodes the group digest interval as the default`() {
+        val config = json.decodeFromString<InboxConfig>("""{"agent":"opencode"}""")
+
+        assertEquals(30, config.groupDigestMinutes)
+    }
+
+    @Test
+    fun `decodes a superseded stack member`() {
+        val item = json.decodeFromString<InboxItem>(
+            """{"id":"old","supersededBy":"new","notificationKey":"k"}"""
+        )
+
+        assertTrue(item.isSuperseded)
     }
 
     @Test

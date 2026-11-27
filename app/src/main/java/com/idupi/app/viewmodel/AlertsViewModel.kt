@@ -332,7 +332,12 @@ class AlertsViewModel(
             )
         ) {
             val packageName = item.packageName.ifBlank { app?.packageName.orEmpty() }
-            SuggestionBubbleHost.offer(item.suggestedReply, packageName)
+            SuggestionBubbleHost.offer(
+                text = item.suggestedReply,
+                packageName = packageName,
+                app = item.app,
+                conversation = item.conversation,
+            )
         }
     }
 
