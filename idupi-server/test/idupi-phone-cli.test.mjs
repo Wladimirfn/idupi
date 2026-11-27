@@ -326,6 +326,51 @@ test("shell batch reads the JSON plan from a file with @path", async (t) => {
     });
 });
 
+test("parseArgs handles reply and open-alert (alert-actions T1)", () => {
+    assert.deepEqual(parseArgs(["reply", "whatsapp|Gustavo", "Sí", "se", "puede"]), {
+        command: "reply",
+        conversationKey: "whatsapp|Gustavo",
+        text: "Sí se puede",
+    });
+    assert.deepEqual(
+        actionFor(parseArgs(["reply", "whatsapp|Gustavo", "Sí", "se", "puede"])),
+        {
+            type: "reply",
+            args: { conversationKey: "whatsapp|Gustavo", text: "Sí se puede" },
+        },
+    );
+
+    assert.deepEqual(parseArgs(["open-alert", "whatsapp|Gustavo"]), {
+        command: "open-alert",
+        conversationKey: "whatsapp|Gustavo",
+    });
+    assert.deepEqual(parseArgs(["open-alert", "inb-1a2b3c4d5e6f"]), {
+        command: "open-alert",
+        alertId: "inb-1a2b3c4d5e6f",
+    });
+    assert.deepEqual(actionFor(parseArgs(["open-alert", "whatsapp|Gustavo"])), {
+        type: "open-alert",
+        args: { conversationKey: "whatsapp|Gustavo" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["open-alert", "inb-1a2b3c4d5e6f"])), {
+        type: "open-alert",
+        args: { alertId: "inb-1a2b3c4d5e6f" },
+    });
+
+    for (const argv of [
+        ["reply"],
+        ["reply", "whatsapp|Gustavo"],
+        ["reply", "", "hola"],
+        ["reply", "whatsapp|Gustavo", "   "],
+        ["open-alert"],
+        ["open-alert", "whatsapp|Gustavo", "extra"],
+        ["open-alert", "   "],
+    ]) {
+        assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
+        assert.ok(parseArgs(argv).error, JSON.stringify(argv));
+    }
+});
+
 test("parseArgs covers log, help and unknown input", () => {
     assert.deepEqual(parseArgs(["log"]), { command: "log" });
     assert.equal(parseArgs(["log", "extra"]).command, "help");

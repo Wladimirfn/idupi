@@ -1368,6 +1368,13 @@ const handleInboxRoute = createInboxRoutes({
     // Interactuar (alerts-flow A3): the same runner, a separate read-only
     // tool profile, and the live project registry for the cwd.
     interactionRunner: inboxRunner,
+    // alert-actions T1: a phone instruction starts a real owner turn through
+    // the bubble routes (same queue, grant and prompt profile). The handler is
+    // initialized below; these closures run at request time.
+    phoneInteraction: {
+        startTurn: (input) => handlePhoneAgentRoute.startTurn(input),
+        waitForTurnResult: (id, options) => handlePhoneAgentRoute.waitForTurnResult(id, options),
+    },
     projects: () => registeredProjects,
     calendarStore: phoneCalendarStore,
     openCodeModels: () => openCodeCli.listAllModels(),

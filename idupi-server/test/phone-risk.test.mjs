@@ -38,6 +38,9 @@ test("reading, waiting and navigation commands are never gated", () => {
         { type: "settings", args: { screen: "battery" } },
         { type: "settings", args: { screen: "apps" } },
         { type: "settings", args: { screen: "app", package: "com.whatsapp" } },
+        // alert-actions T1: opening an alert is navigation.
+        { type: "open-alert", args: { conversationKey: "whatsapp|Gustavo" } },
+        { type: "open-alert", args: { alertId: "inb-1a2b3c4d5e6f" } },
     ];
     for (const command of free) {
         const verdict = classifyCommand(command);
@@ -363,6 +366,16 @@ test("a sensitive messaging app is a message step, a bank app is money", () => {
         { foregroundPackage: "cl.bancoestado.app" },
     );
     assert.equal(banking.category, "money");
+});
+
+test("reply is an outbound message with the type_submit reason", () => {
+    const verdict = classifyCommand({
+        type: "reply",
+        args: { conversationKey: "whatsapp|Gustavo", text: "Sí se puede." },
+    });
+    assert.equal(verdict.gated, true);
+    assert.equal(verdict.category, "message");
+    assert.equal(verdict.reason, "type_submit");
 });
 
 // --- typed shell command (phone-shell, T4) --------------------------------

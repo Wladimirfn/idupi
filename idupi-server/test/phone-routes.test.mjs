@@ -705,15 +705,19 @@ test("a valid owner turn grant approves a message submit over HTTP", async (t) =
     assert.equal(joined.includes(secret), false);
 });
 
-test("money, destructive and bank steps stay gated over HTTP with a valid grant", async (t) => {
+test("money and bank steps stay gated over HTTP; destructive is auto-approved", async (t) => {
     const turnGrants = createPhoneTurnGrants();
     const { base } = await startApprovalHarness(t, { turnGrants });
     const headers = { [TURN_GRANT_HEADER]: turnGrants.issue(OWNER_TURN) };
 
-    for (const args of [{ text: "Pagar" }, { text: "Eliminar chat" }]) {
-        const created = await postCommand(base, "tap", args, headers);
-        assert.equal(created.command.state, "awaiting_approval", JSON.stringify(args));
-    }
+    // alert-actions T1: money keeps the notification.
+    const pay = await postCommand(base, "tap", { text: "Pagar" }, headers);
+    assert.equal(pay.command.state, "awaiting_approval");
+
+    // Destructive is not money, so the owner's turn covers it.
+    const destructive = await postCommand(base, "tap", { text: "Eliminar chat" }, headers);
+    assert.equal(destructive.command.state, "pending");
+    assert.equal(destructive.command.args.approvalCategory, "destructive");
 
     await postJson(base, "/api/v1/phone/status", {
         foregroundApp: { packageName: "cl.bancoestado.app", label: "Banco Estado" },
@@ -729,7 +733,7 @@ test("money, destructive and bank steps stay gated over HTTP with a valid grant"
     const pending = await (await fetch(
         base + "/api/v1/phone/approvals?state=pending",
     )).json();
-    assert.equal(pending.approvals.length, 3);
+    assert.equal(pending.approvals.length, 2, "pay and bank still wait");
 });
 
 test("an absent, wrong or revoked grant falls back to the normal gate", async (t) => {

@@ -39,6 +39,7 @@ import {
     selectDigestItems,
 } from "./inbox-digest.mjs";
 import { conflictsWith } from "./phone-calendar-store.mjs";
+import { buildAlertContext, decideAlertRoute } from "./alert-routing.mjs";
 
 const PREFIX = "/api/v1/inbox";
 // One notification is a few hundred bytes; 64 KiB covers long mail bodies and
@@ -191,6 +192,7 @@ function isoFrom(value) {
  *   store: ReturnType<import("./inbox-store.mjs").createInboxStore>,
  *   runner: { run: Function },
  *   interactionRunner?: { runInteraction: Function, supports?: Function },
+ *   phoneInteraction?: { startTurn: Function, waitForTurnResult: Function } | null,
  *   projects?: () => Array<{ id: string, name?: string, path: string }>,
  *   now?: () => Date | number | string,
  *   openCodeModels?: () => string[] | Promise<string[]>,
@@ -204,6 +206,7 @@ export function createInboxRoutes({
     digestStore = null,
     calendarStore = null,
     interactionRunner = null,
+    phoneInteraction = null,
     projects = () => [],
     now = () => new Date(),
     openCodeModels = () => [],
@@ -917,9 +920,79 @@ export function createInboxRoutes({
         }
     }
 
-    function enqueueInteraction(job) {
+    /**
+     * Runs one alert instruction on the phone as an owner turn (alert-actions
+     * T1) and stores the turn's final answer where the PC answer goes today.
+     */
+    async function runPhoneInteractionJob({ id, token, instruction, context, startedAt }) {
+        try {
+            if (interactionTokens.get(id) !== token) return;
+            let turn;
+            try {
+                turn = phoneInteraction.startTurn({ text: instruction, context });
+            } catch (err) {
+                if (interactionTokens.get(id) !== token) return;
+                try {
+                    store.update(id, {
+                        interaction: interactionShape({
+                            status: "failed",
+                            instruction,
+                            project: null,
+                            startedAt,
+                            finishedAt: stamp(),
+                            error: shortError(err),
+                        }),
+                        updatedAt: stamp(),
+                    });
+                } catch {
+                    // The in-memory interaction still shows "running".
+                }
+                return;
+            }
+
+            let finished;
+            try {
+                finished = await phoneInteraction.waitForTurnResult(turn.id);
+            } catch (err) {
+                if (interactionTokens.get(id) !== token) return;
+                try {
+                    store.update(id, {
+                        interaction: interactionShape({
+                            status: "failed",
+                            instruction,
+                            project: null,
+                            startedAt,
+                            finishedAt: stamp(),
+                            error: shortError(err),
+                        }),
+                        updatedAt: stamp(),
+                    });
+                } catch {
+                    // The in-memory interaction still shows "running".
+                }
+                return;
+            }
+
+            if (interactionTokens.get(id) !== token) return;
+            store.update(id, {
+                interaction: interactionShape({
+                    status: "done",
+                    instruction,
+                    project: null,
+                    answer: String(finished?.answer ?? ""),
+                    startedAt,
+                    finishedAt: stamp(),
+                }),
+                updatedAt: stamp(),
+            });
+        } catch {
+            // Fire-and-forget: one broken item must never stall the queue.
+        }
+    }
+
+    function enqueueInteraction(job, run = runInteractionJob) {
         interactionTail = interactionTail
-            .then(() => runInteractionJob(job), () => runInteractionJob(job))
+            .then(() => run(job), () => run(job))
             .catch(() => {});
     }
 
@@ -1142,6 +1215,56 @@ export function createInboxRoutes({
             project = resolveInteractionProject(body.projectId);
         } catch (err) {
             sendError(res, 400, err.message, err.code || "INVALID_MESSAGE");
+            return;
+        }
+
+        // alert-actions T1: a phone verb (or no selected project) means the
+        // owner wants something done on the phone; otherwise, with a project,
+        // the read-only PC investigation runs.
+        const route = decideAlertRoute(instruction, project);
+        if (route === "phone") {
+            if (
+                !phoneInteraction ||
+                typeof phoneInteraction.startTurn !== "function" ||
+                typeof phoneInteraction.waitForTurnResult !== "function"
+            ) {
+                sendError(res, 503, "phone agent is not available", "PHONE_UNAVAILABLE");
+                return;
+            }
+
+            const current = store.get(id);
+            const related = current ? store.related(current, RELATED_CONTEXT_LIMIT) : [];
+            const context = buildAlertContext(current, related);
+
+            const startedAt = stamp();
+            const token = (interactionTokens.get(id) ?? 0) + 1;
+            interactionTokens.set(id, token);
+
+            let item;
+            try {
+                item = store.update(id, {
+                    interaction: interactionShape({
+                        status: "running",
+                        instruction,
+                        project: null,
+                        startedAt,
+                    }),
+                    updatedAt: startedAt,
+                });
+            } catch (err) {
+                sendError(res, 500, shortError(err), "INTERNAL");
+                return;
+            }
+            if (!item) {
+                sendError(res, 404, "inbox item not found", "NOT_FOUND");
+                return;
+            }
+
+            enqueueInteraction(
+                { id, token, instruction, context, startedAt },
+                runPhoneInteractionJob,
+            );
+            sendJson(res, 202, { interaction: item.interaction });
             return;
         }
 

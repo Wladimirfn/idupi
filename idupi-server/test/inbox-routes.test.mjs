@@ -64,10 +64,18 @@ async function startHarness(t, {
     openCodeModels = () => [],
     calendarStore = null,
     interactionRunner = null,
-    projects = () => [],
+    phoneInteraction = null,
+    projects = null,
 } = {}) {
     const dir = await mkdtemp(join(tmpdir(), "idupi-inbox-routes-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
+    // alert-actions T1: investigation is only chosen with a selected project,
+    // so the harness provides one unless a test supplies its own registry.
+    const defaultProjectDir = await mkdtemp(join(tmpdir(), "idupi-inbox-project-"));
+    t.after(() => rm(defaultProjectDir, { recursive: true, force: true }));
+    const projectList = typeof projects === "function"
+        ? projects()
+        : [{ id: "test-project", name: "Test project", path: defaultProjectDir }];
     const store = createInboxStore({ dataDir: dir, log: silentLog });
     const digestStore = createInboxDigestStore({
         dataDir: dir,
@@ -84,7 +92,8 @@ async function startHarness(t, {
         runner: fakeRunner,
         calendarStore,
         interactionRunner,
-        projects,
+        phoneInteraction,
+        projects: () => projectList,
         now: () => new Date("2026-11-24T12:00:00.000Z"),
         openCodeModels,
     });
@@ -585,8 +594,38 @@ function fakeInteractionRunner({ answer = "No te afecta: revisé package.json.",
     };
 }
 
+/** Fake phone-turn API: records the alert context and answers the turn. */
+function fakePhoneInteraction({ answer = "Listo.", error = null, startError = null } = {}) {
+    const starts = [];
+    let counter = 0;
+    return {
+        starts,
+        startTurn(input) {
+            if (startError) throw startError;
+            starts.push(input);
+            counter += 1;
+            return { id: `pat-${counter.toString(16).padStart(12, "0")}` };
+        },
+        async waitForTurnResult(id) {
+            if (error) throw error;
+            return { id, status: "done", answer };
+        },
+    };
+}
+
 async function postInteraction(base, id, body) {
-    const res = await postJson(base, `/api/v1/inbox/${id}/interact`, body);
+    // The default project makes the investigation path reachable; a test that
+    // wants the phone route passes `projectId: null` explicitly.
+    const payload = body && typeof body === "object" && !Array.isArray(body)
+        ? { ...body }
+        : body;
+    if (
+        payload && typeof payload === "object" &&
+        !Object.prototype.hasOwnProperty.call(payload, "projectId")
+    ) {
+        payload.projectId = "test-project";
+    }
+    const res = await postJson(base, `/api/v1/inbox/${id}/interact`, payload);
     return { res, body: await res.json() };
 }
 
@@ -638,20 +677,139 @@ test("POST interact answers 202 running and stores the answer on the item", asyn
     );
 });
 
-test("POST interact without a project stores null project fields", async (t) => {
-    const interactionRunner = fakeInteractionRunner({ answer: "No pude determinarlo." });
-    const { base } = await startHarness(t, { interactionRunner });
-    const { body: created } = await postMessage(base);
+test("POST interact without a project routes to a phone owner turn (T1)", async (t) => {
+    const interactionRunner = fakeInteractionRunner();
+    const phoneInteraction = fakePhoneInteraction({ answer: "Listo: mensaje enviado." });
+    const { base } = await startHarness(t, { interactionRunner, phoneInteraction });
+
+    await postMessage(base, { text: "Hola", notificationKey: "key-1" });
+    const { body: created } = await postMessage(base, {
+        text: "¿Se puede bajar el precio?",
+        notificationKey: "key-2",
+    });
 
     const { res, body } = await postInteraction(base, created.item.id, {
-        instruction: "  ¿esto me afecta?  ",
+        instruction: "  envíale el mensaje que sí se puede bajar el precio  ",
+        projectId: null,
     });
 
     assert.equal(res.status, 202);
-    assert.equal(body.interaction.instruction, "¿esto me afecta?");
+    assert.equal(body.interaction.status, "running");
+    assert.equal(body.interaction.instruction, "envíale el mensaje que sí se puede bajar el precio");
     assert.equal(body.interaction.projectId, null);
     assert.equal(body.interaction.projectName, null);
-    assert.equal(interactionRunner.calls[0].input.project, null);
+
+    const finished = await waitFor(async () => {
+        const res = await fetch(base + "/api/v1/inbox?limit=200");
+        const { items } = await res.json();
+        const item = items.find((candidate) => candidate.id === created.item.id);
+        return item?.interaction?.status === "done" ? item : null;
+    });
+
+    assert.equal(finished.interaction.answer, "Listo: mensaje enviado.");
+    assert.equal(finished.interaction.error, null);
+    assert.equal(interactionRunner.calls.length, 0, "the PC agent never runs");
+
+    assert.equal(phoneInteraction.starts.length, 1);
+    const start = phoneInteraction.starts[0];
+    assert.equal(start.text, "envíale el mensaje que sí se puede bajar el precio");
+    assert.equal(start.context.alertId, created.item.id);
+    assert.equal(start.context.app, "whatsapp");
+    assert.equal(start.context.sender, "Ana");
+    assert.equal(start.context.conversation, "Equipo");
+    assert.equal(start.context.conversationKey, "whatsapp|Equipo");
+    assert.equal(start.context.notificationKey, "key-2");
+    assert.equal(start.context.text, "¿Se puede bajar el precio?");
+    assert.ok(start.context.related.some((entry) => entry.text === "Hola"));
+});
+
+test("a phone verb wins over a selected project; an investigation keeps the PC", async (t) => {
+    const interactionRunner = fakeInteractionRunner({ answer: "PC answer" });
+    const phoneInteraction = fakePhoneInteraction({ answer: "Phone answer" });
+    const { base } = await startHarness(t, { interactionRunner, phoneInteraction });
+    const first = (await postMessage(base, { text: "msg 1", notificationKey: "k1" })).body.item;
+    const second = (await postMessage(base, { text: "msg 2", notificationKey: "k2" })).body.item;
+
+    // The harness injects the default project; the phone verb still wins.
+    await postInteraction(base, first.id, { instruction: "envíale que sí se puede" });
+    await postInteraction(base, second.id, {
+        instruction: "revisa si este error afecta el proyecto",
+    });
+
+    const waitDone = (id) => waitFor(async () => {
+        const res = await fetch(base + "/api/v1/inbox?limit=200");
+        const { items } = await res.json();
+        const item = items.find((candidate) => candidate.id === id);
+        return item?.interaction?.status === "done" ? item : null;
+    });
+    assert.equal((await waitDone(first.id)).interaction.answer, "Phone answer");
+    assert.equal((await waitDone(second.id)).interaction.answer, "PC answer");
+
+    assert.equal(phoneInteraction.starts.length, 1);
+    assert.equal(interactionRunner.calls.length, 1);
+    assert.equal(interactionRunner.calls[0].input.project.id, "test-project");
+});
+
+test("POST interact answers 503 when the phone agent is not configured", async (t) => {
+    const { base } = await startHarness(t, { interactionRunner: fakeInteractionRunner() });
+    const { body: created } = await postMessage(base);
+
+    const { res, body } = await postInteraction(base, created.item.id, {
+        instruction: "envíale el mensaje",
+        projectId: null,
+    });
+
+    assert.equal(res.status, 503);
+    assert.equal(body.code, "PHONE_UNAVAILABLE");
+});
+
+test("a phone turn that cannot start stores a short safe error", async (t) => {
+    const phoneInteraction = fakePhoneInteraction({
+        startError: new Error("phone agent is not available"),
+    });
+    const { base } = await startHarness(t, {
+        interactionRunner: fakeInteractionRunner(),
+        phoneInteraction,
+    });
+    const { body: created } = await postMessage(base);
+
+    await postInteraction(base, created.item.id, {
+        instruction: "envíale el mensaje",
+        projectId: null,
+    });
+
+    const failed = await waitFor(async () => {
+        const res = await fetch(base + "/api/v1/inbox?limit=200");
+        const { items } = await res.json();
+        const item = items.find((candidate) => candidate.id === created.item.id);
+        return item?.interaction?.status === "failed" ? item : null;
+    });
+    assert.equal(failed.interaction.answer, "");
+    assert.equal(failed.interaction.error, "phone agent is not available");
+});
+
+test("a phone turn that fails while waiting stores its error", async (t) => {
+    const phoneInteraction = fakePhoneInteraction({
+        error: new Error("El agente no terminó a tiempo."),
+    });
+    const { base } = await startHarness(t, {
+        interactionRunner: fakeInteractionRunner(),
+        phoneInteraction,
+    });
+    const { body: created } = await postMessage(base);
+
+    await postInteraction(base, created.item.id, {
+        instruction: "envíale el mensaje",
+        projectId: null,
+    });
+
+    const failed = await waitFor(async () => {
+        const res = await fetch(base + "/api/v1/inbox?limit=200");
+        const { items } = await res.json();
+        const item = items.find((candidate) => candidate.id === created.item.id);
+        return item?.interaction?.status === "failed" ? item : null;
+    });
+    assert.equal(failed.interaction.error, "El agente no terminó a tiempo.");
 });
 
 test("POST interact answers 404 for an unknown item", async (t) => {
@@ -1077,6 +1235,7 @@ test("proactive off, no match, two matches or an existing interaction never auto
     const existingCreated = await postMessage(existing.base, { text: "Deploy failed", notificationKey: "e-1" });
     const manual = await postInteraction(existing.base, existingCreated.body.item.id, {
         instruction: "revisa tú esto",
+        projectId: existing.dirs[0].id,
     });
     assert.equal(manual.body.interaction.auto, false);
     await waitFor(() => existing.interactionRunner.calls.length === 1);

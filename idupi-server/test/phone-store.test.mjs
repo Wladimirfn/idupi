@@ -204,6 +204,27 @@ test("normalizeCommandArgs validates every command type", () => {
         app: "com.whatsapp",
     });
     assert.deepEqual(normalizeCommandArgs("wait", { ms: 0 }), { ms: 0 });
+    // alert-actions T1.
+    assert.deepEqual(
+        normalizeCommandArgs("reply", { conversationKey: "whatsapp|Gustavo", text: "hola" }),
+        { conversationKey: "whatsapp|Gustavo", text: "hola" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("reply", {
+            conversationKey: "whatsapp|Gustavo",
+            text: "hola",
+            alertId: "inb-1a2b3c4d5e6f",
+        }),
+        { conversationKey: "whatsapp|Gustavo", text: "hola", alertId: "inb-1a2b3c4d5e6f" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("open-alert", { conversationKey: "whatsapp|Gustavo" }),
+        { conversationKey: "whatsapp|Gustavo" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("open-alert", { alertId: "inb-1a2b3c4d5e6f" }),
+        { alertId: "inb-1a2b3c4d5e6f" },
+    );
 
     // phone-dashboard T7: a fixed allowlist of settings screens, never a
     // free-form intent, and an app screen keyed by package name.
@@ -248,6 +269,21 @@ test("normalizeCommandArgs validates every command type", () => {
         ["settings", { screen: "app", package: "com..x" }],
         ["settings", { screen: "app", package: "com.whatsapp", extra: true }],
         ["settings", { screen: "app", package: `com.${"a".repeat(300)}` }],
+        // alert-actions T1: reply and open-alert are closed shapes.
+        ["reply", {}],
+        ["reply", { text: "hola" }],
+        ["reply", { conversationKey: "whatsapp|Gustavo" }],
+        ["reply", { conversationKey: "   ", text: "hola" }],
+        ["reply", { conversationKey: "whatsapp|Gustavo", text: "   " }],
+        ["reply", { conversationKey: "whatsapp|Gustavo", text: "hola", extra: true }],
+        ["reply", {
+            conversationKey: `k${"x".repeat(401)}`,
+            text: "hola",
+        }],
+        ["open-alert", {}],
+        ["open-alert", { conversationKey: "" }],
+        ["open-alert", { alertId: "   " }],
+        ["open-alert", { conversationKey: "whatsapp|Gustavo", extra: true }],
     ];
     for (const [type, args] of invalid) {
         assert.throws(
@@ -711,24 +747,50 @@ test("an owner turn approves a messaging tap inside a messaging app", async (t) 
     assert.equal(approvals.listApprovals().length, 0, "nothing stays pending");
 });
 
-test("money, destructive, confirmation and bank steps still wait in an owner turn", async (t) => {
+test("reply is a message gate and open-alert is free navigation", async (t) => {
     const dir = await makeDir(t);
     const clock = makeClock();
     const { store, approvals } = approvalHarness(dir, clock);
 
-    const gated = [
-        ["tap", { text: "Pagar" }],
-        ["tap", { text: "Comprar ahora" }],
-        ["tap", { text: "Transferir" }],
-        ["tap", { text: "Eliminar chat" }],
-        ["tap", { text: "Borrar" }],
-        ["tap", { text: "Confirmar" }],
-    ];
-    for (const [type, args] of gated) {
-        const command = store.createCommand({ type, args, ownerTurnId: OWNER_TURN });
-        assert.equal(command.state, "awaiting_approval", JSON.stringify(args));
-    }
+    const reply = store.createCommand({
+        type: "reply",
+        args: { conversationKey: "whatsapp|Gustavo", text: "Sí se puede bajar." },
+    });
+    assert.equal(reply.state, "awaiting_approval");
+    assert.equal(reply.approvalReason, "type_submit");
+    assert.equal(approvals.getApproval(reply.approvalId).state, "pending");
 
+    const open = store.createCommand({
+        type: "open-alert",
+        args: { conversationKey: "whatsapp|Gustavo" },
+    });
+    assert.equal(open.state, "pending");
+    assert.equal(open.approvalId, undefined);
+    assert.equal(store.takeNext()?.id, open.id, "open-alert never waits");
+
+    // The owner's own turn covers the reply like any other message.
+    const auto = store.createCommand({
+        type: "reply",
+        args: { conversationKey: "whatsapp|Gustavo", text: "Sí se puede bajar." },
+        ownerTurnId: OWNER_TURN,
+    });
+    assert.equal(auto.state, "pending");
+    const autoApproval = approvals.getApproval(auto.approvalId);
+    assert.equal(autoApproval.state, "approved");
+    assert.equal(autoApproval.decidedBy, `owner-request:${OWNER_TURN}`);
+});
+
+test("money keeps the gate in an owner turn; other gated categories are auto-approved", async (t) => {
+    const dir = await makeDir(t);
+    const clock = makeClock();
+    const { store, approvals } = approvalHarness(dir, clock);
+
+    // Money stays exactly as today: the owner decides on the notification.
+    for (const args of [{ text: "Pagar" }, { text: "Comprar ahora" }, { text: "Transferir" }]) {
+        const command = store.createCommand({ type: "tap", args, ownerTurnId: OWNER_TURN });
+        assert.equal(command.state, "awaiting_approval", JSON.stringify(args));
+        assert.equal(approvals.getApproval(command.approvalId).state, "pending");
+    }
     // A bank app is money even when the target has no risky word.
     store.recordStatus({
         foregroundApp: { packageName: "cl.bancoestado.app", label: "Banco Estado" },
@@ -741,9 +803,18 @@ test("money, destructive, confirmation and bank steps still wait in an owner tur
     assert.equal(banking.state, "awaiting_approval");
     assert.equal(banking.approvalReason, "sensitive_app");
 
-    // Nothing was auto-approved; every one of them is still pending.
-    assert.equal(approvals.listApprovals().length, gated.length + 1);
-    assert.equal(store.takeNext(), null);
+    // Every other gated category is the owner's own request: auto-approved.
+    for (const args of [
+        { text: "Eliminar chat" },
+        { text: "Borrar" },
+        { text: "Confirmar" },
+    ]) {
+        const command = store.createCommand({ type: "tap", args, ownerTurnId: OWNER_TURN });
+        assert.equal(command.state, "pending", JSON.stringify(args));
+        const approval = approvals.getApproval(command.approvalId);
+        assert.equal(approval.state, "approved", JSON.stringify(args));
+        assert.equal(approval.decidedBy, `owner-request:${OWNER_TURN}`);
+    }
 });
 
 test("requestedBy from the body never authorizes an owner turn", async (t) => {
@@ -851,7 +922,7 @@ test("a data wipe tap creates a gated destructive approval", async (t) => {
     assert.equal(decided.command.args.approvedTarget, first.target);
 });
 
-test("an owner turn never auto-approves a data wipe", async (t) => {
+test("an owner turn auto-approves a data wipe and keeps its risk kind", async (t) => {
     const dir = await makeDir(t);
     const clock = makeClock();
     const { store, approvals } = approvalHarness(dir, clock);
@@ -862,9 +933,11 @@ test("an owner turn never auto-approves a data wipe", async (t) => {
         ownerTurnId: OWNER_TURN,
     });
 
-    assert.equal(command.state, "awaiting_approval");
+    // alert-actions T1: every non-money category is the owner's own request.
+    assert.equal(command.state, "pending");
     const approval = approvals.getApproval(command.approvalId);
-    assert.equal(approval.state, "pending", "the owner still decides");
+    assert.equal(approval.state, "approved");
+    assert.equal(approval.decidedBy, `owner-request:${OWNER_TURN}`);
     assert.equal(approval.ownerTurnId, OWNER_TURN);
     assert.equal(approval.riskKind, "data_wipe");
 });
@@ -907,7 +980,7 @@ test("clearing the cache is gated without the data-wipe kind", async (t) => {
     assert.equal(approval.riskKind, null);
 });
 
-test("an owner turn marks a destructive approval with its turn id", async (t) => {
+test("an owner turn auto-approves a destructive tap and records its turn id", async (t) => {
     const dir = await makeDir(t);
     const clock = makeClock();
     const { store, approvals } = approvalHarness(dir, clock);
@@ -918,9 +991,11 @@ test("an owner turn marks a destructive approval with its turn id", async (t) =>
         ownerTurnId: OWNER_TURN,
     });
 
-    assert.equal(command.state, "awaiting_approval");
+    // alert-actions T1: destructive is not money, so the owner turn covers it.
+    assert.equal(command.state, "pending");
     const approval = approvals.getApproval(command.approvalId);
-    assert.equal(approval.state, "pending");
+    assert.equal(approval.state, "approved");
+    assert.equal(approval.decidedBy, `owner-request:${OWNER_TURN}`);
     assert.equal(approval.ownerTurnId, OWNER_TURN);
     assert.equal(approval.requestedBy, "cli");
 });

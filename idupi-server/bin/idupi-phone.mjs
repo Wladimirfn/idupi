@@ -45,6 +45,10 @@ Uso:
   idupi-phone settings <device-care|storage|battery|apps>
                                         Abre esa pantalla de Ajustes por intent
   idupi-phone settings app <paquete>    Abre los Ajustes de esa app (almacenamiento)
+  idupi-phone reply <conversationKey> <texto>
+                                        Responde por la acción rápida de esa conversación
+  idupi-phone open-alert <conversationKey|alertId>
+                                        Abre el mensaje original o su app
   idupi-phone shell info <storage|memory|battery|packages>
                                         Lee el estado del dispositivo con la shell del teléfono
   idupi-phone shell scan                Analiza apps, caché, uso y candidatas a limpiar
@@ -235,6 +239,8 @@ export function parseArgs(argv = []) {
     }
 
     if (head === "shell") return parseShellArgs(rest);
+    if (head === "reply") return parseReplyArgs(rest);
+    if (head === "open-alert") return parseOpenAlertArgs(rest);
 
     if (head === "wait") {
         if (rest.length !== 1 || !/^\d+$/.test(rest[0])) {
@@ -356,6 +362,40 @@ function parseShellArgs(rest) {
         return { command: "shell", action: "batch", steps };
     }
     return fail();
+}
+
+/**
+ * `reply <conversationKey> <text...>`: the key is one argv element (quote it
+ * when the shell would split it), the text is the remaining words joined.
+ */
+function parseReplyArgs(rest) {
+    const usage = "Uso: idupi-phone reply <conversationKey> <texto>";
+    const args = Array.isArray(rest) ? rest : [];
+    if (args.length < 2) return { command: "help", error: usage };
+    const conversationKey = args[0];
+    if (typeof conversationKey !== "string" || conversationKey.trim().length === 0) {
+        return { command: "help", error: usage };
+    }
+    const text = args.slice(1).join(" ");
+    if (text.trim().length === 0) return { command: "help", error: usage };
+    return { command: "reply", conversationKey, text };
+}
+
+/**
+ * `open-alert <conversationKey|alertId>`: the Android conversation key always
+ * has the `app|conversation` shape; anything else is treated as an alert id.
+ */
+function parseOpenAlertArgs(rest) {
+    const usage = "Uso: idupi-phone open-alert <conversationKey|alertId>";
+    const args = Array.isArray(rest) ? rest : [];
+    if (args.length !== 1) return { command: "help", error: usage };
+    const value = args[0];
+    if (typeof value !== "string" || value.trim().length === 0) {
+        return { command: "help", error: usage };
+    }
+    return value.includes("|")
+        ? { command: "open-alert", conversationKey: value }
+        : { command: "open-alert", alertId: value };
 }
 
 const CALENDAR_USAGE =
@@ -1849,6 +1889,17 @@ export function actionFor(parsed) {
             if (parsed.mode) args.mode = parsed.mode;
             if (Array.isArray(parsed.steps)) args.steps = parsed.steps;
             return { type: "shell", args };
+        }
+        case "reply": {
+            const args = { conversationKey: parsed.conversationKey, text: parsed.text };
+            if (parsed.alertId) args.alertId = parsed.alertId;
+            return { type: "reply", args };
+        }
+        case "open-alert": {
+            const args = {};
+            if (parsed.conversationKey) args.conversationKey = parsed.conversationKey;
+            if (parsed.alertId) args.alertId = parsed.alertId;
+            return { type: "open-alert", args };
         }
         case "wait":
             return { type: "wait", args: { ms: parsed.ms } };
