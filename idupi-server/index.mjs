@@ -75,6 +75,7 @@ import { createInboxAgentRunner } from "./lib/inbox-agent.mjs";
 import { createInboxDigestStore } from "./lib/inbox-digest.mjs";
 import { createInboxStore } from "./lib/inbox-store.mjs";
 import { createInboxRoutes } from "./lib/inbox-routes.mjs";
+import { createInboxGroupDigestScheduler } from "./lib/inbox-group-scheduler.mjs";
 // Phone agent (phone-agent, T1): status ingest plus the PC-to-phone command
 // queue and its two long polls. Status is persisted in data/, commands are
 // memory-only so a restart never replays a stale tap.
@@ -1378,6 +1379,12 @@ const handleInboxRoute = createInboxRoutes({
     projects: () => registeredProjects,
     calendarStore: phoneCalendarStore,
     openCodeModels: () => openCodeCli.listAllModels(),
+});
+// notify-flow T1: group chats skip the per-message run; this timer digests the
+// open group conversations every `groupDigestMinutes` (config) when stale.
+const inboxGroupDigestScheduler = createInboxGroupDigestScheduler({
+    runGroupDigests: () => handleInboxRoute.runGroupDigests(),
+    getIntervalMs: () => inboxStore.getConfig().groupDigestMinutes * 60 * 1000,
 });
 
 // Phone agent: the phone reports status and collects queued commands here; the
@@ -5744,6 +5751,9 @@ if (process.env.IDUPI_NO_LISTEN !== "1") {
     // returns before touching adb. The interval is unref'd, so it never keeps
     // the process alive on shutdown.
     healthScheduler.start();
+    // Same opt-out shape as the health timer: it only walks open group items
+    // and its timer is unref'd, so an idle server stays quiet.
+    inboxGroupDigestScheduler.start();
     server.listen(PORT, "0.0.0.0", () => {
     console.log(`✅ IDUPI Server listo y escuchando en el Puerto: ${PORT}`);
     console.log("-------------------------------------------------");

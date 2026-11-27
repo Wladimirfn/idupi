@@ -13,10 +13,12 @@ import {
     CLOSED_STATES,
     DEFAULT_AGENT,
     DEFAULT_EFFORT,
+    DEFAULT_GROUP_DIGEST_MINUTES,
     DEFAULT_MAX_ITEMS,
     DEFAULT_MAX_TEXT_CHARS,
     DEFAULT_MODEL,
     DEFAULT_PRUNE_AFTER_MS,
+    GROUP_CATEGORY,
     ITEM_ID_PATTERN,
     createInboxStore,
 } from "../lib/inbox-store.mjs";
@@ -229,6 +231,7 @@ test("a corrupt items file degrades to an empty inbox instead of throwing", asyn
         model: DEFAULT_MODEL,
         effort: DEFAULT_EFFORT,
         proactive: true,
+        groupDigestMinutes: 30,
     });
 });
 
@@ -241,6 +244,7 @@ test("config defaults are the verified opencode model and persist through setCon
         model: "opencode-go/deepseek-v4.1-flash",
         effort: "max",
         proactive: true,
+        groupDigestMinutes: 30,
     });
 
     const saved = store.setConfig({ agent: "claude", model: "claude-haiku-4-5", effort: "low" });
@@ -249,6 +253,7 @@ test("config defaults are the verified opencode model and persist through setCon
         model: "claude-haiku-4-5",
         effort: "low",
         proactive: true,
+        groupDigestMinutes: 30,
     });
 
     const reloaded = createInboxStore({ dataDir: dir, log: silentLog });
@@ -267,6 +272,7 @@ test("setConfig rejects unknown agents, efforts and empty models", async (t) => 
         model: DEFAULT_MODEL,
         effort: DEFAULT_EFFORT,
         proactive: true,
+        groupDigestMinutes: 30,
     });
 });
 
@@ -555,6 +561,125 @@ test("a digestOnly item is stored ready, low and categorized Silenciado", async 
     assert.equal(plain.category, "");
 });
 
+test("a group item is stored ready, low and open with category Grupo", async (t) => {
+    const dir = await makeDir(t);
+    const store = createInboxStore({ dataDir: dir, log: silentLog, now: tickingClock() });
+
+    const { item } = store.add(message({ isGroup: true }));
+
+    assert.equal(item.isGroup, true);
+    assert.equal(item.status, "ready");
+    assert.equal(item.importance, "low");
+    assert.equal(item.category, GROUP_CATEGORY);
+    assert.equal(item.state, "open");
+    assert.equal(item.supersededBy, null);
+
+    const reloaded = createInboxStore({ dataDir: dir, log: silentLog });
+    assert.equal(reloaded.get(item.id).isGroup, true);
+
+    const plain = store.add(message({ notificationKey: "plain" })).item;
+    assert.equal(plain.isGroup, false);
+});
+
+test("isGroup and supersededBy are validated on update and survive reload", async (t) => {
+    const dir = await makeDir(t);
+    const store = createInboxStore({ dataDir: dir, log: silentLog, now: tickingClock() });
+    const { item } = store.add(message());
+
+    assert.throws(() => store.update(item.id, { isGroup: "yes" }), /invalid isGroup/);
+
+    const updated = store.update(item.id, {
+        isGroup: true,
+        supersededBy: "inb-0123456789ab",
+    });
+    assert.equal(updated.isGroup, true);
+    assert.equal(updated.supersededBy, "inb-0123456789ab");
+
+    const reloaded = createInboxStore({ dataDir: dir, log: silentLog });
+    assert.equal(reloaded.get(item.id).isGroup, true);
+    assert.equal(reloaded.get(item.id).supersededBy, "inb-0123456789ab");
+
+    const cleared = store.update(item.id, { supersededBy: null });
+    assert.equal(cleared.supersededBy, null);
+});
+
+test("list exposes stackCount for the open items of one conversation", async (t) => {
+    const dir = await makeDir(t);
+    let tick = 0;
+    const store = createInboxStore({
+        dataDir: dir,
+        log: silentLog,
+        now: () => new Date(Date.UTC(2026, 10, 24, 10, 0, tick++)),
+    });
+
+    const first = store.add(message({ text: "uno", notificationKey: "k1" })).item;
+    const second = store.add(message({ text: "dos", notificationKey: "k2" })).item;
+    const other = store.add(message({ conversation: "Otro", notificationKey: "k3" })).item;
+    store.update(second.id, { state: "handled" });
+
+    const listed = store.list({ limit: 10 });
+    assert.equal(listed.find((entry) => entry.id === first.id).stackCount, 1);
+    assert.equal(listed.find((entry) => entry.id === second.id).stackCount, 1);
+    assert.equal(listed.find((entry) => entry.id === other.id).stackCount, 1);
+});
+
+test("openGroupConversations walks open group chats only, oldest first", async (t) => {
+    const dir = await makeDir(t);
+    let tick = 0;
+    const store = createInboxStore({
+        dataDir: dir,
+        log: silentLog,
+        now: () => new Date(Date.UTC(2026, 10, 24, 10, 0, tick++)),
+    });
+
+    const first = store.add(message({ isGroup: true, text: "uno", notificationKey: "g1" })).item;
+    const second = store.add(message({ isGroup: true, text: "dos", notificationKey: "g2" })).item;
+    const other = store.add(message({
+        isGroup: true,
+        conversation: "Otro",
+        notificationKey: "g3",
+    })).item;
+    store.add(message({ notificationKey: "direct" }));
+
+    const groups = store.openGroupConversations();
+    assert.equal(groups.length, 2);
+    const equipo = groups.find((entry) => entry.conversation === "Equipo");
+    assert.deepEqual(equipo.items.map((entry) => entry.id), [first.id, second.id]);
+    assert.equal(groups.find((entry) => entry.conversation === "Otro").items[0].id, other.id);
+});
+
+test("groupDigestMinutes defaults to 30 and persists a valid value", async (t) => {
+    const dir = await makeDir(t);
+    const store = createInboxStore({ dataDir: dir, log: silentLog });
+
+    assert.equal(store.getConfig().groupDigestMinutes, DEFAULT_GROUP_DIGEST_MINUTES);
+
+    const saved = store.setConfig({
+        agent: DEFAULT_AGENT,
+        model: DEFAULT_MODEL,
+        effort: DEFAULT_EFFORT,
+        groupDigestMinutes: 45,
+    });
+    assert.equal(saved.groupDigestMinutes, 45);
+    assert.equal(
+        createInboxStore({ dataDir: dir, log: silentLog }).getConfig().groupDigestMinutes,
+        45,
+    );
+
+    for (const value of [0, 1.5, 1441, "30", null]) {
+        assert.throws(
+            () => store.setConfig({
+                agent: DEFAULT_AGENT,
+                model: DEFAULT_MODEL,
+                effort: DEFAULT_EFFORT,
+                groupDigestMinutes: value,
+            }),
+            /groupDigestMinutes/,
+            String(value),
+        );
+    }
+});
+
 test("openByConversation returns only that chat, oldest first, newest tail bounded", async (t) => {
     const dir = await makeDir(t);
     let tick = 0;
@@ -682,6 +807,7 @@ function interaction(overrides = {}) {
         finishedAt: "2026-11-24T10:02:00.000Z",
         error: null,
         auto: false,
+        turnId: null,
         ...overrides,
     };
 }

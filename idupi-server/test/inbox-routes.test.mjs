@@ -33,7 +33,12 @@ const DIGEST_RESULT = {
     summary: "Acordaron la reunión del martes; Ana lleva el informe.",
     pendingForOwner: ["¿Puedes enviar el informe el lunes?"],
     suggestedReply: "Sí, lo envío el lunes.",
+    importance: "high",
 };
+
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function message(overrides = {}) {
     return {
@@ -66,13 +71,24 @@ async function startHarness(t, {
     interactionRunner = null,
     phoneInteraction = null,
     projects = null,
+    stackDebounceMs = 5,
 } = {}) {
     const dir = await mkdtemp(join(tmpdir(), "idupi-inbox-routes-"));
-    t.after(() => rm(dir, { recursive: true, force: true }));
+    t.after(() => rm(dir, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 50,
+    }));
     // alert-actions T1: investigation is only chosen with a selected project,
     // so the harness provides one unless a test supplies its own registry.
     const defaultProjectDir = await mkdtemp(join(tmpdir(), "idupi-inbox-project-"));
-    t.after(() => rm(defaultProjectDir, { recursive: true, force: true }));
+    t.after(() => rm(defaultProjectDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 50,
+    }));
     const projectList = typeof projects === "function"
         ? projects()
         : [{ id: "test-project", name: "Test project", path: defaultProjectDir }];
@@ -100,6 +116,11 @@ async function startHarness(t, {
         projects: () => projectList,
         now: () => new Date("2026-11-24T12:00:00.000Z"),
         openCodeModels,
+        stackDebounceMs,
+    });
+    t.after(async () => {
+        handle.stop?.();
+        await handle.drain?.();
     });
 
     const server = http.createServer(async (req, res) => {
@@ -119,7 +140,7 @@ async function startHarness(t, {
         server.closeAllConnections?.();
         await new Promise((resolve) => server.close(resolve));
     });
-    return { base, store, digestStore, runner: fakeRunner };
+    return { base, handle, store, digestStore, runner: fakeRunner };
 }
 
 function postJson(base, path, body) {
@@ -242,8 +263,10 @@ test("the analysis queue never runs two agent processes at once", async (t) => {
     };
     const { base } = await startHarness(t, { runner });
 
-    const first = await postMessage(base);
-    const second = await postMessage(base, { notificationKey: "key-2" });
+    // Different conversations: each gets its own debounce, and the two runs
+    // still share the one serialized queue.
+    const first = await postMessage(base, { conversation: "Uno" });
+    const second = await postMessage(base, { conversation: "Dos", notificationKey: "key-2" });
 
     await waitFor(() => releases.length === 1);
     assert.equal(maxActive, 1);
@@ -254,6 +277,200 @@ test("the analysis queue never runs two agent processes at once", async (t) => {
 
     await waitReady(base, first.body.item.id);
     await waitReady(base, second.body.item.id);
+});
+
+test("isGroup is validated and a group item skips the per-message run", async (t) => {
+    let perMessageRuns = 0;
+    const runner = {
+        run: async () => {
+            perMessageRuns += 1;
+            return { ...RESULT };
+        },
+        runPrompt: async () => JSON.stringify(DIGEST_RESULT),
+    };
+    const { base } = await startHarness(t, { runner });
+
+    const invalid = await postJson(base, "/api/v1/inbox/messages", {
+        ...message({ notificationKey: "bad-group" }),
+        isGroup: "yes",
+    });
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).code, "INVALID_MESSAGE");
+
+    const { res, body } = await postMessage(base, { isGroup: true, notificationKey: "group-1" });
+    assert.equal(res.status, 202);
+    assert.equal(body.item.isGroup, true);
+    assert.equal(body.item.status, "ready");
+    assert.equal(body.item.importance, "low");
+    assert.equal(body.item.category, "Grupo");
+    assert.equal(body.item.state, "open");
+
+    await sleep(30);
+    assert.equal(perMessageRuns, 0, "groups never run the per-message classifier");
+
+    const listed = await (await fetch(base + "/api/v1/inbox")).json();
+    const item = listed.items.find((entry) => entry.id === body.item.id);
+    assert.equal(item.isGroup, true);
+    assert.equal(item.stackCount, 1);
+    assert.equal(item.digestSummary, undefined, "no digest yet");
+});
+
+test("a burst is debounced and only the newest item runs with the whole stack", async (t) => {
+    const runs = [];
+    const runner = {
+        run: async () => {
+            throw new Error("per-message run must not be used for a stack");
+        },
+        async runStack(config, input) {
+            runs.push(input);
+            return { ...RESULT };
+        },
+        runPrompt: async () => JSON.stringify(DIGEST_RESULT),
+    };
+    const { base } = await startHarness(t, { runner, stackDebounceMs: 40 });
+
+    const first = (await postMessage(base, { text: "uno", notificationKey: "s1" })).body.item;
+    await sleep(10);
+    const second = (await postMessage(base, { text: "dos", notificationKey: "s2" })).body.item;
+    await sleep(10);
+    const third = (await postMessage(base, { text: "tres", notificationKey: "s3" })).body.item;
+    await sleep(10);
+    assert.equal(runs.length, 0, "the timer waits for quiet");
+
+    await waitFor(() => runs.length === 1);
+    assert.equal(runs[0].item.id, third.id);
+    assert.deepEqual(runs[0].stack.map((entry) => entry.id), [first.id, second.id, third.id]);
+
+    await waitReady(base, third.id);
+    const listed = await (await fetch(base + "/api/v1/inbox")).json();
+    const byId = new Map(listed.items.map((entry) => [entry.id, entry]));
+    assert.equal(byId.get(third.id).summary, RESULT.summary);
+    assert.equal(byId.get(third.id).suggestedReply, RESULT.suggestedReply);
+    assert.equal(byId.get(third.id).stackCount, 3);
+    for (const older of [first, second]) {
+        assert.equal(byId.get(older.id).status, "ready");
+        assert.equal(byId.get(older.id).supersededBy, third.id);
+        assert.equal(byId.get(older.id).text, older.text);
+    }
+});
+
+test("the stack keeps at most the newest 20 open messages", async (t) => {
+    const runs = [];
+    const runner = {
+        run: async () => ({ ...RESULT }),
+        async runStack(config, input) {
+            runs.push(input);
+            return { ...RESULT };
+        },
+    };
+    const { base } = await startHarness(t, { runner, stackDebounceMs: 1000 });
+
+    for (let index = 0; index < 21; index += 1) {
+        await postMessage(base, { text: `mensaje ${index}`, notificationKey: `cap-${index}` });
+    }
+    await waitFor(() => runs.length === 1, 5000);
+
+    assert.equal(runs[0].stack.length, 20);
+    assert.equal(runs[0].stack[0].text, "mensaje 1");
+    assert.equal(runs[0].stack[19].text, "mensaje 20");
+    assert.equal(runs[0].item.text, "mensaje 20");
+});
+
+test("listed items expose the conversation's latest digest fields", async (t) => {
+    const { base } = await startHarness(t);
+    const created = (await postMessage(base, { notificationKey: "digest-item" })).body.item;
+    await waitReady(base, created.id);
+
+    const started = await postJson(base, "/api/v1/inbox/digest", {
+        app: "whatsapp",
+        conversation: "Equipo",
+    });
+    assert.equal(started.status, 202);
+
+    await waitFor(async () => {
+        const res = await fetch(base + "/api/v1/inbox/digest?app=whatsapp&conversation=Equipo");
+        const { digest } = await res.json();
+        return digest.status === "ready" ? digest : null;
+    });
+
+    const listed = await (await fetch(base + "/api/v1/inbox")).json();
+    const item = listed.items.find((entry) => entry.id === created.id);
+    assert.equal(item.digestSummary, DIGEST_RESULT.summary);
+    assert.equal(item.digestSuggestedReply, DIGEST_RESULT.suggestedReply);
+    assert.equal(item.digestImportance, "high");
+    assert.equal(item.stackCount, 1);
+});
+
+test("runGroupDigests digests stale group chats and skips fresh ones", async (t) => {
+    const prompts = [];
+    let perMessageRuns = 0;
+    const runner = {
+        run: async () => {
+            perMessageRuns += 1;
+            return { ...RESULT };
+        },
+        async runPrompt(config, prompt) {
+            prompts.push(prompt);
+            return JSON.stringify(DIGEST_RESULT);
+        },
+    };
+    const { base, handle, store } = await startHarness(t, { runner });
+
+    const first = store.add(message({ isGroup: true, notificationKey: "grp-1" })).item;
+    const outcome = handle.runGroupDigests();
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.started, 1);
+    assert.equal(outcome.conversations, 1);
+
+    const ready = await waitFor(async () => {
+        const res = await fetch(base + "/api/v1/inbox/digest?app=whatsapp&conversation=Equipo");
+        const { digest } = await res.json();
+        return digest.status === "ready" ? digest : null;
+    });
+    assert.equal(ready.importance, "high");
+    assert.match(prompts[0], /Group conversation: yes/);
+    assert.equal(perMessageRuns, 0);
+
+    const fresh = handle.runGroupDigests();
+    assert.equal(fresh.started, 0);
+    assert.equal(fresh.skipped, 1);
+
+    store.add(message({ isGroup: true, text: "nuevo", notificationKey: "grp-2" }));
+    const stale = handle.runGroupDigests();
+    assert.equal(stale.started, 1);
+
+    const listed = await (await fetch(base + "/api/v1/inbox")).json();
+    const item = listed.items.find((entry) => entry.id === first.id);
+    assert.equal(item.digestSummary, DIGEST_RESULT.summary);
+    assert.equal(item.stackCount, 2);
+});
+
+test("config round-trips groupDigestMinutes and rejects an invalid value", async (t) => {
+    const { base } = await startHarness(t);
+
+    let res = await putJson(base, "/api/v1/inbox/config", {
+        agent: "opencode",
+        model: "opencode-go/deepseek-v4.1-flash",
+        effort: "max",
+        groupDigestMinutes: 12,
+    });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).groupDigestMinutes, 12);
+    assert.equal(
+        (await (await fetch(base + "/api/v1/inbox/config")).json()).groupDigestMinutes,
+        12,
+    );
+
+    for (const value of [0, 1.5, 1441]) {
+        res = await putJson(base, "/api/v1/inbox/config", {
+            agent: "opencode",
+            model: "opencode-go/deepseek-v4.1-flash",
+            effort: "max",
+            groupDigestMinutes: value,
+        });
+        assert.equal(res.status, 400, String(value));
+        assert.equal((await res.json()).code, "INVALID_CONFIG");
+    }
 });
 
 test("a followed package name is accepted and its label round-trips through GET", async (t) => {
@@ -369,6 +586,7 @@ test("config GET returns the defaults plus the catalogs and PUT validates and pe
         model: "opencode-go/deepseek-v4.1-flash",
         effort: "max",
         proactive: true,
+        groupDigestMinutes: 30,
         agents: ["opencode", "claude", "codex", "pi"],
         efforts: ["low", "medium", "high", "max"],
     });
