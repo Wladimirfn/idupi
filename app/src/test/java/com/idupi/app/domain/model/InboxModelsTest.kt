@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -129,6 +130,66 @@ class InboxModelsTest {
     }
 
     @Test
+    fun `decodes the stack count and the nested digest of a newer server item`() {
+        val payload = """
+            {
+              "id": "itm-group",
+              "app": "whatsapp",
+              "conversation": "Equipo",
+              "text": "Hola a todos",
+              "isGroup": true,
+              "stackCount": 7,
+              "digest": {
+                "summary": "El equipo coordinó el service del compresor.",
+                "suggestedReply": "Confirmo el horario de mañana.",
+                "importance": "high"
+              }
+            }
+        """.trimIndent()
+
+        val item = json.decodeFromString<InboxItem>(payload)
+
+        assertEquals(true, item.isGroup)
+        assertEquals(7, item.stackCount)
+        assertEquals("El equipo coordinó el service del compresor.", item.stackSummary)
+        assertEquals("Confirmo el horario de mañana.", item.stackSuggestedReply)
+        assertEquals("high", item.stackImportance)
+    }
+
+    @Test
+    fun `decodes the flat digest fields as well`() {
+        val payload = """
+            {
+              "id": "itm-flat",
+              "isGroup": true,
+              "digestSummary": "Resumen plano",
+              "digestSuggestedReply": "Respuesta plana",
+              "digestImportance": "medium"
+            }
+        """.trimIndent()
+
+        val item = json.decodeFromString<InboxItem>(payload)
+
+        assertEquals("Resumen plano", item.stackSummary)
+        assertEquals("Respuesta plana", item.stackSuggestedReply)
+        assertEquals("medium", item.stackImportance)
+    }
+
+    @Test
+    fun `old items decode the notification-flow fields as absent`() {
+        val item = json.decodeFromString<InboxItem>(
+            """{"id":"x","summary":"Propio","suggestedReply":"Mía","notificationKey":"k"}"""
+        )
+
+        assertEquals(false, item.isGroup)
+        assertEquals(1, item.stackCount)
+        assertNull(item.digest)
+        assertEquals("Propio", item.stackSummary)
+        assertEquals("Mía", item.stackSuggestedReply)
+        assertNull(item.stackImportance)
+    }
+
+    @Test
     fun `encodes the message request with the server's exact field names`() {
         val request = InboxMessageRequest(
             app = "whatsapp",
@@ -168,6 +229,24 @@ class InboxModelsTest {
                 """"postedAt":"2026-11-24T12:30:00Z","notificationKey":"key-2"}""",
             json.encodeToString(InboxMessageRequest.serializer(), labelled)
         )
+    }
+
+    @Test
+    fun `encodes isGroup for a group capture`() {
+        val request = InboxMessageRequest(
+            app = "whatsapp",
+            packageName = "com.whatsapp",
+            sender = "Ana",
+            conversation = "Equipo",
+            text = "Hola",
+            postedAt = "2026-11-24T12:30:00Z",
+            notificationKey = "key-3",
+            isGroup = true
+        )
+
+        val encoded = json.encodeToString(InboxMessageRequest.serializer(), request)
+
+        assertTrue(encoded.contains("\"isGroup\":true"))
     }
 
     @Test

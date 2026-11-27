@@ -37,17 +37,17 @@ object InboxReadyReply {
     fun qualifies(item: InboxItem, hasReplyAction: Boolean): Boolean =
         item.state == InboxItemState.OPEN &&
             !item.promotion &&
-            item.importance == InboxImportance.HIGH &&
+            (item.stackImportance ?: item.importance) == InboxImportance.HIGH &&
             item.status == InboxItemStatus.READY &&
-            item.suggestedReply.isNotBlank() &&
+            item.stackSuggestedReply.isNotBlank() &&
             hasReplyAction
 
     /**
-     * Body for the shade: the summary, then the original text, trimmed and
-     * capped at [MAX_TEXT_CHARS]; [FALLBACK_TEXT] when both are blank.
+     * Body for the shade: the attached digest/summary, then the original text,
+     * trimmed and capped at [MAX_TEXT_CHARS]; [FALLBACK_TEXT] when both blank.
      */
     fun notificationText(item: InboxItem): String {
-        val body = item.summary.trim().ifEmpty { item.text.trim() }
+        val body = item.stackSummary.ifEmpty { item.text.trim() }
         if (body.isEmpty()) return FALLBACK_TEXT
         if (body.length <= MAX_TEXT_CHARS) return body
         // The ellipsis counts toward the cap so the shade never overflows.

@@ -527,11 +527,20 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             }
         )
 
+        // notification-flow T2: one notification per conversation, however
+        // many items of it are due this tick.
+        val stacks = InboxNotificationStack.byConversation(items)
+        val remindedConversations = mutableSetOf<String>()
+
         for (action in actions) {
             when (action) {
                 is InboxReminderPolicy.Action.Remind -> {
                     val item = itemsById[action.itemId] ?: continue
-                    notifier.showReminder(item)
+                    val conversationKey = inboxConversationKey(item.app, item.conversation)
+                    if (remindedConversations.add(conversationKey)) {
+                        val stack = stacks[conversationKey].orEmpty()
+                        if (stack.isNotEmpty()) notifier.showReminder(stack)
+                    }
                     // Recorded even if the post was ignored (no notification
                     // permission): otherwise every 60 s tick would retry it.
                     reminderState(action.itemId).lastRemindedAtMillis = nowMillis
@@ -576,18 +585,24 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
      */
     private fun notifyNewlyReady(items: List<InboxItem>) {
         val capturedItemIds = InboxSession.all().mapNotNull { it.itemId }.toSet()
+        // notification-flow T2: one post per conversation, with its whole stack.
+        val stacks = InboxNotificationStack.byConversation(items)
+        val postedConversations = mutableSetOf<String>()
         for (item in items) {
             val previousStatus = observedStatuses.put(item.id, item.status)
             if (item.status != InboxItemStatus.READY) continue
             // Silenced conversations keep this ping only at high importance:
             // the guard below already limits the ping to high, which is exactly
             // the exception "silence but read" allows (inbox-management T4).
-            if (item.importance != InboxImportance.HIGH) continue
+            if ((item.stackImportance ?: item.importance) != InboxImportance.HIGH) continue
             if (item.state != InboxItemState.OPEN) continue
             if (!notifiedReady.add(item.id)) continue
             val isNewHere = previousStatus != null || item.id in capturedItemIds
             if (!isNewHere) continue
-            notifier.showImportantReady(item)
+            val conversationKey = inboxConversationKey(item.app, item.conversation)
+            if (!postedConversations.add(conversationKey)) continue
+            val stack = stacks[conversationKey].orEmpty()
+            if (stack.isNotEmpty()) notifier.showImportantReady(stack)
         }
     }
 
@@ -643,6 +658,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
                 style?.conversationTitle
                     ?: extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
                 )?.toString(),
+            isGroup = style?.isGroupConversation == true,
             messagingLines = lines
         )
     }
@@ -855,5 +871,6 @@ private fun CapturedMessage.toRequest(): InboxMessageRequest = InboxMessageReque
     text = text,
     postedAt = postedAt,
     notificationKey = notificationKey,
-    digestOnly = digestOnly
+    digestOnly = digestOnly,
+    isGroup = isGroup
 )

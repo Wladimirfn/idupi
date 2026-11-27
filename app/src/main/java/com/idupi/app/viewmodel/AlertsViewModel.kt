@@ -10,6 +10,7 @@ import com.idupi.app.data.inbox.AlertOpener
 import com.idupi.app.data.inbox.InboxConversationGroup
 import com.idupi.app.data.inbox.InboxConversationGroups
 import com.idupi.app.data.inbox.InboxNotifier
+import com.idupi.app.data.inbox.InboxNotificationStack
 import com.idupi.app.data.inbox.InboxReadyReply
 import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.inbox.inboxConversationKey
@@ -89,10 +90,11 @@ class AlertsViewModel(
         runCatching { InboxNotifier(IduPiApp.instance).showAgentAnswer(item) }
             .onFailure { Log.w(TAG, "could not post the agent answer notification") }
     },
-    private val notifyReadyReply: (InboxItem) -> Unit = { item ->
+    private val notifyReadyReply: (List<InboxItem>) -> Unit = { stack ->
         // alerts-flow A4: a high-importance message arrived with its draft
-        // ready. Same rule as above: a refused post must not stop polling.
-        runCatching { InboxNotifier(IduPiApp.instance).showReadyReply(item) }
+        // ready. The whole conversation stack goes into one notification
+        // (notification-flow T2); a refused post must not stop polling.
+        runCatching { InboxNotifier(IduPiApp.instance).showReadyReply(stack) }
             .onFailure { Log.w(TAG, "could not post the ready reply notification") }
     },
     private val approvalsStore: PendingApprovalsStore = PhoneApprovals.pendingStore,
@@ -380,7 +382,7 @@ class AlertsViewModel(
 
     /** Sends the digest's suggested reply and closes the whole chat. */
     fun sendGroupSuggestion(group: InboxConversationGroup) {
-        val text = _digests.value[group.conversationKey]?.suggestedReply?.trim().orEmpty()
+        val text = group.suggestedReply(_digests.value[group.conversationKey])
         if (text.isEmpty()) {
             _errorMessage.value = "No hay una sugerencia para enviar"
             return
@@ -878,6 +880,7 @@ class AlertsViewModel(
      * at [MAX_ANNOUNCED_READY_REPLIES] by dropping the oldest ids.
      */
     private fun announceReadyReplies(items: List<InboxItem>) {
+        val stacks = InboxNotificationStack.byConversation(items)
         for (item in items) {
             if (item.id in announcedReadyReplies) continue
             if (!InboxReadyReply.qualifies(item, hasReplyAction(conversationKeyFor(item)))) continue
@@ -885,7 +888,8 @@ class AlertsViewModel(
             if (announcedReadyReplies.size > MAX_ANNOUNCED_READY_REPLIES) {
                 announcedReadyReplies.remove(announcedReadyReplies.first())
             }
-            notifyReadyReply(item)
+            val stack = stacks[conversationKeyFor(item)].orEmpty()
+            if (stack.isNotEmpty()) notifyReadyReply(stack)
         }
     }
 

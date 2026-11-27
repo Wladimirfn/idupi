@@ -197,7 +197,48 @@ data class InboxItem(
      * older server, which decode as null).
      */
     val interaction: InboxInteraction? = null,
-)
+    /**
+     * notification-flow T1: the captured MessagingStyle says this is a group
+     * conversation. Missing on items from an older server, which decode false.
+     */
+    val isGroup: Boolean = false,
+    /**
+     * notification-flow T1: open messages the conversation stack covers.
+     * Missing on older servers, where the local open items are the count.
+     */
+    val stackCount: Int = 1,
+    /**
+     * notification-flow T1: the conversation digest the server attached to the
+     * item (newest item wins). Null for older servers and chats without one.
+     */
+    val digest: InboxDigest? = null,
+    /** Flat form of the digest fields, when the server sends them unprefixed. */
+    val digestSummary: String = "",
+    val digestSuggestedReply: String = "",
+    val digestImportance: String? = null,
+) {
+
+    /**
+     * The conversation summary to show in the Alertas stack card and the phone
+     * notification: the attached digest first, then the flat digest fields,
+     * then this item's own analysis summary.
+     */
+    val stackSummary: String
+        get() = digest?.summary?.trim()?.takeIf { it.isNotEmpty() }
+            ?: digestSummary.trim().takeIf { it.isNotEmpty() }
+            ?: summary.trim()
+
+    /** Same precedence for the ready reply the stack offers. */
+    val stackSuggestedReply: String
+        get() = digest?.suggestedReply?.trim()?.takeIf { it.isNotEmpty() }
+            ?: digestSuggestedReply.trim().takeIf { it.isNotEmpty() }
+            ?: suggestedReply.trim()
+
+    /** Digest importance when present; the per-item level otherwise. */
+    val stackImportance: String?
+        get() = digest?.importance?.takeIf { it.isNotBlank() }
+            ?: digestImportance?.takeIf { it.isNotBlank() }
+}
 
 /**
  * `POST /api/v1/inbox/{id}/interact` body (alerts-flow A3). The instruction is
@@ -233,7 +274,13 @@ data class InboxMessageRequest(
      * already analyzed (low importance, category "Silenciado") and never runs
      * the per-message agent for it. False is omitted by the default serializer.
      */
-    val digestOnly: Boolean = false
+    val digestOnly: Boolean = false,
+    /**
+     * notification-flow T1: the captured notification is a group conversation.
+     * False for 1:1 chats, mail and older captures; false is omitted from the
+     * wire by the default serializer.
+     */
+    val isGroup: Boolean = false
 )
 
 /**

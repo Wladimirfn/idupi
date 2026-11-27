@@ -28,6 +28,11 @@ data class NotificationSnapshot(
     val bigText: String? = null,
     /** Group name from MessagingStyle (or EXTRA_CONVERSATION_TITLE). */
     val conversationTitle: String? = null,
+    /**
+     * notification-flow T1: `MessagingStyle.isGroupConversation()`. False when
+     * the notification has no MessagingStyle; mail is never a group.
+     */
+    val isGroup: Boolean = false,
     val messagingLines: List<MessagingLine> = emptyList()
 )
 
@@ -53,7 +58,12 @@ data class CapturedMessage(
      * upload asks the server to skip the per-message agent and keep the item
      * for the conversation digest.
      */
-    val digestOnly: Boolean = false
+    val digestOnly: Boolean = false,
+    /**
+     * notification-flow T1: MessagingStyle marked this notification as a group
+     * conversation. Always false for mail.
+     */
+    val isGroup: Boolean = false
 )
 
 /**
@@ -182,14 +192,15 @@ object NotificationParser {
             conversation = conversation,
             text = text,
             postedAt = postedAt,
-            notificationKey = snapshot.key
+            notificationKey = snapshot.key,
+            isGroup = snapshot.isGroup
         )
     }
 
     /**
      * Mail: the title is the sender, `bigText` is subject + snippet and is the
      * text the agent must analyze. Gmail sets a group summary for threaded
-     * mail, so those are already filtered above.
+     * mail, so those are already filtered above. Mail is never a group chat.
      */
     private fun mail(
         snapshot: NotificationSnapshot,

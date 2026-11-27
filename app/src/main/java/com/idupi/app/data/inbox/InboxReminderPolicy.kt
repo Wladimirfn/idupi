@@ -147,7 +147,7 @@ object InboxReminderPolicy {
      * be judged must not be silently buried.
      */
     fun effectiveImportance(item: InboxItem): String {
-        val raw = item.importance
+        val raw = item.stackImportance ?: item.importance
         return when {
             raw == InboxImportance.HIGH || raw == InboxImportance.MEDIUM ||
                 raw == InboxImportance.LOW -> raw!!

@@ -274,7 +274,7 @@ fun AlertsScreen(
                                     onRequestDigest = { viewModel.requestPromotionsDigest() },
                                     onMarkAllHandled = { viewModel.markPromotionsHandled(group) }
                                 )
-                            } else if (group.count == 1) {
+                            } else if (group.count == 1 && !group.isGroup) {
                                 val item = group.newestItem
                                 InboxItemCard(
                                     item = item,
@@ -337,11 +337,11 @@ fun AlertsScreen(
                                     onSendSuggestion = { viewModel.sendGroupSuggestion(group) },
                                     onEdit = {
                                         editingGroup = group
-                                        editText = digest?.suggestedReply.orEmpty()
+                                        editText = group.suggestedReply(digest)
                                     },
                                     onCopy = {
                                         clipboard.setText(
-                                            AnnotatedString(digest?.suggestedReply.orEmpty())
+                                            AnnotatedString(group.suggestedReply(digest))
                                         )
                                         Toast.makeText(
                                             context,
@@ -1035,9 +1035,9 @@ private fun ConversationCard(
     var expanded by rememberSaveable(group.conversationKey) { mutableStateOf(false) }
     val analyzing = isRequesting || digest?.status == InboxDigestStatus.ANALYZING
     val failed = digest?.status == InboxDigestStatus.FAILED
-    val summary = digest?.summary?.trim().orEmpty()
+    val summary = group.summary(digest)
     val pending = digest?.pendingForOwner.orEmpty()
-    val suggestedReply = digest?.suggestedReply?.trim().orEmpty()
+    val suggestedReply = group.suggestedReply(digest)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1081,7 +1081,7 @@ private fun ConversationCard(
             }
 
             Text(
-                text = "${group.count} mensajes sin ver",
+                text = "${group.count} ${if (group.count == 1) "mensaje" else "mensajes"} sin ver",
                 style = AppTypography.labelSmall,
                 color = StatusWorking
             )
@@ -1131,7 +1131,7 @@ private fun ConversationCard(
                 }
             }
 
-            if (summary.isBlank() && !analyzing && !failed) {
+            if (summary.isBlank() && !analyzing && !failed && !group.isGroup) {
                 TextButton(onClick = onRequestDigest) {
                     Text("Resumir", style = AppTypography.labelSmall, color = PrimaryIndigo)
                 }
@@ -1177,6 +1177,13 @@ private fun ConversationCard(
                     onClick = onOpen,
                     contentColor = PrimaryIndigo
                 )
+                if (group.isGroup) {
+                    CompactOutlinedButton(
+                        label = "Resumir ahora",
+                        onClick = onRequestDigest,
+                        contentColor = PrimaryIndigo
+                    )
+                }
                 if (canReply && suggestedReply.isNotBlank()) {
                     Button(
                         onClick = onSendSuggestion,

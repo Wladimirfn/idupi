@@ -28,6 +28,7 @@ class NotificationParserTest {
         text: String? = null,
         bigText: String? = null,
         conversationTitle: String? = null,
+        isGroup: Boolean = false,
         lines: List<MessagingLine> = emptyList()
     ) = NotificationSnapshot(
         packageName = packageName,
@@ -40,6 +41,7 @@ class NotificationParserTest {
         text = text,
         bigText = bigText,
         conversationTitle = conversationTitle,
+        isGroup = isGroup,
         messagingLines = lines
     )
 
@@ -90,6 +92,39 @@ class NotificationParserTest {
         assertEquals("Ana", captured.sender)
         assertEquals("Taller", captured.conversation)
         assertEquals("Necesitamos el service urgente", captured.text)
+        assertEquals(false, captured.isGroup)
+    }
+
+    @Test
+    fun `MessagingStyle group signal is captured`() {
+        val captured = parse(
+            snapshot(
+                title = "Taller",
+                conversationTitle = "Taller",
+                isGroup = true,
+                lines = listOf(MessagingLine("Ana", "Necesitamos el service urgente"))
+            )
+        )
+
+        requireNotNull(captured)
+        assertEquals(true, captured.isGroup)
+        assertEquals("Taller", captured.conversation)
+    }
+
+    @Test
+    fun `mail is never a group even with a stale group signal`() {
+        val captured = parse(
+            snapshot(
+                packageName = "com.google.android.gm",
+                title = "Banco",
+                bigText = "Resumen de tu cuenta",
+                isGroup = true
+            )
+        )
+
+        requireNotNull(captured)
+        assertEquals(false, captured.isGroup)
+        assertEquals("Banco", captured.conversation)
     }
 
     @Test

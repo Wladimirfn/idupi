@@ -73,7 +73,7 @@ class AlertsViewModelTest {
         sendReply: (String, String) -> Boolean = { _, _ -> true },
         settings: SettingsRepository = InMemorySettingsRepository(),
         notifyAgentAnswer: (InboxItem) -> Unit = {},
-        notifyReadyReply: (InboxItem) -> Unit = {},
+        notifyReadyReply: (List<InboxItem>) -> Unit = {},
     ) = AlertsViewModel(
         FakeClientSource(fake),
         hasReplyAction,
@@ -823,7 +823,7 @@ class AlertsViewModelTest {
     fun `a high ready item with a draft notifies once and never again`() = runTest {
         val notified = mutableListOf<InboxItem>()
         fake.inboxItemsToReturn = listOf(sampleItem(id = "i1"))
-        val viewModel = viewModel(notifyReadyReply = { notified += it })
+        val viewModel = viewModel(notifyReadyReply = { notified += it.first() })
         advanceUntilIdle()
 
         assertEquals(listOf("i1"), notified.map { it.id })
@@ -838,7 +838,7 @@ class AlertsViewModelTest {
     fun `the ready notification waits for the first ready poll`() = runTest {
         val notified = mutableListOf<InboxItem>()
         fake.inboxItemsToReturn = listOf(sampleItem(id = "i1", status = InboxItemStatus.ANALYZING))
-        val viewModel = viewModel(notifyReadyReply = { notified += it })
+        val viewModel = viewModel(notifyReadyReply = { notified += it.first() })
         advanceUntilIdle()
         assertTrue(notified.isEmpty())
 
@@ -856,7 +856,7 @@ class AlertsViewModelTest {
             sampleItem(id = "medium", importance = "medium"),
             sampleItem(id = "low", importance = "low")
         )
-        val viewModel = viewModel(notifyReadyReply = { notified += it })
+        val viewModel = viewModel(notifyReadyReply = { notified += it.first() })
         advanceUntilIdle()
 
         assertTrue(notified.isEmpty())
@@ -868,7 +868,7 @@ class AlertsViewModelTest {
         fake.inboxItemsToReturn = listOf(
             sampleItem(id = "promo", promotion = true, importance = "high")
         )
-        val viewModel = viewModel(notifyReadyReply = { notified += it })
+        val viewModel = viewModel(notifyReadyReply = { notified += it.first() })
         advanceUntilIdle()
 
         assertTrue(notified.isEmpty())
@@ -880,7 +880,7 @@ class AlertsViewModelTest {
         fake.inboxItemsToReturn = listOf(sampleItem(id = "i1"))
         val viewModel = viewModel(
             hasReplyAction = { false },
-            notifyReadyReply = { notified += it }
+            notifyReadyReply = { notified += it.first() }
         )
         advanceUntilIdle()
 
@@ -891,7 +891,7 @@ class AlertsViewModelTest {
     fun `an item without a draft never notifies`() = runTest {
         val notified = mutableListOf<InboxItem>()
         fake.inboxItemsToReturn = listOf(sampleItem(id = "i1", suggestedReply = "   "))
-        val viewModel = viewModel(notifyReadyReply = { notified += it })
+        val viewModel = viewModel(notifyReadyReply = { notified += it.first() })
         advanceUntilIdle()
 
         assertTrue(notified.isEmpty())

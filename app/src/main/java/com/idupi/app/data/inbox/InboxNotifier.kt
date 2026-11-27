@@ -14,13 +14,21 @@ import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxItem
 
 /**
- * Local notifications for the inbox (phone-inbox T4): a reminder while an
- * important message is unanswered and a one-shot ping when a freshly analyzed
- * message turns out to be important.
+ * Local notifications for the inbox (phone-inbox T4, notification-flow T2).
  *
- * Both tap through to [MainActivity] with [EXTRA_OPEN_ALERTS], so the app
- * lands on Alertas instead of the terminals (the same one-shot mechanism
- * deliveries use). Message text is shown to the owner, never logged here.
+ * A conversation has ONE notification, updated in place: reminders, the
+ * important-ready ping and the ready-reply ping all reuse the id derived from
+ * the conversation key, show the stacked messages (oldest first, newest last),
+ * carry the message count in the title and use the stack summary as the body.
+ *
+ * Actions:
+ * - "Responder" sends the stack's suggested reply through the live quick-reply
+ *   action and closes the conversation on the server (same path as
+ *   `sendGroupSuggestion`).
+ * - "Resumir ahora" (groups) asks the server for the conversation digest.
+ *
+ * The silent capture summary is separate and unchanged. Message text is shown
+ * to the owner, never logged here.
  */
 class InboxNotifier(private val context: Context) {
 
@@ -30,25 +38,28 @@ class InboxNotifier(private val context: Context) {
         createChannels()
     }
 
-    /** Re-posts the same notification id, so a reminder updates instead of stacking. */
-    fun showReminder(item: InboxItem) {
-        post(
-            notificationId = notificationId(REMINDER_TAG, item.id),
-            channelId = REMINDER_CHANNEL_ID,
-            title = item.sender.ifBlank { "Mensaje sin remitente" },
-            text = summaryOf(item),
-            appLabel = InboxApp.displayLabel(item.appLabel, item.app)
-        )
+    /** Updates the conversation notification with the stack's reminder. */
+    fun showReminder(items: List<InboxItem>) {
+        InboxNotificationStack.build(items)?.let { stack ->
+            postStack(stack, REMINDER_CHANNEL_ID)
+        }
     }
 
-    fun showImportantReady(item: InboxItem) {
-        post(
-            notificationId = notificationId(READY_TAG, item.id),
-            channelId = SupervisorNotificationManager.CHANNEL_ID,
-            title = "Mensaje importante de ${item.sender.ifBlank { "un contacto" }}",
-            text = summaryOf(item),
-            appLabel = InboxApp.displayLabel(item.appLabel, item.app)
-        )
+    /** Updates the conversation notification when its analysis turns important. */
+    fun showImportantReady(items: List<InboxItem>) {
+        InboxNotificationStack.build(items)?.let { stack ->
+            postStack(stack, SupervisorNotificationManager.CHANNEL_ID)
+        }
+    }
+
+    /**
+     * Updates the conversation notification when a high-importance stack has a
+     * ready reply. The tap still opens Alertas where the owner reviews it.
+     */
+    fun showReadyReply(items: List<InboxItem>) {
+        InboxNotificationStack.build(items)?.let { stack ->
+            postStack(stack, SupervisorNotificationManager.CHANNEL_ID)
+        }
     }
 
     /**
@@ -87,23 +98,92 @@ class InboxNotifier(private val context: Context) {
         )
     }
 
-    /**
-     * alerts-flow A4: a high-importance message already has a draft waiting.
-     * The body is the card's summary, never the draft itself, and the tap
-     * opens Alertas where the owner reviews and sends.
-     */
-    fun showReadyReply(item: InboxItem) {
-        post(
-            notificationId = notificationId(READY_REPLY_TAG, item.id),
-            channelId = SupervisorNotificationManager.CHANNEL_ID,
-            title = InboxReadyReply.TITLE,
-            text = InboxReadyReply.notificationText(item),
-            appLabel = InboxApp.displayLabel(item.appLabel, item.app)
-        )
+    /** Drops a conversation's notification once the whole stack is answered. */
+    fun cancelConversation(conversationKey: String) {
+        runCatching {
+            notifications.cancel(InboxNotificationStack.notificationId(conversationKey))
+        }
     }
 
-    private fun summaryOf(item: InboxItem): String =
-        item.summary.ifBlank { item.text }.ifBlank { "Sin contenido para mostrar" }
+    /**
+     * Renders the one-per-conversation notification: InboxStyle lines oldest
+     * to newest, count in the title and the stack summary as the collapsed
+     * body. Actions are added only when they can actually run.
+     */
+    private fun postStack(stack: InboxStackNotification, channelId: String) {
+        val builder = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(stack.title)
+            .setContentText(stack.text)
+            .setSubText(stack.appLabel)
+            .setStyle(
+                NotificationCompat.InboxStyle()
+                    .setBigContentTitle(stack.title)
+                    .setSummaryText(stack.appLabel)
+                    .also { style -> stack.lines.forEach(style::addLine) }
+            )
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            // Updating the stack must not buzz again; the first post still does.
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setContentIntent(openAlertsIntent(stack.notificationId))
+
+        if (stack.suggestedReply.isNotBlank() &&
+            runCatching { ReplyActionRegistry.has(stack.conversationKey) }.getOrDefault(false)
+        ) {
+            builder.addAction(replyAction(stack))
+        }
+        if (stack.isGroup) {
+            builder.addAction(digestAction(stack))
+        }
+
+        // A notification is a side effect, never a reason to stop the loop:
+        // without POST_NOTIFICATIONS the system ignores the post.
+        runCatching { notifications.notify(stack.notificationId, builder.build()) }
+    }
+
+    /** One-tap "Responder" with the stack's ready suggestion. */
+    private fun replyAction(stack: InboxStackNotification): NotificationCompat.Action {
+        val intent = Intent(context, InboxStackActionReceiver::class.java).apply {
+            action = InboxStackActionReceiver.ACTION_REPLY
+            putExtra(InboxStackActionReceiver.EXTRA_CONVERSATION_KEY, stack.conversationKey)
+            putExtra(InboxStackActionReceiver.EXTRA_APP, stack.app)
+            putExtra(InboxStackActionReceiver.EXTRA_CONVERSATION, stack.conversation)
+            putExtra(InboxStackActionReceiver.EXTRA_TEXT, stack.suggestedReply)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            stack.notificationId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_send,
+            "Responder",
+            pendingIntent
+        ).build()
+    }
+
+    /** Groups only: run the existing conversation digest on demand. */
+    private fun digestAction(stack: InboxStackNotification): NotificationCompat.Action {
+        val intent = Intent(context, InboxStackActionReceiver::class.java).apply {
+            action = InboxStackActionReceiver.ACTION_DIGEST
+            putExtra(InboxStackActionReceiver.EXTRA_CONVERSATION_KEY, stack.conversationKey)
+            putExtra(InboxStackActionReceiver.EXTRA_APP, stack.app)
+            putExtra(InboxStackActionReceiver.EXTRA_CONVERSATION, stack.conversation)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            stack.notificationId xor 0x2A2A,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_agenda,
+            "Resumir ahora",
+            pendingIntent
+        ).build()
+    }
 
     private fun post(
         notificationId: Int,
@@ -123,8 +203,6 @@ class InboxNotifier(private val context: Context) {
             .setContentIntent(openAlertsIntent(notificationId))
             .build()
 
-        // A notification is a side effect, never a reason to stop the loop:
-        // without POST_NOTIFICATIONS the system ignores the post.
         runCatching { notifications.notify(notificationId, notification) }
     }
 
@@ -179,10 +257,7 @@ class InboxNotifier(private val context: Context) {
         /** Extra that makes [MainActivity] open Alertas on a notification tap. */
         const val EXTRA_OPEN_ALERTS = "com.idupi.app.extra.OPEN_ALERTS"
 
-        private const val REMINDER_TAG = "inbox_reminder"
-        private const val READY_TAG = "inbox_ready"
         private const val ANSWER_TAG = "inbox_answer"
-        private const val READY_REPLY_TAG = "inbox_ready_reply"
 
         /** Fixed id: the summary updates in place instead of stacking. */
         private const val SUMMARY_NOTIFICATION_ID = 24_001
