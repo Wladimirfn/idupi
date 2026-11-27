@@ -208,6 +208,11 @@ class IdupiAccessibilityService : AccessibilityService() {
         // the opened app reaching the foreground so the pending suggestion can
         // move from "waiting" to "shown" without polling the window list.
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            // The screen/unlock broadcasts can be missed (2026-11-27: after an
+            // update installed on a locked phone the unlock never arrived and
+            // the bubble stayed hidden for every later use). An app reaching
+            // the foreground is a cheap, reliable moment to re-read the lock.
+            refreshKeyguardLocked()
             event.packageName?.toString()?.let(bubbleOverlay::onForegroundPackageChanged)
         }
     }
