@@ -60,11 +60,17 @@ object InboxAlertHost {
 
     /** A row was handled as a whole conversation; drop all of its rows. */
     fun removeConversation(conversationKey: String) {
+        var changed = false
+        var wake: (() -> Unit)? = null
         synchronized(lock) {
-            pending = pending.filterNot {
+            val remaining = pending.filterNot {
                 inboxConversationKey(it.app, it.conversation) == conversationKey
             }
+            changed = remaining.size != pending.size
+            if (changed) pending = remaining
+            wake = listener
         }
+        if (changed) wake?.invoke()
         Log.i(TAG, "alerts removed for a handled conversation")
     }
 

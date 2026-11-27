@@ -242,7 +242,11 @@ class AlertsViewModelTest {
         advanceUntilIdle()
 
         assertEquals(listOf("whatsapp|Ana" to "Ahí lo veo"), sent)
-        assertEquals(listOf("i1" to InboxItemState.REPLIED), fake.inboxStateChanges)
+        assertEquals(
+            listOf(Triple("whatsapp", "Ana", InboxItemState.HANDLED)),
+            fake.inboxConversationStates
+        )
+        assertTrue(fake.inboxStateChanges.isEmpty())
         assertTrue(viewModel.items.value.isEmpty())
     }
 

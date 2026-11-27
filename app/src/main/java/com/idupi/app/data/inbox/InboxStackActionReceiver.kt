@@ -53,6 +53,8 @@ class InboxStackActionReceiver : BroadcastReceiver() {
                 }
                 // The message is out: stop reminding and clear the shade entry.
                 InboxSession.removeConversation(conversationKey)
+                InboxAlertHost.removeConversation(conversationKey)
+                InboxConversationClosures.publish(conversationKey)
                 InboxNotifier(context).cancelConversation(conversationKey)
                 if (app.isNotBlank() && conversation.isNotBlank()) {
                     try {

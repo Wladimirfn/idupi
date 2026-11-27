@@ -6,11 +6,13 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.calendar.CalendarReporting
 import com.idupi.app.data.health.HealthReporting
 import com.idupi.app.data.phone.PhoneStatusReporting
 import com.idupi.app.data.phone.approval.AlertInteractionTurns
+import com.idupi.app.data.phone.bubble.SuggestionBubbleHost
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxImportance
@@ -142,6 +144,19 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     /** Item ids already handed to the Navi bubble (notification-flow T3). */
     private val announcedBubbleAlerts = ConcurrentHashMap.newKeySet<String>()
 
+    /**
+     * T9: conversations opened outside IDUPI whose analysis was still running.
+     * Polled until a suggested reply appears or the wait expires.
+     */
+    private data class AwaitingSuggestion(
+        val app: String,
+        val conversation: String,
+        val packageName: String,
+        val deadlineMillis: Long,
+    )
+
+    private val awaitingSuggestions = ConcurrentHashMap<String, AwaitingSuggestion>()
+
     private val notifier by lazy { InboxNotifier(this) }
 
     override fun onListenerConnected() {
@@ -152,6 +167,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         InboxCaptureDiagnostics.onListenerConnected()
         startSettingsWatch()
         startReminderLoop()
+        InboxSelfOpenHost.attach(::onSelfOpened)
         // phone-agent T2: this listener is the long-lived host that already
         // exists. The reporter is process-wide and idempotent, so T3's
         // accessibility service can start the same instance without a second loop.
@@ -168,6 +184,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
 
     override fun onListenerDisconnected() {
         connected = false
+        InboxSelfOpenHost.detach()
         InboxCaptureController.detach(this)
         InboxActiveNotifications.detach(this)
         InboxCaptureDiagnostics.onListenerDisconnected()
@@ -196,6 +213,11 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     ) {
         val key = sbn?.key ?: return
         if (!InboxRemovalRules.isUserDismissalReason(reason)) return
+        // T9: an app-cancel is the app clearing its own notification (usually
+        // because the owner opened the chat). Only count it when that app is
+        // actually in front; cleanup while another app is open is not a read.
+        val foreground = ForegroundAppTracker.isForeground(sbn.packageName)
+        if (reason == NotificationListenerService.REASON_APP_CANCEL && !foreground) return
         val entry = InboxSession.find(key) ?: return
 
         val removedAt = System.currentTimeMillis()
@@ -208,12 +230,17 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             val latest = InboxSession.find(key)
             if (latest != null && latest.lastSeenMillis > removedAt) return@launch
             ReplyActionRegistry.drop(entry.conversationKey)
-            markConversationHandled(latest ?: entry)
+            // T9: a tap or an app-cancel in front means the owner is in the
+            // chat; offer the ready suggestion to the bubble after closing.
+            val offerSuggestion = foreground ||
+                reason == NotificationListenerService.REASON_CLICK
+            markConversationHandled(latest ?: entry, offerSuggestion)
         }
     }
 
     override fun onDestroy() {
         connected = false
+        InboxSelfOpenHost.detach()
         InboxCaptureController.detach(this)
         InboxActiveNotifications.detach(this)
         InboxCaptureDiagnostics.onListenerDisconnected()
@@ -237,24 +264,33 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         // handled marking before remembering the refreshed capture.
         pendingHandled.remove(sbn.key)?.cancel()
         val silenced = isSilenced(parsed)
-        val captured = parsed.copy(digestOnly = silenced)
+        // T10: the owner's own line is a style sample, never a silent alert.
+        val captured = parsed.copy(
+            digestOnly = if (parsed.fromOwner) false else silenced
+        )
         registerReplyAction(sbn, captured)
         InboxSession.remember(captured)
-        InboxCaptureDiagnostics.onCaptured(captured.app)
+        if (!captured.fromOwner) {
+            InboxCaptureDiagnostics.onCaptured(captured.app)
+        }
         // Silence but read: the capture (reply action + session) is registered
         // and its upload was started above; now the notification leaves the
         // shade. The reply action stays registered, so "Enviar sugerencia"
-        // still works after the owner opens Alertas.
-        if (silenced) cancelCapturedNotification(sbn.key)
+        // still works after the owner opens Alertas. An owner line is never a
+        // silent alert: it follows the normal shade policy.
+        val shadeSilenced = silenced && !captured.fromOwner
+        if (shadeSilenced) cancelCapturedNotification(sbn.key)
         scope.launch {
             val outcome = upload(captured)
             if (outcome == InboxUploadOutcome.ACCEPTED) drainRetries()
             // alerts-flow A1: a capture the PC accepted leaves the shade when
             // the owner asked for it; a queued (PC unreachable) or discarded
             // (PC refused) capture must stay visible.
-            if (!InboxShadePolicy.shouldCancel(outcome, silenced, clearCaptured)) return@launch
+            if (!InboxShadePolicy.shouldCancel(outcome, shadeSilenced, clearCaptured)) {
+                return@launch
+            }
             // A silenced conversation was already cancelled before the upload.
-            if (!silenced) cancelCapturedNotification(sbn.key)
+            if (!shadeSilenced) cancelCapturedNotification(sbn.key)
             if (outcome == InboxUploadOutcome.ACCEPTED) recordClearedCapture()
         }
     }
@@ -509,6 +545,9 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         pruneReminderState(items)
         InboxAlertHost.retainOpen(items)
         notifyNewlyReady(items, settings)
+        drainOpenedChats(items, now)
+        handleCurrentForegroundChat(items, now)
+        offerAwaitingSuggestions(items, now)
         executeActions(items, settings, now)
     }
 
@@ -672,9 +711,15 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             }
         }.getOrNull()
 
+        val user = runCatching { style?.user }.getOrNull()
         val lines = style?.messages?.map { message ->
-            val sender = message.sender ?: message.person?.name
-            MessagingLine(sender = sender?.toString(), text = message.text?.toString())
+            val person = runCatching { message.person }.getOrNull()
+            val sender = person?.name ?: message.sender
+            MessagingLine(
+                sender = sender?.toString(),
+                text = message.text?.toString(),
+                isFromUser = samePerson(person, user),
+            )
         }.orEmpty()
 
         return NotificationSnapshot(
@@ -691,9 +736,24 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
                 style?.conversationTitle
                     ?: extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
                 )?.toString(),
+            selfName = user?.name?.toString(),
             isGroup = style?.isGroupConversation == true,
             messagingLines = lines
         )
+    }
+
+    /** T10: the message's Person is the style user (key, uri or name). */
+    private fun samePerson(person: Person?, user: Person?): Boolean {
+        if (person == null || user == null) return false
+        val personKey = person.key
+        val userKey = user.key
+        if (!personKey.isNullOrBlank() && !userKey.isNullOrBlank()) return personKey == userKey
+        val personUri = person.uri
+        val userUri = user.uri
+        if (!personUri.isNullOrBlank() && !userUri.isNullOrBlank()) return personUri == userUri
+        val personName = person.name?.toString()?.trim().orEmpty()
+        val userName = user.name?.toString()?.trim().orEmpty()
+        return personName.isNotEmpty() && personName.equals(userName, ignoreCase = true)
     }
 
     /**
@@ -753,6 +813,8 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
      * understood and refused it.
      */
     private suspend fun upload(captured: CapturedMessage): InboxUploadOutcome {
+        // T10: the owner's own line is a style sample, not an inbox item.
+        if (captured.fromOwner) return uploadOwnerSample(captured)
         try {
             val settings = SettingsProvider.repository.inboxSettings.first()
             if (captured.app !in settings.followedApps) {
@@ -781,6 +843,36 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             if (InboxUploadRules.isPermanentRejection(status)) return InboxUploadOutcome.DISCARDED
             enqueueRetry(captured)
             return InboxUploadOutcome.QUEUED
+        }
+    }
+
+    /**
+     * T10: posts the owner's own MessagingStyle line as a style sample under
+     * the real conversation. No item is created and no retry entry is made; a
+     * failed sample keeps the notification and is retried by the next update.
+     */
+    private suspend fun uploadOwnerSample(captured: CapturedMessage): InboxUploadOutcome {
+        return try {
+            if (!ensureClientConfigured()) return InboxUploadOutcome.QUEUED
+            val sent = InboxStyleSamples.sendNow(
+                context = this,
+                app = captured.app,
+                conversation = captured.conversation,
+                text = captured.text,
+                sentAt = captured.postedAt,
+                source = InboxStyleSamples.SOURCE_NOTIFICATION,
+            )
+            if (sent) {
+                InboxUploadOutcome.ACCEPTED
+            } else {
+                Log.i(TAG, "owner style sample not delivered (${captured.app})")
+                InboxUploadOutcome.QUEUED
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "owner style sample failed (${captured.app}): ${e.javaClass.simpleName}")
+            InboxUploadOutcome.QUEUED
         }
     }
 
@@ -852,30 +944,184 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
      * ones that still belong to this app + conversation and are open: a reply
      * T4 already sent is `replied`/`auto_replied` and stays that way.
      */
-    private suspend fun markConversationHandled(entry: InboxSession.Entry) {
+    /**
+     * T8/T9: closes the whole open stack of a conversation with the bulk
+     * conversation route, removes it from the bubble and Alertas, and offers
+     * the suggested reply when the owner is in the chat. If the analysis is
+     * still running, the suggestion is offered on a later tick.
+     */
+    private suspend fun markConversationHandled(
+        entry: InboxSession.Entry,
+        offerSuggestion: Boolean,
+    ) {
         try {
             if (!ensureClientConfigured()) return
-            val open = IduPiClientProvider.client.getInboxItems(LIST_LIMIT)
-                .filter {
-                    it.app == entry.app &&
-                        it.conversation == entry.conversation &&
-                        it.state == InboxItemState.OPEN
-                }
-            open.forEach { item ->
-                IduPiClientProvider.client.setInboxItemState(item.id, InboxItemState.HANDLED)
-            }
-            if (open.isNotEmpty()) {
-                Log.i(TAG, "marked ${open.size} ${entry.app} item(s) handled")
-            }
+            val items = IduPiClientProvider.client.getInboxItems(LIST_LIMIT)
+            closeConversationForSelfOpen(
+                app = entry.app,
+                conversation = entry.conversation,
+                items = items,
+                offerSuggestion = offerSuggestion,
+                nowMillis = System.currentTimeMillis(),
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "could not mark ${entry.app} conversation handled: ${e.javaClass.simpleName}")
+            Log.w(TAG, "could not close ${entry.app} conversation: ${e.javaClass.simpleName}")
         } finally {
             // The notification is gone either way; T4 must stop reminding for
             // this conversation and re-read the server state on its own.
             InboxSession.removeConversation(entry.conversationKey)
         }
+    }
+
+    /** T9: the owner opened a chat outside IDUPI (accessibility header). */
+    private fun onSelfOpened(chat: InboxSelfOpenHost.OpenedChat) {
+        scope.launch {
+            try {
+                if (!ensureClientConfigured()) return@launch
+                val items = IduPiClientProvider.client.getInboxItems(LIST_LIMIT)
+                closeConversationForSelfOpen(
+                    app = chat.app,
+                    conversation = chat.conversation,
+                    items = items,
+                    offerSuggestion = true,
+                    nowMillis = System.currentTimeMillis(),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "self-opened chat handling failed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /** T9: markers seen while no listener was attached. */
+    private suspend fun drainOpenedChats(items: List<InboxItem>, nowMillis: Long) {
+        val opened = InboxSelfOpenHost.take()
+        if (opened.isEmpty()) return
+        opened.forEach { chat ->
+            closeConversationForSelfOpen(
+                app = chat.app,
+                conversation = chat.conversation,
+                items = items,
+                offerSuggestion = true,
+                nowMillis = nowMillis,
+            )
+        }
+    }
+
+    /**
+     * T9 fallback for an alert that arrived while the owner was already inside
+     * the chat: the accessibility header is still that conversation.
+     */
+    private suspend fun handleCurrentForegroundChat(items: List<InboxItem>, nowMillis: Long) {
+        val chat = ForegroundAppTracker.currentChat() ?: return
+        val hasOpen = items.any {
+            it.app == chat.app &&
+                it.conversation == chat.conversation &&
+                it.state == InboxItemState.OPEN
+        }
+        if (!hasOpen) return
+        closeConversationForSelfOpen(
+            app = chat.app,
+            conversation = chat.conversation,
+            items = items,
+            offerSuggestion = true,
+            nowMillis = nowMillis,
+        )
+    }
+
+    private suspend fun closeConversationForSelfOpen(
+        app: String,
+        conversation: String,
+        items: List<InboxItem>,
+        offerSuggestion: Boolean,
+        nowMillis: Long,
+    ) {
+        val sameConversation = items.filter { it.app == app && it.conversation == conversation }
+        if (sameConversation.none { it.state == InboxItemState.OPEN }) return
+        val key = inboxConversationKey(app, conversation)
+        // T8: everything leaves the bubble and Alertas right away, before the
+        // PC confirms the bulk close.
+        InboxConversationClosures.publish(key)
+        InboxAlertHost.removeConversation(key)
+        try {
+            IduPiClientProvider.client.setInboxConversationState(
+                app,
+                conversation,
+                InboxItemState.HANDLED
+            )
+            Log.i(TAG, "closed $app conversation after the owner opened it")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "could not close $app conversation: ${e.javaClass.simpleName}")
+        }
+        if (!offerSuggestion) return
+        val suggestion = sameConversation
+            .sortedByDescending(InboxConversationGroups::newestMillis)
+            .firstOrNull {
+                it.status == InboxItemStatus.READY && it.stackSuggestedReply.isNotBlank()
+            }
+        if (suggestion != null) {
+            offerSelfOpenSuggestion(
+                app = app,
+                conversation = conversation,
+                packageName = suggestion.packageName,
+                text = suggestion.stackSuggestedReply,
+            )
+            return
+        }
+        if (sameConversation.any { it.status == InboxItemStatus.ANALYZING }) {
+            awaitingSuggestions[key] = AwaitingSuggestion(
+                app = app,
+                conversation = conversation,
+                packageName = InboxApp.fromId(app)?.packageName.orEmpty(),
+                deadlineMillis = nowMillis + SELF_OPEN_WAIT_MILLIS,
+            )
+        }
+    }
+
+    /** T9: the analysis finished after the owner opened the chat. */
+    private fun offerAwaitingSuggestions(items: List<InboxItem>, nowMillis: Long) {
+        for ((key, awaiting) in awaitingSuggestions) {
+            if (nowMillis > awaiting.deadlineMillis) {
+                awaitingSuggestions.remove(key, awaiting)
+                continue
+            }
+            val suggestion = items
+                .asSequence()
+                .filter { it.app == awaiting.app && it.conversation == awaiting.conversation }
+                .sortedByDescending(InboxConversationGroups::newestMillis)
+                .firstOrNull {
+                    it.status == InboxItemStatus.READY && it.stackSuggestedReply.isNotBlank()
+                }
+            if (suggestion == null) continue
+            offerSelfOpenSuggestion(
+                app = awaiting.app,
+                conversation = awaiting.conversation,
+                packageName = suggestion.packageName.ifBlank { awaiting.packageName },
+                text = suggestion.stackSuggestedReply,
+            )
+            awaitingSuggestions.remove(key, awaiting)
+        }
+    }
+
+    private fun offerSelfOpenSuggestion(
+        app: String,
+        conversation: String,
+        packageName: String,
+        text: String,
+    ) {
+        if (text.isBlank()) return
+        SuggestionBubbleHost.offer(
+            text = text,
+            packageName = packageName.ifBlank { InboxApp.fromId(app)?.packageName.orEmpty() },
+            app = app,
+            conversation = conversation,
+        )
+        Log.i(TAG, "suggested reply offered after the owner opened a chat ($app)")
     }
 
     private fun ensureClientConfigured(): Boolean {
@@ -891,6 +1137,9 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
 
         /** How often the reminder/auto-reply policy runs while connected. */
         private const val REMINDER_TICK_MS = 60_000L
+
+        /** T9: wait this long for an analysis that was still running. */
+        private const val SELF_OPEN_WAIT_MILLIS = 5 * 60_000L
     }
 }
 

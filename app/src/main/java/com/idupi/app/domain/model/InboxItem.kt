@@ -293,6 +293,20 @@ data class InboxMessageRequest(
 )
 
 /**
+ * `POST /api/v1/inbox/style-samples` body (notification-flow T10): one line
+ * the owner wrote, for the PC to learn their voice per conversation.
+ */
+@Serializable
+data class InboxStyleSampleRequest(
+    val app: String,
+    val conversation: String,
+    val text: String,
+    val sentAt: String,
+    /** notification | compose | reply. */
+    val source: String,
+)
+
+/**
  * `GET|PUT /api/v1/inbox/config`: the agent/model/effort the PC uses for
  * analysis. `agents` and `efforts` are only populated by the server.
  *

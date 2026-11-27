@@ -93,6 +93,11 @@ object ReplyActionRegistry {
     }
 
     /** Production entry point used by T4/T5. */
-    fun send(context: Context, conversationKey: String, text: String): Boolean =
-        send(conversationKey, text) { action, body -> action.send(context, body) }
+    fun send(context: Context, conversationKey: String, text: String): Boolean {
+        val delivered = send(conversationKey, text) { action, body -> action.send(context, body) }
+        // notification-flow T10: a message sent through IDUPI is also a style
+        // sample in the owner's voice. Best effort; the reply already went out.
+        if (delivered) InboxStyleSamples.recordReply(context, conversationKey, text)
+        return delivered
+    }
 }

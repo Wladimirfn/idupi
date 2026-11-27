@@ -56,6 +56,7 @@ import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.inbox.InboxAlertPolicy
 import com.idupi.app.data.inbox.InboxAlertRow
 import com.idupi.app.data.inbox.InboxAlertRowKind
+import com.idupi.app.data.inbox.InboxConversationClosures
 import com.idupi.app.data.inbox.InboxNotifier
 import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.inbox.inboxConversationKey
@@ -1324,6 +1325,7 @@ class PhoneBubbleOverlay(
 
     private fun clearAlertConversation(conversationKey: String) {
         InboxAlertHost.removeConversation(conversationKey)
+        InboxConversationClosures.publish(conversationKey)
         val suggestion = f1Suggestion
         if (suggestion != null &&
             suggestion.conversation.isNotBlank() &&

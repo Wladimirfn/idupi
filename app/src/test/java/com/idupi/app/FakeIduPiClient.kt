@@ -9,6 +9,7 @@ import com.idupi.app.domain.model.InboxDigestScope
 import com.idupi.app.domain.model.InboxItem
 import com.idupi.app.domain.model.InboxItemState
 import com.idupi.app.domain.model.InboxMessageRequest
+import com.idupi.app.domain.model.InboxStyleSampleRequest
 import com.idupi.app.domain.model.KillProcessOutcome
 import com.idupi.app.domain.model.OsProcessSample
 import com.idupi.app.domain.model.Project
@@ -553,6 +554,7 @@ class FakeIduPiClient : IduPiClient {
     var lastInboxConfigUpdate: Triple<String, String, String>? = null
     var lastInboxConfigProactive: Boolean? = null
     var lastInboxConfigGroupDigestMinutes: Int? = null
+    val styleSamples = mutableListOf<InboxStyleSampleRequest>()
     var lastRequestedInboxModelsAgent: String? = null
 
     override suspend fun postInboxMessage(message: InboxMessageRequest): InboxItem {
@@ -588,6 +590,17 @@ class FakeIduPiClient : IduPiClient {
         maybeFail()
         retriedInboxIds += id
         return inboxRetryResult ?: InboxItem(id = id, status = "analyzing")
+    }
+
+    override suspend fun postInboxStyleSample(
+        app: String,
+        conversation: String,
+        text: String,
+        sentAt: String,
+        source: String
+    ) {
+        maybeFail()
+        styleSamples += InboxStyleSampleRequest(app, conversation, text, sentAt, source)
     }
 
     // --- Interactuar (alerts-flow A3) --------------------------------------

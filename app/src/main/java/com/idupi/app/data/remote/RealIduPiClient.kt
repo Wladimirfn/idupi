@@ -912,6 +912,27 @@ class RealIduPiClient : IduPiClient {
         send(HttpMethod.Post, "/api/v1/inbox/$id/retry")
             .body<InboxItemEnvelope>().item
 
+    override suspend fun postInboxStyleSample(
+        app: String,
+        conversation: String,
+        text: String,
+        sentAt: String,
+        source: String
+    ) {
+        send(HttpMethod.Post, "/api/v1/inbox/style-samples") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                InboxStyleSampleRequest(
+                    app = app,
+                    conversation = conversation,
+                    text = text,
+                    sentAt = sentAt,
+                    source = source
+                )
+            )
+        }
+    }
+
     override suspend fun interactWithInboxItem(
         id: String,
         instruction: String,

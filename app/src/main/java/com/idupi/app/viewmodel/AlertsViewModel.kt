@@ -10,6 +10,9 @@ import com.idupi.app.data.inbox.AlertOpener
 import com.idupi.app.data.inbox.InboxConversationGroup
 import com.idupi.app.data.inbox.InboxConversationGroups
 import com.idupi.app.data.inbox.InboxNotifier
+import com.idupi.app.data.inbox.InboxAlertHost
+import com.idupi.app.data.inbox.InboxClosePolicy
+import com.idupi.app.data.inbox.InboxConversationClosures
 import com.idupi.app.data.inbox.InboxNotificationStack
 import com.idupi.app.data.inbox.InboxReadyReply
 import com.idupi.app.data.inbox.ReplyActionRegistry
@@ -193,7 +196,34 @@ class AlertsViewModel(
                 Log.w(TAG, "could not observe inbox settings: ${e.javaClass.simpleName}")
             }
         }
+        // T8: another surface (bubble row, notification action, the listener's
+        // self-open path) closed a whole conversation; remove it here at once.
+        viewModelScope.launch {
+            InboxConversationClosures.events.collect { key ->
+                val current = _items.value
+                val remaining = InboxClosePolicy.remaining(current, key)
+                if (remaining.size != current.size) publish(remaining)
+                removeDigest(key)
+                InboxAlertHost.removeConversation(key)
+            }
+        }
         refresh()
+    }
+
+    /**
+     * T8: a conversation-wide action removes every open item of the chat at
+     * once and tells the other surfaces. Returns the previous list so a failed
+     * server call can restore it.
+     */
+    private fun closeConversationOptimistically(app: String, conversation: String): List<InboxItem> {
+        val previous = _items.value
+        val key = inboxConversationKey(app, conversation)
+        val remaining = InboxClosePolicy.remaining(previous, key)
+        if (remaining.size != previous.size) publish(remaining)
+        removeDigest(key)
+        InboxAlertHost.removeConversation(key)
+        InboxConversationClosures.publish(key)
+        return previous
     }
 
     fun clearError() {
@@ -323,17 +353,36 @@ class AlertsViewModel(
         if (!opened) {
             Toast.makeText(context, OPEN_FALLBACK_TEXT, Toast.LENGTH_SHORT).show()
         }
-        markHandled(item)
+        // T8: Abrir handled the whole conversation stack, not only this item.
+        // The superseded members of a burst stayed open before this.
+        val previous = closeConversationOptimistically(item.app, item.conversation)
+        viewModelScope.launch {
+            try {
+                client.setInboxConversationState(
+                    item.app,
+                    item.conversation,
+                    InboxItemState.HANDLED
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to close the opened conversation ${item.id}", e)
+                publish(previous)
+                _errorMessage.value =
+                    "No se pudo marcar la conversación como atendida: ${e.localizedMessage}"
+            }
+        }
         val app = InboxApp.fromId(item.app) ?: InboxApp.fromPackageName(item.packageName)
+        val suggestedReply = item.stackSuggestedReply
         if (SuggestionEligibility.eligible(
-                suggestedReply = item.suggestedReply,
+                suggestedReply = suggestedReply,
                 promotion = item.promotion,
                 isMail = app?.isMail == true,
             )
         ) {
             val packageName = item.packageName.ifBlank { app?.packageName.orEmpty() }
             SuggestionBubbleHost.offer(
-                text = item.suggestedReply,
+                text = suggestedReply,
                 packageName = packageName,
                 app = item.app,
                 conversation = item.conversation,
@@ -446,10 +495,7 @@ class AlertsViewModel(
      * T4). The card leaves immediately and comes back only if the call fails.
      */
     fun markGroupHandled(group: InboxConversationGroup) {
-        val ids = group.items.mapTo(mutableSetOf()) { it.id }
-        val previous = _items.value
-        publish(previous.filterNot { it.id in ids })
-        removeDigest(group.conversationKey)
+        val previous = closeConversationOptimistically(group.app, group.conversation)
         viewModelScope.launch {
             try {
                 client.setInboxConversationState(
@@ -479,7 +525,8 @@ class AlertsViewModel(
                 "La notificación original ya no está disponible. Responde desde la app."
             return
         }
-        val index = removeOptimistically(item)
+        // T8: the reply is to the whole open stack of this conversation.
+        val previous = closeConversationOptimistically(item.app, item.conversation)
         viewModelScope.launch {
             val sent = try {
                 sendReply(conversationKey, text)
@@ -490,17 +537,21 @@ class AlertsViewModel(
                 false
             }
             if (!sent) {
-                if (index >= 0) restore(item, index)
+                publish(previous)
                 _errorMessage.value =
                     "No se pudo enviar la respuesta. Responde desde la app original."
                 return@launch
             }
             try {
-                client.setInboxItemState(item.id, InboxItemState.REPLIED)
+                client.setInboxConversationState(
+                    item.app,
+                    item.conversation,
+                    InboxItemState.HANDLED
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (index >= 0) restore(item, index)
+                publish(previous)
                 _errorMessage.value =
                     "La respuesta se envió, pero no se pudo actualizar el estado: ${e.localizedMessage}"
             }
@@ -517,10 +568,8 @@ class AlertsViewModel(
                 "La notificación original ya no está disponible. Responde desde la app."
             return
         }
-        val ids = group.items.mapTo(mutableSetOf()) { it.id }
-        val previous = _items.value
-        publish(previous.filterNot { it.id in ids })
-        removeDigest(group.conversationKey)
+        // T8: one optimistic close for every open item of the conversation.
+        val previous = closeConversationOptimistically(group.app, group.conversation)
         viewModelScope.launch {
             val sent = try {
                 sendReply(group.conversationKey, text)
