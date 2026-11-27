@@ -46,6 +46,7 @@ import com.idupi.app.MainActivity
 import com.idupi.app.R
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.inbox.InboxNotifier
+import com.idupi.app.data.phone.approval.AlertAnswerHost
 import com.idupi.app.data.phone.approval.AppLabels
 import com.idupi.app.data.phone.approval.ApprovalNotifier
 import com.idupi.app.data.phone.approval.ApprovalVoiceFallback
@@ -59,6 +60,9 @@ import com.idupi.app.data.phone.approval.PhoneApprovals
 import com.idupi.app.data.phone.approval.ShellPlanText
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
+import com.idupi.app.domain.model.InboxInteraction
+import com.idupi.app.domain.model.InboxItem
+import com.idupi.app.domain.model.PhoneAgentTurnStatus
 import com.idupi.app.domain.model.PhoneApproval
 import com.idupi.app.domain.model.ThemeSettings
 import com.idupi.app.ui.theme.ThemePalettes
@@ -74,6 +78,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
@@ -300,6 +305,11 @@ class PhoneBubbleOverlay(
         // the accessibility service is bound, which is the grant this host
         // checks; when it is off, the host refuses and the screen explains.
         BubbleRequestHost.attach(::openForOwnerRequest)
+        BubbleRequestHost.attachStatus(::showStatus)
+        // alert-actions follow-up: a finished alert interaction shows its
+        // answer in the same panel; a hidden bubble declines and the process
+        // fallback posts the notification.
+        AlertAnswerHost.attach(::offerAlertAnswer)
     }
 
     /** Adds the window when the gate turns on, removes it when it turns off. */
@@ -374,6 +384,62 @@ class PhoneBubbleOverlay(
         return true
     }
 
+    /**
+     * Shows a transient line for work the bubble did not start (alert open:
+     * "Abriendo la conversación…"). False when the owner's bubble setting keeps
+     * the window hidden; the caller still launches the app immediately.
+     */
+    private fun showStatus(text: String): Boolean {
+        if (!visible) return false
+        scope.launch {
+            if (mode == BubbleMode.COLLAPSED) expand()
+            controller.showNote(text)
+            // The navigation turn runs on the PC; the line is progress, not a
+            // permanent state. Clear it when the owner had time to read it.
+            delay(OPENING_NOTE_MS)
+            controller.clearNote(text)
+        }
+        return true
+    }
+
+    /**
+     * alert-actions follow-up: an alert interaction the owner started finished
+     * (done or failed). Expand the same panel a bubble turn uses and render its
+     * final answer, loading the turn by `interaction.turnId` for the full
+     * request/steps/answer rendering. The interaction's own answer/failure is
+     * the fallback when the turn cannot be read. False means the bubble is not
+     * available (disabled, keyguard, accessibility off) and the notification
+     * fallback runs.
+     */
+    private fun offerAlertAnswer(item: InboxItem, interaction: InboxInteraction): Boolean {
+        if (!visible) return false
+        scope.launch {
+            if (mode == BubbleMode.COLLAPSED) expand()
+            val turnId = interaction.turnId?.trim().orEmpty()
+            val turn = if (turnId.isEmpty()) {
+                null
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatching { IduPiClientProvider.client.getPhoneAgentTurn(turnId, 0) }
+                        .getOrNull()
+                }
+            }
+            if (turn != null &&
+                turn.status == PhoneAgentTurnStatus.DONE &&
+                turn.answer.isNotBlank()
+            ) {
+                controller.showExternalTurn(turn, interaction.instruction)
+            } else {
+                controller.showExternalResult(
+                    request = interaction.instruction,
+                    answer = interaction.answer,
+                    failure = interaction.error,
+                )
+            }
+        }
+        return true
+    }
+
     /** Re-clamps the window after a rotation or a display-size change. */
     fun onConfigurationChanged() {
         if (!visible) return
@@ -422,6 +488,7 @@ class PhoneBubbleOverlay(
 
     fun destroy() {
         BubbleRequestHost.detach()
+        AlertAnswerHost.detach()
         visible = false
         detach()
         shutdownTts()
@@ -2672,6 +2739,9 @@ class PhoneBubbleOverlay(
         /** Idle breathing: 97% .. 100% over a slow cycle. */
         private const val IDLE_SCALE_MIN = 0.97f
         private const val IDLE_BREATH_MILLIS = 3_000L
+
+        /** How long the "Abriendo la conversación…" progress line stays. */
+        private const val OPENING_NOTE_MS = 8_000L
 
         /** Fill of the semantic approval banner; the stroke carries the colour. */
         private const val WARNING_FILL_ALPHA = 0.22f

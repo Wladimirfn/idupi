@@ -68,6 +68,26 @@ class InboxNotifier(private val context: Context) {
     }
 
     /**
+     * alert-actions follow-up: the phone agent finished an alert interaction
+     * and the bubble could not show it (bubble disabled or accessibility not
+     * connected). The body is the final answer, or the short failure, so the
+     * owner still reads the result; the tap opens Alertas.
+     */
+    fun showAlertAnswer(item: InboxItem) {
+        val interaction = item.interaction ?: return
+        val text = interaction.answer.trim()
+            .ifEmpty { interaction.error?.trim().orEmpty() }
+            .ifEmpty { "El agente no devolvió una respuesta." }
+        post(
+            notificationId = notificationId(ANSWER_TAG, item.id),
+            channelId = SupervisorNotificationManager.CHANNEL_ID,
+            title = InboxAgentAnswer.TITLE,
+            text = text,
+            appLabel = InboxApp.displayLabel(item.appLabel, item.app)
+        )
+    }
+
+    /**
      * alerts-flow A4: a high-importance message already has a draft waiting.
      * The body is the card's summary, never the draft itself, and the tap
      * opens Alertas where the owner reviews and sends.

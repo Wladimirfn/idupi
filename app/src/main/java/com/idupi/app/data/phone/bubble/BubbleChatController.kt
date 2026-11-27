@@ -38,13 +38,18 @@ data class BubbleChatState(
     val phase: BubbleChatPhase = BubbleChatPhase.IDLE,
     val canRetry: Boolean = false,
     val lastRequest: String = "",
+    /**
+     * Transient line for work the bubble did not start (alert open, alert
+     * answer). Null when the normal busy/status rules apply.
+     */
+    val note: String? = null,
 ) {
     val isBusy: Boolean
         get() = phase == BubbleChatPhase.SENDING || phase == BubbleChatPhase.RUNNING
 
-    /** "Pensando…" while the PC works, null otherwise. */
+    /** "Pensando…" while the PC works, or the explicit [note]. */
     fun statusLine(): String? =
-        if (isBusy) BubbleChatController.MESSAGE_THINKING else null
+        note ?: if (isBusy) BubbleChatController.MESSAGE_THINKING else null
 }
 
 /**
@@ -142,6 +147,7 @@ class BubbleChatController(
                 phase = BubbleChatPhase.SENDING,
                 canRetry = false,
                 lastRequest = text,
+                note = null,
             )
         }
         turnJob = scope.launch {
@@ -241,7 +247,85 @@ class BubbleChatController(
                 messages = messages,
                 phase = phase,
                 canRetry = phase == BubbleChatPhase.FAILED,
+                note = null,
             )
+        }
+    }
+
+    /**
+     * Shows a finished turn that started outside this controller (an alert
+     * interaction) with the same rendering as a bubble turn: the owner request,
+     * the server steps and the final answer. The caller expands the panel.
+     */
+    fun showExternalTurn(turn: PhoneAgentTurn, request: String?) {
+        turnJob?.cancel()
+        turnJob = null
+        unregisterTurn()
+        activeTurnId = null
+        renderedSteps = 0
+        answerRendered = false
+        errorRendered = false
+        lastTurn = turn
+        val owner = request?.trim().orEmpty()
+        _state.update { state ->
+            state.copy(
+                messages = buildList {
+                    addAll(state.messages)
+                    if (owner.isNotEmpty()) add(BubbleChatMessage(BubbleMessageRole.OWNER, owner))
+                },
+                phase = BubbleChatPhase.SENDING,
+                canRetry = false,
+                lastRequest = owner,
+                note = null,
+            )
+        }
+        apply(turn)
+    }
+
+    /**
+     * Shows a finished alert interaction when its turn cannot be loaded: the
+     * interaction already carries the final answer (or the short failure).
+     */
+    fun showExternalResult(request: String?, answer: String, failure: String?) {
+        turnJob?.cancel()
+        turnJob = null
+        unregisterTurn()
+        activeTurnId = null
+        renderedSteps = 0
+        answerRendered = false
+        errorRendered = false
+        val owner = request?.trim().orEmpty()
+        val result = answer.trim()
+        val error = failure?.trim().orEmpty()
+        _state.update { state ->
+            state.copy(
+                messages = buildList {
+                    addAll(state.messages)
+                    if (owner.isNotEmpty()) add(BubbleChatMessage(BubbleMessageRole.OWNER, owner))
+                    if (result.isNotEmpty()) {
+                        add(BubbleChatMessage(BubbleMessageRole.ANSWER, result))
+                    } else {
+                        add(BubbleChatMessage(BubbleMessageRole.ERROR, error.ifEmpty { MESSAGE_FAILED }))
+                    }
+                },
+                phase = if (result.isNotEmpty()) BubbleChatPhase.DONE else BubbleChatPhase.FAILED,
+                canRetry = false,
+                lastRequest = owner,
+                note = null,
+            )
+        }
+    }
+
+    /** Explicit status line for work that is not a bubble turn. */
+    fun showNote(text: String) {
+        val note = text.trim()
+        _state.update { it.copy(note = note.ifEmpty { null }) }
+    }
+
+    /** Clears [note] only when it is still the one on screen. */
+    fun clearNote(note: String) {
+        _state.update { state ->
+            if (state.note == note) state.copy(note = null) else state
         }
     }
 
@@ -252,6 +336,7 @@ class BubbleChatController(
                 messages = it.messages + BubbleChatMessage(BubbleMessageRole.ERROR, message),
                 phase = BubbleChatPhase.FAILED,
                 canRetry = true,
+                note = null,
             )
         }
     }

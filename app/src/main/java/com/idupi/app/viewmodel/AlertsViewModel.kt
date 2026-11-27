@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.idupi.app.IduPiApp
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.inbox.AlertOpener
+import com.idupi.app.data.inbox.AlertOpenPrompt
 import com.idupi.app.data.inbox.InboxConversationGroup
 import com.idupi.app.data.inbox.InboxConversationGroups
 import com.idupi.app.data.inbox.InboxNotifier
@@ -13,6 +14,7 @@ import com.idupi.app.data.inbox.InboxReadyReply
 import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.inbox.inboxConversationKey
 import com.idupi.app.data.phone.approval.AlertInteractionTurns
+import com.idupi.app.data.phone.bubble.BubbleRequestHost
 import com.idupi.app.data.phone.approval.ApprovalCardText
 import com.idupi.app.data.phone.approval.ApprovalDecisionFlow
 import com.idupi.app.data.phone.approval.PendingApprovalsStore
@@ -22,12 +24,14 @@ import com.idupi.app.data.settings.SettingsRepository
 import com.idupi.app.domain.model.InboxDigest
 import com.idupi.app.domain.model.InboxDigestScope
 import com.idupi.app.domain.model.InboxDigestStatus
+import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxImportance
 import com.idupi.app.domain.model.InboxInteraction
 import com.idupi.app.domain.model.InboxInteractionStatus
 import com.idupi.app.domain.model.InboxItem
 import com.idupi.app.domain.model.InboxItemState
 import com.idupi.app.domain.model.InboxItemStatus
+import com.idupi.app.domain.model.PhoneAgentTurnStartResult
 import com.idupi.app.domain.model.PhoneApproval
 import com.idupi.app.domain.model.PhoneApprovalDecisionResult
 import com.idupi.app.domain.model.Project
@@ -290,18 +294,42 @@ class AlertsViewModel(
         hasReplyAction(group.conversationKey)
 
     /**
-     * One-tap "Abrir" from Alertas (alert actions T2): the cached content
-     * intent of the captured notification, then the source app's launcher.
-     * The screen is in the foreground here, so the platform allows the start;
-     * a dead target leaves a short inline error.
+     * One-tap "Abrir" from Alertas (alert actions T2 + follow-up).
+     *
+     * The cached content intent and the notification still in the shade open
+     * the exact thread directly. Otherwise the app starts a phone-agent owner
+     * turn that navigates the source app to the conversation, shows progress in
+     * the bubble and launches the app immediately; the launcher is the only
+     * fallback when the turn cannot start.
      */
     fun openAlert(item: InboxItem) {
-        val opened = AlertOpener.open(
-            IduPiApp.instance,
-            conversationKeyFor(item),
-            item.packageName,
-        )
-        if (!opened) _errorMessage.value = "No se pudo abrir el aviso."
+        val context = IduPiApp.instance
+        val conversationKey = conversationKeyFor(item)
+        if (AlertOpener.openExisting(context, conversationKey, item.notificationKey)) return
+        viewModelScope.launch {
+            val prompt = AlertOpenPrompt.text(
+                conversation = item.conversation,
+                appLabel = InboxApp.displayLabel(item.appLabel, item.app),
+            )
+            val result = try {
+                client.startPhoneAgentTurn(prompt)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                PhoneAgentTurnStartResult.Failure()
+            }
+            if (result is PhoneAgentTurnStartResult.Started) {
+                // The owner started this navigation turn from this phone: the
+                // gate accepts the steps the server auto-approves for it.
+                AlertInteractionTurns.started(result.turn.id)
+                BubbleRequestHost.showStatus(AlertOpenPrompt.OPENING)
+            }
+            // The app launches in both paths: the owner sees progress while the
+            // agent navigates, or this is the launcher fallback.
+            if (!AlertOpener.launchPackage(context, item.packageName)) {
+                _errorMessage.value = "No se pudo abrir el aviso."
+            }
+        }
     }
 
     fun isSilenced(conversationKey: String): Boolean =

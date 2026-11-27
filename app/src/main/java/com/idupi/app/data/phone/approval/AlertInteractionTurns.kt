@@ -30,6 +30,9 @@ object AlertInteractionTurns {
 
     /** Item ids whose interaction the owner started here (covers a lost POST reply). */
     private val startedItems = LinkedHashSet<String>()
+
+    /** Turn ids whose finished answer was already presented (bubble or notification). */
+    private val presentedTurns = LinkedHashSet<String>()
     private val lock = Any()
 
     /** Pure decision: a running turn registers, a terminal one removes, everything else ignores. */
@@ -97,9 +100,26 @@ object AlertInteractionTurns {
                     startedItems.remove(item.id)
                 }
                 OwnerTurnRegistry.remove(turnId)
+                presentOnce(item, interaction, turnId)
             }
             AlertTurnAction.IGNORE -> Unit
         }
+    }
+
+    /**
+     * The finished interaction is shown once: in the bubble when the overlay
+     * accepts it, otherwise as a notification. A repeated poll of the same
+     * terminal item never presents twice.
+     */
+    private fun presentOnce(item: InboxItem, interaction: InboxInteraction, turnId: String) {
+        val first = synchronized(lock) {
+            presentedTurns.add(turnId).also {
+                while (presentedTurns.size > MAX_TRACKED) {
+                    presentedTurns.remove(presentedTurns.first())
+                }
+            }
+        }
+        if (first) AlertAnswerHost.present(item, interaction)
     }
 
     fun observe(interaction: InboxInteraction?, nowMillis: Long = System.currentTimeMillis()) {
@@ -134,6 +154,7 @@ object AlertInteractionTurns {
         synchronized(lock) {
             startedHere.clear()
             startedItems.clear()
+            presentedTurns.clear()
         }
     }
 }

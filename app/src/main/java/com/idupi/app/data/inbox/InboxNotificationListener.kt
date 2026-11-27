@@ -1,6 +1,7 @@
 package com.idupi.app.data.inbox
 
 import android.app.Notification
+import android.app.PendingIntent
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -144,6 +145,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         super.onListenerConnected()
         connected = true
         InboxCaptureController.attach(this)
+        InboxActiveNotifications.attach(this)
         InboxCaptureDiagnostics.onListenerConnected()
         startSettingsWatch()
         startReminderLoop()
@@ -164,6 +166,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     override fun onListenerDisconnected() {
         connected = false
         InboxCaptureController.detach(this)
+        InboxActiveNotifications.detach(this)
         InboxCaptureDiagnostics.onListenerDisconnected()
         stopSettingsWatch()
         stopReminderLoop()
@@ -209,6 +212,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     override fun onDestroy() {
         connected = false
         InboxCaptureController.detach(this)
+        InboxActiveNotifications.detach(this)
         InboxCaptureDiagnostics.onListenerDisconnected()
         stopSettingsWatch()
         stopReminderLoop()
@@ -408,6 +412,28 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             pairs.add(posted to snapshot)
         }
         return pairs
+    }
+
+    /**
+     * The active notification's content intent for [conversationKey], used by
+     * the open-alert path after a process restart: the process-local session is
+     * empty but the notification is still in the shade. The parser is the same
+     * one the capture uses, and the item's app is added to the follow set so an
+     * unfollowed conversation can still be opened.
+     */
+    internal fun activeContentIntentForConversation(conversationKey: String): PendingIntent? {
+        val (app, conversation) = InboxConversationKeys.split(conversationKey) ?: return null
+        return runCatching {
+            snapshotActiveNotifications().firstNotNullOfOrNull { (sbn, snapshot) ->
+                val captured = NotificationParser.parse(snapshot, followedApps + app)
+                    ?: return@firstNotNullOfOrNull null
+                if (captured.app == app && captured.conversation == conversation) {
+                    sbn.notification?.contentIntent
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
     }
 
     /** The connect-time scan must never crash the listener (Android disables it). */

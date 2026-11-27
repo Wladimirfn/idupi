@@ -18,6 +18,8 @@ class AlertInteractionTurnsTest {
 
     @After
     fun tearDown() {
+        AlertAnswerHost.detach()
+        AlertAnswerHost.detachFallback()
         AlertInteractionTurns.clear()
         OwnerTurnRegistry.clear()
     }
@@ -146,5 +148,55 @@ class AlertInteractionTurnsTest {
         )
 
         assertFalse(OwnerTurnRegistry.hasActiveTurn(nowMillis = 1_001L))
+    }
+
+    @Test
+    fun `a finished interaction is presented once in the bubble`() {
+        var bubbleCalls = 0
+        var fallbackCalls = 0
+        AlertAnswerHost.attach { _, _ ->
+            bubbleCalls += 1
+            true
+        }
+        AlertAnswerHost.attachFallback { _, _ -> fallbackCalls += 1 }
+        AlertInteractionTurns.started("pat-0123456789ab", nowMillis = 1_000L)
+        val item = InboxItem(
+            id = "inb-0123456789ab",
+            interaction = InboxInteraction(
+                status = InboxInteractionStatus.DONE,
+                instruction = "envíale el mensaje",
+                answer = "Listo",
+                turnId = "pat-0123456789ab",
+            ),
+        )
+
+        AlertInteractionTurns.observe(item, nowMillis = 2_000L)
+        AlertInteractionTurns.observe(item, nowMillis = 3_000L)
+
+        assertEquals(1, bubbleCalls)
+        assertEquals(0, fallbackCalls)
+    }
+
+    @Test
+    fun `a hidden bubble presents the notification fallback`() {
+        var fallbackCalls = 0
+        AlertAnswerHost.attach { _, _ -> false }
+        AlertAnswerHost.attachFallback { _, _ -> fallbackCalls += 1 }
+        AlertInteractionTurns.started("pat-0123456789ab", nowMillis = 1_000L)
+
+        AlertInteractionTurns.observe(
+            InboxItem(
+                id = "inb-0123456789ab",
+                interaction = InboxInteraction(
+                    status = InboxInteractionStatus.FAILED,
+                    instruction = "envíale el mensaje",
+                    error = "El agente no pudo completar el pedido.",
+                    turnId = "pat-0123456789ab",
+                ),
+            ),
+            nowMillis = 2_000L,
+        )
+
+        assertEquals(1, fallbackCalls)
     }
 }

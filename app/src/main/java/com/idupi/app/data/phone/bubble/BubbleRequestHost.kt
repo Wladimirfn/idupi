@@ -19,16 +19,35 @@ object BubbleRequestHost {
     private val lock = Any()
 
     private var handler: ((String) -> Boolean)? = null
+    private var statusHandler: ((String) -> Boolean)? = null
 
     fun attach(handler: (String) -> Boolean) {
         synchronized(lock) { this.handler = handler }
     }
 
     fun detach() {
-        synchronized(lock) { handler = null }
+        synchronized(lock) {
+            handler = null
+            statusHandler = null
+        }
+    }
+
+    /** The overlay's panel can show a line without starting a turn. */
+    fun attachStatus(handler: (String) -> Boolean) {
+        synchronized(lock) { statusHandler = handler }
     }
 
     fun isAttached(): Boolean = synchronized(lock) { handler != null }
+
+    /**
+     * Shows a transient status line in the bubble (alert open: "Abriendo la
+     * conversación…"). False means the bubble is hidden, so the caller keeps
+     * its own progress path (launching the app) and never waits on it.
+     */
+    fun showStatus(text: String): Boolean {
+        val current = synchronized(lock) { statusHandler } ?: return false
+        return current(text)
+    }
 
     /**
      * Hands [text] to the attached overlay as if the owner had typed it: the

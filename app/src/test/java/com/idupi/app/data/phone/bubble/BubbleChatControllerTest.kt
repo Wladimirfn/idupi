@@ -555,6 +555,56 @@ class BubbleChatControllerTest {
         assertFalse(OwnerTurnRegistry.isActive(NEXT_TURN_ID))
     }
 
+    @Test
+    fun `an external finished turn renders the request, steps and answer`() = runTest {
+        val controller = controller()
+        controller.showExternalTurn(
+            turn(
+                status = PhoneAgentTurnStatus.DONE,
+                steps = listOf(step("action", "Abrió Messenger")),
+                answer = "Listo",
+            ),
+            request = "envíale el mensaje",
+        )
+
+        val state = controller.state.value
+        assertEquals(BubbleChatPhase.DONE, state.phase)
+        assertEquals(
+            listOf(BubbleMessageRole.OWNER, BubbleMessageRole.STEP, BubbleMessageRole.ANSWER),
+            state.messages.map { it.role },
+        )
+        assertEquals("Listo", state.messages.last().text)
+    }
+
+    @Test
+    fun `an external failure without a turn shows the interaction error`() = runTest {
+        val controller = controller()
+        controller.showExternalResult(
+            request = "abre la conversación",
+            answer = "",
+            failure = "El agente no pudo entrar.",
+        )
+
+        val state = controller.state.value
+        assertEquals(BubbleChatPhase.FAILED, state.phase)
+        assertTrue(
+            state.messages.any {
+                it.role == BubbleMessageRole.ERROR && it.text == "El agente no pudo entrar."
+            },
+        )
+    }
+
+    @Test
+    fun `a note is the status line until the next result`() = runTest {
+        val controller = controller()
+        controller.showNote("Abriendo la conversación…")
+
+        assertEquals("Abriendo la conversación…", controller.state.value.statusLine())
+
+        controller.showExternalResult(request = "x", answer = "Listo", failure = null)
+        assertNull(controller.state.value.statusLine())
+    }
+
     private companion object {
         const val TURN_ID = "pat-1a2b3c4d5e6f"
         const val NEXT_TURN_ID = "pat-2b3c4d5e6f01"

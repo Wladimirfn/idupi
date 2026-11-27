@@ -504,7 +504,12 @@ class PhoneCommandExecutor(
         val packageName = item?.packageName?.takeIf { it.isNotBlank() }
             ?: cachedPackage?.takeIf { it.isNotBlank() }
             ?: findPackageByConversationKey(conversationKey)
-        val opened = AlertOpener.open(service, conversationKey, packageName)
+        val opened = AlertOpener.open(
+            service,
+            conversationKey,
+            packageName,
+            notificationKey = item?.notificationKey,
+        )
         return if (opened) {
             CommandOutcome.success(buildJsonObject { put("text", "Aviso abierto.") })
         } else {
