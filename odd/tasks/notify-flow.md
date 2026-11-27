@@ -100,7 +100,48 @@ answers in one tap; the bubble header uses icons (minimize, expand -> Alertas).
 - [ ] T6 Live test on the owner's phone.
 - [ ] T7 Research then implement: keep the source app's notification from
       showing (per-app channel muting through the shell bridge, DND policy or
-      snooze), so IDUPI is the one that notifies.
+      snooze), so IDUPI is the one that notifies. Owner 2026-11-27 20:40:
+      "avancemos" while T6 soaks. Split:
+  - [x] T7a Helper 0.6 (d7c81e5, work-1; app 1658 + helper 13 tests ok,
+        live probe rides T7b's toggle): actions `channels <pkg>` (id, name, importance,
+        ringtone usage flag) and `channel-importance <pkg> <channelId> <1..5>`
+        (never 0/NONE: it blocks listener delivery) through the hidden
+        `INotificationManager.getNotificationChannelsForPackage` /
+        `updateNotificationChannelForPackage` (shell holds STATUS_BAR_SERVICE;
+        the adopted identity must pass `enforceSystemOrSystemUI`); the bridge
+        starts with `am instrument --no-hidden-api-checks`. Live probe on the
+        S24 before T7b.
+  - [x] T7b (cf14783 work-1 + e40f66e dedupe; app 1686 ok; live pending)
+        App "Avisos solo de IDUPI" (Ajustes toggle, off by default): for
+        each followed chat/mail package, lower every channel above LOW to LOW
+        and persist the original importance; skip call/ringtone channels
+        (ringtone audio usage or call|llamada|voip in id/name) so calls still
+        ring; a newly seen channel above LOW on a captured post is lowered and
+        recorded; restore everything on toggle off and when the listener
+        disconnects or capture is unhealthy; the A1 clear and InboxNotifier
+        keep working as today, and IDUPI posts an immediate audible notice for
+        captured chat messages from muted packages (updated by the processed
+        alert). Tests.
+
+## T7 progress (2026-11-27 20:52)
+
+- T7a d7c81e5 (work-1): helper 0.6 `channels <pkg>` / `channel-importance
+  <pkg> <id> <1..5>` via hidden INotificationManager; bridge starts with
+  `--no-hidden-api-checks`.
+- T7b cf14783 (work-1): Ajustes -> Alertas card "Avisos solo de IDUPI"
+  (`inbox_quiet_alerts_enabled`, default off); `data/inbox/quiet/` ledger
+  persisted before each write, call/ringtone channels skipped, restore on
+  toggle off / listener disconnect / unfollow, retry on bridge ready; IDUPI
+  notice on channel "Mensajes de tus apps", same conversation id as the stack;
+  logs `IdupiQuiet`.
+- e40f66e (parent review): chat apps re-post the same notification, which
+  rang IDUPI again for the same message; `QuietNoticeDedupe` keeps the last
+  announced text hash per conversation, cleared on closure. 4 tests.
+- 1.86-avisos-idupi (versionCode 87) via Entregas `dlv-d8c172f54efc` (owner
+  away from home, adb off). Live probe pending: toggle on, check `IdupiQuiet`
+  for helper SecurityException (adopted identity vs enforceSystemOrSystemUI),
+  WhatsApp message arrives silent from WhatsApp and audible from IDUPI, calls
+  still ring, toggle off restores.
 
 ## T7 research (consult-1, 2026-11-27; AOSP android16 sources in the run log)
 
