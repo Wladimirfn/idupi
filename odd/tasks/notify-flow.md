@@ -69,13 +69,13 @@ answers in one tap; the bubble header uses icons (minimize, expand -> Alertas).
       place) with "Responder" and, for groups, "Resumir ahora"; Alertas
       conversation card uses the stack summary/reply and shows "Resumir ahora"
       for groups. Tests.
-- [ ] T3 Bubble Navi: `InboxAlertHost` (mirrors `SuggestionBubbleHost`) fed by
+- [x] T3 Bubble Navi: `InboxAlertHost` (mirrors `SuggestionBubbleHost`) fed by
       newly-ready items at the owner's level; wiggle + chip + count badge;
       compact list card with Responder / Abrir / Copiar; F1 suggestion merged
       as a row type. Tests for the policy/state.
-- [ ] T4 Bubble header: icon buttons (minimize glyph, expand -> Alertas via
+- [x] T4 Bubble header: icon buttons (minimize glyph, expand -> Alertas via
       `openAlerts()`); content descriptions for accessibility.
-- [ ] T5 Setting "Avisos en la burbuja" (Ajustes > Alertas) + group digest
+- [x] T5 Setting "Avisos en la burbuja" (Ajustes > Alertas) + group digest
       interval.
 - [ ] T6 Live test on the owner's phone.
 - [ ] T7 Research then implement: keep the source app's notification from
@@ -113,13 +113,16 @@ answers in one tap; the bubble header uses icons (minimize, expand -> Alertas).
 | Task | Commit | Checks |
 |------|--------|--------|
 | T1 | ef7626d | work-2: `isGroup`, `stackCount`, `supersededBy`, digest fields on items; 15 s debounce per conversation, newest item analyzed with the open stack (20 items, 16k chars), older entries settle without runs; groups stored ready/low and digested by `inbox-group-scheduler.mjs` every `groupDigestMinutes` (default 30); digest returns importance. Server tests 169 ok (spot 104 ok); full suite only the known sessions-runtime flake. |
-| T2 | (this commit) | work-1: `isGroupConversation` captured and uploaded; one phone notification per conversation (`InboxNotificationStack`, stable id, 5 lines, count, stack summary) with "Responder" and, for groups, "Resumir ahora" (`InboxStackActionReceiver`); Alertas card uses digest/newest summary, groups show "Resumir ahora". App 1617 ok, `assembleRelease` ok. |
+| T3 + T4 + T5 | (working tree) | T5: `BubbleAlertLevel` DataStore key next to the phone bubble switch ("Solo importantes" / "Medios e importantes + mensajes", default the second); `InboxAlertsSection` shows both options and the group digest 15/30/60/120, saved on selection through `PUT /inbox/config` (`groupDigestMinutes` added to `InboxConfig`/`updateInboxConfig`; the Analyst Save preserves it). T3: pure `InboxAlertPolicy` (level/type qualification, superseded skip, newest per conversation, chip text, badge count, row actions) + `InboxAlertHost` fed once per newly-ready item by the listener's existing reminder poll; overlay reuses the F1 pending/gate/chip/card machinery, shows a count badge, and opens a compact scrolling card (4 rows visible) with Responder (quick reply + conversation `handled`), Abrir (F1 open path + handled), Copiar, "Ver en Alertas", and the F1 suggestion as a Pegar/Copiar row. T4: panel header now has compact "—" / "▤" glass icon buttons with content descriptions "Minimizar" and "Abrir Alertas". Full suite: `:app:testDebugUnitTest` 1629 ok, `assembleRelease` ok. No commit yet. |
+| T3-T5 | e5fbd4d | work-1: `InboxAlertPolicy` + `InboxAlertHost` fed once by the listener poll (level filter, superseded skipped, one row per conversation), wiggle + chip + numeric badge, compact list card (Responder / Abrir / Copiar, Ver en Alertas; F1 suggestion as a Pegar row), header icons "—" Minimizar and "▤" Abrir Alertas, Ajustes "Avisos en la burbuja" (`inbox_bubble_alert_level`) and group digest interval chips (15/30/60/120 -> `groupDigestMinutes`). App 1629 ok. 1.84-avisos-navi (versionCode 85) installed by adb; server restarted with T1. |
+| T2 | 33d3959 | work-1: `isGroupConversation` captured and uploaded; one phone notification per conversation (`InboxNotificationStack`, stable id, 5 lines, count, stack summary) with "Responder" and, for groups, "Resumir ahora" (`InboxStackActionReceiver`); Alertas card uses digest/newest summary, groups show "Resumir ahora". App 1617 ok, `assembleRelease` ok. |
 | T2 | (working tree) | Capture: `snapshotOf` reads `MessagingStyle.isGroupConversation` into `NotificationSnapshot`/`CapturedMessage`; `InboxMessageRequest.isGroup` (false omitted; mail false) and the retry queue persist it. Items parse `isGroup`, `stackCount` and the server's flat `digestSummary` / `digestSuggestedReply` / `digestImportance` (plus an optional nested digest and legacy defaults). Notifier: one notification id per conversation key (`InboxNotificationStack`), InboxStyle lines oldest→newest (max 5), count in the title, attached digest/summary as the body, `setOnlyAlertOnce`; "Responder" sends the stack suggestion through `ReplyActionRegistry` and closes the conversation `handled` (new `InboxStackActionReceiver`), "Resumir ahora" runs `requestInboxDigest` for groups. Alertas conversation card resolves summary/reply from the digest or the newest item, singular/plural count, and groups use the conversation card with "Resumir ahora" even with one item. Silent capture summary untouched. `:app:testDebugUnitTest` 1617 ok, `assembleRelease` ok. Server T1 runs in parallel and was not touched. |
 
 ## Next step
 
-T1 and T2 are implemented; T3 (Navi bubble) and T4 (bubble header) follow, then
-T5 settings and T6 live test. Live-validate T2 on the phone: a 1:1 burst stays
-as one notification updated in place with the count and "Responder"; a group
-shows "Resumir ahora"; check `adb logcat -s InboxStackAction` after either
-action.
+T1-T5 implemented; run T6 on the owner's phone: a ready medium/high alert or a
+chat with a suggested reply must wiggle the bubble, show the chip and keep the
+count badge; the card's Responder/Abrir/Copiar must update the badge and round
+trip to Alertas; group "Resumir ahora" and the interval setting must hit the
+PC. T7 (route notifications instead of letting the source app show them) is
+still research.
