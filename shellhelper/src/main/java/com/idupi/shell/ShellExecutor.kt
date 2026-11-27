@@ -63,6 +63,14 @@ class ShellExecutor(private val context: Context) {
             ShellAction.UNINSTALL -> uninstall(
                 request.packageName ?: return failure("falta el paquete")
             )
+            ShellAction.CHANNELS -> channels(
+                request.packageName ?: return failure("falta el paquete")
+            )
+            ShellAction.CHANNEL_IMPORTANCE -> setChannelImportance(
+                request.packageName ?: return failure("falta el paquete"),
+                request.channelId ?: return failure("falta el canal"),
+                request.importance ?: return failure("falta la importancia"),
+            )
         }
     }
 
@@ -426,6 +434,23 @@ class ShellExecutor(private val context: Context) {
         method.invoke(manager, Long.MAX_VALUE, null)
         true
     }.getOrDefault(false)
+
+    // --- notification channels (T7a) -------------------------------------
+
+    private fun channels(packageName: String): ShellExecution {
+        val result = NotificationChannelBridge(context).list(packageName)
+        return ShellExecution(result.ok, result.text, "api")
+    }
+
+    private fun setChannelImportance(
+        packageName: String,
+        channelId: String,
+        importance: Int,
+    ): ShellExecution {
+        val result = NotificationChannelBridge(context)
+            .setImportance(packageName, channelId, importance)
+        return ShellExecution(result.ok, result.text, "api")
+    }
 
     // --- process helpers -------------------------------------------------
 

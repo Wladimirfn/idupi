@@ -81,6 +81,79 @@ class ShellBridgeClient private constructor(private val appContext: Context) {
         bundle.toResult()
     }
 
+    /**
+     * Lists another app's notification channels through the helper (T7a).
+     *
+     * The helper answers one TAB line per channel, or an empty text when the
+     * package has none; a malformed answer fails the result instead of
+     * returning a half-parsed list.
+     */
+    suspend fun channels(packageName: String): Result<ChannelListResult> = resultOf {
+        val extras = Bundle().apply {
+            putString(EXTRA_ACTION, ACTION_CHANNELS)
+            putString(EXTRA_PACKAGE, packageName)
+        }
+        val bundle = call(BRIDGE_URI, METHOD_SHELL, null, extras, DEFAULT_TIMEOUT_MS)
+            ?: throw BridgeUnavailableException()
+        bundle.toChannelListResult()
+    }
+
+    /**
+     * Changes one channel's importance through the helper (T7a). The result
+     * carries the importance the system read back, not the requested one.
+     */
+    suspend fun setChannelImportance(
+        packageName: String,
+        channelId: String,
+        importance: Int,
+    ): Result<ChannelImportanceResult> = resultOf {
+        val extras = Bundle().apply {
+            putString(EXTRA_ACTION, ACTION_CHANNEL_IMPORTANCE)
+            putString(EXTRA_PACKAGE, packageName)
+            putString(EXTRA_CHANNEL_ID, channelId)
+            putInt(EXTRA_IMPORTANCE, importance)
+        }
+        val bundle = call(BRIDGE_URI, METHOD_SHELL, null, extras, DEFAULT_TIMEOUT_MS)
+            ?: throw BridgeUnavailableException()
+        bundle.toChannelImportanceResult()
+    }
+
+    private fun Bundle.toChannelListResult(): ChannelListResult {
+        val ok = getBoolean(EXTRA_OK, false)
+        val text = getString(EXTRA_TEXT).orEmpty()
+        val path = getString(EXTRA_PATH)
+        if (!ok) {
+            return ChannelListResult(ok = false, channels = emptyList(), text = text, path = path)
+        }
+        return when (val parsed = NotificationChannelOutput.parseChannels(text)) {
+            is ChannelListParse.Parsed ->
+                ChannelListResult(ok = true, channels = parsed.channels, text = text, path = path)
+            is ChannelListParse.Invalid -> ChannelListResult(
+                ok = false,
+                channels = emptyList(),
+                text = MALFORMED_RESPONSE,
+                path = path,
+            )
+        }
+    }
+
+    private fun Bundle.toChannelImportanceResult(): ChannelImportanceResult {
+        val ok = getBoolean(EXTRA_OK, false)
+        val text = getString(EXTRA_TEXT).orEmpty()
+        val path = getString(EXTRA_PATH)
+        if (!ok) {
+            return ChannelImportanceResult(ok = false, importance = null, text = text, path = path)
+        }
+        val importance = NotificationChannelOutput.parseImportance(text)
+            ?: return ChannelImportanceResult(
+                ok = false,
+                importance = null,
+                text = MALFORMED_RESPONSE,
+                path = path,
+            )
+        return ChannelImportanceResult(ok = true, importance = importance, text = text, path = path)
+    }
+
     private fun Bundle.toResult(): BridgeResult {
         val ok = getBoolean(EXTRA_OK, false)
         val text = getString(EXTRA_TEXT)?.takeIf { it.isNotBlank() }
@@ -133,10 +206,15 @@ class ShellBridgeClient private constructor(private val appContext: Context) {
         private const val METHOD_SHELL = "shell"
         private const val METHOD_KICK = "kick-accessibility"
 
+        private const val ACTION_CHANNELS = "channels"
+        private const val ACTION_CHANNEL_IMPORTANCE = "channel-importance"
+
         private const val EXTRA_ACTION = "action"
         private const val EXTRA_PACKAGE = "package"
         private const val EXTRA_MODE = "mode"
         private const val EXTRA_TOPIC = "topic"
+        private const val EXTRA_CHANNEL_ID = "channelId"
+        private const val EXTRA_IMPORTANCE = "importance"
 
         private const val EXTRA_OK = "ok"
         private const val EXTRA_TEXT = "text"
@@ -150,6 +228,8 @@ class ShellBridgeClient private constructor(private val appContext: Context) {
         private const val UNINSTALL_TIMEOUT_MS = 60_000L
         private const val TRIM_TIMEOUT_MS = 70_000L
         private const val KICK_TIMEOUT_MS = 10_000L
+
+        private const val MALFORMED_RESPONSE = "Respuesta inválida del ayudante."
 
         private val LOCK = Any()
 

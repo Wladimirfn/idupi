@@ -14,7 +14,8 @@ import java.util.Locale
  * Shell bridge instrumentation inside the helper package (phone-shell).
  *
  * Started from adb with
- * `am instrument -w -r [-e flags N] com.idupi.shell/.ShellBridgeInstrumentation`.
+ * `am instrument -w -r --no-hidden-api-checks [-e flags N]
+ * com.idupi.shell/.ShellBridgeInstrumentation`.
  * It runs in com.idupi.shell's own process, so the force-stop that
  * `am instrument` performs hits only the helper, never com.idupi.app.
  *

@@ -4,8 +4,8 @@ package com.idupi.shell
  * Typed shell request the helper accepts (phone-shell T4/T4b contract).
  *
  * Mirrors the app-side `ShellOperation`: info topic, trim-caches, force-stop,
- * background allow/ignore, disable, enable and uninstall. Nothing else is
- * reachable.
+ * background allow/ignore, disable, enable and uninstall, plus the T7a
+ * notification-channel reads/writes. Nothing else is reachable.
  */
 enum class ShellAction(val wire: String) {
     INFO("info"),
@@ -15,6 +15,12 @@ enum class ShellAction(val wire: String) {
     DISABLE("disable"),
     ENABLE("enable"),
     UNINSTALL("uninstall"),
+
+    /** T7a: list one package's notification channels. */
+    CHANNELS("channels"),
+
+    /** T7a: set one channel's importance (1..5). */
+    CHANNEL_IMPORTANCE("channel-importance"),
 }
 
 enum class ShellMode(val wire: String) {
@@ -34,6 +40,8 @@ data class ShellRequest(
     val packageName: String? = null,
     val mode: ShellMode? = null,
     val topic: ShellTopic? = null,
+    val channelId: String? = null,
+    val importance: Int? = null,
 )
 
 sealed interface ShellValidation {
@@ -54,6 +62,11 @@ sealed interface ShellValidation {
 object ShellRequestValidator {
 
     const val MAX_PACKAGE_CHARS = 200
+    const val MAX_CHANNEL_ID_CHARS = 200
+
+    /** `IMPORTANCE_NONE` (0) is refused: it blocks listener delivery (T7). */
+    const val MIN_IMPORTANCE = 1
+    const val MAX_IMPORTANCE = 5
 
     /**
      * Packages the helper refuses to force-stop, background or disable. `enable`
@@ -80,6 +93,8 @@ object ShellRequestValidator {
         packageName: String?,
         mode: String?,
         topic: String?,
+        channelId: String? = null,
+        importance: Int? = null,
     ): ShellValidation {
         val requested = ShellAction.entries.firstOrNull { it.wire == action }
             ?: return ShellValidation.Invalid("acción inválida")
@@ -130,8 +145,62 @@ object ShellRequestValidator {
                     )
                 )
             }
+            ShellAction.CHANNELS -> {
+                if (modeValue != null || topicValue != null || channelId != null || importance != null) {
+                    return ShellValidation.Invalid("argumento no permitido")
+                }
+                val pkg = validatedPackage(packageName) ?: return packageError(packageName)
+                ShellValidation.Valid(ShellRequest(ShellAction.CHANNELS, packageName = pkg))
+            }
+            ShellAction.CHANNEL_IMPORTANCE -> {
+                if (modeValue != null || topicValue != null) {
+                    return ShellValidation.Invalid("argumento no permitido")
+                }
+                // Protected first: the list also names framework ids that the
+                // shape regex would reject. Lowering another app's channels is
+                // a write, so the same packages the helper refuses to stop are
+                // refused here.
+                if (packageName != null && packageName in PROTECTED_PACKAGES) {
+                    return ShellValidation.Invalid("paquete protegido")
+                }
+                val pkg = validatedPackage(packageName) ?: return packageError(packageName)
+                if (!isValidChannelId(channelId)) {
+                    return ShellValidation.Invalid(
+                        if (channelId.isNullOrEmpty()) "falta el canal" else "canal inválido",
+                    )
+                }
+                val value = importance ?: return ShellValidation.Invalid("falta la importancia")
+                if (value !in MIN_IMPORTANCE..MAX_IMPORTANCE) {
+                    return ShellValidation.Invalid("importancia inválida")
+                }
+                ShellValidation.Valid(
+                    ShellRequest(
+                        ShellAction.CHANNEL_IMPORTANCE,
+                        packageName = pkg,
+                        channelId = channelId,
+                        importance = value,
+                    )
+                )
+            }
         }
     }
+
+    private fun validatedPackage(packageName: String?): String? =
+        packageName?.takeIf {
+            it.length <= MAX_PACKAGE_CHARS && PACKAGE_NAME.matches(it)
+        }
+
+    private fun packageError(packageName: String?): ShellValidation.Invalid =
+        if (packageName.isNullOrEmpty()) {
+            ShellValidation.Invalid("falta el paquete")
+        } else {
+            ShellValidation.Invalid("paquete inválido")
+        }
+
+    private fun isValidChannelId(channelId: String?): Boolean =
+        !channelId.isNullOrEmpty() &&
+            channelId.length <= MAX_CHANNEL_ID_CHARS &&
+            channelId.none { it.isISOControl() }
 
     private fun packageOnly(
         action: ShellAction,

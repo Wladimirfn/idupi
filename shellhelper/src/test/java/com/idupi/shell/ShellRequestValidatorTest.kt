@@ -16,8 +16,17 @@ class ShellRequestValidatorTest {
         packageName: String? = null,
         mode: String? = null,
         topic: String? = null,
+        channelId: String? = null,
+        importance: Int? = null,
     ): ShellRequest {
-        val result = ShellRequestValidator.validate(action, packageName, mode, topic)
+        val result = ShellRequestValidator.validate(
+            action,
+            packageName,
+            mode,
+            topic,
+            channelId,
+            importance,
+        )
         assertTrue("expected valid for $action, got $result", result is ShellValidation.Valid)
         return (result as ShellValidation.Valid).request
     }
@@ -27,8 +36,17 @@ class ShellRequestValidatorTest {
         packageName: String? = null,
         mode: String? = null,
         topic: String? = null,
+        channelId: String? = null,
+        importance: Int? = null,
     ): String {
-        val result = ShellRequestValidator.validate(action, packageName, mode, topic)
+        val result = ShellRequestValidator.validate(
+            action,
+            packageName,
+            mode,
+            topic,
+            channelId,
+            importance,
+        )
         assertTrue("expected invalid for $action, got $result", result is ShellValidation.Invalid)
         return (result as ShellValidation.Invalid).message
     }
@@ -144,5 +162,115 @@ class ShellRequestValidatorTest {
         val exactly = "com." + "a".repeat(196)
         assertEquals(200, exactly.length)
         assertEquals(exactly, valid("force-stop", exactly).packageName)
+    }
+
+    @Test
+    fun `channels lists exactly one package`() {
+        assertEquals(
+            ShellRequest(ShellAction.CHANNELS, packageName = "com.whatsapp"),
+            valid("channels", "com.whatsapp"),
+        )
+        assertEquals("falta el paquete", invalid("channels"))
+        assertEquals("paquete inválido", invalid("channels", "whatsapp"))
+        assertEquals("paquete inválido", invalid("channels", "com.app\n"))
+        assertEquals("argumento no permitido", invalid("channels", "com.whatsapp", mode = "allow"))
+        assertEquals("argumento no permitido", invalid("channels", "com.whatsapp", topic = "memory"))
+        assertEquals(
+            "argumento no permitido",
+            invalid("channels", "com.whatsapp", channelId = "messages"),
+        )
+        assertEquals("argumento no permitido", invalid("channels", "com.whatsapp", importance = 2))
+        // Reading is harmless: protected packages are allowed.
+        assertEquals("com.android.systemui", valid("channels", "com.android.systemui").packageName)
+    }
+
+    @Test
+    fun `channel-importance takes package channel and importance`() {
+        assertEquals(
+            ShellRequest(
+                ShellAction.CHANNEL_IMPORTANCE,
+                packageName = "com.whatsapp",
+                channelId = "messages",
+                importance = ShellRequestValidator.MIN_IMPORTANCE,
+            ),
+            valid("channel-importance", "com.whatsapp", channelId = "messages", importance = 1),
+        )
+        assertEquals(
+            ShellRequest(
+                ShellAction.CHANNEL_IMPORTANCE,
+                packageName = "com.whatsapp",
+                channelId = "messages",
+                importance = ShellRequestValidator.MAX_IMPORTANCE,
+            ),
+            valid("channel-importance", "com.whatsapp", channelId = "messages", importance = 5),
+        )
+        assertEquals(
+            "falta el paquete",
+            invalid("channel-importance", channelId = "messages", importance = 2),
+        )
+        assertEquals(
+            "falta el canal",
+            invalid("channel-importance", "com.whatsapp", importance = 2),
+        )
+        assertEquals(
+            "falta la importancia",
+            invalid("channel-importance", "com.whatsapp", channelId = "messages"),
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid("channel-importance", "com.whatsapp", mode = "allow", channelId = "messages", importance = 2),
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid("channel-importance", "com.whatsapp", topic = "storage", channelId = "messages", importance = 2),
+        )
+    }
+
+    @Test
+    fun `channel-importance refuses NONE and values outside one to five`() {
+        listOf(0, -1, 6, Int.MAX_VALUE, Int.MIN_VALUE).forEach { value ->
+            assertEquals(
+                "importancia inválida",
+                invalid("channel-importance", "com.whatsapp", channelId = "messages", importance = value),
+            )
+        }
+    }
+
+    @Test
+    fun `channel ids are 1 to 200 characters without control characters`() {
+        assertEquals(
+            "falta el canal",
+            invalid("channel-importance", "com.whatsapp", channelId = "", importance = 2),
+        )
+        listOf("a\nb", "a\rb", "a\tb", "a\u0000b").forEach { id ->
+            assertEquals(
+                "canal inválido",
+                invalid("channel-importance", "com.whatsapp", channelId = id, importance = 2),
+            )
+        }
+        assertEquals(
+            "canal inválido",
+            invalid(
+                "channel-importance",
+                "com.whatsapp",
+                channelId = "a".repeat(ShellRequestValidator.MAX_CHANNEL_ID_CHARS + 1),
+                importance = 2,
+            ),
+        )
+        val exactly = "a".repeat(ShellRequestValidator.MAX_CHANNEL_ID_CHARS)
+        assertEquals(
+            exactly,
+            valid("channel-importance", "com.whatsapp", channelId = exactly, importance = 2).channelId,
+        )
+    }
+
+    @Test
+    fun `channel-importance refuses protected packages`() {
+        ShellRequestValidator.PROTECTED_PACKAGES.forEach { pkg ->
+            assertEquals(
+                "paquete protegido",
+                invalid("channel-importance", pkg, channelId = "messages", importance = 2),
+            )
+        }
     }
 }

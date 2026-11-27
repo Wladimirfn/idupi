@@ -82,6 +82,12 @@ class BridgeProvider : ContentProvider() {
             packageName = extras?.getString(EXTRA_PACKAGE),
             mode = extras?.getString(EXTRA_MODE),
             topic = extras?.getString(EXTRA_TOPIC),
+            channelId = extras?.getString(EXTRA_CHANNEL_ID),
+            importance = if (extras != null && extras.containsKey(EXTRA_IMPORTANCE)) {
+                extras.getInt(EXTRA_IMPORTANCE)
+            } else {
+                null
+            },
         )
         val request = when (validation) {
             is ShellValidation.Invalid -> return errorBundle(validation.message)
@@ -129,6 +135,8 @@ class BridgeProvider : ContentProvider() {
         const val EXTRA_PACKAGE = "package"
         const val EXTRA_MODE = "mode"
         const val EXTRA_TOPIC = "topic"
+        const val EXTRA_CHANNEL_ID = "channelId"
+        const val EXTRA_IMPORTANCE = "importance"
 
         const val RESULT_OK = "ok"
         const val RESULT_TEXT = "text"
