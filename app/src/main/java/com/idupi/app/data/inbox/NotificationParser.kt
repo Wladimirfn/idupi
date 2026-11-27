@@ -96,22 +96,58 @@ object NotificationParser {
         followedApps: Set<String>,
         ownPackageName: String = OWN_PACKAGE
     ): CapturedMessage? {
+        val (appId, conversation) =
+            conversationOf(snapshot, followedApps, ownPackageName) ?: return null
+        val postedAt = Instant.ofEpochMilli(snapshot.postTime).toString()
+        val preset = InboxApp.fromPackageName(snapshot.packageName)
+        return if (preset?.isMail == true) {
+            mail(snapshot, appId, conversation, postedAt)
+        } else {
+            messaging(snapshot, appId, conversation, postedAt)
+        }
+    }
+
+    /**
+     * The conversation a notification belongs to, even when [parse] will not
+     * upload it (blank text, aggregation row, already-captured key). The
+     * content-intent cache uses this to keep a child notification's intent for
+     * a captured conversation without ever taking a group summary.
+     *
+     * Null means "not a conversation notification": own package, ongoing,
+     * group summary, skipped category, unfollowed app, an aggregation row or a
+     * notification with no conversation/title at all.
+     */
+    fun conversationOf(
+        snapshot: NotificationSnapshot,
+        followedApps: Set<String>,
+        ownPackageName: String = OWN_PACKAGE
+    ): Pair<String, String>? {
         if (snapshot.packageName == ownPackageName) return null
         if (snapshot.isOngoing) return null
         if (snapshot.isGroupSummary) return null
         if (snapshot.category != null && snapshot.category in SKIPPED_CATEGORIES) return null
 
         val appId = InboxApp.appIdFor(snapshot.packageName)
-        // A preset is followed by its stable id; any other app by its package.
         if (appId !in followedApps && snapshot.packageName !in followedApps) return null
 
-        val postedAt = Instant.ofEpochMilli(snapshot.postTime).toString()
         val preset = InboxApp.fromPackageName(snapshot.packageName)
-        return if (preset?.isMail == true) {
-            mail(snapshot, appId, postedAt)
+        val conversation = if (preset?.isMail == true) {
+            snapshot.conversationTitle?.trim().takeUnless { it.isNullOrEmpty() }
+                ?: snapshot.title?.trim().orEmpty()
         } else {
-            messaging(snapshot, appId, postedAt)
+            val lastLine = snapshot.messagingLines.lastOrNull { !it.text.isNullOrBlank() }
+            val text = (lastLine?.text ?: snapshot.bigText ?: snapshot.text)
+                ?.trim().orEmpty()
+            // An aggregation row ("3 mensajes nuevos") is a summary of a
+            // summary, never a child conversation to open.
+            if (MESSAGING_SUMMARY.matches(text)) return null
+            val groupName = snapshot.conversationTitle?.trim().orEmpty()
+            val sender = lastLine?.sender?.trim().takeUnless { it.isNullOrEmpty() }
+                ?: snapshot.title?.trim().orEmpty()
+            groupName.ifEmpty { sender }
         }
+        if (conversation.isEmpty()) return null
+        return appId to conversation
     }
 
     /**
@@ -124,6 +160,7 @@ object NotificationParser {
     private fun messaging(
         snapshot: NotificationSnapshot,
         appId: String,
+        conversation: String,
         postedAt: String
     ): CapturedMessage? {
         val lastLine = snapshot.messagingLines.lastOrNull { !it.text.isNullOrBlank() }
@@ -135,10 +172,8 @@ object NotificationParser {
         if (text.isEmpty()) return null
         if (MESSAGING_SUMMARY.matches(text)) return null
 
-        val groupName = snapshot.conversationTitle?.trim().orEmpty()
         val sender = lastLine?.sender?.trim().takeUnless { it.isNullOrEmpty() }
             ?: snapshot.title?.trim().orEmpty()
-        val conversation = groupName.ifEmpty { sender }
 
         return CapturedMessage(
             app = appId,
@@ -159,13 +194,12 @@ object NotificationParser {
     private fun mail(
         snapshot: NotificationSnapshot,
         appId: String,
+        conversation: String,
         postedAt: String
     ): CapturedMessage? {
         val sender = snapshot.title?.trim().orEmpty()
         val text = (snapshot.bigText ?: snapshot.text)?.trim().orEmpty()
         if (text.isEmpty()) return null
-        val conversation = snapshot.conversationTitle?.trim().takeUnless { it.isNullOrEmpty() }
-            ?: sender
 
         return CapturedMessage(
             app = appId,

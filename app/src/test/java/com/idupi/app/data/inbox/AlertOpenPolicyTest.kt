@@ -13,55 +13,28 @@ class AlertOpenPolicyTest {
             AlertOpenPolicy.choose(
                 hasCachedIntent = true,
                 hasActiveNotification = true,
-                canStartTurn = true,
             ),
         )
     }
 
     @Test
-    fun `the active notification comes before the turn and the launcher`() {
+    fun `the active notification comes before the launcher`() {
         assertEquals(
             AlertOpenSource.ACTIVE_NOTIFICATION,
             AlertOpenPolicy.choose(
                 hasCachedIntent = false,
                 hasActiveNotification = true,
-                canStartTurn = true,
             ),
         )
     }
 
     @Test
-    fun `the UI starts a turn before falling back to the launcher`() {
-        assertEquals(
-            AlertOpenSource.PHONE_TURN,
-            AlertOpenPolicy.choose(
-                hasCachedIntent = false,
-                hasActiveNotification = false,
-                canStartTurn = true,
-            ),
-        )
-    }
-
-    @Test
-    fun `the command order stops at the launcher because the agent navigates`() {
-        assertEquals(
-            listOf(
-                AlertOpenSource.CACHED_INTENT,
-                AlertOpenSource.ACTIVE_NOTIFICATION,
-                AlertOpenSource.LAUNCHER,
-            ),
-            AlertOpenPolicy.orderedSources(
-                hasCachedIntent = true,
-                hasActiveNotification = true,
-                canStartTurn = false,
-            ),
-        )
+    fun `with neither intent the app launches`() {
         assertEquals(
             AlertOpenSource.LAUNCHER,
             AlertOpenPolicy.choose(
                 hasCachedIntent = false,
                 hasActiveNotification = false,
-                canStartTurn = false,
             ),
         )
     }
@@ -72,13 +45,11 @@ class AlertOpenPolicyTest {
             listOf(
                 AlertOpenSource.CACHED_INTENT,
                 AlertOpenSource.ACTIVE_NOTIFICATION,
-                AlertOpenSource.PHONE_TURN,
                 AlertOpenSource.LAUNCHER,
             ),
             AlertOpenPolicy.orderedSources(
                 hasCachedIntent = true,
                 hasActiveNotification = true,
-                canStartTurn = true,
             ),
         )
         assertEquals(
@@ -86,7 +57,6 @@ class AlertOpenPolicyTest {
             AlertOpenPolicy.orderedSources(
                 hasCachedIntent = false,
                 hasActiveNotification = false,
-                canStartTurn = false,
             ),
         )
     }

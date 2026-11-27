@@ -305,7 +305,6 @@ class PhoneBubbleOverlay(
         // the accessibility service is bound, which is the grant this host
         // checks; when it is off, the host refuses and the screen explains.
         BubbleRequestHost.attach(::openForOwnerRequest)
-        BubbleRequestHost.attachStatus(::showStatus)
         // alert-actions follow-up: a finished alert interaction shows its
         // answer in the same panel; a hidden bubble declines and the process
         // fallback posts the notification.
@@ -381,24 +380,6 @@ class PhoneBubbleOverlay(
         requestOrigin = BubbleRequestOrigin.TYPED
         IduPiClientProvider.configureFromStorage(service)
         controller.send(request)
-        return true
-    }
-
-    /**
-     * Shows a transient line for work the bubble did not start (alert open:
-     * "Abriendo la conversación…"). False when the owner's bubble setting keeps
-     * the window hidden; the caller still launches the app immediately.
-     */
-    private fun showStatus(text: String): Boolean {
-        if (!visible) return false
-        scope.launch {
-            if (mode == BubbleMode.COLLAPSED) expand()
-            controller.showNote(text)
-            // The navigation turn runs on the PC; the line is progress, not a
-            // permanent state. Clear it when the owner had time to read it.
-            delay(OPENING_NOTE_MS)
-            controller.clearNote(text)
-        }
         return true
     }
 
@@ -2739,9 +2720,6 @@ class PhoneBubbleOverlay(
         /** Idle breathing: 97% .. 100% over a slow cycle. */
         private const val IDLE_SCALE_MIN = 0.97f
         private const val IDLE_BREATH_MILLIS = 3_000L
-
-        /** How long the "Abriendo la conversación…" progress line stays. */
-        private const val OPENING_NOTE_MS = 8_000L
 
         /** Fill of the semantic approval banner; the stroke carries the colour. */
         private const val WARNING_FILL_ALPHA = 0.22f

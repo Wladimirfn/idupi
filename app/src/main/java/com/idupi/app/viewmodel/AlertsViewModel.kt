@@ -1,12 +1,12 @@
 package com.idupi.app.viewmodel
 
 import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idupi.app.IduPiApp
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.inbox.AlertOpener
-import com.idupi.app.data.inbox.AlertOpenPrompt
 import com.idupi.app.data.inbox.InboxConversationGroup
 import com.idupi.app.data.inbox.InboxConversationGroups
 import com.idupi.app.data.inbox.InboxNotifier
@@ -14,7 +14,6 @@ import com.idupi.app.data.inbox.InboxReadyReply
 import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.inbox.inboxConversationKey
 import com.idupi.app.data.phone.approval.AlertInteractionTurns
-import com.idupi.app.data.phone.bubble.BubbleRequestHost
 import com.idupi.app.data.phone.approval.ApprovalCardText
 import com.idupi.app.data.phone.approval.ApprovalDecisionFlow
 import com.idupi.app.data.phone.approval.PendingApprovalsStore
@@ -24,14 +23,12 @@ import com.idupi.app.data.settings.SettingsRepository
 import com.idupi.app.domain.model.InboxDigest
 import com.idupi.app.domain.model.InboxDigestScope
 import com.idupi.app.domain.model.InboxDigestStatus
-import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxImportance
 import com.idupi.app.domain.model.InboxInteraction
 import com.idupi.app.domain.model.InboxInteractionStatus
 import com.idupi.app.domain.model.InboxItem
 import com.idupi.app.domain.model.InboxItemState
 import com.idupi.app.domain.model.InboxItemStatus
-import com.idupi.app.domain.model.PhoneAgentTurnStartResult
 import com.idupi.app.domain.model.PhoneApproval
 import com.idupi.app.domain.model.PhoneApprovalDecisionResult
 import com.idupi.app.domain.model.Project
@@ -294,41 +291,21 @@ class AlertsViewModel(
         hasReplyAction(group.conversationKey)
 
     /**
-     * One-tap "Abrir" from Alertas (alert actions T2 + follow-up).
+     * One-tap "Abrir" from Alertas (alert actions follow-up).
      *
-     * The cached content intent and the notification still in the shade open
-     * the exact thread directly. Otherwise the app starts a phone-agent owner
-     * turn that navigates the source app to the conversation, shows progress in
-     * the bubble and launches the app immediately; the launcher is the only
-     * fallback when the turn cannot start.
+     * It behaves like tapping the Android notification: the cached content
+     * intent and the notification still in the shade open the exact thread.
+     * Opening an alert is never an agent interaction; if both are gone the app
+     * launches and a short message says the original alert is no longer
+     * available. The bubble is never opened from here.
      */
     fun openAlert(item: InboxItem) {
         val context = IduPiApp.instance
-        val conversationKey = conversationKeyFor(item)
-        if (AlertOpener.openExisting(context, conversationKey, item.notificationKey)) return
-        viewModelScope.launch {
-            val prompt = AlertOpenPrompt.text(
-                conversation = item.conversation,
-                appLabel = InboxApp.displayLabel(item.appLabel, item.app),
-            )
-            val result = try {
-                client.startPhoneAgentTurn(prompt)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                PhoneAgentTurnStartResult.Failure()
-            }
-            if (result is PhoneAgentTurnStartResult.Started) {
-                // The owner started this navigation turn from this phone: the
-                // gate accepts the steps the server auto-approves for it.
-                AlertInteractionTurns.started(result.turn.id)
-                BubbleRequestHost.showStatus(AlertOpenPrompt.OPENING)
-            }
-            // The app launches in both paths: the owner sees progress while the
-            // agent navigates, or this is the launcher fallback.
-            if (!AlertOpener.launchPackage(context, item.packageName)) {
-                _errorMessage.value = "No se pudo abrir el aviso."
-            }
+        if (AlertOpener.openExisting(context, conversationKeyFor(item), item.notificationKey)) return
+        if (AlertOpener.launchPackage(context, item.packageName)) {
+            Toast.makeText(context, OPEN_FALLBACK_TEXT, Toast.LENGTH_SHORT).show()
+        } else {
+            _errorMessage.value = "No se pudo abrir la app."
         }
     }
 
@@ -922,6 +899,10 @@ class AlertsViewModel(
         private const val MAX_ANNOUNCED_READY_REPLIES = 200
 
         private const val POLL_INTERVAL_MS = 10_000L
+
+        /** Shown when the original alert is gone and only the app can open. */
+        private const val OPEN_FALLBACK_TEXT =
+            "El aviso original ya no está disponible; se abrió la app."
 
         fun conversationKeyFor(item: InboxItem): String =
             inboxConversationKey(item.app, item.conversation)

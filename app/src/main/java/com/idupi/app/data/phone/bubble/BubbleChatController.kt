@@ -38,18 +38,13 @@ data class BubbleChatState(
     val phase: BubbleChatPhase = BubbleChatPhase.IDLE,
     val canRetry: Boolean = false,
     val lastRequest: String = "",
-    /**
-     * Transient line for work the bubble did not start (alert open, alert
-     * answer). Null when the normal busy/status rules apply.
-     */
-    val note: String? = null,
 ) {
     val isBusy: Boolean
         get() = phase == BubbleChatPhase.SENDING || phase == BubbleChatPhase.RUNNING
 
-    /** "Pensando…" while the PC works, or the explicit [note]. */
+    /** "Pensando…" while the PC works, null otherwise. */
     fun statusLine(): String? =
-        note ?: if (isBusy) BubbleChatController.MESSAGE_THINKING else null
+        if (isBusy) BubbleChatController.MESSAGE_THINKING else null
 }
 
 /**
@@ -147,7 +142,6 @@ class BubbleChatController(
                 phase = BubbleChatPhase.SENDING,
                 canRetry = false,
                 lastRequest = text,
-                note = null,
             )
         }
         turnJob = scope.launch {
@@ -247,7 +241,6 @@ class BubbleChatController(
                 messages = messages,
                 phase = phase,
                 canRetry = phase == BubbleChatPhase.FAILED,
-                note = null,
             )
         }
     }
@@ -276,7 +269,6 @@ class BubbleChatController(
                 phase = BubbleChatPhase.SENDING,
                 canRetry = false,
                 lastRequest = owner,
-                note = null,
             )
         }
         apply(turn)
@@ -311,21 +303,7 @@ class BubbleChatController(
                 phase = if (result.isNotEmpty()) BubbleChatPhase.DONE else BubbleChatPhase.FAILED,
                 canRetry = false,
                 lastRequest = owner,
-                note = null,
             )
-        }
-    }
-
-    /** Explicit status line for work that is not a bubble turn. */
-    fun showNote(text: String) {
-        val note = text.trim()
-        _state.update { it.copy(note = note.ifEmpty { null }) }
-    }
-
-    /** Clears [note] only when it is still the one on screen. */
-    fun clearNote(note: String) {
-        _state.update { state ->
-            if (state.note == note) state.copy(note = null) else state
         }
     }
 
@@ -336,7 +314,6 @@ class BubbleChatController(
                 messages = it.messages + BubbleChatMessage(BubbleMessageRole.ERROR, message),
                 phase = BubbleChatPhase.FAILED,
                 canRetry = true,
-                note = null,
             )
         }
     }

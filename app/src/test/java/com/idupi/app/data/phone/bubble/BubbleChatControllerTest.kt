@@ -594,17 +594,6 @@ class BubbleChatControllerTest {
         )
     }
 
-    @Test
-    fun `a note is the status line until the next result`() = runTest {
-        val controller = controller()
-        controller.showNote("Abriendo la conversación…")
-
-        assertEquals("Abriendo la conversación…", controller.state.value.statusLine())
-
-        controller.showExternalResult(request = "x", answer = "Listo", failure = null)
-        assertNull(controller.state.value.statusLine())
-    }
-
     private companion object {
         const val TURN_ID = "pat-1a2b3c4d5e6f"
         const val NEXT_TURN_ID = "pat-2b3c4d5e6f01"

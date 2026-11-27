@@ -7,19 +7,18 @@ import android.content.Intent
 import android.os.Build
 
 /**
- * One-tap "open the original notification" path (alert actions T2 + follow-up).
+ * One-tap "open the original notification" path (alert actions T2/follow-up).
  *
  * Order: cached content intent, the notification still in the shade, then the
- * source app's launcher. The UI adds a phone-agent owner turn before the
- * launcher; the `open-alert` phone command stops at the launcher because the
- * agent itself navigates. The Android 14+ background-activity-start opt-in is
- * attached to every PendingIntent send, so the accessibility-service path is
- * allowed when the platform permits it and the foreground Alertas button
- * always is.
+ * source app's launcher. Both the UI and the `open-alert` phone command use it;
+ * opening an alert never starts an agent turn. The Android 14+
+ * background-activity-start opt-in is attached to every PendingIntent send, so
+ * the accessibility-service path is allowed when the platform permits it and
+ * the foreground Alertas button always is.
  */
 object AlertOpener {
 
-    /** Cached → active notification → launcher (the `open-alert` command order). */
+    /** Cached → active notification → launcher. */
     fun open(
         context: Context,
         conversationKey: String?,
@@ -27,12 +26,11 @@ object AlertOpener {
         notificationKey: String? = null,
     ): Boolean {
         val app = context.applicationContext
-        val cached = cachedTarget(conversationKey)
+        val cached = cachedTarget(conversationKey, notificationKey)
         val active = activeIntent(notificationKey, conversationKey)
         val sources = AlertOpenPolicy.orderedSources(
             hasCachedIntent = cached?.contentIntent != null,
             hasActiveNotification = active != null,
-            canStartTurn = false,
         )
         for (source in sources) {
             when (source) {
@@ -48,7 +46,6 @@ object AlertOpener {
                         ?: cached?.packageName?.takeIf { it.isNotBlank() }
                     return launchPackage(app, target)
                 }
-                AlertOpenSource.PHONE_TURN -> Unit
             }
         }
         return false
@@ -56,7 +53,7 @@ object AlertOpener {
 
     /**
      * The UI part of the order: cached or active notification only. False means
-     * the caller starts the navigation turn (and launches the app immediately).
+     * the caller launches the app and explains that the original alert is gone.
      */
     fun openExisting(
         context: Context,
@@ -64,12 +61,11 @@ object AlertOpener {
         notificationKey: String? = null,
     ): Boolean {
         val app = context.applicationContext
-        val cached = cachedTarget(conversationKey)
+        val cached = cachedTarget(conversationKey, notificationKey)
         val active = activeIntent(notificationKey, conversationKey)
         val sources = AlertOpenPolicy.orderedSources(
             hasCachedIntent = cached?.contentIntent != null,
             hasActiveNotification = active != null,
-            canStartTurn = false,
         )
         for (source in sources) {
             when (source) {
@@ -80,9 +76,7 @@ object AlertOpener {
                 AlertOpenSource.ACTIVE_NOTIFICATION -> {
                     if (active != null && sendContentIntent(app, active)) return true
                 }
-                AlertOpenSource.LAUNCHER,
-                AlertOpenSource.PHONE_TURN,
-                -> return false
+                AlertOpenSource.LAUNCHER -> return false
             }
         }
         return false
@@ -99,8 +93,12 @@ object AlertOpener {
         }.getOrDefault(false)
     }
 
-    private fun cachedTarget(conversationKey: String?): AlertOpenTarget? =
+    private fun cachedTarget(
+        conversationKey: String?,
+        notificationKey: String?,
+    ): AlertOpenTarget? =
         conversationKey?.takeIf { it.isNotBlank() }?.let(ContentIntentRegistry::get)
+            ?: notificationKey?.takeIf { it.isNotBlank() }?.let(ContentIntentRegistry::get)
 
     private fun activeIntent(notificationKey: String?, conversationKey: String?): PendingIntent? =
         InboxActiveNotifications.contentIntent(notificationKey, conversationKey)

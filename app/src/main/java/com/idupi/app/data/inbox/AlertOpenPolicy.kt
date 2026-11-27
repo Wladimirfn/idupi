@@ -1,29 +1,28 @@
 package com.idupi.app.data.inbox
 
 /** Where the "Abrir" / `open-alert` path found the target, in preference order. */
-enum class AlertOpenSource { CACHED_INTENT, ACTIVE_NOTIFICATION, PHONE_TURN, LAUNCHER }
+enum class AlertOpenSource { CACHED_INTENT, ACTIVE_NOTIFICATION, LAUNCHER }
 
 /**
  * Pure decision order for opening an alert (alert actions follow-up):
  *
  * 1. the cached notification content intent (process-local, exact thread);
  * 2. the notification still in the shade, through the listener;
- * 3. a phone-agent owner turn that navigates to the conversation (UI only);
- * 4. launching the source app.
+ * 3. launching the source app.
  *
- * The `open-alert` phone command stops before the turn: the agent itself
- * navigates, so its order is cached, active, launcher.
+ * Opening an alert is navigation, not an agent interaction: there is no
+ * phone-agent turn in this path. The UI starts the app and explains the
+ * fallback when the original alert is gone; the `open-alert` phone command
+ * uses the same order.
  */
 object AlertOpenPolicy {
 
     fun choose(
         hasCachedIntent: Boolean,
         hasActiveNotification: Boolean,
-        canStartTurn: Boolean,
     ): AlertOpenSource = when {
         hasCachedIntent -> AlertOpenSource.CACHED_INTENT
         hasActiveNotification -> AlertOpenSource.ACTIVE_NOTIFICATION
-        canStartTurn -> AlertOpenSource.PHONE_TURN
         else -> AlertOpenSource.LAUNCHER
     }
 
@@ -31,11 +30,9 @@ object AlertOpenPolicy {
     fun orderedSources(
         hasCachedIntent: Boolean,
         hasActiveNotification: Boolean,
-        canStartTurn: Boolean,
     ): List<AlertOpenSource> = buildList {
         if (hasCachedIntent) add(AlertOpenSource.CACHED_INTENT)
         if (hasActiveNotification) add(AlertOpenSource.ACTIVE_NOTIFICATION)
-        if (canStartTurn) add(AlertOpenSource.PHONE_TURN)
         add(AlertOpenSource.LAUNCHER)
     }
 }
