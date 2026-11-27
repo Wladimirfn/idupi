@@ -55,11 +55,11 @@ The phone agent is resourceful and asks only for the approvals that matter.
 
 ## Tasks
 
-- [ ] T1 Server: alert-instruction routing to a phone-agent turn with alert
+- [x] T1 Server: alert-instruction routing to a phone-agent turn with alert
       context; `reply` and `open-alert` command types (store validation, risk,
       CLI); owner-turn auto-approval for all non-money categories; prompt ethos.
       Tests.
-- [ ] T2 App: `reply` executor through `ReplyActionRegistry` (keyed by the
+- [x] T2 App: `reply` executor through `ReplyActionRegistry` (keyed by the
       conversation key the server sends); cache content intents per captured
       notification; `open-alert` executor; Alertas "Abrir" button; phone gate
       accepts owner-turn grants for non-money categories. Tests.
@@ -78,6 +78,8 @@ The phone agent is resourceful and asks only for the approvals that matter.
 
 | Task | Commit | Checks |
 |------|--------|--------|
+| T1 | 0bebb50, f40236d | worker work-2: `alert-routing.mjs` (phone by default; PC only with a project and no phone verb), alert instruction as a real owner turn with an `<alert_context>` DATA block, `reply` / `open-alert` commands + CLI + docs, owner turns auto-approve every category except money, resourceful-ethos prompt ("aprobado" approves the proposal). Follow-up f40236d (work-1): the interaction POST starts the turn and returns `interaction.turnId`. Server tests 197 ok; full suite only the known flakes (sessions-runtime SIGTERM, screen-stream timing). |
+| T2 | e2f86b2 | worker work-1: `reply` through `ReplyActionRegistry` (`app|conversation` key, alertId fallback, "sin respuesta rápida"), content intents cached per conversation (LRU 200), `AlertOpener` (content intent with background-start opt-in, launcher fallback), "Abrir" on alert cards and the Interactuar sheet, gate accepts owner-turn grants except money, process-level `AlertInteractionTurns` registration fed by the item poll. `:app:testDebugUnitTest` 1561 ok, `assembleRelease` ok. 1.77-acciones-alertas (versionCode 78) published through Entregas (`dlv-511fb24f5820`, adb was off); server restarted 15:51. |
 
 ## Next step
 
