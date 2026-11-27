@@ -59,12 +59,12 @@ answers in one tap; the bubble header uses icons (minimize, expand -> Alertas).
 
 ## Tasks
 
-- [ ] T1 Server: `isGroup` on items; stack-aware per-message analysis (open
+- [x] T1 Server: `isGroup` on items; stack-aware per-message analysis (open
       stack as context, cap 20, 15 s debounce per conversation); group
       conversations skip per-message runs; group digest timer (default 30 min,
       configurable) + on-demand digest returning importance; API exposes stack
       count and the latest digest on items. Tests.
-- [ ] T2 App capture + notifier: read `isGroupConversation` (MessagingStyle)
+- [x] T2 App capture + notifier: read `isGroupConversation` (MessagingStyle)
       and send `isGroup`; one phone notification per conversation (updated in
       place) with "Responder" and, for groups, "Resumir ahora"; Alertas
       conversation card uses the stack summary/reply and shows "Resumir ahora"
@@ -93,7 +93,14 @@ answers in one tap; the bubble header uses icons (minimize, expand -> Alertas).
 
 | Task | Commit | Checks |
 |------|--------|--------|
+| T1 | ef7626d | work-2: `isGroup`, `stackCount`, `supersededBy`, digest fields on items; 15 s debounce per conversation, newest item analyzed with the open stack (20 items, 16k chars), older entries settle without runs; groups stored ready/low and digested by `inbox-group-scheduler.mjs` every `groupDigestMinutes` (default 30); digest returns importance. Server tests 169 ok (spot 104 ok); full suite only the known sessions-runtime flake. |
+| T2 | (this commit) | work-1: `isGroupConversation` captured and uploaded; one phone notification per conversation (`InboxNotificationStack`, stable id, 5 lines, count, stack summary) with "Responder" and, for groups, "Resumir ahora" (`InboxStackActionReceiver`); Alertas card uses digest/newest summary, groups show "Resumir ahora". App 1617 ok, `assembleRelease` ok. |
+| T2 | (working tree) | Capture: `snapshotOf` reads `MessagingStyle.isGroupConversation` into `NotificationSnapshot`/`CapturedMessage`; `InboxMessageRequest.isGroup` (false omitted; mail false) and the retry queue persist it. Items parse `isGroup`, `stackCount` and the server's flat `digestSummary` / `digestSuggestedReply` / `digestImportance` (plus an optional nested digest and legacy defaults). Notifier: one notification id per conversation key (`InboxNotificationStack`), InboxStyle lines oldest→newest (max 5), count in the title, attached digest/summary as the body, `setOnlyAlertOnce`; "Responder" sends the stack suggestion through `ReplyActionRegistry` and closes the conversation `handled` (new `InboxStackActionReceiver`), "Resumir ahora" runs `requestInboxDigest` for groups. Alertas conversation card resolves summary/reply from the digest or the newest item, singular/plural count, and groups use the conversation card with "Resumir ahora" even with one item. Silent capture summary untouched. `:app:testDebugUnitTest` 1617 ok, `assembleRelease` ok. Server T1 runs in parallel and was not touched. |
 
 ## Next step
 
-T1 (server worker) and T2 (app worker) in parallel, then T3-T5.
+T1 and T2 are implemented; T3 (Navi bubble) and T4 (bubble header) follow, then
+T5 settings and T6 live test. Live-validate T2 on the phone: a 1:1 burst stays
+as one notification updated in place with the count and "Responder"; a group
+shows "Resumir ahora"; check `adb logcat -s InboxStackAction` after either
+action.
