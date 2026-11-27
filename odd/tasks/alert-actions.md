@@ -1,0 +1,84 @@
+# Alert actions (phase 2 backlog F1)
+
+Locator: `odd/tasks/alert-actions.md` · Engram mirror: `odd/alert-actions/tasks`
+Branch: `feat/alert-actions` (from main 3a94d6c + the phase 2 backlog doc)
+
+## Objective
+
+An instruction written on an alert gets done where it belongs: phone actions
+(reply, open, call, take a photo...) run on the phone, investigation runs on the
+PC. "Abrir" on an alert goes straight to the original message or app in one tap.
+The phone agent is resourceful and asks only for the approvals that matter.
+
+## Owner rules (2026-11-27 15:10)
+
+- "Que haga las cosas siendo muy intuitivo para que logre los objetivos, pero con
+  la aprobación justa, como yo hablándote a ti." The owner can ask "abre la cámara
+  y toma una foto", "mira mis procesos y optimiza los recursos" or anything else,
+  and it must not end in "no tengo los permisos / no tengo las aprobaciones".
+- Use the IDUPI fleet to move fast, test and improve.
+- Neutral Spanish (tú) in UI copy and agent answers.
+
+## Evidence
+
+- `inb-81b7f4fd44bb` (Messenger, Gustavo, Blackview BL8800): instruction
+  "envíale el mensaje que sí se puede bajar el precio y que me dé un valor" went
+  to the read-only PC investigation agent (`idupi-server/lib/inbox-agent.mjs`,
+  interaction runner in `inbox-routes.mjs`), answer "no puedo enviar mensajes".
+- The app already captures notification reply actions per conversation
+  (`InboxNotificationListener.registerReplyAction`, `ReplyActionRegistry`).
+
+## Contract
+
+- Routing (server): an alert instruction runs as a phone-agent owner turn
+  (consent = the owner wrote it) with the alert as context (app, sender,
+  conversation, text, summary, suggested reply, recent messages of the same
+  conversation), unless a project is selected AND the instruction is
+  investigative (no phone verb such as envía/responde/contesta/escríbele/
+  manda/abre/llama/agenda/recuérdame), which keeps the PC investigation agent.
+  The interaction answer is the turn's final answer; progress shows as today.
+- Phone command `reply`: `{ "type": "reply", "args": { "conversationKey":
+  "<key>", "text": "<message>" } }` (plus optional `alertId`). The phone sends
+  it through the captured reply action (RemoteInput) of that conversation. If no
+  live reply action exists it fails with "sin respuesta rápida" so the agent
+  falls back to opening the app and typing. Risk category `message`.
+- Phone command `open-alert`: opens the original message (cached content intent
+  of the captured notification), falling back to launching the app.
+- Alertas "Abrir" button: the same open path, in one tap.
+- Approvals in an owner turn: auto-approved for every category except money
+  (payments, transfers, banking confirmations stay on the notification). The
+  agent prompt carries the judgment: act on clear requests, ask in the answer
+  only when the request is genuinely ambiguous or irreversible and not named.
+- Agent ethos (phone-agent prompt): resourceful; try the shell bridge, the
+  accessibility actions and app navigation before saying something cannot be
+  done; never answer "no tengo permisos/aprobaciones" when a path exists.
+
+## Tasks
+
+- [ ] T1 Server: alert-instruction routing to a phone-agent turn with alert
+      context; `reply` and `open-alert` command types (store validation, risk,
+      CLI); owner-turn auto-approval for all non-money categories; prompt ethos.
+      Tests.
+- [ ] T2 App: `reply` executor through `ReplyActionRegistry` (keyed by the
+      conversation key the server sends); cache content intents per captured
+      notification; `open-alert` executor; Alertas "Abrir" button; phone gate
+      accepts owner-turn grants for non-money categories. Tests.
+- [ ] T3 Live: the Gustavo-style instruction on a real alert sends the reply;
+      "Abrir" opens the Messenger/WhatsApp thread; "abre la cámara y toma una
+      foto" from the bubble works.
+- [ ] T4 Release: version bump, PR, release notes.
+
+## Checks
+
+- App: `./gradlew :app:testDebugUnitTest :app:assembleRelease` (JUnit4).
+- Server: `node --test` on touched files + full suite (known flake:
+  sessions-runtime OpenCode SIGTERM, pty-manager real cmd.exe timeout).
+
+## Progress / evidence
+
+| Task | Commit | Checks |
+|------|--------|--------|
+
+## Next step
+
+T1 + T2 in parallel (server worker, app worker), then live test.
