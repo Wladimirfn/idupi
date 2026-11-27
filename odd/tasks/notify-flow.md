@@ -77,17 +77,17 @@ answers in one tap; the bubble header uses icons (minimize, expand -> Alertas).
       `openAlerts()`); content descriptions for accessibility.
 - [x] T5 Setting "Avisos en la burbuja" (Ajustes > Alertas) + group digest
       interval.
-- [ ] T8 Handled per conversation: "Abrir"/"Responder" from Alertas, the
+- [x] T8 Handled per conversation: "Abrir"/"Responder" from Alertas, the
       bubble list or the notification close the WHOLE open stack of that
       conversation (live 2026-11-27 22:59: superseded items stayed open, so the
       card never left Alertas; Mercado Pago/WhatsApp opened from the bubble
       stayed too).
-- [ ] T9 Owner opens the chat on his own: when the owner opens a conversation
+- [x] T9 Owner opens the chat on his own: when the owner opens a conversation
       with a pending alert outside IDUPI (source app cancels its notification
       while in front, or the chat title matches), the conversation is marked
       handled and its suggested reply is offered to the bubble (waits if the
       analysis is still running).
-- [ ] T10 Learn how the owner writes, per contact: owner's own lines (from
+- [x] T10 Learn how the owner writes, per contact: owner's own lines (from
       MessagingStyle: messages from the style's user, e.g. "Tú") are style
       samples, never alerts (live: a "Tú" alert appeared); plus the text the
       owner sends from the chat (compose field cleared after a send). The
@@ -134,15 +134,19 @@ answers in one tap; the bubble header uses icons (minimize, expand -> Alertas).
 |------|--------|--------|
 | T1 | ef7626d | work-2: `isGroup`, `stackCount`, `supersededBy`, digest fields on items; 15 s debounce per conversation, newest item analyzed with the open stack (20 items, 16k chars), older entries settle without runs; groups stored ready/low and digested by `inbox-group-scheduler.mjs` every `groupDigestMinutes` (default 30); digest returns importance. Server tests 169 ok (spot 104 ok); full suite only the known sessions-runtime flake. |
 | T3 + T4 + T5 | (working tree) | T5: `BubbleAlertLevel` DataStore key next to the phone bubble switch ("Solo importantes" / "Medios e importantes + mensajes", default the second); `InboxAlertsSection` shows both options and the group digest 15/30/60/120, saved on selection through `PUT /inbox/config` (`groupDigestMinutes` added to `InboxConfig`/`updateInboxConfig`; the Analyst Save preserves it). T3: pure `InboxAlertPolicy` (level/type qualification, superseded skip, newest per conversation, chip text, badge count, row actions) + `InboxAlertHost` fed once per newly-ready item by the listener's existing reminder poll; overlay reuses the F1 pending/gate/chip/card machinery, shows a count badge, and opens a compact scrolling card (4 rows visible) with Responder (quick reply + conversation `handled`), Abrir (F1 open path + handled), Copiar, "Ver en Alertas", and the F1 suggestion as a Pegar/Copiar row. T4: panel header now has compact "—" / "▤" glass icon buttons with content descriptions "Minimizar" and "Abrir Alertas". Full suite: `:app:testDebugUnitTest` 1629 ok, `assembleRelease` ok. No commit yet. |
+| T8 | (working tree) | `InboxClosePolicy` removes every open item of the conversation; `InboxConversationClosures` (process-wide replay) lets Alertas and the bubble update at once. Alertas single card Abrir and Enviar/Editar sugerencia, conversation card Abrir/Enviar/Editar/Marcar todo atendido, bubble rows Responder/Abrir, and the notification action now use `setInboxConversationState(..., handled)` (never per-item) with an optimistic removal. The bubble host rows are dropped by conversation. Tests cover the close decision. |
+| T9 | (working tree) | `ForegroundAppTracker` (accessibility window stream) + `onNotificationRemoved`: app-cancel only counts while its app is in front; the whole stack is bulk-closed and the newest ready reply is offered through `SuggestionBubbleHost` (awaiting map up to 5 min when the analysis is still running). The compose capture's chat header (WhatsApp contact id, Messenger/Instagram top band) feeds `InboxSelfOpenHost` immediately and the listener also matches the current foreground chat each tick. |
+| T10 | (working tree) | Self lines: `MessagingStyle` user/Person and `Tú`/`You` fallback are detected in capture, never alerts; they are posted to `POST /inbox/style-samples` (source `notification`) under the real conversation (title/other participant, self-only titles skipped). Replies sent through `ReplyActionRegistry.send` (Responder, quick reply, agent reply, auto-reply) post source `reply`. Compose capture in the accessibility service observes editable, non-password text plus send taps, and posts the cleared text with source `compose` and the header conversation. New pure tests: self lines, send state machine, header matching, close decisions. Full suite `:app:testDebugUnitTest` 1649 ok, `assembleRelease` ok. Server T10 is the parallel worker's. |
+| T8-T10 | e49cb28, 521e46b | Live 1.84 findings: superseded items stayed open (cards never left Alertas, also after bubble Abrir); a "Tú" alert from the owner's own reply; suggested reply far from the owner's voice. Server (work-2): per-item handled/replied closes the open stack, `inbox-style-store.mjs` (40 per conversation, 150 global, 10 min dedupe), `POST/GET /inbox/style-samples`, `fromOwner` messages become samples, `<owner_style>` block in stack/digest/alert prompts with voice-matching rules; 216 tests ok. App (work-1): conversation-wide close everywhere with optimistic removal (`InboxClosePolicy`, closure bus), self-opened chats (app-cancel while in front, chat header match) close the stack and offer the suggestion (retries 5 min), own MessagingStyle lines -> samples (never alerts), IDUPI sends -> samples, compose capture (typing -> send click -> cleared) -> samples; app 1649 ok. 1.85-estilo-propio (versionCode 86) via Entregas `dlv-b227d092bbd9`; server restarted. |
 | T3-T5 | e5fbd4d | work-1: `InboxAlertPolicy` + `InboxAlertHost` fed once by the listener poll (level filter, superseded skipped, one row per conversation), wiggle + chip + numeric badge, compact list card (Responder / Abrir / Copiar, Ver en Alertas; F1 suggestion as a Pegar row), header icons "—" Minimizar and "▤" Abrir Alertas, Ajustes "Avisos en la burbuja" (`inbox_bubble_alert_level`) and group digest interval chips (15/30/60/120 -> `groupDigestMinutes`). App 1629 ok. 1.84-avisos-navi (versionCode 85) installed by adb; server restarted with T1. |
 | T2 | 33d3959 | work-1: `isGroupConversation` captured and uploaded; one phone notification per conversation (`InboxNotificationStack`, stable id, 5 lines, count, stack summary) with "Responder" and, for groups, "Resumir ahora" (`InboxStackActionReceiver`); Alertas card uses digest/newest summary, groups show "Resumir ahora". App 1617 ok, `assembleRelease` ok. |
 | T2 | (working tree) | Capture: `snapshotOf` reads `MessagingStyle.isGroupConversation` into `NotificationSnapshot`/`CapturedMessage`; `InboxMessageRequest.isGroup` (false omitted; mail false) and the retry queue persist it. Items parse `isGroup`, `stackCount` and the server's flat `digestSummary` / `digestSuggestedReply` / `digestImportance` (plus an optional nested digest and legacy defaults). Notifier: one notification id per conversation key (`InboxNotificationStack`), InboxStyle lines oldest→newest (max 5), count in the title, attached digest/summary as the body, `setOnlyAlertOnce`; "Responder" sends the stack suggestion through `ReplyActionRegistry` and closes the conversation `handled` (new `InboxStackActionReceiver`), "Resumir ahora" runs `requestInboxDigest` for groups. Alertas conversation card resolves summary/reply from the digest or the newest item, singular/plural count, and groups use the conversation card with "Resumir ahora" even with one item. Silent capture summary untouched. `:app:testDebugUnitTest` 1617 ok, `assembleRelease` ok. Server T1 runs in parallel and was not touched. |
 
 ## Next step
 
-T1-T5 implemented; run T6 on the owner's phone: a ready medium/high alert or a
-chat with a suggested reply must wiggle the bubble, show the chip and keep the
-count badge; the card's Responder/Abrir/Copiar must update the badge and round
-trip to Alertas; group "Resumir ahora" and the interval setting must hit the
-PC. T7 (route notifications instead of letting the source app show them) is
-still research.
+T1-T5 and T8-T10 are implemented; run T6 on the owner's phone: a burst closes
+as a whole from Alertas, the bubble and the notification; opening the chat
+from the notification/app closes it and offers the reply; owner lines never
+become alerts and learn the voice; compose text and IDUPI replies post style
+samples. T7 (route notifications instead of letting the source app show them)
+is still research.
