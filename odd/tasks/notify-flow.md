@@ -77,6 +77,26 @@ answers in one tap; the bubble header uses icons (minimize, expand -> Alertas).
       `openAlerts()`); content descriptions for accessibility.
 - [x] T5 Setting "Avisos en la burbuja" (Ajustes > Alertas) + group digest
       interval.
+- [ ] T8 Handled per conversation: "Abrir"/"Responder" from Alertas, the
+      bubble list or the notification close the WHOLE open stack of that
+      conversation (live 2026-11-27 22:59: superseded items stayed open, so the
+      card never left Alertas; Mercado Pago/WhatsApp opened from the bubble
+      stayed too).
+- [ ] T9 Owner opens the chat on his own: when the owner opens a conversation
+      with a pending alert outside IDUPI (source app cancels its notification
+      while in front, or the chat title matches), the conversation is marked
+      handled and its suggested reply is offered to the bubble (waits if the
+      analysis is still running).
+- [ ] T10 Learn how the owner writes, per contact: owner's own lines (from
+      MessagingStyle: messages from the style's user, e.g. "Tú") are style
+      samples, never alerts (live: a "Tú" alert appeared); plus the text the
+      owner sends from the chat (compose field cleared after a send). The
+      server keeps the last samples per conversation (and a global set) and
+      the stack analysis, digests and alert turns write suggested replies in
+      the owner's voice for that contact (vocabulary, length, emojis, slang,
+      affection), never more formal than the samples. Owner example: IDUPI
+      suggested "Mi amor, te entiendo, qué frustrante..." while he wrote
+      "Pucha amochito nada que hacerle :( a la vida profesores de mrd...".
 - [ ] T6 Live test on the owner's phone.
 - [ ] T7 Research then implement: keep the source app's notification from
       showing (per-app channel muting through the shell bridge, DND policy or
