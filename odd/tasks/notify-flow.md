@@ -82,6 +82,25 @@ answers in one tap; the bubble header uses icons (minimize, expand -> Alertas).
       showing (per-app channel muting through the shell bridge, DND policy or
       snooze), so IDUPI is the one that notifies.
 
+## T7 research (consult-1, 2026-11-27; AOSP android16 sources in the run log)
+
+- No public listener-only switch hides another app's notification while
+  keeping normal listener delivery. Channel IMPORTANCE_NONE or a disabled
+  package blocks posting (the listener gets nothing).
+- IMPORTANCE_LOW/MIN still posts to listeners with no sound and no heads-up
+  (still in the shade, which A1 already clears after capture). AOSP lets shell
+  call `INotificationManager.updateNotificationChannelForPackage`; whether the
+  helper's adopted identity passes (the check may be UID-based) must be tested
+  on the device.
+- Snooze on post is too late to stop a heads-up/sound; `getSnoozedNotifications`
+  is public (API 26) — a possible way to keep content intents across restarts.
+- DND with exceptions is phone-wide and unsafe if IDUPI dies; Notification
+  Assistant needs a signature|privileged|role permission (not for a sideloaded
+  app).
+- Candidate for T7: per-app channel importance LOW for followed chat apps via
+  the helper (silent arrival) + A1 clear + IDUPI notifies, with a restore path
+  (Ajustes toggle and an automatic restore when IDUPI's capture is unhealthy).
+
 ## Checks
 
 - App: `./gradlew :app:testDebugUnitTest :app:assembleRelease`.
