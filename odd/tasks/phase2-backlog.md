@@ -39,7 +39,7 @@ Base: main 3a94d6c (release v1.76). Each feature below gets its own
 
 ## Features (proposed order)
 
-- [ ] F1 Alert actions: route an alert instruction to the phone when it asks for
+- [x] F1 Alert actions (closed 2026-11-27, `odd/tasks/alert-actions.md`): route an alert instruction to the phone when it asks for
       a phone action (reply, open, call) and to the PC agent when it asks for
       investigation; send the reply through the notification's reply action or
       the phone agent; "Abrir" opens the original message/app in one tap (the
