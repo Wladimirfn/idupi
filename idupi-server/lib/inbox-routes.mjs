@@ -973,6 +973,9 @@ export function createInboxRoutes({
                     finishedAt: stamp(),
                     turnId,
                 }),
+                // alert-actions follow-up: the phone turn did what the owner
+                // asked, so the alert leaves Alertas. A failed turn stays open.
+                state: "handled",
                 updatedAt: stamp(),
             });
         } catch {

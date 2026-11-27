@@ -76,7 +76,11 @@ async function startHarness(t, {
     const projectList = typeof projects === "function"
         ? projects()
         : [{ id: "test-project", name: "Test project", path: defaultProjectDir }];
-    const store = createInboxStore({ dataDir: dir, log: silentLog });
+    const store = createInboxStore({
+        dataDir: dir,
+        log: silentLog,
+        now: () => new Date("2026-11-24T12:00:00.000Z"),
+    });
     const digestStore = createInboxDigestStore({
         dataDir: dir,
         log: silentLog,
@@ -711,6 +715,7 @@ test("POST interact without a project routes to a phone owner turn (T1)", async 
     assert.equal(finished.interaction.answer, "Listo: mensaje enviado.");
     assert.equal(finished.interaction.error, null);
     assert.equal(finished.interaction.turnId, turnId);
+    assert.equal(finished.state, "handled");
     assert.equal(interactionRunner.calls.length, 0, "the PC agent never runs");
 
     assert.equal(phoneInteraction.starts.length, 1);
@@ -861,6 +866,7 @@ test("a phone turn that fails while waiting stores its error", async (t) => {
     });
     assert.equal(failed.interaction.error, "El agente no terminó a tiempo.");
     assert.equal(failed.interaction.turnId, turnId);
+    assert.equal(failed.state, "open");
 });
 
 test("POST interact answers 404 for an unknown item on the phone route", async (t) => {
