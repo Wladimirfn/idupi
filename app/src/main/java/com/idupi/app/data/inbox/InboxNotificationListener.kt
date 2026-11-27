@@ -9,6 +9,7 @@ import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.calendar.CalendarReporting
 import com.idupi.app.data.health.HealthReporting
 import com.idupi.app.data.phone.PhoneStatusReporting
+import com.idupi.app.data.phone.approval.AlertInteractionTurns
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxImportance
@@ -226,7 +227,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         pendingHandled.remove(sbn.key)?.cancel()
         val silenced = isSilenced(parsed)
         val captured = parsed.copy(digestOnly = silenced)
-        registerReplyAction(sbn, captured)
+        registerNotificationActions(sbn, captured)
         InboxSession.remember(captured)
         InboxCaptureDiagnostics.onCaptured(captured.app)
         // Silence but read: the capture (reply action + session) is registered
@@ -354,7 +355,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             pendingHandled.remove(message.notificationKey)?.cancel()
             if (message.notificationKey.isNotBlank()) {
                 sbnByKey[message.notificationKey]?.let { sbn ->
-                    registerReplyAction(sbn, message)
+                    registerNotificationActions(sbn, message)
                 }
             }
             InboxSession.remember(message)
@@ -459,6 +460,9 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         val items = IduPiClientProvider.client.getInboxItems(LIST_LIMIT)
         val now = System.currentTimeMillis()
 
+        // alert-actions T2: keep the local owner-turn proof in step with the
+        // server interaction even when Alertas is not open.
+        items.forEach(AlertInteractionTurns::observe)
         pruneReminderState(items)
         notifyNewlyReady(items)
         executeActions(items, settings, now)
@@ -604,17 +608,28 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     }
 
     /**
-     * Keeps the first action that actually carries a [android.app.RemoteInput]
-     * (the "reply" action), keyed by conversation. Mark-as-read and other
-     * actions have no RemoteInput and are ignored.
+     * Keeps the notification's own open target and reply action, keyed by
+     * conversation (phone-inbox T3 + alert actions T2).
+     *
+     * The content intent is cached first because the shade policy may clear
+     * the notification in the same pass; "Abrir" must still reach the original
+     * message afterwards. The reply action is the first action that actually
+     * carries a [android.app.RemoteInput]; mark-as-read and the other actions
+     * have none and are ignored.
      */
-    private fun registerReplyAction(sbn: StatusBarNotification, captured: CapturedMessage) {
+    private fun registerNotificationActions(sbn: StatusBarNotification, captured: CapturedMessage) {
+        val conversationKey = inboxConversationKey(captured.app, captured.conversation)
+        ContentIntentRegistry.register(
+            conversationKey,
+            sbn.notification?.contentIntent,
+            captured.packageName,
+        )
         val actions = sbn.notification?.actions ?: return
         for (action in actions) {
             val remoteInput = action.remoteInputs?.firstOrNull() ?: continue
             val actionIntent = action.actionIntent ?: continue
             ReplyActionRegistry.register(
-                inboxConversationKey(captured.app, captured.conversation),
+                conversationKey,
                 RemoteInputReplyAction(actionIntent, remoteInput)
             )
             return

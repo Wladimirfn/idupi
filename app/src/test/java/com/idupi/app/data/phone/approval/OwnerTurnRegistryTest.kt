@@ -64,4 +64,25 @@ class OwnerTurnRegistryTest {
         OwnerTurnRegistry.clear()
         assertTrue(OwnerTurnRegistry.claimOwnerApproval("apr-0123456789ab"))
     }
+
+    @Test
+    fun `an expiring turn stops authorizing once the deadline passes`() {
+        OwnerTurnRegistry.register("pat-0123456789ab", expiresAtMillis = 2_000L)
+
+        assertTrue(OwnerTurnRegistry.isActive("pat-0123456789ab", nowMillis = 1_999L))
+        assertFalse(OwnerTurnRegistry.isActive("pat-0123456789ab", nowMillis = 2_000L))
+        assertFalse(OwnerTurnRegistry.hasActiveTurn(nowMillis = 2_000L))
+    }
+
+    @Test
+    fun `a turn without an expiry survives the clock`() {
+        OwnerTurnRegistry.register("pat-0123456789ab")
+
+        assertTrue(
+            OwnerTurnRegistry.isActive(
+                "pat-0123456789ab",
+                nowMillis = Long.MAX_VALUE - 1,
+            )
+        )
+    }
 }

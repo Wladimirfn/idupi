@@ -13,6 +13,13 @@ import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
+import com.idupi.app.data.IduPiClientProvider
+import com.idupi.app.data.inbox.AlertOpener
+import com.idupi.app.data.inbox.ContentIntentRegistry
+import com.idupi.app.data.inbox.InboxConversationKeys
+import com.idupi.app.data.inbox.InboxSession
+import com.idupi.app.data.inbox.ReplyActionRegistry
+import com.idupi.app.data.inbox.inboxConversationKey
 import com.idupi.app.data.phone.PhoneStatusReporting
 import com.idupi.app.data.phone.approval.ApprovalGate
 import com.idupi.app.data.phone.approval.ApprovalGateResult
@@ -29,6 +36,7 @@ import com.idupi.app.data.phone.shell.ShellBridgeRecoveryPolicy
 import com.idupi.app.data.phone.shell.ShellCommandRules
 import com.idupi.app.data.phone.shell.ShellOperation
 import com.idupi.app.data.phone.shell.ShellRisk
+import com.idupi.app.domain.model.InboxItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -65,6 +73,8 @@ class PhoneCommandExecutor(
             is PhoneCommand.Global -> global(command.action)
             is PhoneCommand.OpenApp -> open(command.app)
             is PhoneCommand.Settings -> settings(command.screen, command.packageName)
+            is PhoneCommand.Reply -> reply(command)
+            is PhoneCommand.OpenAlert -> openAlert(command)
             is PhoneCommand.Shell -> shell(command)
             is PhoneCommand.Wait -> {
                 delay(command.millis.toLong())
@@ -442,6 +452,101 @@ class PhoneCommandExecutor(
         }
     }
 
+    // --- alerts (alert actions, T2) -----------------------------------------
+
+    /**
+     * Sends a reply through the notification's own reply action.
+     *
+     * The server's `conversationKey` may be the app's `app|conversation`, the
+     * server's `app\u0000conversation`, a notification key or a bare
+     * conversation name; [InboxConversationKeys] and [InboxSession] map it to
+     * the live registry key. The optional `alertId` rebuilds the key from the
+     * stored item when the wire key cannot be resolved. No live action means
+     * "sin respuesta rápida", so the agent falls back to opening the app.
+     */
+    private suspend fun reply(command: PhoneCommand.Reply): CommandOutcome {
+        when (val gate = ApprovalGate.checkReply(command.approval, ledger, nowMillis())) {
+            is ApprovalGateResult.Refused -> return CommandOutcome.failure(gate.error)
+            ApprovalGateResult.Allowed -> Unit
+        }
+        val conversationKey = resolveReplyKey(command)
+        if (conversationKey == null ||
+            !ReplyActionRegistry.send(service, conversationKey, command.text)
+        ) {
+            return CommandOutcome.failure(NO_QUICK_REPLY)
+        }
+        return CommandOutcome.success(buildJsonObject { put("text", "Mensaje enviado.") })
+    }
+
+    private suspend fun resolveReplyKey(command: PhoneCommand.Reply): String? {
+        val raw = command.conversationKey
+        InboxConversationKeys.resolve(raw, ReplyActionRegistry.keys())?.let { return it }
+        InboxSession.find(raw)?.conversationKey?.let { return it }
+        val item = findAlert(command.alertId) ?: return null
+        return inboxConversationKey(item.app, item.conversation)
+    }
+
+    /**
+     * Opens the original message through the cached content intent, with the
+     * source app's launcher as the fallback. Free (navigation): no gate.
+     */
+    private suspend fun openAlert(command: PhoneCommand.OpenAlert): CommandOutcome {
+        val item = findAlert(command.alertId)
+        val raw = command.conversationKey
+        val conversationKey = item?.let { inboxConversationKey(it.app, it.conversation) }
+            ?: InboxConversationKeys.resolve(raw, ContentIntentRegistry.keys())
+            ?: InboxSession.find(raw.orEmpty())?.conversationKey
+            ?: raw
+        val cachedPackage = conversationKey
+            ?.takeIf { it.isNotBlank() }
+            ?.let(ContentIntentRegistry::get)
+            ?.packageName
+        val packageName = item?.packageName?.takeIf { it.isNotBlank() }
+            ?: cachedPackage?.takeIf { it.isNotBlank() }
+            ?: findPackageByConversationKey(conversationKey)
+        val opened = AlertOpener.open(service, conversationKey, packageName)
+        return if (opened) {
+            CommandOutcome.success(buildJsonObject { put("text", "Aviso abierto.") })
+        } else {
+            CommandOutcome.failure(ALERT_OPEN_FAILED)
+        }
+    }
+
+    /** The alert item for an id, if the command carries one. A transient failure is not fatal. */
+    private suspend fun findAlert(alertId: String?): InboxItem? {
+        val id = alertId?.trim().orEmpty()
+        if (id.isEmpty()) return null
+        return try {
+            IduPiClientProvider.client.getInboxItems(ALERT_LOOKUP_LIMIT)
+                .firstOrNull { it.id == id }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "alert lookup failed: ${error.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /**
+     * Package for the launcher fallback when the content target is cold. Only a
+     * composite key carries enough information; a bare conversation name is
+     * ambiguous and returns null.
+     */
+    private suspend fun findPackageByConversationKey(conversationKey: String?): String? {
+        val (app, conversation) = InboxConversationKeys.split(conversationKey) ?: return null
+        return try {
+            IduPiClientProvider.client.getInboxItems(ALERT_LOOKUP_LIMIT)
+                .firstOrNull { it.app == app && it.conversation == conversation }
+                ?.packageName
+                ?.takeIf { it.isNotBlank() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "alert package lookup failed: ${error.javaClass.simpleName}")
+            null
+        }
+    }
+
     // --- shell (phone-shell, T4) --------------------------------------------
 
     /**
@@ -692,6 +797,10 @@ class PhoneCommandExecutor(
         private const val SETTINGS_UNAVAILABLE = "no se pudo abrir el ajuste"
         private const val SHELL_UNAVAILABLE = "puente no disponible"
         private const val SHELL_FAILED = "no se pudo ejecutar"
+        private const val NO_QUICK_REPLY = "sin respuesta rápida"
+        private const val ALERT_OPEN_FAILED = "No se pudo abrir el aviso."
+        /** The server's inbox list accepts up to 200; a cold cache may need an older alert. */
+        private const val ALERT_LOOKUP_LIMIT = 200
 
         /** Samsung Device Care dashboard (phone-dashboard T7, verified on the owner's phone). */
         private const val SAMSUNG_DEVICE_CARE_ACTION = "com.samsung.android.sm.ACTION_DASHBOARD"

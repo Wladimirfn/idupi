@@ -25,11 +25,13 @@ sealed interface ApprovalGateResult {
  * command is about to touch.
  *
  * Since phone-bubble T18 an approval may also carry `ownerTurnId`: the server
- * approved a messaging step because the owner asked for it from THIS phone's
- * bubble. That is a second, equally local proof: the grant is recorded only
- * while [OwnerTurnRegistry] says the turn is still queued/running here, only
- * for the `message` category and only for the reasons a bubble turn can
- * produce. Everything else keeps refusing exactly as before.
+ * approved a step because the owner asked for it from THIS phone's bubble. That
+ * is a second, equally local proof: the grant is recorded only while
+ * [OwnerTurnRegistry] says the turn is still queued/running here, with a future
+ * deadline, an unclaimed id and a risk category other than `money` (alert
+ * actions T2: the owner's own turn consents to every non-payment category;
+ * payments keep their notification). Everything else keeps refusing exactly as
+ * before.
  *
  * Pure except for the ledger and registry lookups, so the decision table is
  * unit-tested.
@@ -45,15 +47,8 @@ object ApprovalGate {
     /** The approved text no longer matches the node the command would touch. */
     const val TARGET_MISMATCH = "APPROVED_TARGET_MISMATCH"
 
-    /** The only category an owner bubble turn may auto-approve. */
-    private const val OWNER_REQUEST_CATEGORY = "message"
-
-    /** Reasons the server issues for a step an owner turn approved. */
-    private val OWNER_REQUEST_REASONS = setOf(
-        PhoneApprovalReason.TYPE_SUBMIT,
-        PhoneApprovalReason.RISKY_TEXT,
-        PhoneApprovalReason.SENSITIVE_APP,
-    )
+    /** The one category an owner turn never auto-approves (payments stay gated). */
+    private const val MONEY_CATEGORY = "money"
 
     /**
      * Checks a tap / long_press against the resolved node texts.
@@ -158,7 +153,7 @@ object ApprovalGate {
         if (approval.category != category) return
         val turnId = approval.ownerTurnId?.trim().orEmpty()
         if (turnId.isEmpty()) return
-        if (!OwnerTurnRegistry.isActive(turnId)) return
+        if (!OwnerTurnRegistry.isActive(turnId, nowMillis)) return
         val expiresAt = runCatching { Instant.parse(approval.expiresAt.orEmpty()) }
             .getOrNull() ?: return
         val expiresAtMillis = expiresAt.toEpochMilli()
@@ -197,14 +192,37 @@ object ApprovalGate {
     }
 
     /**
+     * Checks a `reply` command (alert actions T2), whose risk category is
+     * `message`. Composing is not a path the phone processes; sending through
+     * the notification's reply action needs the owner's grant exactly like a
+     * submit. An owner-turn approval is materialized by [acceptOwnerRequest]
+     * and then consumed once; a manual grant the owner gave on this phone works
+     * unchanged.
+     */
+    suspend fun checkReply(
+        approval: CommandApproval?,
+        ledger: ApprovalLedger,
+        nowMillis: Long,
+    ): ApprovalGateResult {
+        if (approval == null) return ApprovalGateResult.Refused(APPROVAL_REQUIRED)
+
+        acceptOwnerRequest(approval, ledger, nowMillis)
+        ledger.consume(approval.approvalId, nowMillis)
+            ?: return ApprovalGateResult.Refused(NOT_GRANTED_ON_PHONE)
+        return ApprovalGateResult.Allowed
+    }
+
+    /**
      * Records the local grant an owner-request approval already carries
-     * (phone-bubble, T18), so the normal consume/target checks below apply
-     * unchanged and the grant is one use, exactly like a manual tap.
+     * (phone-bubble T18 + alert actions T2), so the normal consume/target
+     * checks apply unchanged and the grant is one use, exactly like a manual tap.
      *
-     * Fail closed on anything the server would not send for a bubble turn: no
-     * turn id, a non-`message` category, an unknown reason, a turn that is not
-     * active here, a missing/unparseable expiry or an expired one. The command
-     * then keeps being refused with [NOT_GRANTED_ON_PHONE].
+     * Fail closed on anything the server would not send for an owner turn: no
+     * turn id, a blank or `money` category, a blank reason, a turn that is not
+     * active here, a missing/unparseable expiry or an expired one. Every other
+     * category (`message`, `optimization`, `destructive`, `confirmation`,
+     * `sensitive_app`, `plan`, shell categories) is auto-approved while the
+     * turn is live; money keeps its notification.
      */
     private suspend fun acceptOwnerRequest(
         approval: CommandApproval,
@@ -213,10 +231,11 @@ object ApprovalGate {
     ) {
         val turnId = approval.ownerTurnId?.trim().orEmpty()
         if (turnId.isEmpty()) return
-        if (approval.category != OWNER_REQUEST_CATEGORY) return
+        val category = approval.category?.trim().orEmpty()
+        if (category.isEmpty() || category == MONEY_CATEGORY) return
         val reason = approval.reason.trim()
-        if (reason !in OWNER_REQUEST_REASONS) return
-        if (!OwnerTurnRegistry.isActive(turnId)) return
+        if (reason.isEmpty()) return
+        if (!OwnerTurnRegistry.isActive(turnId, nowMillis)) return
         val expiresAt = runCatching { Instant.parse(approval.expiresAt.orEmpty()) }
             .getOrNull() ?: return
         val expiresAtMillis = expiresAt.toEpochMilli()

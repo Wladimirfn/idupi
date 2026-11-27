@@ -5,12 +5,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idupi.app.IduPiApp
 import com.idupi.app.data.IduPiClientProvider
+import com.idupi.app.data.inbox.AlertOpener
 import com.idupi.app.data.inbox.InboxConversationGroup
 import com.idupi.app.data.inbox.InboxConversationGroups
 import com.idupi.app.data.inbox.InboxNotifier
 import com.idupi.app.data.inbox.InboxReadyReply
 import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.inbox.inboxConversationKey
+import com.idupi.app.data.phone.approval.AlertInteractionTurns
 import com.idupi.app.data.phone.approval.ApprovalCardText
 import com.idupi.app.data.phone.approval.ApprovalDecisionFlow
 import com.idupi.app.data.phone.approval.PendingApprovalsStore
@@ -286,6 +288,21 @@ class AlertsViewModel(
 
     fun canReply(group: InboxConversationGroup): Boolean =
         hasReplyAction(group.conversationKey)
+
+    /**
+     * One-tap "Abrir" from Alertas (alert actions T2): the cached content
+     * intent of the captured notification, then the source app's launcher.
+     * The screen is in the foreground here, so the platform allows the start;
+     * a dead target leaves a short inline error.
+     */
+    fun openAlert(item: InboxItem) {
+        val opened = AlertOpener.open(
+            IduPiApp.instance,
+            conversationKeyFor(item),
+            item.packageName,
+        )
+        if (!opened) _errorMessage.value = "No se pudo abrir el aviso."
+    }
 
     fun isSilenced(conversationKey: String): Boolean =
         conversationKey in _silencedConversations.value
@@ -575,11 +592,25 @@ class AlertsViewModel(
             projectId = projectId,
             projectName = projectNameOf(projectId)
         )
+        // The owner started this interaction from this phone. The marker is
+        // process-level so a lost POST reply can still register the turn when
+        // the next item poll shows its id.
+        AlertInteractionTurns.starting(item.id)
         updateInteraction(item.id, optimistic)
         viewModelScope.launch {
             try {
                 val updated = client.interactWithInboxItem(item.id, instruction, projectId)
-                updated.interaction?.let { updateInteraction(item.id, it) }
+                updated.interaction?.let { interaction ->
+                    // alert-actions T2: the server returns the phone turn id in
+                    // the interaction. Register it process-wide before the first
+                    // auto-approved command can arrive; the registration does
+                    // not depend on this screen staying open.
+                    AlertInteractionTurns.started(interaction.turnId)
+                    if (interaction.turnId.isNullOrBlank()) {
+                        AlertInteractionTurns.notStarted(item.id)
+                    }
+                    updateInteraction(item.id, interaction)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -830,6 +861,10 @@ class AlertsViewModel(
 
     /** Closed items leave Alertas; they are never part of the working list. */
     private fun publish(items: List<InboxItem>) {
+        // alert-actions T2: feed the process-level turn registration with what
+        // this list sees, so a finished interaction releases its local grant
+        // even when the owner stays on Alertas.
+        items.forEach(AlertInteractionTurns::observe)
         announceFinishedInteractions(_items.value, items)
         _items.value = items.filter { it.state == InboxItemState.OPEN }
         announceReadyReplies(_items.value)

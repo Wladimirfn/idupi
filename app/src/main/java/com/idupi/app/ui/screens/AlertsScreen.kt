@@ -283,6 +283,7 @@ fun AlertsScreen(
                                     silenced = silenced,
                                     zone = zone,
                                     onToggleSilence = onToggleSilence,
+                                    onOpen = { viewModel.openAlert(item) },
                                     onSendSuggestion = { viewModel.sendSuggestion(item) },
                                     onEdit = {
                                         editingItem = item
@@ -331,6 +332,7 @@ fun AlertsScreen(
                                     nowMillis = nowMillis,
                                     zone = zone,
                                     onToggleSilence = onToggleSilence,
+                                    onOpen = { viewModel.openAlert(group.newestItem) },
                                     onRequestDigest = { viewModel.requestDigest(group) },
                                     onSendSuggestion = { viewModel.sendGroupSuggestion(group) },
                                     onEdit = {
@@ -420,6 +422,7 @@ fun AlertsScreen(
     interactingItem?.let { item ->
         AgentInteractionSheet(
             projects = projects,
+            onOpen = { viewModel.openAlert(item) },
             onSend = { instruction, projectId ->
                 viewModel.interact(item.id, instruction, projectId)
                 interactingItem = null
@@ -438,6 +441,7 @@ fun AlertsScreen(
 @Composable
 private fun AgentInteractionSheet(
     projects: List<Project>,
+    onOpen: () -> Unit,
     onSend: (instruction: String, projectId: String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -469,6 +473,16 @@ private fun AgentInteractionSheet(
                 style = AppTypography.bodySmall,
                 color = TextSecondary,
             )
+            TextButton(
+                onClick = onOpen,
+                contentPadding = PaddingValues(horizontal = AppSpacing.xs)
+            ) {
+                Text(
+                    "Abrir el mensaje original",
+                    style = AppTypography.labelSmall,
+                    color = PrimaryIndigo
+                )
+            }
 
             OutlinedTextField(
                 value = instruction,
@@ -772,6 +786,7 @@ private fun InboxItemCard(
     silenced: Boolean,
     zone: ZoneId,
     onToggleSilence: () -> Unit,
+    onOpen: () -> Unit,
     onSendSuggestion: () -> Unit,
     onEdit: () -> Unit,
     onCopy: () -> Unit,
@@ -927,6 +942,11 @@ private fun InboxItemCard(
                     horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
                     verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
                 ) {
+                    CompactOutlinedButton(
+                        label = "Abrir",
+                        onClick = onOpen,
+                        contentColor = PrimaryIndigo
+                    )
                     if (canReply) {
                         if (item.suggestedReply.isNotBlank()) {
                             Button(
@@ -1001,6 +1021,7 @@ private fun ConversationCard(
     nowMillis: Long,
     zone: ZoneId,
     onToggleSilence: () -> Unit,
+    onOpen: () -> Unit,
     onRequestDigest: () -> Unit,
     onSendSuggestion: () -> Unit,
     onEdit: () -> Unit,
@@ -1151,6 +1172,11 @@ private fun ConversationCard(
                 horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
                 verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
             ) {
+                CompactOutlinedButton(
+                    label = "Abrir",
+                    onClick = onOpen,
+                    contentColor = PrimaryIndigo
+                )
                 if (canReply && suggestedReply.isNotBlank()) {
                     Button(
                         onClick = onSendSuggestion,
