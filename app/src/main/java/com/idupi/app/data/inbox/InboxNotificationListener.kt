@@ -2,6 +2,7 @@ package com.idupi.app.data.inbox
 
 import android.app.Notification
 import android.app.PendingIntent
+import android.media.AudioAttributes
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -10,6 +11,9 @@ import androidx.core.app.Person
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.calendar.CalendarReporting
 import com.idupi.app.data.health.HealthReporting
+import com.idupi.app.data.inbox.quiet.QuietChannelManager
+import com.idupi.app.data.inbox.quiet.QuietNoticeRegistry
+import com.idupi.app.data.inbox.quiet.QuietRankingChannel
 import com.idupi.app.data.phone.PhoneStatusReporting
 import com.idupi.app.data.phone.approval.AlertInteractionTurns
 import com.idupi.app.data.phone.bubble.SuggestionBubbleHost
@@ -117,6 +121,14 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     @Volatile
     private var clearCaptured = true
 
+    /**
+     * notification-flow T7b "Avisos solo de IDUPI", as last observed. When on,
+     * a captured post lowers its source channel through the helper and IDUPI
+     * posts its own audible notice.
+     */
+    @Volatile
+    private var quietAlerts = false
+
     /** PackageManager label per package; a launcher label only changes on update. */
     private val appLabels = ConcurrentHashMap<String, String>()
 
@@ -167,6 +179,8 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         InboxCaptureDiagnostics.onListenerConnected()
         startSettingsWatch()
         startReminderLoop()
+        // T7b: keep the source apps lowered while capture runs.
+        QuietChannelManager.onListenerConnected()
         InboxSelfOpenHost.attach(::onSelfOpened)
         // phone-agent T2: this listener is the long-lived host that already
         // exists. The reporter is process-wide and idempotent, so T3's
@@ -184,6 +198,10 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
 
     override fun onListenerDisconnected() {
         connected = false
+        // T7b: IDUPI is no longer capturing, so the source apps must be able to
+        // notify normally again. The records survive if the bridge is down and
+        // the next reconcile retries the restore.
+        QuietChannelManager.onListenerDisconnected()
         InboxSelfOpenHost.detach()
         InboxCaptureController.detach(this)
         InboxActiveNotifications.detach(this)
@@ -198,7 +216,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
         val posted = sbn ?: return
         try {
-            handlePosted(posted)
+            handlePosted(posted, rankingMap)
         } catch (e: Exception) {
             // A malformed notification must never crash the listener: the
             // system disables a listener that keeps dying. No content logged.
@@ -252,7 +270,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         super.onDestroy()
     }
 
-    private fun handlePosted(sbn: StatusBarNotification) {
+    private fun handlePosted(sbn: StatusBarNotification, rankingMap: RankingMap?) {
         val snapshot = snapshotOf(sbn)
         val parsed = NotificationParser.parse(snapshot, followedApps)?.withPackageLabel()
         // Cache the conversation's own content intent even when this capture
@@ -272,6 +290,18 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         InboxSession.remember(captured)
         if (!captured.fromOwner) {
             InboxCaptureDiagnostics.onCaptured(captured.app)
+        }
+        // T7b "Avisos solo de IDUPI": the source app's channel goes silent for
+        // future posts (async, debounced) and IDUPI posts its own audible
+        // notice now. A silenced conversation stays silent end to end.
+        if (quietAlerts && !captured.fromOwner && !silenced) {
+            QuietChannelManager.onCapturedPost(
+                packageName = captured.packageName,
+                category = snapshot.category,
+                ranking = rankingChannelOf(sbn, rankingMap),
+                fallbackChannelId = sbn.notification?.channelId,
+            )
+            postQuietNotice(captured)
         }
         // Silence but read: the capture (reply action + session) is registered
         // and its upload was started above; now the notification leaves the
@@ -300,6 +330,41 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         inboxConversationKey(message.app, message.conversation) in silencedConversations
 
     /**
+     * T7b: the posted notification's channel facts from the ranking, so the
+     * quiet policy needs no bridge call for a channel it can judge here.
+     */
+    private fun rankingChannelOf(
+        sbn: StatusBarNotification,
+        rankingMap: RankingMap?,
+    ): QuietRankingChannel? {
+        // The one-arg accessor is not in every SDK: the out-parameter form is.
+        val ranking = Ranking()
+        val found = runCatching { rankingMap?.getRanking(sbn.key, ranking) }.getOrNull()
+        if (found != true) return null
+        val channel = runCatching { ranking.channel }.getOrNull() ?: return null
+        val id = channel.id ?: return null
+        val usage = runCatching { channel.audioAttributes?.usage }.getOrNull()
+        return QuietRankingChannel(
+            id = id,
+            name = channel.name?.toString(),
+            importance = channel.importance,
+            ringtone = usage == AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
+        )
+    }
+
+    /**
+     * T7b: IDUPI's own audible notice for a quiet conversation. It opens the
+     * source notification's cached intent, or Alertas when the cache has none.
+     */
+    private fun postQuietNotice(captured: CapturedMessage) {
+        val conversationKey = inboxConversationKey(captured.app, captured.conversation)
+        val contentIntent = ContentIntentRegistry.get(captured.notificationKey)?.contentIntent
+            ?: ContentIntentRegistry.get(conversationKey)?.contentIntent
+        QuietNoticeRegistry.mark(conversationKey)
+        notifier.showQuietCapture(captured, contentIntent)
+    }
+
+    /**
      * Settings can change while the listener lives, and a live post must not
      * wait for a DataStore read: collect the persisted follow list once per
      * connection and keep the volatile field current.
@@ -312,6 +377,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
                     followedApps = settings.followedApps
                     silencedConversations = settings.silencedConversations
                     clearCaptured = settings.clearCapturedFromShade
+                    quietAlerts = settings.quietAlertsEnabled
                 }
             } catch (e: CancellationException) {
                 throw e

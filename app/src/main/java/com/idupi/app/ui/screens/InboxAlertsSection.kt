@@ -66,6 +66,7 @@ import com.idupi.app.data.inbox.InboxCaptureState
 import com.idupi.app.data.inbox.InstalledApp
 import com.idupi.app.data.inbox.isInboxListenerEnabled
 import com.idupi.app.data.inbox.notificationListenerSettingsIntent
+import com.idupi.app.data.inbox.quiet.QuietChannelState
 import com.idupi.app.data.inbox.requestInboxListenerRebind
 import com.idupi.app.domain.model.InboxImportance
 import com.idupi.app.domain.model.InboxSettings
@@ -113,6 +114,7 @@ fun InboxAlertsSection(
     val settings by viewModel.inboxSettings.collectAsState()
     val config by viewModel.agentConfig.collectAsState()
     val captureStatus by viewModel.captureStatus.collectAsState()
+    val quietState by viewModel.quietState.collectAsState()
     val context = LocalContext.current
     val listenerEnabled = rememberListenerAccess()
 
@@ -149,6 +151,12 @@ fun InboxAlertsSection(
             title = "Apps a seguir",
             summary = followedAppsSummary(settings.followedApps.size),
             onClick = { onOpenRoute(SettingsRoute.FollowedApps) },
+        )
+
+        QuietAlertsCard(
+            enabled = settings.quietAlertsEnabled,
+            state = quietState,
+            onToggle = viewModel::setQuietAlertsEnabled,
         )
 
         SettingsCategoryRow(
@@ -354,6 +362,82 @@ private fun CaptureStatusCard(
             action.scanMessage?.let { message ->
                 Text(
                     text = message,
+                    style = AppTypography.labelSmall,
+                    color = StatusWorking
+                )
+            }
+        }
+    }
+}
+
+/**
+ * notification-flow T7b "Avisos solo de IDUPI": the source apps' channels are
+ * lowered through the shell helper, IDUPI posts the audible notice and calls
+ * keep ringing. Off by default; without the advanced phone access the card
+ * says so and the coordinator retries when the bridge becomes ready.
+ */
+@Composable
+private fun QuietAlertsCard(
+    enabled: Boolean,
+    state: QuietChannelState,
+    onToggle: (Boolean) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+            ) {
+                Text(
+                    text = "Avisos solo de IDUPI",
+                    style = AppTypography.bodyLarge,
+                    color = TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onToggle,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = PrimaryIndigo,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = SlateBg,
+                        uncheckedBorderColor = SlateBorder
+                    )
+                )
+            }
+            Text(
+                text = "Las apps que IDUPI sigue llegan en silencio y te avisa IDUPI. " +
+                    "Las llamadas siguen sonando.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary
+            )
+            if (enabled && !state.bridgeReady) {
+                Text(
+                    text = "Necesita el acceso avanzado del teléfono",
+                    style = AppTypography.bodySmall,
+                    color = StatusError
+                )
+                Text(
+                    text = "Actívalo en Ajustes > Acceso avanzado del teléfono; " +
+                        "IDUPI lo reintenta cuando el puente está listo.",
+                    style = AppTypography.labelSmall,
+                    color = TextSecondary
+                )
+            }
+            if (enabled && state.isWorking) {
+                Text(
+                    text = "Preparando las apps que sigues…",
                     style = AppTypography.labelSmall,
                     color = StatusWorking
                 )

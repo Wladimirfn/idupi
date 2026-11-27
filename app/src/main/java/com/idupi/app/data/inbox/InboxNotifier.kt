@@ -9,6 +9,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.idupi.app.MainActivity
+import com.idupi.app.data.inbox.quiet.QuietNoticePolicy
 import com.idupi.app.data.notification.SupervisorNotificationManager
 import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxItem
@@ -103,6 +104,39 @@ class InboxNotifier(private val context: Context) {
         runCatching {
             notifications.cancel(InboxNotificationStack.notificationId(conversationKey))
         }
+    }
+
+    /**
+     * notification-flow T7b "Avisos solo de IDUPI": the source app is silenced
+     * at its channel, so IDUPI posts the audible notice. It shares the
+     * conversation notification id with [postStack], so the processed alert
+     * that arrives later replaces it in place (no second sound) and the
+     * existing closure paths cancel it. Each new quiet message alerts again.
+     */
+    fun showQuietCapture(captured: CapturedMessage, contentIntent: PendingIntent?) {
+        val notice = QuietNoticePolicy.build(captured)
+        ensureQuietChannel()
+        val mail = InboxApp.fromPackageName(captured.packageName)?.isMail == true
+        val builder = NotificationCompat.Builder(context, QUIET_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(notice.title)
+            .setContentText(notice.text)
+            .setSubText(notice.appLabel)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(notice.text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(
+                if (mail) NotificationCompat.CATEGORY_EMAIL
+                else NotificationCompat.CATEGORY_MESSAGE
+            )
+            // A new quiet message must buzz every time. The processed alert
+            // posted later through postStack() uses onlyAlertOnce, so it
+            // updates silently.
+            .setOnlyAlertOnce(false)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent ?: openAlertsIntent(notice.notificationId))
+        // Same rule as the other posts: no POST_NOTIFICATIONS only means the
+        // notice is ignored, never that capture stops.
+        runCatching { notifications.notify(notice.notificationId, builder.build()) }
     }
 
     /**
@@ -242,7 +276,33 @@ class InboxNotifier(private val context: Context) {
     private fun notificationId(tag: String, itemId: String): Int =
         ("$tag:$itemId").hashCode() and 0x7FFFFFFF
 
+    /**
+     * T7b: created on the first quiet post only, so a build with the toggle off
+     * leaves the phone exactly as before.
+     */
+    private fun ensureQuietChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.createNotificationChannel(
+            NotificationChannel(
+                QUIET_CHANNEL_ID,
+                QUIET_CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Mensajes de las apps que sigues, avisados por IDUPI"
+                enableVibration(true)
+            }
+        )
+    }
+
     companion object {
+        /**
+         * notification-flow T7b: IDUPI's own audible channel for messages from
+         * quiet packages; high importance so it sounds and shows a heads-up.
+         */
+        const val QUIET_CHANNEL_ID = "idupi_inbox_quiet_messages"
+        const val QUIET_CHANNEL_NAME = "Mensajes de tus apps"
         /** Channel id agreed for reminders; "Recordatorios IDUPI" in the system UI. */
         const val REMINDER_CHANNEL_ID = "idupi_inbox_reminders"
         const val REMINDER_CHANNEL_NAME = "Recordatorios IDUPI"

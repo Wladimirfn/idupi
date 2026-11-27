@@ -11,6 +11,11 @@ import com.idupi.app.data.inbox.InboxCaptureState
 import com.idupi.app.data.inbox.InboxScanResult
 import com.idupi.app.data.inbox.InstalledAppInventory
 import com.idupi.app.data.inbox.InstalledAppsSource
+import com.idupi.app.data.inbox.quiet.QuietChannelController
+import com.idupi.app.data.inbox.quiet.QuietChannelManager
+import com.idupi.app.data.inbox.quiet.QuietChannelState
+import com.idupi.app.data.phone.shell.PhoneShellStage
+import com.idupi.app.data.phone.shell.PhoneShellStatus
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
 import com.idupi.app.domain.model.InboxSettings
@@ -20,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -112,12 +118,28 @@ class InboxSettingsViewModel(
     private val settingsRepository: SettingsRepository = SettingsProvider.repository,
     private val captureGateway: InboxCaptureGateway = InboxCaptureController,
     private val installedAppsSource: InstalledAppsSource = AndroidInstalledApps,
+    private val quietController: QuietChannelController = QuietChannelManager,
 ) : ViewModel() {
 
     private val client get() = clientSource.client
 
     val inboxSettings: StateFlow<InboxSettings> = settingsRepository.inboxSettings
         .stateIn(viewModelScope, SharingStarted.Eagerly, InboxSettings())
+
+    /** T7b: whether the shell bridge can silence the source apps right now. */
+    val quietState: StateFlow<QuietChannelState> = quietController.state
+
+    init {
+        // T7b: when the advanced phone access finishes starting, retry whatever
+        // the quiet mode could not do while the bridge was down.
+        viewModelScope.launch {
+            PhoneShellStatus.state.collect { state ->
+                if (state.stage == PhoneShellStage.BRIDGE_ACTIVE) {
+                    quietController.onBridgeReady()
+                }
+            }
+        }
+    }
 
     /** Live listener/upload/retry state owned by the capture layer. */
     val captureStatus: StateFlow<InboxCaptureState> = captureGateway.status
@@ -388,6 +410,8 @@ class InboxSettingsViewModel(
             val current = settingsRepository.inboxSettings.first().followedApps
             val updated = if (followed) current + appId else current - appId
             settingsRepository.setInboxFollowedApps(updated)
+            // T7b: an app that stops being followed must get its channels back.
+            quietController.onFollowedAppsChanged()
         }
     }
 
@@ -428,6 +452,18 @@ class InboxSettingsViewModel(
     fun setBubbleAlertLevel(level: String) {
         viewModelScope.launch {
             settingsRepository.setInboxBubbleAlertLevel(level)
+        }
+    }
+
+    /**
+     * notification-flow T7b: "Avisos solo de IDUPI". Persist first (the
+     * coordinator re-reads the setting), then let the bridge lower or restore
+     * the followed apps' channels.
+     */
+    fun setQuietAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setInboxQuietAlertsEnabled(enabled)
+            if (enabled) quietController.onEnabled() else quietController.onDisabled()
         }
     }
 

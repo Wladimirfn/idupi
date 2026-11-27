@@ -130,6 +130,19 @@ class InMemorySettingsRepositoryTest {
     }
 
     @Test
+    fun `avisos solo de IDUPI is off by default and toggles on demand`() = runTest {
+        val repo = InMemorySettingsRepository()
+
+        assertEquals(false, repo.inboxSettings.first().quietAlertsEnabled)
+
+        repo.setInboxQuietAlertsEnabled(true)
+        assertEquals(true, repo.inboxSettings.first().quietAlertsEnabled)
+
+        repo.setInboxQuietAlertsEnabled(false)
+        assertEquals(false, repo.inboxSettings.first().quietAlertsEnabled)
+    }
+
+    @Test
     fun `silenced conversations default to empty and toggle one key`() = runTest {
         val repo = InMemorySettingsRepository()
 

@@ -185,4 +185,16 @@ class InboxSettingsDataStoreTest {
 
         assertFalse(reopen().inboxSettings.first().clearCapturedFromShade)
     }
+
+    @Test
+    fun `avisos solo de IDUPI is off by default`() = runTest {
+        assertFalse(repo.inboxSettings.first().quietAlertsEnabled)
+    }
+
+    @Test
+    fun `turning avisos solo de IDUPI on survives a restart`() = runTest {
+        repo.setInboxQuietAlertsEnabled(true)
+
+        assertTrue(reopen().inboxSettings.first().quietAlertsEnabled)
+    }
 }

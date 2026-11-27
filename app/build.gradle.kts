@@ -41,8 +41,8 @@ android {
         // "which APK am I running" is answerable from the system settings.
         // Same-versionCode installs get silently skipped by some phone
         // installers -- that is how a stale build masqueraded as the new one.
-        versionCode = 86
-        versionName = "1.85-estilo-propio"
+        versionCode = 87
+        versionName = "1.86-avisos-idupi"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

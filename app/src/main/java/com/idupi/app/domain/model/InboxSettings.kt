@@ -41,7 +41,14 @@ data class InboxSettings(
      * only pings high alerts; [BubbleAlertLevel.MEDIUM_HIGH_MESSAGES] adds
      * medium alerts and chat messages with a ready suggested reply.
      */
-    val bubbleAlertLevel: String = BubbleAlertLevel.MEDIUM_HIGH_MESSAGES
+    val bubbleAlertLevel: String = BubbleAlertLevel.MEDIUM_HIGH_MESSAGES,
+    /**
+     * notification-flow T7b "Avisos solo de IDUPI": the source apps' channels
+     * are lowered to LOW through the shell helper and IDUPI posts its own
+     * audible notice. OFF by default: it changes another app's settings and
+     * needs the advanced phone access, so the owner opts in explicitly.
+     */
+    val quietAlertsEnabled: Boolean = false
 ) {
 
     companion object {
