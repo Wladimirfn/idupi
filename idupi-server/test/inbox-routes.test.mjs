@@ -698,6 +698,8 @@ test("POST interact without a project routes to a phone owner turn (T1)", async 
     assert.equal(body.interaction.instruction, "envíale el mensaje que sí se puede bajar el precio");
     assert.equal(body.interaction.projectId, null);
     assert.equal(body.interaction.projectName, null);
+    assert.match(body.interaction.turnId, /^pat-/);
+    const turnId = body.interaction.turnId;
 
     const finished = await waitFor(async () => {
         const res = await fetch(base + "/api/v1/inbox?limit=200");
@@ -708,6 +710,7 @@ test("POST interact without a project routes to a phone owner turn (T1)", async 
 
     assert.equal(finished.interaction.answer, "Listo: mensaje enviado.");
     assert.equal(finished.interaction.error, null);
+    assert.equal(finished.interaction.turnId, turnId);
     assert.equal(interactionRunner.calls.length, 0, "the PC agent never runs");
 
     assert.equal(phoneInteraction.starts.length, 1);
@@ -721,6 +724,47 @@ test("POST interact without a project routes to a phone owner turn (T1)", async 
     assert.equal(start.context.notificationKey, "key-2");
     assert.equal(start.context.text, "¿Se puede bajar el precio?");
     assert.ok(start.context.related.some((entry) => entry.text === "Hola"));
+});
+
+test("the polled item carries the phone turn id while the interaction runs", async (t) => {
+    let release;
+    const held = new Promise((resolve) => {
+        release = resolve;
+    });
+    t.after(() => release());
+    const phoneInteraction = {
+        starts: [],
+        startTurn(input) {
+            this.starts.push(input);
+            return { id: "pat-000000000123" };
+        },
+        async waitForTurnResult(id) {
+            await held;
+            return { id, status: "done", answer: "ok" };
+        },
+    };
+    const { base } = await startHarness(t, {
+        interactionRunner: fakeInteractionRunner(),
+        phoneInteraction,
+    });
+    const { body: created } = await postMessage(base, {
+        text: "Hola",
+        notificationKey: "k-held",
+    });
+
+    const posted = await postInteraction(base, created.item.id, {
+        instruction: "envíale el mensaje",
+        projectId: null,
+    });
+    assert.equal(posted.res.status, 202);
+    assert.equal(posted.body.interaction.status, "running");
+    assert.equal(posted.body.interaction.turnId, "pat-000000000123");
+
+    const listed = await fetch(base + "/api/v1/inbox?limit=200").then((res) => res.json());
+    const item = listed.items.find((candidate) => candidate.id === created.item.id);
+    assert.equal(item.interaction.status, "running");
+    assert.equal(item.interaction.turnId, "pat-000000000123");
+    release();
 });
 
 test("a phone verb wins over a selected project; an investigation keeps the PC", async (t) => {
@@ -773,10 +817,13 @@ test("a phone turn that cannot start stores a short safe error", async (t) => {
     });
     const { body: created } = await postMessage(base);
 
-    await postInteraction(base, created.item.id, {
+    const { res, body } = await postInteraction(base, created.item.id, {
         instruction: "envíale el mensaje",
         projectId: null,
     });
+    assert.equal(res.status, 202);
+    assert.equal(body.interaction.status, "failed");
+    assert.equal(body.interaction.turnId, null);
 
     const failed = await waitFor(async () => {
         const res = await fetch(base + "/api/v1/inbox?limit=200");
@@ -786,6 +833,7 @@ test("a phone turn that cannot start stores a short safe error", async (t) => {
     });
     assert.equal(failed.interaction.answer, "");
     assert.equal(failed.interaction.error, "phone agent is not available");
+    assert.equal(failed.interaction.turnId, null);
 });
 
 test("a phone turn that fails while waiting stores its error", async (t) => {
@@ -798,10 +846,12 @@ test("a phone turn that fails while waiting stores its error", async (t) => {
     });
     const { body: created } = await postMessage(base);
 
-    await postInteraction(base, created.item.id, {
+    const posted = await postInteraction(base, created.item.id, {
         instruction: "envíale el mensaje",
         projectId: null,
     });
+    const turnId = posted.body.interaction.turnId;
+    assert.match(turnId, /^pat-/);
 
     const failed = await waitFor(async () => {
         const res = await fetch(base + "/api/v1/inbox?limit=200");
@@ -810,6 +860,22 @@ test("a phone turn that fails while waiting stores its error", async (t) => {
         return item?.interaction?.status === "failed" ? item : null;
     });
     assert.equal(failed.interaction.error, "El agente no terminó a tiempo.");
+    assert.equal(failed.interaction.turnId, turnId);
+});
+
+test("POST interact answers 404 for an unknown item on the phone route", async (t) => {
+    const { base } = await startHarness(t, {
+        interactionRunner: fakeInteractionRunner(),
+        phoneInteraction: fakePhoneInteraction(),
+    });
+
+    const { res, body } = await postInteraction(base, "inb-0123456789ab", {
+        instruction: "envíale el mensaje",
+        projectId: null,
+    });
+
+    assert.equal(res.status, 404);
+    assert.equal(body.code, "NOT_FOUND");
 });
 
 test("POST interact answers 404 for an unknown item", async (t) => {

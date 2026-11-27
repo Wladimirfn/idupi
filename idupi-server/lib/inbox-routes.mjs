@@ -853,6 +853,7 @@ export function createInboxRoutes({
         finishedAt = null,
         error = null,
         auto = false,
+        turnId = null,
     }) {
         return {
             status,
@@ -864,6 +865,11 @@ export function createInboxRoutes({
             finishedAt,
             error,
             auto: auto === true,
+            // alert-actions T2: the phone-agent turn that runs a phone-routed
+            // alert instruction. Null for PC investigations and older items.
+            turnId: typeof turnId === "string" && turnId.trim().length > 0
+                ? turnId.trim()
+                : null,
         };
     }
 
@@ -923,36 +929,18 @@ export function createInboxRoutes({
     /**
      * Runs one alert instruction on the phone as an owner turn (alert-actions
      * T1) and stores the turn's final answer where the PC answer goes today.
+     *
+     * The turn itself is started synchronously by the route so its id is in the
+     * 202 response and in every polled item; this job only waits for its
+     * result.
      */
-    async function runPhoneInteractionJob({ id, token, instruction, context, startedAt }) {
+    async function runPhoneInteractionJob({ id, token, instruction, startedAt, turnId }) {
         try {
             if (interactionTokens.get(id) !== token) return;
-            let turn;
-            try {
-                turn = phoneInteraction.startTurn({ text: instruction, context });
-            } catch (err) {
-                if (interactionTokens.get(id) !== token) return;
-                try {
-                    store.update(id, {
-                        interaction: interactionShape({
-                            status: "failed",
-                            instruction,
-                            project: null,
-                            startedAt,
-                            finishedAt: stamp(),
-                            error: shortError(err),
-                        }),
-                        updatedAt: stamp(),
-                    });
-                } catch {
-                    // The in-memory interaction still shows "running".
-                }
-                return;
-            }
 
             let finished;
             try {
-                finished = await phoneInteraction.waitForTurnResult(turn.id);
+                finished = await phoneInteraction.waitForTurnResult(turnId);
             } catch (err) {
                 if (interactionTokens.get(id) !== token) return;
                 try {
@@ -964,6 +952,7 @@ export function createInboxRoutes({
                             startedAt,
                             finishedAt: stamp(),
                             error: shortError(err),
+                            turnId,
                         }),
                         updatedAt: stamp(),
                     });
@@ -982,6 +971,7 @@ export function createInboxRoutes({
                     answer: String(finished?.answer ?? ""),
                     startedAt,
                     finishedAt: stamp(),
+                    turnId,
                 }),
                 updatedAt: stamp(),
             });
@@ -1233,12 +1223,39 @@ export function createInboxRoutes({
             }
 
             const current = store.get(id);
-            const related = current ? store.related(current, RELATED_CONTEXT_LIMIT) : [];
+            if (!current) {
+                sendError(res, 404, "inbox item not found", "NOT_FOUND");
+                return;
+            }
+            const related = store.related(current, RELATED_CONTEXT_LIMIT);
             const context = buildAlertContext(current, related);
 
             const startedAt = stamp();
             const token = (interactionTokens.get(id) ?? 0) + 1;
             interactionTokens.set(id, token);
+
+            // Start the turn before the 202 so its id reaches the phone in the
+            // response and in every item poll; the wait runs on the queue.
+            let turn;
+            try {
+                turn = phoneInteraction.startTurn({ text: instruction, context });
+            } catch (err) {
+                const failed = interactionShape({
+                    status: "failed",
+                    instruction,
+                    project: null,
+                    startedAt,
+                    finishedAt: stamp(),
+                    error: shortError(err),
+                });
+                try {
+                    store.update(id, { interaction: failed, updatedAt: stamp() });
+                } catch {
+                    // The card still shows the failure returned below.
+                }
+                sendJson(res, 202, { interaction: failed });
+                return;
+            }
 
             let item;
             try {
@@ -1248,6 +1265,7 @@ export function createInboxRoutes({
                         instruction,
                         project: null,
                         startedAt,
+                        turnId: turn?.id,
                     }),
                     updatedAt: startedAt,
                 });
@@ -1261,7 +1279,7 @@ export function createInboxRoutes({
             }
 
             enqueueInteraction(
-                { id, token, instruction, context, startedAt },
+                { id, token, instruction, startedAt, turnId: turn?.id },
                 runPhoneInteractionJob,
             );
             sendJson(res, 202, { interaction: item.interaction });
