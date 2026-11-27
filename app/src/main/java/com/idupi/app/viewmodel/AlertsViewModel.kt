@@ -329,7 +329,8 @@ class AlertsViewModel(
                 isMail = app?.isMail == true,
             )
         ) {
-            SuggestionBubbleHost.offer(item.suggestedReply)
+            val packageName = item.packageName.ifBlank { app?.packageName.orEmpty() }
+            SuggestionBubbleHost.offer(item.suggestedReply, packageName)
         }
     }
 

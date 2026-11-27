@@ -54,6 +54,54 @@ class BubbleOverlayModelTest {
     }
 
     @Test
+    fun `a suggestion session overrides only the bubble setting`() {
+        // alert-actions T5: the "Abrir" suggestion may show the bubble with the
+        // owner's bubble icon off, but unlike the assistant session it still
+        // needs phone control, accessibility and an unlocked phone.
+        assertTrue(
+            BubbleGate.shouldShow(
+                bubbleEnabled = false,
+                phoneControlEnabled = true,
+                accessibilityConnected = true,
+                suggestionSessionActive = true,
+            ),
+        )
+        assertFalse(
+            BubbleGate.shouldShow(
+                bubbleEnabled = false,
+                phoneControlEnabled = false,
+                accessibilityConnected = true,
+                suggestionSessionActive = true,
+            ),
+        )
+        assertFalse(
+            BubbleGate.shouldShow(
+                bubbleEnabled = false,
+                phoneControlEnabled = true,
+                accessibilityConnected = false,
+                suggestionSessionActive = true,
+            ),
+        )
+        assertFalse(
+            BubbleGate.shouldShow(
+                bubbleEnabled = false,
+                phoneControlEnabled = true,
+                accessibilityConnected = true,
+                suggestionSessionActive = true,
+                keyguardLocked = true,
+            ),
+        )
+        assertFalse(
+            BubbleGate.shouldShow(
+                bubbleEnabled = false,
+                phoneControlEnabled = true,
+                accessibilityConnected = true,
+                suggestionSessionActive = false,
+            ),
+        )
+    }
+
+    @Test
     fun `the keyguard hides the bubble whatever the settings or the session say`() {
         // Accessibility overlays draw ABOVE the lock screen (assistant-key T5),
         // so a locked phone must hide the bubble even when the owner's setting

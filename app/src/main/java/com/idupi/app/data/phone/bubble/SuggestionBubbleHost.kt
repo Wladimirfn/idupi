@@ -1,42 +1,82 @@
 package com.idupi.app.data.phone.bubble
 
+import android.os.SystemClock
+import android.util.Log
+
 /**
  * Process-wide bridge between the Alertas "Abrir" button and the bubble
- * (alert actions T5), the same shape as [BubbleRequestHost].
+ * (alert actions T5 follow-up).
  *
- * "Abrir" is a notification-like action, so it never opens the agent panel:
- * when the alert is a message with a ready suggestion, the live collapsed
- * bubble arms its own chip/card. If accessibility is off, or the bubble is
- * expanded at that moment, the offer is declined and the owner keeps the
- * suggestion on the alert card.
+ * "Abrir" is a notification-like action, so it never opens the agent panel.
+ * The offer is stored as pending with its source package and a 60 s expiry:
+ * the tap happens while IDUPI is still in front, so the overlay cannot show
+ * the chip yet. The overlay claims the offer when the target app is in the
+ * foreground and the bubble is ready; a new offer replaces an older pending
+ * one. No message text is ever logged.
  */
 object SuggestionBubbleHost {
 
+    private const val TAG = "IdupiBubble"
+
     private val lock = Any()
 
-    private var handler: ((String) -> Boolean)? = null
+    private var listener: (() -> Unit)? = null
+    private var pending: SuggestionOffer? = null
 
-    fun attach(handler: (String) -> Boolean) {
-        synchronized(lock) { this.handler = handler }
+    /** The overlay can try to consume the pending offer right now. */
+    fun attach(listener: () -> Unit) {
+        synchronized(lock) { this.listener = listener }
+        Log.i(TAG, "bubble listener attached")
+        listener.invoke()
     }
 
     fun detach() {
-        synchronized(lock) { handler = null }
+        synchronized(lock) { listener = null }
     }
-
-    fun isAttached(): Boolean = synchronized(lock) { handler != null }
 
     /**
-     * Hands one suggested reply to the bubble.
-     *
-     * @return true when a live collapsed bubble took it; false means the
-     *   suggestion cannot be shown right now (accessibility off, panel open or
-     *   the window could not be added) and nothing was armed.
+     * Stores one suggestion for the bubble. The offer stays pending even when
+     * no overlay is attached or it cannot show it yet.
      */
-    fun offer(text: String): Boolean {
-        val suggestion = text.trim()
-        if (suggestion.isEmpty()) return false
-        val current = synchronized(lock) { handler } ?: return false
-        return current(suggestion)
+    fun offer(
+        text: String,
+        packageName: String,
+        nowMillis: Long = SystemClock.uptimeMillis(),
+    ): Boolean {
+        val offer = SuggestionOfferPolicy.create(text, packageName, nowMillis)
+        if (offer == null) {
+            Log.i(TAG, "offer received: blank, dropped")
+            return false
+        }
+        Log.i(TAG, "offer received package=${offer.packageName}")
+        val wake = synchronized(lock) {
+            pending = offer
+            listener
+        }
+        Log.i(TAG, "pending stored expiryMs=${SuggestionOfferPolicy.EXPIRY_MILLIS}")
+        wake?.invoke()
+        return true
     }
+
+    fun peek(): SuggestionOffer? = synchronized(lock) { pending }
+
+    /** Claims [offer] for display; false when a newer offer replaced it. */
+    fun takeIfSame(offer: SuggestionOffer): Boolean = synchronized(lock) {
+        if (pending != offer) return false
+        pending = null
+        true
+    }
+
+    /** Removes [offer] only when it is still the pending one. */
+    fun dropIfSame(offer: SuggestionOffer): Boolean = synchronized(lock) {
+        if (pending != offer) return false
+        pending = null
+        true
+    }
+
+    fun clear() {
+        synchronized(lock) { pending = null }
+    }
+
+    fun isAttached(): Boolean = synchronized(lock) { listener != null }
 }
