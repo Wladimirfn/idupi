@@ -130,9 +130,11 @@ Source: [`lib/inbox-routes.mjs`](../lib/inbox-routes.mjs), store in
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| POST | `/api/v1/inbox/messages` | Bearer | Accept a captured notification (`app`, `appLabel`, `packageName`, `sender`, `conversation`, `text`, `postedAt`, `notificationKey`, optional `digestOnly`, optional `isGroup`); `app` is any followed app (preset id or a package name matching `^[A-Za-z0-9_.]{1,120}$`); `appLabel` is the optional PackageManager display name (trimmed, clipped to 60 chars); `digestOnly: true` stores the item as `ready` / `low` / category `Silenciado` without running the per-message agent; `isGroup: true` does the same with category `Grupo` and keeps the item open for the group digest timer; `202` with the stored item, `200` when the same `notificationKey` + `text` already exists |
+| POST | `/api/v1/inbox/messages` | Bearer | Accept a captured notification (`app`, `appLabel`, `packageName`, `sender`, `conversation`, `text`, `postedAt`, `notificationKey`, optional `digestOnly`, optional `isGroup`, optional `fromOwner`); `app` is any followed app (preset id or a package name matching `^[A-Za-z0-9_.]{1,120}$`); `appLabel` is the optional PackageManager display name (trimmed, clipped to 60 chars); `digestOnly: true` stores the item as `ready` / `low` / category `Silenciado` without running the per-message agent; `isGroup: true` does the same with category `Grupo` and keeps the item open for the group digest timer; `fromOwner: true` stores the line as an owner style sample (source `notification`) and creates no item, answering `200 {styleSample: true}`; `202` with the stored item, `200` when the same `notificationKey` + `text` already exists |
 | GET | `/api/v1/inbox?limit=50` | Bearer | Newest-first items; `limit` is 1..200. Each item carries `isGroup`, `stackCount` (open items of the same `app` + `conversation`) and, when the conversation has a ready digest, `digestSummary`, `digestSuggestedReply` and `digestImportance` |
-| POST | `/api/v1/inbox/{id}/state` | Bearer | Set `state` to `open`, `handled`, `replied`, `auto_replied` or `dismissed` |
+| POST | `/api/v1/inbox/{id}/state` | Bearer | Set `state` to `open`, `handled`, `replied`, `auto_replied` or `dismissed`. `handled`/`replied` also close every other open item of that `app` + `conversation` (superseded stack entries included) and drop its cached digest; the answer is `{item, closed}` |
+| POST | `/api/v1/inbox/style-samples` | Bearer | `{app, conversation, text, sentAt?, source?}` stores one owner style sample. `text` <= 1000 chars; `source` is `notification`, `compose` or `reply` (default `notification`); identical text for the same chat within 10 minutes answers the existing sample (`duplicate: true`) |
+| GET | `/api/v1/inbox/style-samples?app=&conversation=` | Bearer | Debug view `{app, conversation, counts: {conversation, global}, samples: <last 5>}` |
 | POST | `/api/v1/inbox/{id}/retry` | Bearer | Re-queue the analysis; `202` with the item as `analyzing`. A group item never runs per message: it refreshes the conversation digest instead |
 | POST | `/api/v1/inbox/digest` | Bearer | Summarize a conversation's open items (newest 60, ~12k chars of text) through the configured agent; `202` while `analyzing`, `200` with the cached digest when the included ids + texts did not change. Group digests also return `importance` |
 | GET | `/api/v1/inbox/digest?app=&conversation=` | Bearer | Current digest state `{app, conversation, itemCount, summary, pendingForOwner, suggestedReply, importance, status, error, updatedAt}` |
@@ -143,9 +145,11 @@ Source: [`lib/inbox-routes.mjs`](../lib/inbox-routes.mjs), store in
 
 Items and the agent config are persisted in `idupi-server/data/` (gitignored):
 `inbox.json` keeps the newest 500 items, `inbox-config.json` keeps
-`{agent, model, effort, proactive, groupDigestMinutes}` and
-`inbox-digests.json` keeps one digest per conversation (pruned when the
-conversation has no open items). Analysis runs one agent process at a time, with
+`{agent, model, effort, proactive, groupDigestMinutes}`, `inbox-digests.json`
+keeps one digest per conversation (pruned when the conversation has no open
+items) and `inbox-style-samples.json` keeps the last 40 owner lines per
+`app`+`conversation` and the last 150 globally (identical text within 10 minutes
+is one sample). Analysis runs one agent process at a time, with
 the message treated as untrusted data and every agent invoked without a shell
 from an empty temp directory; the digest reuses the same runner, queue, no-tools
 hardening and per-message delimited blocks, and is keyed by a hash of the
@@ -165,6 +169,16 @@ it on demand for "resumir ahora". A group digest returns `importance` (`high`
 when the owner is mentioned, asked something or a decision involves him;
 otherwise `medium`/`low`), which the app reads as `digestImportance` on the
 item.
+
+**Owner voice (notify-flow T10).** The owner's own lines (MessagingStyle "Tú"
+messages uploaded with `fromOwner: true`, compose text and sent replies through
+`POST /inbox/style-samples`) never become alerts. The stack analysis prompt, the
+(non-promotions) digest prompt and the alert phone-turn context receive an
+`<owner_style>` block with up to 12 recent samples for that contact, or up to 8
+global samples when the contact has fewer than 3. Samples are sanitized untrusted
+data; the prompt asks `suggestedReply` to match the owner's vocabulary, slang,
+swearing level, length, punctuation, emojis/emoticons and affection, never more
+formally or longer than the owner writes, and never to invent facts.
 
 ### Phone agent
 
@@ -321,7 +335,7 @@ is unreachable.
 | `.idupi-token` | Access token (repo root) |
 | `idupi-server/projects.json` | Registered projects and active project |
 | `idupi-server/deliveries/` | Delivery index and APK snapshots (newest 10) |
-| `idupi-server/data/` | Phone inbox items/config, conversation digests, `phone-status.json`, `phone-calendar.json`, `phone-calendar-proposals.json`, `health.json` and `adb-targets.json` (gitignored) |
+| `idupi-server/data/` | Phone inbox items/config, conversation digests, owner style samples, `phone-status.json`, `phone-calendar.json`, `phone-calendar-proposals.json`, `health.json` and `adb-targets.json` (gitignored) |
 | `idupi-server/logs/` | Server stdout/stderr from `start-server.ps1` |
 | `%ProgramData%\IDUPI\` | Sensor helper, LibreHardwareMonitor DLLs and `sensors.json` |
 

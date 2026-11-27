@@ -103,6 +103,33 @@ test("the group digest contract asks for the owner-facing importance", () => {
     assert.match(direct, /Group conversation: no/);
 });
 
+test("the digest prompt includes the owner style block and the voice rule", () => {
+    const prompt = buildDigestPrompt({
+        app: "whatsapp",
+        conversation: "Gustavo",
+        items: [item("s1", "¿se puede bajar el precio?")],
+        styleSamples: [
+            { text: "Pucha amochito nada que hacerle :(" },
+            { text: "dale, nos vemos" },
+        ],
+    });
+
+    assert.match(prompt, /<owner_style>/);
+    assert.ok(prompt.includes("Pucha amochito"));
+    assert.match(prompt, /suggestedReply voice:/);
+    assert.match(prompt, /never more formally|never write more formally/);
+    assert.match(prompt, /never invent facts/);
+    assert.equal((prompt.match(/^<owner_style>$/gm) || []).length, 1);
+});
+
+test("the promotions digest never asks for the owner voice", () => {
+    const prompt = buildPromotionsDigestPrompt({
+        items: [item("p1", "50% en zapatillas")],
+    });
+    assert.doesNotMatch(prompt, /<owner_style>/);
+    assert.doesNotMatch(prompt, /suggestedReply voice/);
+});
+
 test("message text cannot close the untrusted block early", () => {
     const prompt = buildDigestPrompt({
         app: "whatsapp",

@@ -74,6 +74,7 @@ import { createOsProcessesRoutes } from "./lib/os-processes-routes.mjs";
 import { createInboxAgentRunner } from "./lib/inbox-agent.mjs";
 import { createInboxDigestStore } from "./lib/inbox-digest.mjs";
 import { createInboxStore } from "./lib/inbox-store.mjs";
+import { createInboxStyleStore } from "./lib/inbox-style-store.mjs";
 import { createInboxRoutes } from "./lib/inbox-routes.mjs";
 import { createInboxGroupDigestScheduler } from "./lib/inbox-group-scheduler.mjs";
 // Phone agent (phone-agent, T1): status ingest plus the PC-to-phone command
@@ -1359,12 +1360,17 @@ const inboxStore = createInboxStore({
 const inboxDigestStore = createInboxDigestStore({
     dataDir: fileURLToPath(new URL("./data", import.meta.url)),
 });
+// notify-flow T10: the owner's own lines, learned per contact and globally.
+const inboxStyleStore = createInboxStyleStore({
+    dataDir: fileURLToPath(new URL("./data", import.meta.url)),
+});
 const inboxRunner = createInboxAgentRunner({
     resolveCommand: resolveInboxAgentCommand,
 });
 const handleInboxRoute = createInboxRoutes({
     store: inboxStore,
     digestStore: inboxDigestStore,
+    styleStore: inboxStyleStore,
     runner: inboxRunner,
     // Interactuar (alerts-flow A3): the same runner, a separate read-only
     // tool profile, and the live project registry for the cwd.

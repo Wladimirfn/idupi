@@ -41,6 +41,11 @@ import {
 } from "./inbox-digest.mjs";
 import { conflictsWith } from "./phone-calendar-store.mjs";
 import { buildAlertContext, decideAlertRoute } from "./alert-routing.mjs";
+import {
+    MAX_STYLE_CONVERSATION_CHARS,
+    MAX_STYLE_TEXT_CHARS,
+    STYLE_SOURCES,
+} from "./inbox-style-store.mjs";
 
 const PREFIX = "/api/v1/inbox";
 // One notification is a few hundred bytes; 64 KiB covers long mail bodies and
@@ -209,6 +214,7 @@ export function createInboxRoutes({
     store,
     runner,
     digestStore = null,
+    styleStore = null,
     calendarStore = null,
     interactionRunner = null,
     phoneInteraction = null,
@@ -296,9 +302,10 @@ export function createInboxRoutes({
             const newest = stack[stack.length - 1];
             const older = stack.slice(0, -1);
             const config = store.getConfig();
+            const styleSamples = styleStore ? styleStore.forPrompt(app, conversation) : [];
             try {
                 const result = typeof runner.runStack === "function"
-                    ? await runner.runStack(config, { item: newest, stack })
+                    ? await runner.runStack(config, { item: newest, stack, styleSamples })
                     : await runner.run(config, newest, stack.slice(-RELATED_CONTEXT_LIMIT));
                 const event = result?.event ?? null;
                 const ready = store.update(newest.id, {
@@ -425,6 +432,11 @@ export function createInboxRoutes({
             sendError(res, 400, "isGroup must be a boolean", "INVALID_MESSAGE");
             return;
         }
+        // notify-flow T10: the owner's own line, stored as a style sample.
+        if (body.fromOwner !== undefined && typeof body.fromOwner !== "boolean") {
+            sendError(res, 400, "fromOwner must be a boolean", "INVALID_MESSAGE");
+            return;
+        }
 
         let input;
         try {
@@ -444,6 +456,34 @@ export function createInboxRoutes({
             };
         } catch (err) {
             sendError(res, 400, (err && err.message) || "invalid message", "INVALID_MESSAGE");
+            return;
+        }
+
+        // notify-flow T10: an owner line never becomes an alert. It teaches the
+        // owner's voice for this contact instead.
+        if (body.fromOwner === true) {
+            if (!styleStore) {
+                sendError(res, 503, "style samples are not configured", "STYLE_UNAVAILABLE");
+                return;
+            }
+            try {
+                styleStore.add({
+                    app,
+                    conversation: input.conversation,
+                    text,
+                    sentAt: input.postedAt,
+                    source: "notification",
+                });
+            } catch (err) {
+                sendError(
+                    res,
+                    400,
+                    (err && err.message) || "invalid style sample",
+                    "INVALID_STYLE_SAMPLE",
+                );
+                return;
+            }
+            sendJson(res, 200, { styleSample: true });
             return;
         }
 
@@ -559,7 +599,13 @@ export function createInboxRoutes({
             app,
             conversation,
             key: digestKey(app, conversation),
-            buildPrompt: () => buildDigestPrompt({ app, conversation, items, isGroup }),
+            buildPrompt: () => buildDigestPrompt({
+                app,
+                conversation,
+                items,
+                isGroup,
+                styleSamples: styleStore ? styleStore.forPrompt(app, conversation) : [],
+            }),
             items,
             parse: parseDigestResult,
             inputHash,
@@ -979,6 +1025,127 @@ export function createInboxRoutes({
         sendJson(res, 200, { items: store.list({ limit }).map(itemWithDigest) });
     }
 
+    // --- Owner style samples (notify-flow T10) ---------------------------
+
+    async function postStyleSample(req, res) {
+        if (!styleStore) {
+            sendError(res, 503, "style samples are not configured", "STYLE_UNAVAILABLE");
+            return;
+        }
+        let body;
+        try {
+            body = await readJsonBody(req, maxJsonBytes);
+        } catch (err) {
+            if (err && err.code === "TOO_LARGE") {
+                sendError(res, 413, err.message, "TOO_LARGE");
+            } else {
+                sendError(res, 400, (err && err.message) || "invalid body", "BAD_REQUEST");
+            }
+            return;
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+            sendError(res, 400, "body must be a JSON object", "INVALID_MESSAGE");
+            return;
+        }
+
+        const app = typeof body.app === "string" ? body.app : "";
+        if (!isValidAppId(app)) {
+            sendError(
+                res,
+                400,
+                "app must be an id or package name (letters, digits, _ and ., at most 120)",
+                "INVALID_APP",
+            );
+            return;
+        }
+        const text = typeof body.text === "string" ? body.text : "";
+        if (text.trim().length === 0) {
+            sendError(res, 400, "text is required", "INVALID_TEXT");
+            return;
+        }
+        if (text.length > MAX_STYLE_TEXT_CHARS) {
+            sendError(
+                res,
+                400,
+                `text exceeds ${MAX_STYLE_TEXT_CHARS} characters`,
+                "INVALID_TEXT",
+            );
+            return;
+        }
+        if (body.conversation !== undefined && typeof body.conversation !== "string") {
+            sendError(res, 400, "conversation must be a string", "INVALID_CONVERSATION");
+            return;
+        }
+        const conversation = (body.conversation ?? "")
+            .slice(0, MAX_STYLE_CONVERSATION_CHARS);
+        if (body.sentAt !== undefined && body.sentAt !== null) {
+            if (typeof body.sentAt !== "string" || Number.isNaN(Date.parse(body.sentAt))) {
+                sendError(res, 400, "sentAt must be an ISO date", "INVALID_SENT_AT");
+                return;
+            }
+        }
+        const source = body.source === undefined ? "notification" : body.source;
+        if (!STYLE_SOURCES.includes(source)) {
+            sendError(
+                res,
+                400,
+                "source must be one of: " + STYLE_SOURCES.join(", "),
+                "INVALID_SOURCE",
+            );
+            return;
+        }
+
+        let result;
+        try {
+            result = styleStore.add({
+                app,
+                conversation,
+                text,
+                sentAt: body.sentAt ?? null,
+                source,
+            });
+        } catch (err) {
+            sendError(
+                res,
+                400,
+                (err && err.message) || "invalid style sample",
+                "INVALID_STYLE_SAMPLE",
+            );
+            return;
+        }
+        sendJson(res, result.created ? 201 : 200, {
+            sample: result.sample,
+            duplicate: !result.created,
+        });
+    }
+
+    function getStyleSamples(req, res) {
+        if (!styleStore) {
+            sendError(res, 503, "style samples are not configured", "STYLE_UNAVAILABLE");
+            return;
+        }
+        const app = queryValue(req, "app") ?? "";
+        if (!isValidAppId(app)) {
+            sendError(res, 400, "app must be an id or package name", "INVALID_APP");
+            return;
+        }
+        const conversation = (queryValue(req, "conversation") ?? "")
+            .trim()
+            .slice(0, MAX_STYLE_CONVERSATION_CHARS);
+        if (conversation.length === 0) {
+            sendError(res, 400, "conversation is required", "INVALID_CONVERSATION");
+            return;
+        }
+        const counts = styleStore.counts(app, conversation);
+        const samples = styleStore.recentFor(app, conversation, 5).map((sample) => ({
+            text: sample.text,
+            sentAt: sample.sentAt,
+            source: sample.source,
+            receivedAt: sample.receivedAt,
+        }));
+        sendJson(res, 200, { app, conversation, counts, samples });
+    }
+
     async function changeState(req, res, id) {
         if (!ITEM_ID_PATTERN.test(id)) {
             sendError(res, 404, "inbox item not found", "NOT_FOUND");
@@ -1012,7 +1179,31 @@ export function createInboxRoutes({
             sendError(res, 404, "inbox item not found", "NOT_FOUND");
             return;
         }
-        sendJson(res, 200, { item });
+
+        // notify-flow T8: marking the newest item handled/replied must close the
+        // WHOLE open stack of that chat, superseded entries included, so a
+        // conversation never stays half-open.
+        let closed = 0;
+        if (state === "handled" || state === "replied") {
+            try {
+                closed = store.closeConversation(
+                    item.app,
+                    item.conversation,
+                    state,
+                    stamp(),
+                ).length;
+            } catch {
+                closed = 0;
+            }
+            if (digestStore) {
+                try {
+                    digestStore.remove(item.app, item.conversation);
+                } catch {
+                    // The items are closed; a stale digest is pruned on restart.
+                }
+            }
+        }
+        sendJson(res, 200, { item, closed });
     }
 
     function retryAnalysis(req, res, id) {
@@ -1450,7 +1641,10 @@ export function createInboxRoutes({
                 return;
             }
             const related = store.related(current, RELATED_CONTEXT_LIMIT);
-            const context = buildAlertContext(current, related);
+            const styleSamples = styleStore
+                ? styleStore.forPrompt(current.app, current.conversation)
+                : [];
+            const context = buildAlertContext(current, related, styleSamples);
 
             const startedAt = stamp();
             const token = (interactionTokens.get(id) ?? 0) + 1;
@@ -1652,6 +1846,20 @@ export function createInboxRoutes({
                 return true;
             }
             await createMessage(req, res);
+            return true;
+        }
+
+        // GET/POST /inbox/style-samples (notify-flow T10)
+        if (parts.length === 1 && parts[0] === "style-samples") {
+            if (req.method === "POST") {
+                await postStyleSample(req, res);
+                return true;
+            }
+            if (req.method === "GET") {
+                getStyleSamples(req, res);
+                return true;
+            }
+            methodNotAllowed(res, "GET, POST");
             return true;
         }
 

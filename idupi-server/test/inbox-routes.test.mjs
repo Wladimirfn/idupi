@@ -16,6 +16,7 @@ import { join } from "node:path";
 
 import { createInboxStore } from "../lib/inbox-store.mjs";
 import { createInboxDigestStore } from "../lib/inbox-digest.mjs";
+import { createInboxStyleStore } from "../lib/inbox-style-store.mjs";
 import { createInboxRoutes } from "../lib/inbox-routes.mjs";
 import { supportsReadOnlyInteraction } from "../lib/inbox-agent.mjs";
 import { createPhoneCalendarStore } from "../lib/phone-calendar-store.mjs";
@@ -102,6 +103,11 @@ async function startHarness(t, {
         log: silentLog,
         now: () => new Date("2026-11-24T12:00:00.000Z"),
     });
+    const styleStore = createInboxStyleStore({
+        dataDir: dir,
+        log: silentLog,
+        now: () => new Date("2026-11-24T12:00:00.000Z"),
+    });
     const fakeRunner = runner || {
         run: async () => ({ ...RESULT }),
         runPrompt: async () => JSON.stringify(DIGEST_RESULT),
@@ -109,6 +115,7 @@ async function startHarness(t, {
     const handle = createInboxRoutes({
         store,
         digestStore,
+        styleStore,
         runner: fakeRunner,
         calendarStore,
         interactionRunner,
@@ -140,7 +147,7 @@ async function startHarness(t, {
         server.closeAllConnections?.();
         await new Promise((resolve) => server.close(resolve));
     });
-    return { base, handle, store, digestStore, runner: fakeRunner };
+    return { base, handle, store, digestStore, styleStore, runner: fakeRunner };
 }
 
 function postJson(base, path, body) {
@@ -549,6 +556,253 @@ test("state changes persist, validate and 404 unknown ids", async (t) => {
 
     res = await postJson(base, "/api/v1/inbox/not-an-id/state", { state: "handled" });
     assert.equal(res.status, 404);
+});
+
+test("handling or replying to the newest item closes the whole stack (T8)", async (t) => {
+    const { base, digestStore } = await startHarness(t);
+    const other = (await postMessage(base, {
+        conversation: "Otro",
+        notificationKey: "t8-other",
+    })).body.item;
+    await waitReady(base, other.id);
+
+    for (const state of ["handled", "replied"]) {
+        const conversation = `Chat ${state}`;
+        const first = (await postMessage(base, {
+            conversation,
+            text: "uno",
+            notificationKey: `t8-${state}-1`,
+        })).body.item;
+        const second = (await postMessage(base, {
+            conversation,
+            text: "dos",
+            notificationKey: `t8-${state}-2`,
+        })).body.item;
+        await waitReady(base, second.id);
+
+        await postJson(base, "/api/v1/inbox/digest", { app: "whatsapp", conversation });
+        await waitFor(async () => {
+            const res = await fetch(
+                base + `/api/v1/inbox/digest?app=whatsapp&conversation=${encodeURIComponent(conversation)}`,
+            );
+            const { digest } = await res.json();
+            return digest.status === "ready" ? digest : null;
+        });
+
+        const res = await postJson(base, `/api/v1/inbox/${second.id}/state`, { state });
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.item.state, state);
+        assert.equal(body.closed, 1, "the superseded item is closed too");
+
+        const listed = await (await fetch(base + "/api/v1/inbox?limit=200")).json();
+        const byId = new Map(listed.items.map((entry) => [entry.id, entry]));
+        assert.equal(byId.get(first.id).state, state);
+        assert.equal(byId.get(second.id).state, state);
+        assert.equal(byId.get(first.id).supersededBy, second.id);
+        assert.equal(digestStore.get("whatsapp", conversation), null);
+    }
+
+    const listed = await (await fetch(base + "/api/v1/inbox?limit=200")).json();
+    assert.equal(
+        listed.items.find((entry) => entry.id === other.id).state,
+        "open",
+        "another conversation is untouched",
+    );
+});
+
+test("dismissing the newest item leaves the superseded stack open", async (t) => {
+    const { base } = await startHarness(t);
+    const conversation = "Chat dismiss";
+    const first = (await postMessage(base, {
+        conversation,
+        notificationKey: "dis-1",
+    })).body.item;
+    const second = (await postMessage(base, {
+        conversation,
+        notificationKey: "dis-2",
+    })).body.item;
+    await waitReady(base, second.id);
+
+    const res = await postJson(base, `/api/v1/inbox/${second.id}/state`, { state: "dismissed" });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).closed, 0);
+
+    const listed = await (await fetch(base + "/api/v1/inbox?limit=200")).json();
+    const byId = new Map(listed.items.map((entry) => [entry.id, entry]));
+    assert.equal(byId.get(second.id).state, "dismissed");
+    assert.equal(byId.get(first.id).state, "open");
+});
+
+test("style samples are validated, deduped and readable (T10)", async (t) => {
+    const { base } = await startHarness(t);
+    const body = {
+        app: "whatsapp",
+        conversation: "Gustavo",
+        text: "Pucha amochito nada que hacerle :(",
+        sentAt: "2026-11-24T11:00:00.000Z",
+        source: "compose",
+    };
+
+    let res = await postJson(base, "/api/v1/inbox/style-samples", body);
+    assert.equal(res.status, 201);
+    let payload = await res.json();
+    assert.equal(payload.sample.text, body.text);
+    assert.equal(payload.sample.source, "compose");
+    assert.equal(payload.sample.sentAt, body.sentAt);
+
+    res = await postJson(base, "/api/v1/inbox/style-samples", body);
+    assert.equal(res.status, 200);
+    payload = await res.json();
+    assert.equal(payload.duplicate, true);
+
+    const invalidBodies = [
+        { app: "bad app" },
+        { text: "" },
+        { text: "x".repeat(1001) },
+        { sentAt: "tomorrow" },
+        { source: "screenshot" },
+        { conversation: 42 },
+    ];
+    for (const override of invalidBodies) {
+        res = await postJson(base, "/api/v1/inbox/style-samples", {
+            ...body,
+            ...override,
+        });
+        assert.equal(res.status, 400, JSON.stringify(override));
+    }
+
+    res = await fetch(
+        base + "/api/v1/inbox/style-samples?app=whatsapp&conversation=Gustavo",
+    );
+    assert.equal(res.status, 200);
+    payload = await res.json();
+    assert.deepEqual(payload.counts, { conversation: 1, global: 1 });
+    assert.equal(payload.samples.length, 1);
+    assert.equal(payload.samples[0].text, body.text);
+
+    res = await fetch(base + "/api/v1/inbox/style-samples?app=bad%20app&conversation=Gustavo");
+    assert.equal(res.status, 400);
+    res = await fetch(base + "/api/v1/inbox/style-samples?app=whatsapp");
+    assert.equal(res.status, 400);
+});
+
+test("a fromOwner message becomes a style sample, never an item (T10)", async (t) => {
+    const { base, store, styleStore } = await startHarness(t);
+
+    const { res, body } = await postMessage(base, {
+        fromOwner: true,
+        text: "ya voy mi amor ❤️",
+        notificationKey: "own-1",
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(body, { styleSample: true });
+    assert.equal(store.list().length, 0, "the owner line creates no alert");
+
+    const samples = styleStore.recentFor("whatsapp", "Equipo");
+    assert.equal(samples.length, 1);
+    assert.equal(samples[0].text, "ya voy mi amor ❤️");
+    assert.equal(samples[0].source, "notification");
+    assert.equal(samples[0].sentAt, "2026-11-24T09:59:00.000Z");
+
+    const invalid = await postJson(base, "/api/v1/inbox/messages", {
+        ...message({ notificationKey: "own-bad" }),
+        fromOwner: "yes",
+    });
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).code, "INVALID_MESSAGE");
+});
+
+test("the stack run receives the owner's style samples (T10)", async (t) => {
+    const runs = [];
+    const runner = {
+        run: async () => ({ ...RESULT }),
+        async runStack(config, input) {
+            runs.push(input);
+            return { ...RESULT };
+        },
+    };
+    const { base, styleStore } = await startHarness(t, { runner, stackDebounceMs: 5 });
+    for (const text of ["línea uno", "línea dos", "línea tres"]) {
+        styleStore.add({
+            app: "whatsapp",
+            conversation: "Equipo",
+            text,
+            source: "compose",
+        });
+    }
+
+    await postMessage(base, { notificationKey: "style-stack" });
+    await waitFor(() => runs.length === 1);
+
+    assert.deepEqual(
+        runs[0].styleSamples.map((entry) => entry.text),
+        ["línea uno", "línea dos", "línea tres"],
+    );
+});
+
+test("the digest prompt receives the owner's style samples (T10)", async (t) => {
+    const prompts = [];
+    const runner = {
+        run: async () => ({ ...RESULT }),
+        async runPrompt(config, prompt) {
+            prompts.push(prompt);
+            return JSON.stringify(DIGEST_RESULT);
+        },
+    };
+    const { base, styleStore } = await startHarness(t, { runner });
+    for (const text of ["línea uno", "línea dos", "línea tres"]) {
+        styleStore.add({
+            app: "whatsapp",
+            conversation: "Equipo",
+            text,
+            source: "compose",
+        });
+    }
+
+    const created = (await postMessage(base, { notificationKey: "style-digest" })).body.item;
+    await waitReady(base, created.id);
+    await postJson(base, "/api/v1/inbox/digest", {
+        app: "whatsapp",
+        conversation: "Equipo",
+    });
+    await waitFor(async () => {
+        const res = await fetch(base + "/api/v1/inbox/digest?app=whatsapp&conversation=Equipo");
+        const { digest } = await res.json();
+        return digest.status === "ready" ? digest : null;
+    });
+
+    assert.match(prompts[0], /<owner_style>/);
+    assert.ok(prompts[0].includes("línea uno"));
+    assert.match(prompts[0], /suggestedReply voice:/);
+});
+
+test("a phone-routed alert turn carries the owner's style samples (T10)", async (t) => {
+    const phoneInteraction = fakePhoneInteraction({ answer: "Listo." });
+    const { base, styleStore } = await startHarness(t, {
+        interactionRunner: fakeInteractionRunner(),
+        phoneInteraction,
+    });
+    for (const text of ["línea uno", "línea dos", "línea tres"]) {
+        styleStore.add({
+            app: "whatsapp",
+            conversation: "Equipo",
+            text,
+            source: "compose",
+        });
+    }
+
+    const created = (await postMessage(base, { notificationKey: "style-alert" })).body.item;
+    await postInteraction(base, created.id, {
+        instruction: "envíale que sí se puede",
+        projectId: null,
+    });
+    await waitFor(() => phoneInteraction.starts.length === 1);
+
+    assert.deepEqual(
+        phoneInteraction.starts[0].context.styleSamples,
+        ["línea uno", "línea dos", "línea tres"],
+    );
 });
 
 test("retry re-queues an item and returns it as analyzing", async (t) => {

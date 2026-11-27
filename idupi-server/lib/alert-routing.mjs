@@ -102,9 +102,11 @@ export const ALERT_CONTEXT_RELATED_LIMIT = 5;
  *
  * @param {object} item inbox item
  * @param {object[]} [related] earlier items of the same app + conversation
+ * @param {Array<object | string>} [styleSamples] owner's own lines for this
+ *   contact (notify-flow T10)
  * @returns {object | null}
  */
-export function buildAlertContext(item, related = []) {
+export function buildAlertContext(item, related = [], styleSamples = []) {
     if (!item || typeof item !== "object") return null;
     const previous = Array.isArray(related) ? related : [];
     return {
@@ -126,5 +128,10 @@ export function buildAlertContext(item, related = []) {
                 postedAt: typeof entry?.postedAt === "string" ? entry.postedAt : "",
             }))
             .filter((entry) => entry.text.length > 0),
+        // notify-flow T10: the owner's own lines for this contact, text only.
+        styleSamples: (Array.isArray(styleSamples) ? styleSamples : [])
+            .map((entry) => (typeof entry === "string" ? entry : entry?.text))
+            .filter((entry) => typeof entry === "string" && entry.trim().length > 0)
+            .slice(0, 12),
     };
 }

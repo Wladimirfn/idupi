@@ -27,6 +27,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "
 import { join } from "node:path";
 
 import {
+    buildOwnerStyleLines,
     extractAssistantText,
     extractJsonObject,
     sanitizeUntrusted,
@@ -130,9 +131,11 @@ export function buildDigestPrompt({
     conversation,
     items,
     isGroup = false,
+    styleSamples = [],
 } = {}) {
     const listed = Array.isArray(items) ? items : [];
     const appName = String(appLabel || app || "unknown");
+    const styleLines = buildOwnerStyleLines(styleSamples);
     const blocks = listed.map((item, index) => [
         `<untrusted_message index="${index + 1}">`,
         `Sender: ${sanitizeUntrusted(item?.sender ?? "")}`,
@@ -153,6 +156,9 @@ export function buildDigestPrompt({
         "- summary: at most 6 factual sentences covering the topics discussed, any decision reached and any date or deadline mentioned; oldest messages first.",
         "- pendingForOwner: short strings, one per question or request explicitly addressed to the owner that is still unanswered; empty array when there is none. Never invent a request.",
         "- suggestedReply: natural first-person reply in the owner's voice, in neutral Latin American Spanish; empty string when no reply is appropriate.",
+        ...(styleLines.length > 0
+            ? ["- suggestedReply voice: match the owner's vocabulary, slang, swearing level, length, punctuation, emojis/emoticons and affection; never write more formally or longer than the owner usually does, and never invent facts."]
+            : []),
         "- importance: for a group conversation use \"high\" when the owner is mentioned, is asked something or a decision involves him; otherwise \"medium\" or \"low\". For a one-to-one conversation use \"high\" when the owner must act soon, \"medium\" when it matters but can wait and \"low\" otherwise.",
         '- language: write summary, pendingForOwner and suggestedReply in neutral Latin American Spanish, second person "tú" (use "usted" when the conversation is formal or it is work mail); never voseo or regional slang (Argentine, Spanish-from-Spain "vosotros", etc.); match the sender\'s formality.',
         "",
@@ -160,6 +166,7 @@ export function buildDigestPrompt({
         `Conversation: ${sanitizeUntrusted(String(conversation ?? "").slice(0, MAX_CONVERSATION_CHARS))}`,
         `Group conversation: ${isGroup === true ? "yes" : "no"}`,
         "",
+        ...styleLines,
         "Messages, oldest first:",
         blocks.length > 0 ? blocks.join("\n\n") : "(none)",
     ].join("\n");
