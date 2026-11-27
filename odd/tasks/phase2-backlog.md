@@ -64,6 +64,14 @@ Base: main 3a94d6c (release v1.76). Each feature below gets its own
 - [ ] F6 LAN devices: discover devices on the phone's Wi-Fi (mDNS, SSDP/DLNA,
       Cast) and control the ones with open APIs (TV first).
 
+## Delivery plan (owner, 2026-11-27 18:05)
+
+- F1 stays on `feat/alert-actions`; F2 + F3 continue on top; publish all
+  together afterwards (PR + release).
+- Before publishing: migrate the repository to the owner's GitHub organization
+  "idubox" (Enterprise subscription). A small migration (remote, CI, release
+  links); done together with the owner, not unilaterally.
+
 ## Next step
 
 Owner picks the starting feature; recommended F1 (small, fixes a real failure),
