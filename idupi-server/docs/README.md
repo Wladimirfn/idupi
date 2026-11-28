@@ -319,7 +319,7 @@ not use them.
 |------|-------|
 | [`bin/idupi-term.mjs`](../bin/idupi-term.mjs) (`idupi-term.cmd`) | `idupi-term` lists/attaches (creates if none), `ls`, `new [--cwd DIR]`, `attach <ref>`, `web`; `Ctrl+]` detaches without killing |
 | [`bin/idupi-push.mjs`](../bin/idupi-push.mjs) (`idupi-push.cmd`) | `idupi-push <archivo> [--name <nombre>]` publishes any file (APK or not), `idupi-push ls` lists deliveries with their kind |
-| [`bin/idupi-phone.mjs`](../bin/idupi-phone.mjs) (`idupi-phone.cmd`) | `idupi-phone status`, `screen`, `tap`, `long-press`, `type`, `scroll`, `back`/`home`/`recents`/`notifications`, `open`, `reply`, `open-alert`, `message <app> <to> <texto>`, `contacts <query>`, `wait`, `calendar [agenda\|free\|propose\|proposals]`, `log`; see [`phone.md`](phone.md) |
+| [`bin/idupi-phone.mjs`](../bin/idupi-phone.mjs) (`idupi-phone.cmd`) | `idupi-phone status`, `screen`, `tap`, `long-press`, `type`, `scroll`, `back`/`home`/`recents`/`notifications`, `open`, `reply`, `open-alert`, `message <app> <to> <texto>`, `contacts <query>`, `wait`, `calendar [agenda\|free\|propose\|proposals]`, `shell [info\|scan\|trim-caches\|free-ram\|standby\|force-stop\|background\|disable\|enable\|uninstall\|batch]`, `guardian [list\|add\|remove\|run]`, `log`; see [`phone.md`](phone.md) |
 
 Both CLIs read the token from `.idupi-token` or `IDUPI_TOKEN`, use `IDUPI_PORT`
 (default `8788`) and print a hint pointing to `start-server.ps1` when the server

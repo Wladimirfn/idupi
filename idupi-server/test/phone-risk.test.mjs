@@ -438,6 +438,55 @@ test("shell optimization steps are gated as an optimization, not as a message", 
     assert.equal(background.target, "com.whatsapp");
 });
 
+test("shell info processes is free and free-ram/standby are optimization (phone-guardian T3)", () => {
+    const info = classifyCommand({
+        type: "shell",
+        args: { action: "info", topic: "processes" },
+    });
+    assert.equal(info.gated, false);
+    assert.equal(info.reason, "free");
+
+    const freeRam = classifyCommand({
+        type: "shell",
+        args: { action: "free-ram", packages: ["com.facebook.katana"] },
+    });
+    assert.equal(freeRam.gated, true);
+    assert.equal(freeRam.category, "optimization");
+    assert.equal(freeRam.reason, RISK_REASONS.shellOptimization);
+
+    const standby = classifyCommand({
+        type: "shell",
+        args: { action: "standby", package: "com.facebook.katana", bucket: "restricted" },
+    });
+    assert.equal(standby.gated, true);
+    assert.equal(standby.category, "optimization");
+    assert.equal(standby.reason, RISK_REASONS.shellOptimization);
+    assert.equal(standby.target, "com.facebook.katana");
+});
+
+test("guardian list is free and its changes are optimization (phone-guardian T3)", () => {
+    const list = classifyCommand({ type: "guardian", args: { action: "list" } });
+    assert.equal(list.gated, false);
+    assert.equal(list.reason, "free");
+
+    for (const args of [
+        { action: "add", package: "com.facebook.katana", level: "strict" },
+        { action: "remove", package: "com.facebook.katana" },
+        { action: "run" },
+    ]) {
+        const verdict = classifyCommand({ type: "guardian", args });
+        assert.equal(verdict.gated, true, JSON.stringify(args));
+        assert.equal(verdict.category, "optimization", JSON.stringify(args));
+        assert.equal(verdict.reason, RISK_REASONS.shellOptimization, JSON.stringify(args));
+    }
+
+    // An unknown action never invents a gate.
+    assert.equal(
+        classifyCommand({ type: "guardian", args: { action: "exec" } }).gated,
+        false,
+    );
+});
+
 test("shell disable and uninstall are destructive with their own reason", () => {
     for (const action of ["disable", "uninstall"]) {
         const verdict = classifyCommand({

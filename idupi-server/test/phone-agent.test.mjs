@@ -300,6 +300,30 @@ test("the prompt teaches act-or-propose with one batch (T4c)", () => {
     assert.doesNotMatch(prompt, /DATA_WIPE_BLOCKED/);
 });
 
+test("the prompt teaches the RAM and guardian playbook (phone-guardian T3)", () => {
+    const prompt = buildPhonePrompt({ text: "libera la RAM", cliPath: CLI });
+
+    assert.match(prompt, /RAM and guardian playbook/);
+    assert.match(prompt, /shell info processes/);
+    assert.match(prompt, /shell free-ram/);
+    assert.match(prompt, /heavy non-essential background packages/);
+    assert.match(prompt, /never include the foreground app, IDUPI, the launcher, the keyboard or the phone\/dialer/i);
+    assert.match(prompt, /MemAvailable before and after in GB/);
+    assert.match(prompt, /Never open the Device Care \/ Mantenimiento UI to free RAM/);
+    assert.match(prompt, /guardian add <package> strict/);
+    assert.match(prompt, /use `stop` only when the owner wants the app closed/);
+    assert.match(prompt, /guardian list/);
+    assert.match(prompt, /"aprobado", "dale" or "sí"/);
+    assert.match(prompt, /do not re-propose it/);
+
+    // The allowlisted surface lists the new commands.
+    assert.match(
+        prompt,
+        /shell \[info\|scan\|trim-caches\|free-ram\|standby\|force-stop\|background\|disable\|enable\|uninstall\|batch\]/,
+    );
+    assert.match(prompt, /guardian \[list\|add\|remove\|run\]/);
+});
+
 test("recent turns are selected by window, count and current id", () => {
     const now = new Date("2026-11-27T15:00:00.000Z");
     const turns = [

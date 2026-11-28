@@ -326,6 +326,110 @@ test("shell batch reads the JSON plan from a file with @path", async (t) => {
     });
 });
 
+test("parseArgs handles shell info processes, free-ram and standby (phone-guardian T3)", () => {
+    assert.deepEqual(parseArgs(["shell", "info", "processes"]), {
+        command: "shell",
+        action: "info",
+        topic: "processes",
+    });
+    assert.deepEqual(parseArgs(["shell", "free-ram"]), {
+        command: "shell",
+        action: "free-ram",
+    });
+    assert.deepEqual(
+        parseArgs(["shell", "free-ram", "com.facebook.katana", "com.instagram.android"]),
+        {
+            command: "shell",
+            action: "free-ram",
+            packages: ["com.facebook.katana", "com.instagram.android"],
+        },
+    );
+    assert.deepEqual(actionFor(parseArgs(["shell", "free-ram", "com.facebook.katana"])), {
+        type: "shell",
+        args: { action: "free-ram", packages: ["com.facebook.katana"] },
+    });
+    assert.deepEqual(actionFor(parseArgs(["shell", "free-ram"])), {
+        type: "shell",
+        args: { action: "free-ram" },
+    });
+
+    for (const bucket of ["active", "working_set", "frequent", "rare", "restricted"]) {
+        assert.deepEqual(parseArgs(["shell", "standby", "com.facebook.katana", bucket]), {
+            command: "shell",
+            action: "standby",
+            package: "com.facebook.katana",
+            bucket,
+        });
+    }
+    assert.deepEqual(
+        actionFor(parseArgs(["shell", "standby", "com.facebook.katana", "restricted"])),
+        {
+            type: "shell",
+            args: { action: "standby", package: "com.facebook.katana", bucket: "restricted" },
+        },
+    );
+
+    for (const argv of [
+        ["shell", "free-ram", "whatsapp"],
+        ["shell", "free-ram", "com.idupi.app"],
+        ["shell", "free-ram", "com.android.systemui"],
+        ["shell", "free-ram", ...Array.from({ length: 21 }, (_, index) => `com.app${index}`)],
+        ["shell", "standby"],
+        ["shell", "standby", "com.x.y"],
+        ["shell", "standby", "com.x.y", "cached"],
+        ["shell", "standby", "com.idupi.app", "rare"],
+        ["shell", "standby", "com.x.y", "rare", "extra"],
+    ]) {
+        assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
+        assert.ok(parseArgs(argv).error, JSON.stringify(argv));
+    }
+});
+
+test("parseArgs handles the guardian surface (phone-guardian T3)", () => {
+    assert.deepEqual(parseArgs(["guardian", "list"]), { command: "guardian", action: "list" });
+    assert.deepEqual(parseArgs(["guardian", "run"]), { command: "guardian", action: "run" });
+    assert.deepEqual(parseArgs(["guardian", "add", "com.facebook.katana", "strict"]), {
+        command: "guardian",
+        action: "add",
+        package: "com.facebook.katana",
+        level: "strict",
+    });
+    assert.deepEqual(parseArgs(["guardian", "remove", "com.facebook.katana"]), {
+        command: "guardian",
+        action: "remove",
+        package: "com.facebook.katana",
+    });
+    assert.deepEqual(actionFor(parseArgs(["guardian", "add", "com.facebook.katana", "stop"])), {
+        type: "guardian",
+        args: { action: "add", package: "com.facebook.katana", level: "stop" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["guardian", "list"])), {
+        type: "guardian",
+        args: { action: "list" },
+    });
+    for (const level of ["none", "background", "strict", "stop"]) {
+        assert.equal(parseArgs(["guardian", "add", "com.x.y", level]).level, level);
+    }
+
+    for (const argv of [
+        ["guardian"],
+        ["guardian", "exec"],
+        ["guardian", "list", "extra"],
+        ["guardian", "run", "extra"],
+        ["guardian", "add"],
+        ["guardian", "add", "com.x.y"],
+        ["guardian", "add", "whatsapp", "strict"],
+        ["guardian", "add", "com.x.y", "high"],
+        ["guardian", "add", "com.x.y", "strict", "extra"],
+        ["guardian", "remove"],
+        ["guardian", "remove", "whatsapp"],
+        ["guardian", "remove", "com.x.y", "extra"],
+    ]) {
+        assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
+        assert.ok(parseArgs(argv).error, JSON.stringify(argv));
+    }
+});
+
 test("parseArgs handles reply and open-alert (alert-actions T1)", () => {
     assert.deepEqual(parseArgs(["reply", "whatsapp|Gustavo", "Sí", "se", "puede"]), {
         command: "reply",

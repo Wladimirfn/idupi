@@ -1234,6 +1234,155 @@ test("shell batch accepts exactly 1..30 distinct steps", () => {
     }
 });
 
+test("shell info processes, free-ram and standby validate their contract (phone-guardian T3)", () => {
+    assert.deepEqual(normalizeCommandArgs("shell", { action: "info", topic: "processes" }), {
+        action: "info",
+        topic: "processes",
+    });
+    assert.deepEqual(normalizeCommandArgs("shell", { action: "free-ram" }), {
+        action: "free-ram",
+    });
+    assert.deepEqual(
+        normalizeCommandArgs("shell", { action: "free-ram", packages: [] }),
+        { action: "free-ram", packages: [] },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("shell", {
+            action: "free-ram",
+            packages: ["com.facebook.katana", "com.instagram.android"],
+        }),
+        { action: "free-ram", packages: ["com.facebook.katana", "com.instagram.android"] },
+    );
+    for (const bucket of ["active", "working_set", "frequent", "rare", "restricted"]) {
+        assert.deepEqual(
+            normalizeCommandArgs("shell", {
+                action: "standby",
+                package: "com.facebook.katana",
+                bucket,
+            }),
+            { action: "standby", package: "com.facebook.katana", bucket },
+        );
+    }
+
+    const invalid = [
+        ["shell", { action: "free-ram", package: "com.facebook.katana" }],
+        ["shell", { action: "free-ram", packages: "com.facebook.katana" }],
+        ["shell", { action: "free-ram", packages: ["whatsapp"] }],
+        ["shell", { action: "free-ram", packages: ["com.idupi.app"] }],
+        ["shell", { action: "free-ram", packages: ["com.android.systemui"] }],
+        ["shell", {
+            action: "free-ram",
+            packages: Array.from({ length: 21 }, (_, index) => `com.app${index}`),
+        }],
+        ["shell", { action: "free-ram", packages: ["com.a.b"], extra: true }],
+        ["shell", { action: "standby" }],
+        ["shell", { action: "standby", package: "com.x.y" }],
+        ["shell", { action: "standby", bucket: "rare" }],
+        ["shell", { action: "standby", package: "whatsapp", bucket: "rare" }],
+        ["shell", { action: "standby", package: "com.idupi.app", bucket: "rare" }],
+        ["shell", { action: "standby", package: "com.x.y", bucket: "cached" }],
+        ["shell", { action: "standby", package: "com.x.y", bucket: "rare", extra: true }],
+    ];
+    for (const [type, args] of invalid) {
+        assert.throws(
+            () => normalizeCommandArgs(type, args),
+            (err) => err.code === "INVALID_COMMAND",
+            `shell ${JSON.stringify(args)} should be rejected`,
+        );
+    }
+});
+
+test("guardian validates its closed surface (phone-guardian T3)", () => {
+    assert.ok(COMMAND_TYPES.includes("guardian"));
+    assert.deepEqual(normalizeCommandArgs("guardian", { action: "list" }), { action: "list" });
+    assert.deepEqual(normalizeCommandArgs("guardian", { action: "run" }), { action: "run" });
+    for (const level of ["none", "background", "strict", "stop"]) {
+        assert.deepEqual(
+            normalizeCommandArgs("guardian", {
+                action: "add",
+                package: "com.facebook.katana",
+                level,
+            }),
+            { action: "add", package: "com.facebook.katana", level },
+        );
+    }
+    assert.deepEqual(
+        normalizeCommandArgs("guardian", { action: "remove", package: "com.facebook.katana" }),
+        { action: "remove", package: "com.facebook.katana" },
+    );
+
+    const invalid = [
+        ["guardian", {}],
+        ["guardian", { action: "exec" }],
+        ["guardian", { action: "list", package: "com.x.y" }],
+        ["guardian", { action: "list", level: "strict" }],
+        ["guardian", { action: "run", package: "com.x.y" }],
+        ["guardian", { action: "add", level: "strict" }],
+        ["guardian", { action: "add", package: "com.x.y" }],
+        ["guardian", { action: "add", package: "whatsapp", level: "strict" }],
+        ["guardian", { action: "add", package: "com.x.y", level: "high" }],
+        ["guardian", { action: "add", package: "com.x.y", level: "strict", extra: true }],
+        ["guardian", { action: "remove" }],
+        ["guardian", { action: "remove", package: "whatsapp" }],
+        ["guardian", { action: "remove", package: "com.x.y", level: "none" }],
+        ["guardian", { action: "remove", package: `com.${"a".repeat(300)}` }],
+    ];
+    for (const [type, args] of invalid) {
+        assert.throws(
+            () => normalizeCommandArgs(type, args),
+            (err) => err.code === "INVALID_COMMAND",
+            `guardian ${JSON.stringify(args)} should be rejected`,
+        );
+    }
+});
+
+test("free-ram, standby and guardian changes are optimization steps", async (t) => {
+    const dir = await makeDir(t);
+    const clock = makeClock();
+    const { store, approvals } = approvalHarness(dir, clock);
+
+    const gated = [
+        { type: "shell", args: { action: "free-ram", packages: ["com.facebook.katana"] } },
+        {
+            type: "shell",
+            args: { action: "standby", package: "com.facebook.katana", bucket: "restricted" },
+        },
+        {
+            type: "guardian",
+            args: { action: "add", package: "com.facebook.katana", level: "strict" },
+        },
+        { type: "guardian", args: { action: "remove", package: "com.facebook.katana" } },
+        { type: "guardian", args: { action: "run" } },
+    ];
+    for (const command of gated) {
+        const created = store.createCommand(command);
+        assert.equal(created.state, "awaiting_approval", JSON.stringify(command));
+        assert.equal(created.approvalReason, "shell_optimization", JSON.stringify(command));
+        assert.equal(approvals.getApproval(created.approvalId).state, "pending");
+    }
+    assert.equal(store.takeNext(), null);
+
+    // Reads change nothing: delivered at once.
+    for (const command of [
+        { type: "shell", args: { action: "info", topic: "processes" } },
+        { type: "guardian", args: { action: "list" } },
+    ]) {
+        const created = store.createCommand(command);
+        assert.equal(created.state, "pending", JSON.stringify(command));
+        assert.equal(created.approvalId, undefined, JSON.stringify(command));
+    }
+
+    // Inside an owner turn the same changes are auto-approved.
+    const auto = store.createCommand({
+        type: "guardian",
+        args: { action: "add", package: "com.facebook.katana", level: "strict" },
+        ownerTurnId: OWNER_TURN,
+    });
+    assert.equal(auto.state, "pending");
+    assert.equal(auto.args.approvalCategory, "optimization");
+    assert.equal(approvals.getApproval(auto.approvalId).state, "approved");
+});
+
 test("shell refuses the protected packages for stop, background, disable and uninstall", () => {
     const protectedPackages = [
         "com.idupi.app",
