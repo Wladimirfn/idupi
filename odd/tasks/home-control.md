@@ -84,7 +84,7 @@ community-tools research.
       cached, private-MAC label, rooms/nicknames for every device, "equipo
       nuevo visto" notice (opt-in).
 - [x] T9 Server: `devices care` + inventory commands, prompt playbook.
-- [ ] T5 Live: "sube el volumen a 30 en la tele del cuarto" from the bubble.
+- [x] T5 Live: room-qualified volume from the bubble (owner 14:50 on 1.99: Google TV "quedó súper bien"; closed for this version). T8 network inventory deferred.
 
 ## Checks
 
