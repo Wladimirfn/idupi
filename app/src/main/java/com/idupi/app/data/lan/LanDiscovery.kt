@@ -190,6 +190,7 @@ class LanDiscovery(
             uuid = uuid,
             services = listOf(serviceType),
             txt = txt,
+            ports = listOfNotNull(info.port.takeIf { it > 0 }),
         )
     }
 
@@ -242,7 +243,8 @@ class LanDiscovery(
     }
 
     private suspend fun describe(response: SsdpResponse): LanDevice? = runCatching {
-        val host = URI(response.location).host ?: return null
+        val location = runCatching { URI(response.location) }.getOrNull() ?: return null
+        val host = location.host ?: return null
         val xml = runInterruptible(Dispatchers.IO) {
             http.newCall(
                 Request.Builder()
@@ -277,6 +279,7 @@ class LanDiscovery(
             lastSeenMillis = nowMillis(),
             uuid = udn,
             services = listOfNotNull(response.st),
+            ports = listOfNotNull(location.port.takeIf { it > 0 }),
         )
     }.getOrElse {
         if (it is CancellationException) throw it

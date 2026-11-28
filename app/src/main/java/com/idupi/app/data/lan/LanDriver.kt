@@ -7,6 +7,12 @@ interface LanDriver {
     /** Actions this driver implements, used for the capability list and UI. */
     val actions: List<LanAction>
 
+    /** True for a driver written to the public protocol but not proven on a real unit. */
+    val untestedLive: Boolean get() = false
+
+    /** False for protocols that need no link step (Roku ECP). */
+    val requiresPairing: Boolean get() = true
+
     fun matches(device: LanDevice): Boolean
 
     fun supports(action: LanAction): Boolean =

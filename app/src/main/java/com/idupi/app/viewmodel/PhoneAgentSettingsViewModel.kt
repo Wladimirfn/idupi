@@ -69,6 +69,8 @@ data class PhoneLanState(
     val devices: List<LanDevice> = emptyList(),
     val selectedId: String? = null,
     val busyId: String? = null,
+    val pinDeviceId: String? = null,
+    val pinSubmitting: Boolean = false,
     val message: String? = null,
 )
 
@@ -308,7 +310,13 @@ class PhoneAgentSettingsViewModel(
         viewModelScope.launch {
             try {
                 val result = lanRepository().pair(device)
-                _lan.update { it.copy(busyId = null, message = result.text) }
+                _lan.update {
+                    it.copy(
+                        busyId = null,
+                        message = result.text,
+                        pinDeviceId = if (result.needsPin) id else null,
+                    )
+                }
                 refreshLanNow()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -345,6 +353,37 @@ class PhoneAgentSettingsViewModel(
         }
     }
 
+    fun submitLanPin(pin: String) {
+        val deviceId = _lan.value.pinDeviceId ?: return
+        val device = _lan.value.devices.firstOrNull { it.id == deviceId } ?: return
+        if (_lan.value.pinSubmitting) return
+        _lan.update { it.copy(pinSubmitting = true, message = null) }
+        viewModelScope.launch {
+            try {
+                val result = lanRepository().pair(device, pin)
+                _lan.update {
+                    it.copy(pinSubmitting = false, pinDeviceId = null, message = result.text)
+                }
+                if (result.ok) refreshLanNow()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "lan pin failed: ${error.javaClass.simpleName}")
+                _lan.update {
+                    it.copy(
+                        pinSubmitting = false,
+                        pinDeviceId = null,
+                        message = "No pude enviar el PIN.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelLanPin() {
+        _lan.update { it.copy(pinDeviceId = null, pinSubmitting = false) }
+    }
+
     fun selectLanDevice(id: String?) {
         _lan.update { it.copy(selectedId = if (it.selectedId == id) null else id) }
     }
@@ -359,6 +398,7 @@ class PhoneAgentSettingsViewModel(
             state.copy(
                 devices = devices,
                 selectedId = state.selectedId?.takeIf { id -> devices.any { it.id == id } },
+                pinDeviceId = state.pinDeviceId?.takeIf { id -> devices.any { it.id == id } },
             )
         }
     }

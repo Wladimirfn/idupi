@@ -8,10 +8,8 @@ import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanDriver
 import com.idupi.app.data.lan.LanDriverResult
 import com.idupi.app.data.lan.LanKind
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
 import java.net.URI
+import com.idupi.app.data.lan.WakeOnLan
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
@@ -299,22 +297,10 @@ class LgWebOsDriver(
     private fun wakeOnLan(device: LanDevice): LanDriverResult {
         val mac = credentials.get(device.id)?.mac ?: device.mac
             ?: return fail("No tengo la MAC de esta TV. Enciéndela y vuelve a buscarla.")
-        val packet = LgProtocol.magicPacket(mac)
-            ?: return fail("La MAC guardada no es válida.")
-        return runCatching {
-            DatagramSocket().use { socket ->
-                socket.broadcast = true
-                socket.send(
-                    DatagramPacket(
-                        packet,
-                        packet.size,
-                        InetAddress.getByName("255.255.255.255"),
-                        WOL_PORT,
-                    )
-                )
-            }
+        if (LgProtocol.magicPacket(mac) == null) return fail("La MAC guardada no es válida.")
+        return if (WakeOnLan.send(mac)) {
             LanDriverResult(true, "Encendiendo «${device.name}».")
-        }.getOrElse {
+        } else {
             fail("No pude enviar el encendido. Revisa que el teléfono esté en la misma Wi-Fi.")
         }
     }
@@ -515,7 +501,6 @@ class LgWebOsDriver(
         const val TAG = "IdupiLan"
         const val WSS_PORT = 3001
         const val WS_PORT = 3000
-        const val WOL_PORT = 9
         const val NOT_LOCAL = "La dirección de la TV no es de la red local."
 
         var requestCounter = 0

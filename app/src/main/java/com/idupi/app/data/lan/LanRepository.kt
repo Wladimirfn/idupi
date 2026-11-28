@@ -1,6 +1,7 @@
 package com.idupi.app.data.lan
 
 import android.content.Context
+import com.idupi.app.data.lan.androidtv.AndroidTvRemoteDriver
 import com.idupi.app.data.lan.lg.LgWebOsDriver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -18,14 +19,22 @@ class LanRepository private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val store = LanDeviceStore(appContext)
     private val discovery = LanDiscovery(appContext)
-    private val drivers = LanDriverRegistry(listOf(LgWebOsDriver(appContext)))
+    private val drivers = LanDriverRegistry(
+        listOf(
+            LgWebOsDriver(appContext),
+            AndroidTvRemoteDriver(appContext),
+        )
+    )
 
     fun devices(): List<LanDevice> {
         val stored = store.load()
         val refreshed = stored.map { device ->
+            val driver = drivers.driverFor(device)
             device.copy(
                 driver = drivers.idFor(device),
+                driverUntested = driver?.untestedLive == true,
                 capabilities = drivers.capabilitiesFor(device),
+                paired = device.paired || (driver != null && !driver.requiresPairing),
             )
         }
         if (refreshed != stored) store.save(refreshed)
@@ -35,9 +44,12 @@ class LanRepository private constructor(context: Context) {
     /** Scans the Wi-Fi, merges into the last-known list and returns it. */
     suspend fun scan(): List<LanDevice> = withContext(Dispatchers.IO) {
         val found = discovery.discover().map { device ->
+            val driver = drivers.driverFor(device)
             device.copy(
                 driver = drivers.idFor(device),
+                driverUntested = driver?.untestedLive == true,
                 capabilities = drivers.capabilitiesFor(device),
+                paired = device.paired || (driver != null && !driver.requiresPairing),
             )
         }
         val merged = LanRegistry.merge(store.load(), found, System.currentTimeMillis())

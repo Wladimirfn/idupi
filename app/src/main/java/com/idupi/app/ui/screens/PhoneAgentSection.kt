@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,6 +41,7 @@ import androidx.compose.material3.Divider
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -277,6 +279,17 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
             onAction = viewModel::runLanAction,
             onDismissMessage = viewModel::clearLanMessage,
         )
+
+        if (lanState.pinDeviceId != null) {
+            LanPinDialog(
+                deviceName = lanState.devices
+                    .firstOrNull { it.id == lanState.pinDeviceId }?.name
+                    .orEmpty(),
+                submitting = lanState.pinSubmitting,
+                onCancel = viewModel::cancelLanPin,
+                onSubmit = viewModel::submitLanPin,
+            )
+        }
 
         // Empty state stays hidden: the card only exists when something needs
         // the owner (or a decision just left a message).
@@ -1331,6 +1344,62 @@ private fun LanDevicesCard(
     }
 }
 
+/** PIN entry for an Android TV / Google TV that shows a 6-hex code. */
+@Composable
+private fun LanPinDialog(
+    deviceName: String,
+    submitting: Boolean,
+    onCancel: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    var pin by remember(deviceName) { mutableStateOf("") }
+    fun valid(value: String): Boolean = value.length in 4..8 && value.all {
+        it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
+    }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = {
+            Text(
+                if (deviceName.isBlank()) "PIN de la TV" else "PIN de «$deviceName»",
+                style = AppTypography.bodyLarge,
+                color = TextPrimary
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                Text(
+                    "Escribe el PIN que muestra la TV. Son 6 dígitos hexadecimales.",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary
+                )
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { raw ->
+                        pin = raw.filter {
+                            it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
+                        }.uppercase().take(8)
+                    },
+                    singleLine = true,
+                    label = { Text("PIN", style = AppTypography.bodySmall) },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSubmit(pin) },
+                enabled = valid(pin) && !submitting
+            ) {
+                Text(if (submitting) "Enviando…" else "Enviar", style = AppTypography.bodySmall)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) {
+                Text("Cancelar", style = AppTypography.bodySmall)
+            }
+        },
+    )
+}
+
 @Composable
 private fun LanDeviceRow(
     device: LanDevice,
@@ -1353,7 +1422,7 @@ private fun LanDeviceRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(text = device.name, style = AppTypography.bodySmall, color = TextPrimary)
             Text(
-                text = "${device.ip} · ${lanDriverLabel(device.driver)}",
+                text = "${device.ip} · ${lanDriverLabel(device)}",
                 style = AppTypography.bodySmall,
                 color = TextSecondary
             )
@@ -1458,10 +1527,16 @@ private fun lanKindIcon(kind: LanKind) = when (kind) {
     LanKind.OTHER -> Icons.Default.DevicesOther
 }
 
-private fun lanDriverLabel(driver: String?): String = when (driver) {
-    null -> "Sin control"
-    "lg-webos" -> "LG webOS"
-    else -> driver
+private fun lanDriverLabel(device: LanDevice): String {
+    val name = when (device.driver) {
+        null -> "Sin control"
+        "lg-webos" -> "LG webOS"
+        "android-tv" -> "Android TV"
+        "roku" -> "Roku"
+        "samsung-tizen" -> "Samsung Tizen"
+        else -> device.driver
+    }
+    return if (device.driverUntested) "$name (sin probar)" else name
 }
 
 @Composable

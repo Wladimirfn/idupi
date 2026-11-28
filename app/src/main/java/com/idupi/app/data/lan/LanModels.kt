@@ -48,6 +48,8 @@ data class LanDevice(
     val model: String? = null,
     /** Driver id (`lg-webos`), or null when no known driver matches. */
     val driver: String? = null,
+    /** True when the driver is written to a public protocol but untested-live. */
+    val driverUntested: Boolean = false,
     /** Driver actions the device advertises, as wire names. */
     val capabilities: List<String> = emptyList(),
     val paired: Boolean = false,
@@ -60,6 +62,8 @@ data class LanDevice(
     val services: List<String> = emptyList(),
     /** mDNS TXT records, decoded as UTF-8 (lowercase keys). */
     val txt: Map<String, String> = emptyMap(),
+    /** Ports the discovery learned (mDNS advertised port, UPnP URL port). */
+    val ports: List<Int> = emptyList(),
 )
 
 /**

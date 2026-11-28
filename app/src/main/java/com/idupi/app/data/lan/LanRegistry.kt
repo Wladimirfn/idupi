@@ -101,5 +101,6 @@ object LanRegistry {
             uuid = incoming.uuid?.takeIf { it.isNotBlank() } ?: existing.uuid,
             services = (existing.services + incoming.services).distinct(),
             txt = existing.txt + incoming.txt,
+            ports = (existing.ports + incoming.ports).distinct(),
         )
 }

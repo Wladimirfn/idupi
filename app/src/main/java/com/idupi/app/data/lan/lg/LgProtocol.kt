@@ -193,19 +193,8 @@ object LgProtocol {
      * Wake-on-LAN magic packet: six 0xFF bytes then the MAC sixteen times.
      * Null when [mac] is not a readable MAC.
      */
-    fun magicPacket(mac: String): ByteArray? {
-        val normalized = LanRegistry.macOrNull(mac) ?: return null
-        val bytes = normalized.split(':').map { it.toInt(16).toByte() }
-        if (bytes.size != 6) return null
-        val packet = ByteArray(6 + 16 * 6)
-        for (i in 0 until 6) packet[i] = 0xFF.toByte()
-        for (repeat in 0 until 16) {
-            bytes.forEachIndexed { index, value ->
-                packet[6 + repeat * 6 + index] = value
-            }
-        }
-        return packet
-    }
+    fun magicPacket(mac: String): ByteArray? =
+        com.idupi.app.data.lan.WakeOnLan.magicPacket(mac)
 
     /** First MAC-shaped string found under [element] (network interface info). */
     fun findMac(element: JsonElement?): String? = when (element) {
