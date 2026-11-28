@@ -41,9 +41,9 @@ phone with the right app. Cloud (Drive / OneDrive) is a later, optional step.
 
 ## Tasks
 
-- [ ] T1 Server: registry kind/mimeType/ext storage, route mime + name, CLI
+- [x] T1 Server: registry kind/mimeType/ext storage, route mime + name, CLI
       any file, docs. Tests (touched files only; full suite has a known hang).
-- [ ] T2 App: DeliveryInfo kind/mimeType, MediaStore save + open + share,
+- [x] T2 App: DeliveryInfo kind/mimeType, MediaStore save + open + share,
       saved-state store, row actions, notice copy/action. Tests.
 - [ ] T3 Live: push a PDF and a video from the PC at home and through
       Tailscale away from home; both arrive, save and open.
@@ -59,3 +59,5 @@ phone with the right app. Cloud (Drive / OneDrive) is a later, optional step.
 
 | Task | Commit | Checks |
 |------|--------|--------|
+| T1 | 8e7102d | work-2 (staged, its commit step failed; parent reviewed: stored name must match `<id>[.ext]`, legacy rows read as apk) — any file up to 4 GiB, kind/mimeType, `<id>.<ext>`, route mime, CLI any file + `--name`, `ls` kind. Delivery tests 29 ok. |
+| T2 | a108c0a | work-1 — MediaStore `Download/IDUPI/` save with SHA-256 check, saved-state store, Guardar/Abrir/Compartir rows, "Llegó algo nuevo" notice with "Guardar y abrir" (background receiver, "Listo" follow-up). App 1757 ok. 1.89-entregas-todo (versionCode 90) installed by adb 00:07; server restarted; test PDF `dlv-342c0f525ce2` pushed. |
