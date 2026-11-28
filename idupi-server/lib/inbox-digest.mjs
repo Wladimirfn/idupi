@@ -32,6 +32,7 @@ import {
     extractJsonObject,
     sanitizeUntrusted,
 } from "./inbox-agent.mjs";
+import { renameWithRetry } from "./atomic-rename.mjs";
 
 /** Open items a digest may include; older ones are left out of the snapshot. */
 export const MAX_DIGEST_ITEMS = 60;
@@ -318,7 +319,7 @@ export function createInboxDigestStore({ dataDir, now = () => new Date(), log = 
         const tempPath = `${filePath}.${process.pid}-${tempCounter}.tmp`;
         writeFileSync(tempPath, payload, "utf8");
         try {
-            renameSync(tempPath, filePath);
+            renameWithRetry(tempPath, filePath);
         } catch (err) {
             try {
                 unlinkSync(tempPath);

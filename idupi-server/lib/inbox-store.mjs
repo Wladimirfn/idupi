@@ -14,6 +14,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "
 import { join } from "node:path";
 
 import { AGENTS, EFFORTS, MAX_INTERACTION_ANSWER_CHARS, MAX_INTERACTION_INSTRUCTION_CHARS, MAX_PROJECT_HINT_CHARS } from "./inbox-agent.mjs";
+import { renameWithRetry } from "./atomic-rename.mjs";
 
 export const ITEM_ID_PATTERN = /^inb-[0-9a-f]{12}$/;
 
@@ -245,7 +246,7 @@ export function createInboxStore({
         const tempPath = `${filePath}.${process.pid}-${tempCounter}.tmp`;
         writeFileSync(tempPath, payload, "utf8");
         try {
-            renameSync(tempPath, filePath);
+            renameWithRetry(tempPath, filePath);
         } catch (err) {
             try {
                 unlinkSync(tempPath);

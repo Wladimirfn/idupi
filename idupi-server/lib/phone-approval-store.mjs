@@ -16,6 +16,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { renameWithRetry } from "./atomic-rename.mjs";
 
 export const APPROVAL_ID_PATTERN = /^apr-[0-9a-f]{12}$/;
 export const APPROVAL_STATES = ["pending", "approved", "rejected", "expired"];
@@ -123,7 +124,7 @@ export function createPhoneApprovalStore({
         const tempPath = `${filePath}.${process.pid}-${tempCounter}.tmp`;
         writeFileSync(tempPath, payload, "utf8");
         try {
-            renameSync(tempPath, filePath);
+            renameWithRetry(tempPath, filePath);
         } catch (err) {
             try {
                 unlinkSync(tempPath);

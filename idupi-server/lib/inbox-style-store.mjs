@@ -18,6 +18,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "
 import { join } from "node:path";
 
 import { isValidAppId } from "./inbox-store.mjs";
+import { renameWithRetry } from "./atomic-rename.mjs";
 
 export const STYLE_SOURCES = ["notification", "compose", "reply"];
 export const MAX_STYLE_TEXT_CHARS = 1000;
@@ -86,7 +87,7 @@ export function createInboxStyleStore({ dataDir, now = () => new Date(), log = c
         const tempPath = `${filePath}.${process.pid}-${tempCounter}.tmp`;
         writeFileSync(tempPath, payload, "utf8");
         try {
-            renameSync(tempPath, filePath);
+            renameWithRetry(tempPath, filePath);
         } catch (err) {
             try {
                 unlinkSync(tempPath);

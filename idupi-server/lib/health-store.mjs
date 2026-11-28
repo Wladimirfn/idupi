@@ -16,6 +16,7 @@
 
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { renameWithRetry } from "./atomic-rename.mjs";
 
 export const HEALTH_FILE = "health.json";
 export const RETENTION_DAYS = 120;
@@ -357,7 +358,7 @@ export function createHealthStore({ dataDir, now = () => new Date(), log } = {})
         const tempPath = `${file}.${process.pid}-${tempCounter}.tmp`;
         writeFileSync(tempPath, payload, "utf8");
         try {
-            renameSync(tempPath, file);
+            renameWithRetry(tempPath, file);
         } catch (err) {
             try {
                 unlinkSync(tempPath);

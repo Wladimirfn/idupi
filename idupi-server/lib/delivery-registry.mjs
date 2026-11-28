@@ -29,6 +29,7 @@ import { stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { renameWithRetry } from "./atomic-rename.mjs";
 
 export const ID_PATTERN = /^dlv-[0-9a-f]{12}$/;
 // A stored filename is the id plus an optional sanitized extension; nothing
@@ -259,7 +260,7 @@ export function createDeliveryRegistry({
         const tempPath = join(storeDir, `.index-${process.pid}-${tempCounter}.tmp`);
         writeFileSync(tempPath, indexPayload(), "utf8");
         try {
-            renameSync(tempPath, join(storeDir, INDEX_FILE));
+            renameWithRetry(tempPath, join(storeDir, INDEX_FILE));
         } catch (err) {
             safeUnlink(tempPath);
             throw err;

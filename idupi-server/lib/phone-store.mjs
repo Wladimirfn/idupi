@@ -26,6 +26,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "
 import { join } from "node:path";
 
 import { RISK_KINDS, RISK_REASONS, classifyCommand, isDataWipeText } from "./phone-risk.mjs";
+import { renameWithRetry } from "./atomic-rename.mjs";
 
 // Status body: one snapshot is a few hundred bytes; 64 KiB covers every field
 // without letting a client buffer an arbitrary payload.
@@ -774,7 +775,7 @@ export function createPhoneStore({
         const tempPath = `${filePath}.${process.pid}-${tempCounter}.tmp`;
         writeFileSync(tempPath, payload, "utf8");
         try {
-            renameSync(tempPath, filePath);
+            renameWithRetry(tempPath, filePath);
         } catch (err) {
             try {
                 unlinkSync(tempPath);
