@@ -41,8 +41,8 @@ android {
         // "which APK am I running" is answerable from the system settings.
         // Same-versionCode installs get silently skipped by some phone
         // installers -- that is how a stale build masqueraded as the new one.
-        versionCode = 93
-        versionName = "1.92-ram-sin-silenciar"
+        versionCode = 94
+        versionName = "1.93-dispositivos"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -135,6 +135,10 @@ dependencies {
     // Phone guardian (phone-guardian T2): a 6 h periodic pass and the
     // throttled screen-off run survive process death and reboot via WorkManager.
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+
+    // LAN devices (lan-devices T1): the LG webOS SSAP driver needs a WebSocket
+    // client that can trust the TV's self-signed certificate on its LAN host.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // Health Connect (phone-health T2): the phone reads steps, heart rate,
     // sleep and friends from the platform store. Pinned to the last stable

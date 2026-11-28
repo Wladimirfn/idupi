@@ -39,6 +39,11 @@ import com.idupi.app.data.phone.guardian.GuardianSource
 import com.idupi.app.data.phone.guardian.GuardianStore
 import com.idupi.app.data.phone.guardian.commandText
 import com.idupi.app.data.phone.guardian.guardianListText
+import com.idupi.app.data.lan.LanAction
+import com.idupi.app.data.lan.LanDevice
+import com.idupi.app.data.lan.LanDriverResult
+import com.idupi.app.data.lan.LanRepository
+import com.idupi.app.data.lan.wireName
 import com.idupi.app.data.phone.shell.BatchStepOutcome
 import com.idupi.app.data.phone.shell.BridgeResult
 import com.idupi.app.data.phone.shell.BridgeUnavailableException
@@ -96,6 +101,7 @@ class PhoneCommandExecutor(
             is PhoneCommand.OpenAlert -> openAlert(command)
             is PhoneCommand.Shell -> shell(command)
             is PhoneCommand.Guardian -> guardian(command)
+            is PhoneCommand.Devices -> devices(command)
             is PhoneCommand.Wait -> {
                 delay(command.millis.toLong())
                 CommandOutcome.success()
@@ -1043,6 +1049,76 @@ class PhoneCommandExecutor(
         }
     }
 
+    // --- LAN devices (lan-devices T1) -------------------------------------
+
+    /**
+     * `devices list|scan` are reads; `pair|pin|do` pass the `device` approval
+     * gate and reach a driver only after the name/id resolves to one device.
+     */
+    private suspend fun devices(command: PhoneCommand.Devices): CommandOutcome {
+        val repository = LanRepository.get(service)
+        return when (command.action) {
+            "list" -> lanList(repository, repository.devices())
+            "scan" -> {
+                val devices = repository.scan()
+                Log.i(LAN_TAG, "scan devices=${devices.size}")
+                lanList(repository, devices)
+            }
+            "pair", "pin", "do" -> {
+                when (val gate = ApprovalGate.checkDevice(
+                    command.approval,
+                    ledger,
+                    nowMillis(),
+                )) {
+                    is ApprovalGateResult.Refused -> return CommandOutcome.failure(gate.error)
+                    ApprovalGateResult.Allowed -> Unit
+                }
+                val query = command.deviceId ?: return CommandOutcome.failure("falta el id")
+                val match = repository.resolve(query)
+                val device = match.device ?: return CommandOutcome.failure(
+                    if (match.ambiguous) {
+                        "Hay más de un dispositivo: " +
+                            match.candidates.joinToString(" | ") { it.name }
+                    } else {
+                        "No conozco «$query». Ejecuta devices scan primero."
+                    }
+                )
+                if (repository.driverFor(device) == null) {
+                    return CommandOutcome.failure("No tengo control para «${device.name}».")
+                }
+                when (command.action) {
+                    "pair" -> lanResult(repository.pair(device))
+                    "pin" -> {
+                        val pin = command.pin ?: return CommandOutcome.failure("falta el PIN")
+                        lanResult(repository.pair(device, pin))
+                    }
+                    else -> {
+                        val action = LanAction.parse(command.doAction.orEmpty(), command.doValue)
+                            ?: return CommandOutcome.failure("No entiendo esa acción.")
+                        Log.i(LAN_TAG, "do device=${device.id} action=${action.wireName()}")
+                        lanResult(repository.execute(device, action))
+                    }
+                }
+            }
+            else -> CommandOutcome.failure("acción inválida")
+        }
+    }
+
+    private fun lanList(
+        repository: LanRepository,
+        devices: List<LanDevice>,
+    ): CommandOutcome = CommandOutcome.success(buildJsonObject {
+        put("text", repository.wireLines(devices))
+        put("devices", devices.size)
+    })
+
+    private fun lanResult(result: LanDriverResult): CommandOutcome =
+        if (result.ok) {
+            CommandOutcome.success(buildJsonObject { put("text", result.text) })
+        } else {
+            CommandOutcome.failure(result.text)
+        }
+
     // --- settings (phone-dashboard, T7) -------------------------------------
 
     /**
@@ -1170,6 +1246,7 @@ class PhoneCommandExecutor(
 
     companion object {
         private const val TAG = "PhoneCommandExecutor"
+        private const val LAN_TAG = "IdupiLan"
 
         const val PASSWORD_FIELD = "campo de contraseña"
         private const val INTERNAL_ERROR = "error interno"

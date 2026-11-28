@@ -21,9 +21,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.DevicesOther
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -32,6 +39,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -61,6 +69,9 @@ import com.idupi.app.data.phone.control.PhoneCommandLogEntry
 import com.idupi.app.data.phone.control.PhoneCommandLogFormat
 import com.idupi.app.data.phone.control.accessibilitySettingsIntent
 import com.idupi.app.data.phone.control.isAccessibilityControlEnabled
+import com.idupi.app.data.lan.LanDevice
+import com.idupi.app.data.lan.LanKind
+import com.idupi.app.data.lan.LanPermissions
 import com.idupi.app.data.phone.guardian.GuardianEntry
 import com.idupi.app.data.phone.guardian.GuardianLevel
 import com.idupi.app.data.phone.guardian.lineText
@@ -84,6 +95,7 @@ import com.idupi.app.viewmodel.PhoneAgentReportState
 import com.idupi.app.viewmodel.PhoneAgentSettingsViewModel
 import com.idupi.app.viewmodel.PhoneApprovalsState
 import com.idupi.app.viewmodel.PhoneGuardianState
+import com.idupi.app.viewmodel.PhoneLanState
 
 /**
  * Ajustes > ASISTENTE DEL TELÉFONO (phone-agent T2/T3): status reporting, the
@@ -104,6 +116,7 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
     val recentCommands by viewModel.recentCommands.collectAsState()
     val approvals by viewModel.approvals.collectAsState()
     val guardianState by viewModel.guardian.collectAsState()
+    val lanState by viewModel.lan.collectAsState()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -114,6 +127,7 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
     var microphoneGranted by remember { mutableStateOf(MicPermission.isGranted(context)) }
     var contactsGranted by remember { mutableStateOf(hasReadContacts(context)) }
     var assistantRoleHeld by remember { mutableStateOf(isAssistantRoleHeld(context)) }
+    var nearbyWifiGranted by remember { mutableStateOf(LanPermissions.hasNearby(context)) }
 
     // Every grant below happens in the system settings or a system dialog:
     // re-check them all when the owner comes back instead of trusting the
@@ -127,6 +141,7 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
                 microphoneGranted = MicPermission.isGranted(context)
                 contactsGranted = hasReadContacts(context)
                 assistantRoleHeld = isAssistantRoleHeld(context)
+                nearbyWifiGranted = LanPermissions.hasNearby(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -145,6 +160,10 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
     // suggestions for this phone each time the section appears.
     LaunchedEffect(Unit) { viewModel.refreshGuardian() }
 
+    // lan-devices T1: load the last-known list; a scan asks for the Android 13+
+    // nearby-Wi-Fi permission first, then runs whether it was granted or not.
+    LaunchedEffect(Unit) { viewModel.refreshLanDevices() }
+
     val phoneStatePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> phoneStateGranted = granted }
@@ -159,6 +178,13 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
     val contactsPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> contactsGranted = granted }
+
+    val nearbyWifiPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        nearbyWifiGranted = granted
+        viewModel.scanLanDevices()
+    }
 
     val openAccessibilitySettings = {
         runCatching {
@@ -234,6 +260,22 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
             onAddSuggestion = viewModel::addGuardianSuggestion,
             onRunNow = viewModel::runGuardianNow,
             onDismissMessage = viewModel::clearGuardianMessage,
+        )
+
+        LanDevicesCard(
+            state = lanState,
+            nearbyGranted = nearbyWifiGranted,
+            onScan = {
+                if (LanPermissions.needsNearbyPermission() && !LanPermissions.hasNearby(context)) {
+                    nearbyWifiPermission.launch(LanPermissions.NEARBY_WIFI_DEVICES)
+                } else {
+                    viewModel.scanLanDevices()
+                }
+            },
+            onPair = viewModel::pairLanDevice,
+            onSelect = viewModel::selectLanDevice,
+            onAction = viewModel::runLanAction,
+            onDismissMessage = viewModel::clearLanMessage,
         )
 
         // Empty state stays hidden: the card only exists when something needs
@@ -1151,6 +1193,276 @@ internal fun nextGuardianLevel(level: GuardianLevel): GuardianLevel = when (leve
     GuardianLevel.STOP -> GuardianLevel.NONE
 }
 
+
+/**
+ * lan-devices T1: "Dispositivos de tu Wi-Fi". Buscar scans mDNS + SSDP, each
+ * row says what the device is and whether IDUPI can control it, and a paired
+ * device opens a compact remote. Every action goes through the same driver
+ * registry the `devices` command uses.
+ */
+@Composable
+private fun LanDevicesCard(
+    state: PhoneLanState,
+    nearbyGranted: Boolean,
+    onScan: () -> Unit,
+    onPair: (String) -> Unit,
+    onSelect: (String) -> Unit,
+    onAction: (String, String, String?) -> Unit,
+    onDismissMessage: () -> Unit,
+) {
+    val selected = state.devices.firstOrNull { it.id == state.selectedId }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(SlateBorder, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Wifi,
+                        contentDescription = null,
+                        tint = if (state.devices.any { it.paired }) StatusConnected else TextSecondary
+                    )
+                }
+                Spacer(modifier = Modifier.width(AppSpacing.lg))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Dispositivos de tu Wi-Fi",
+                        style = AppTypography.bodyLarge,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "Encuentra la tele, el altavoz o el reproductor y contrólalo " +
+                            "desde acá.",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+                if (state.scanning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = PrimaryIndigo,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    TextButton(onClick = onScan) {
+                        Text("Buscar", style = AppTypography.bodySmall, color = PrimaryIndigo)
+                    }
+                }
+            }
+
+            state.message?.let { message ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = message,
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onDismissMessage) {
+                        Text("Cerrar", style = AppTypography.bodySmall)
+                    }
+                }
+            }
+
+            if (LanPermissions.needsNearbyPermission() && !nearbyGranted) {
+                Text(
+                    text = "Sin «Dispositivos cercanos» solo se buscan equipos UPnP. " +
+                        "Concede el permiso cuando lo pida Buscar.",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+
+            Divider(color = SlateBorder)
+
+            if (state.devices.isEmpty()) {
+                Text(
+                    text = "Todavía no hay dispositivos. Toca Buscar con la tele encendida " +
+                        "y en la misma Wi-Fi.",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary
+                )
+            } else {
+                state.devices.forEach { device ->
+                    LanDeviceRow(
+                        device = device,
+                        busy = state.busyId == device.id,
+                        selected = state.selectedId == device.id,
+                        onPair = { onPair(device.id) },
+                        onSelect = { onSelect(device.id) },
+                    )
+                }
+            }
+
+            if (selected != null) {
+                Divider(color = SlateBorder)
+                Text(
+                    text = "Control de «${selected.name}»",
+                    style = AppTypography.bodySmall,
+                    color = TextPrimary
+                )
+                LanRemote(
+                    enabled = state.busyId == null,
+                    onAction = { action, value -> onAction(selected.id, action, value) },
+                )
+                TextButton(onClick = { onSelect(selected.id) }) {
+                    Text("Cerrar control", style = AppTypography.bodySmall, color = TextSecondary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanDeviceRow(
+    device: LanDevice,
+    busy: Boolean,
+    selected: Boolean,
+    onPair: () -> Unit,
+    onSelect: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            lanKindIcon(device.kind),
+            contentDescription = null,
+            tint = if (device.paired) StatusConnected else TextSecondary,
+            modifier = Modifier.size(24.dp)
+        )
+        Spacer(modifier = Modifier.width(AppSpacing.sm))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = device.name, style = AppTypography.bodySmall, color = TextPrimary)
+            Text(
+                text = "${device.ip} · ${lanDriverLabel(device.driver)}",
+                style = AppTypography.bodySmall,
+                color = TextSecondary
+            )
+        }
+        when {
+            busy -> CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                color = PrimaryIndigo,
+                strokeWidth = 2.dp
+            )
+            device.driver != null && !device.paired -> TextButton(onClick = onPair) {
+                Text("Vincular", style = AppTypography.bodySmall, color = PrimaryIndigo)
+            }
+            device.paired -> TextButton(onClick = onSelect) {
+                Text(
+                    if (selected) "Cerrar" else "Control",
+                    style = AppTypography.bodySmall,
+                    color = PrimaryIndigo
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanRemote(
+    enabled: Boolean,
+    onAction: (String, String?) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        ) {
+            RemoteKey("Encender", Modifier.weight(1f), enabled) { onAction("power_on", null) }
+            RemoteKey("Apagar", Modifier.weight(1f), enabled) { onAction("power_off", null) }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        ) {
+            RemoteKey("Vol −", Modifier.weight(1f), enabled) { onAction("volume_down", null) }
+            RemoteKey("Silenciar", Modifier.weight(1f), enabled) { onAction("mute_on", null) }
+            RemoteKey("Vol +", Modifier.weight(1f), enabled) { onAction("volume_up", null) }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        ) {
+            RemoteKey("Sonido", Modifier.weight(1f), enabled) { onAction("mute_off", null) }
+            RemoteKey("Inicio", Modifier.weight(1f), enabled) { onAction("home", null) }
+            RemoteKey("Atrás", Modifier.weight(1f), enabled) { onAction("back", null) }
+        }
+        RemoteKey("Arriba", Modifier.width(120.dp), enabled) { onAction("up", null) }
+        Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+            RemoteKey("Izquierda", Modifier.width(120.dp), enabled) { onAction("left", null) }
+            RemoteKey("OK", Modifier.width(120.dp), enabled) { onAction("ok", null) }
+            RemoteKey("Derecha", Modifier.width(120.dp), enabled) { onAction("right", null) }
+        }
+        RemoteKey("Abajo", Modifier.width(120.dp), enabled) { onAction("down", null) }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        ) {
+            RemoteKey("YouTube", Modifier.weight(1f), enabled) { onAction("launch", "youtube") }
+            RemoteKey("Netflix", Modifier.weight(1f), enabled) { onAction("launch", "netflix") }
+        }
+    }
+}
+
+@Composable
+private fun RemoteKey(
+    label: String,
+    modifier: Modifier,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        shape = AppShapes.button,
+    ) {
+        Text(
+            text = label,
+            style = AppTypography.bodySmall,
+            color = if (enabled) TextPrimary else TextSecondary
+        )
+    }
+}
+
+private fun lanKindIcon(kind: LanKind) = when (kind) {
+    LanKind.TV -> Icons.Default.Tv
+    LanKind.PLAYER -> Icons.Default.Cast
+    LanKind.SPEAKER -> Icons.Default.Speaker
+    LanKind.ROUTER -> Icons.Default.Router
+    LanKind.COMPUTER -> Icons.Default.Computer
+    LanKind.OTHER -> Icons.Default.DevicesOther
+}
+
+private fun lanDriverLabel(driver: String?): String = when (driver) {
+    null -> "Sin control"
+    "lg-webos" -> "LG webOS"
+    else -> driver
+}
 
 @Composable
 private fun RecentCommandRow(entry: PhoneCommandLogEntry) {

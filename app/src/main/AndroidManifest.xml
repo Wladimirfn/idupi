@@ -18,6 +18,17 @@
          Ajustes requests it. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
 
+    <!-- LAN devices (lan-devices T1): NsdManager mDNS discovery, the SSDP
+         multicast lock and the UPnP/LG sockets. NEARBY_WIFI_DEVICES is the
+         Android 13+ permission NsdManager needs on a real device; the
+         neverForLocation flag keeps the request out of the location group. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="33" />
+
     <!-- In-bubble dictation (phone-bubble T11): the overlay owns a
          SpeechRecognizer directly, so IDUPI records the microphone itself.
          A transparent activity requests it once; Ajustes asks when the owner

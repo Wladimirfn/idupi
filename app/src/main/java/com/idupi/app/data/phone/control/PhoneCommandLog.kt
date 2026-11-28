@@ -69,6 +69,7 @@ object PhoneCommandSummaries {
         is PhoneCommand.OpenApp -> "open"
         is PhoneCommand.Settings -> "settings"
         is PhoneCommand.Guardian -> "guardian"
+        is PhoneCommand.Devices -> "devices"
         is PhoneCommand.Shell -> "shell"
         is PhoneCommand.Wait -> "wait"
         is PhoneCommand.ReportStatus -> "status"
@@ -92,6 +93,10 @@ object PhoneCommandSummaries {
             ?: command.screen.wire
         is PhoneCommand.Guardian -> command.packageName?.take(MAX_TEXT_CHARS)
             ?: command.action
+        is PhoneCommand.Devices -> command.deviceId?.take(MAX_TEXT_CHARS)
+            ?: listOfNotNull(command.action, command.doAction)
+                .joinToString(" ")
+                .take(MAX_TEXT_CHARS)
         is PhoneCommand.Shell -> command.operation.summary().take(MAX_TEXT_CHARS)
         is PhoneCommand.Wait -> "${command.millis} ms"
         is PhoneCommand.ReportStatus -> "estado"

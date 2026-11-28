@@ -307,6 +307,106 @@ object CommandParser {
                     else -> invalid(id, type, "acción inválida")
                 }
             }
+            "devices" -> {
+                // lan-devices T1: the phone owns discovery, the registry and the
+                // drivers. `id` is the stable id or a fuzzy device name.
+                unknownArg(args, setOf("action", "id", "pin", "do") + APPROVAL_ARG_KEYS)
+                    ?.let { return invalid(id, type, it) }
+                val action = args.string("action")?.takeIf { it.isNotBlank() }
+                    ?: return invalid(id, type, "falta la acción")
+                val deviceId = args.string("id")?.trim()?.takeIf { it.isNotEmpty() }
+                val pin = args.string("pin")?.trim()?.takeIf { it.isNotEmpty() }
+                val doElement = args["do"]
+                when (action) {
+                    "list", "scan" -> {
+                        if (deviceId != null || pin != null || doElement != null) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(id, expiresAt, action, approval = approval)
+                        )
+                    }
+                    "pair" -> {
+                        val target = deviceId ?: return invalid(id, type, "falta el id")
+                        if (target.length > MAX_DEVICE_ID_CHARS) {
+                            return invalid(id, type, "id demasiado largo")
+                        }
+                        if (pin != null || doElement != null) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(
+                                id,
+                                expiresAt,
+                                action,
+                                deviceId = target,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    "pin" -> {
+                        val target = deviceId ?: return invalid(id, type, "falta el id")
+                        if (target.length > MAX_DEVICE_ID_CHARS) {
+                            return invalid(id, type, "id demasiado largo")
+                        }
+                        val code = pin ?: return invalid(id, type, "falta el PIN")
+                        if (!PIN_PATTERN.matches(code)) return invalid(id, type, "PIN inválido")
+                        if (doElement != null) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(
+                                id,
+                                expiresAt,
+                                action,
+                                deviceId = target,
+                                pin = code,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    "do" -> {
+                        val target = deviceId ?: return invalid(id, type, "falta el id")
+                        if (target.length > MAX_DEVICE_ID_CHARS) {
+                            return invalid(id, type, "id demasiado largo")
+                        }
+                        if (pin != null) return invalid(id, type, "argumento no permitido")
+                        val doObject = doElement as? JsonObject
+                            ?: return invalid(id, type, "do inválido")
+                        doObject.keys.firstOrNull { it !in setOf("action", "value") }
+                            ?.let { return invalid(id, type, "do: argumento desconocido: $it") }
+                        val doAction = doObject.string("action")?.takeIf { it.isNotBlank() }
+                            ?: return invalid(id, type, "do: falta la acción")
+                        if (doAction.length > MAX_DO_ACTION_CHARS) {
+                            return invalid(id, type, "do: acción demasiado larga")
+                        }
+                        val doValue = when (val raw = doObject["value"]) {
+                            null -> null
+                            is JsonPrimitive -> when {
+                                raw.isString -> raw.content
+                                raw.content.toDoubleOrNull() != null -> raw.content
+                                else -> return invalid(id, type, "do: valor inválido")
+                            }
+                            else -> return invalid(id, type, "do: valor inválido")
+                        }
+                        if (doValue != null && doValue.length > MAX_DO_VALUE_CHARS) {
+                            return invalid(id, type, "do: valor demasiado largo")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(
+                                id,
+                                expiresAt,
+                                action,
+                                deviceId = target,
+                                doAction = doAction,
+                                doValue = doValue,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    else -> invalid(id, type, "acción inválida")
+                }
+            }
             "wait" -> {
                 unknownArg(args, setOf("ms"))?.let { return invalid(id, type, it) }
                 val millis = args.int("ms")?.takeIf { it in 0..MAX_WAIT_MS }
@@ -679,6 +779,10 @@ object CommandParser {
     private const val MAX_WAIT_MS = 10_000
     private const val MAX_APPROVAL_ID_CHARS = 80
     private const val MAX_FREE_RAM_PACKAGES = 20
+    private const val MAX_DEVICE_ID_CHARS = 120
+    private const val MAX_DO_ACTION_CHARS = 200
+    private const val MAX_DO_VALUE_CHARS = 300
+    private val PIN_PATTERN = Regex("^[0-9A-Fa-f]{4,8}$")
     private const val MAX_CONVERSATION_KEY_CHARS = 400
     private const val MAX_ALERT_ID_CHARS = 400
     private const val MAX_RECIPIENT_CHARS = 200

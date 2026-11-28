@@ -97,6 +97,23 @@ sealed interface PhoneCommand {
     ) : PhoneCommand
 
     /**
+     * LAN devices (lan-devices T1): list/scan the Wi-Fi and pair or control a
+     * discovered device. [action] is `list|scan|pair|pin|do`; [deviceId] may be
+     * the stable id or a fuzzy name; [pin] is the code an Android TV shows and
+     * [doAction]/[doValue] carry the common action vocabulary.
+     */
+    data class Devices(
+        override val id: String,
+        override val expiresAt: String?,
+        val action: String,
+        val deviceId: String? = null,
+        val pin: String? = null,
+        val doAction: String? = null,
+        val doValue: String? = null,
+        val approval: CommandApproval? = null,
+    ) : PhoneCommand
+
+    /**
      * Opens the original message through the cached notification content intent,
      * falling back to the source app's launcher (alert actions T2). Free.
      */
