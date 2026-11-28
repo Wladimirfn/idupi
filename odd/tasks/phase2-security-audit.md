@@ -37,17 +37,17 @@ auto-approved in owner turns).
 
 ## Tasks
 
-- [ ] T1 Server: in a money foreground app, every tap/long_press (text, id
+- [x] T1 Server: in a money foreground app, every tap/long_press (text, id
       or coordinates, including neutral labels) and `type --submit` is
       category `money`; money verbs gain send-money synonyms (enviar dinero,
       transferir, giro, remesa, recargar, abonar, donar). Fix the stale
       shell-batch comment. Regression tests in `phone-risk.test.mjs` and an
       owner-turn test in `phone-store.test.mjs`.
-- [ ] T2 App: calendar auto-accept is idempotent across restarts: a durable
+- [x] T2 App: calendar auto-accept is idempotent across restarts: a durable
       proposal-id -> event-id marker written right after insert; a pending
       marker is settled (re-post the decision) instead of inserting again;
       undo removes the marker. Tests.
-- [ ] T3 Docs: record A03 as accepted owner-requested behavior in the PR.
+- [x] T3 Docs: record A03 as accepted owner-requested behavior in the PR.
 - [ ] T4 Push the 5 stacked PRs (alerts, notify + direct actions,
       deliveries + guardian, home, polish + scale).
 
@@ -60,3 +60,6 @@ auto-approved in owner turns).
 
 | Task | Commit | Checks |
 |------|--------|--------|
+| T1 | 7a9a83c | work-2: money foreground wins for every tap/long_press and `type --submit`; send-money phrases; stale comment fixed; docs/phone.md. `node --test` phone-risk/store/routes/agent 147 ok; parent re-run phone-risk+store 88 ok. Live after the next server restart (a live PTY was open, restart deferred). |
+| T2 | b38d39b | work-1: `CalendarAutoAcceptMarkers` (SharedPreferences in production), re-post instead of re-insert, UNDONE marker for failed reject. RED 4/4 then green; `:app:testDebugUnitTest :app:assembleRelease` 1986 ok. |
+| T3 | - | A03 recorded as accepted owner-requested behavior (table above + PR body). |
