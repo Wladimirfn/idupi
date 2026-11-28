@@ -11,8 +11,11 @@ import android.content.pm.PackageManager
 import android.content.pm.VersionedPackage
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Debug
 import android.os.Environment
 import android.os.StatFs
+import android.provider.Settings
+import android.telecom.TelecomManager
 import android.text.format.Formatter
 import java.io.File
 import java.util.Locale
@@ -63,6 +66,11 @@ class ShellExecutor(private val context: Context) {
             ShellAction.UNINSTALL -> uninstall(
                 request.packageName ?: return failure("falta el paquete")
             )
+            ShellAction.FREE_RAM -> freeRam(request.packages)
+            ShellAction.STANDBY -> standby(
+                request.packageName ?: return failure("falta el paquete"),
+                request.bucket ?: return failure("bucket inválido"),
+            )
             ShellAction.CHANNELS -> channels(
                 request.packageName ?: return failure("falta el paquete")
             )
@@ -81,6 +89,7 @@ class ShellExecutor(private val context: Context) {
         ShellTopic.MEMORY -> memoryInfo()
         ShellTopic.BATTERY -> batteryInfo()
         ShellTopic.PACKAGES -> packagesInfo()
+        ShellTopic.PROCESSES -> processesInfo()
     }
 
     private fun storageInfo(): ShellExecution {
@@ -202,6 +211,203 @@ class ShellExecutor(private val context: Context) {
         )
     }
 
+    // --- phone guardian (phone-guardian T2) ------------------------------
+
+    private data class ProcessRow(
+        val name: String,
+        val label: String,
+        val mb: Long,
+        val state: String,
+    )
+
+    /**
+     * `mem<TAB>availableMB<TAB>totalMB` then the top 20 processes by PSS as
+     * `package<TAB>label<TAB>MB<TAB>state`. The API path runs under the adopted
+     * shell identity; `dumpsys meminfo` is the fallback.
+     */
+    private fun processesInfo(): ShellExecution {
+        val (available, total) = memoryTotalsBytes()
+        val first = "mem\t${available / MB}\t${total / MB}"
+        val apiRows = apiProcessRows()
+        val rows = apiRows ?: dumpMeminfoRows()
+        val text = (listOf(first) + rows.map {
+            "${it.name}\t${it.label}\t${it.mb}\t${it.state}"
+        }).joinToString("\n")
+        return ShellExecution(true, text, if (apiRows != null) "api" else "exec")
+    }
+
+    private fun memoryTotalsBytes(): Pair<Long, Long> {
+        val lines = runCatching { File("/proc/meminfo").readLines() }.getOrDefault(emptyList())
+        val total = memValueKb(lines, "MemTotal") ?: 0L
+        val available = memValueKb(lines, "MemAvailable")
+            ?: memValueKb(lines, "MemFree")
+            ?: 0L
+        return available * 1024L to total * 1024L
+    }
+
+    @Suppress("DEPRECATION")
+    private fun apiProcessRows(): List<ProcessRow>? {
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return null
+        val running = runCatching { manager.runningAppProcesses }.getOrNull().orEmpty()
+        if (running.isEmpty()) return null
+        val pids = running.map { it.pid }.toIntArray()
+        val memory = runCatching { manager.getProcessMemoryInfo(pids) }.getOrNull()
+        if (memory == null || memory.size != running.size) return null
+        return running.mapIndexedNotNull { index, info ->
+            val processName = info.processName?.toString().orEmpty()
+            if (processName.isEmpty()) return@mapIndexedNotNull null
+            val pkg = processName.substringBefore(':')
+            val mb = memory[index].totalPss / 1024L
+            ProcessRow(
+                name = processName,
+                label = appLabel(pkg) ?: processName,
+                mb = mb,
+                state = processState(info.importance),
+            )
+        }
+            .filter { it.mb > 0L }
+            .sortedByDescending { it.mb }
+            .take(MAX_PROCESSES)
+    }
+
+    private fun processState(importance: Int): String = when {
+        importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND ->
+            "foreground"
+        importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE ->
+            "visible"
+        importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE ->
+            "service"
+        else -> "cached"
+    }
+
+    private fun dumpMeminfoRows(): List<ProcessRow> {
+        val dump = run(listOf("/system/bin/dumpsys", "meminfo"), TIMEOUT_MS)
+        if (!dump.ok) return emptyList()
+        val start = dump.output.indexOf("Total PSS by process")
+        if (start < 0) return emptyList()
+        val rows = mutableListOf<ProcessRow>()
+        for (line in dump.output.substring(start).lineSequence()) {
+            // The section ends at the next column-zero header.
+            if (rows.isNotEmpty() && line.isNotBlank() &&
+                !line.startsWith(" ") && !line.startsWith("\t")
+            ) {
+                break
+            }
+            val match = PSS_LINE.find(line) ?: continue
+            val mb = match.groupValues[1].replace(",", "").toLongOrNull()?.div(1024L)
+                ?: continue
+            val name = match.groupValues[2]
+            val pkg = name.substringBefore(':')
+            rows += ProcessRow(name, appLabel(pkg) ?: name, mb, "cached")
+        }
+        return rows.sortedByDescending { it.mb }.take(MAX_PROCESSES)
+    }
+
+    private fun freeRam(packages: List<String>): ShellExecution {
+        val (before, _) = memoryTotalsBytes()
+        val killAll = run(listOf("/system/bin/am", "kill-all"), TIMEOUT_MS)
+        val protected = protectedNow()
+        val skipped = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        for (packageName in packages.distinct()) {
+            if (packageName in protected) {
+                skipped += packageName
+                continue
+            }
+            val stopped = run(listOf("/system/bin/am", "force-stop", packageName), TIMEOUT_MS)
+            if (!stopped.ok) failed += packageName
+        }
+        Thread.sleep(RAM_SETTLE_MS)
+        val (after, _) = memoryTotalsBytes()
+        val freed = (after - before).coerceAtLeast(0L)
+        val text = buildString {
+            append("RAM libre: ${format(before)} -> ${format(after)}.")
+            if (freed > 0L) append(" Liberaste ${format(freed)}.")
+            if (!killAll.ok) {
+                append(" No se pudo limpiar la memoria: ${short(killAll.output)}.")
+            }
+            if (skipped.isNotEmpty()) {
+                append(" Omitidas (protegidas): ${skipped.joinToString(", ")}.")
+            }
+            if (failed.isNotEmpty()) {
+                append(" No se pudieron detener: ${failed.joinToString(", ")}.")
+            }
+        }
+        return ShellExecution(true, text, "exec")
+    }
+
+    private fun standby(packageName: String, bucket: StandbyBucket): ShellExecution {
+        if (packageName in protectedNow()) {
+            return failure("paquete protegido")
+        }
+        val exec = run(
+            listOf("/system/bin/am", "set-standby-bucket", packageName, bucket.amValue),
+            TIMEOUT_MS,
+        )
+        return if (exec.ok) {
+            ShellExecution(true, "Segundo plano de $packageName: ${bucket.wire}.", "exec")
+        } else {
+            failure(
+                "No se pudo cambiar el ahorro de $packageName." + shortSuffix(exec.output),
+                "exec",
+            )
+        }
+    }
+
+    /**
+     * Static protected ids plus what only the running phone knows: the default
+     * launcher, the current IME, the dialer and the app in front. The guardian
+     * never stops or restricts those.
+     */
+    private fun protectedNow(): Set<String> = buildSet {
+        addAll(ShellRequestValidator.PROTECTED_PACKAGES)
+        add(context.packageName)
+        add("com.idupi.app")
+        launcherPackage()?.let(::add)
+        inputMethodPackage()?.let(::add)
+        dialerPackage()?.let(::add)
+        foregroundPackage()?.let(::add)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launcherPackage(): String? = runCatching {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            .mapNotNull { it.activityInfo?.packageName }
+            .firstOrNull { it.isNotBlank() && it != "android" }
+    }.getOrNull()
+
+    private fun inputMethodPackage(): String? = runCatching {
+        Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.DEFAULT_INPUT_METHOD,
+        )?.substringBefore('/')?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    private fun dialerPackage(): String? = runCatching {
+        (context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager)
+            ?.defaultDialerPackage
+            ?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    @Suppress("DEPRECATION")
+    private fun foregroundPackage(): String? = runCatching {
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return null
+        manager.runningAppProcesses
+            ?.firstOrNull { it.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND }
+            ?.processName
+            ?.substringBefore(':')
+            ?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    private fun appLabel(packageName: String): String? = runCatching {
+        if (packageName.isEmpty()) return null
+        val manager = context.packageManager
+        manager.getApplicationLabel(manager.getApplicationInfo(packageName, 0)).toString()
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
     // --- actions ---------------------------------------------------------
 
     private fun trimCaches(): ShellExecution {
@@ -232,6 +438,11 @@ class ShellExecutor(private val context: Context) {
     }
 
     private fun forceStop(packageName: String): ShellExecution {
+        // The static validator cannot know the launcher/IME/dialer/foreground
+        // package of this phone; the executor refuses those here.
+        if (packageName in protectedNow()) {
+            return failure("paquete protegido")
+        }
         val exec = run(listOf("/system/bin/am", "force-stop", packageName), TIMEOUT_MS)
         if (exec.ok) {
             return ShellExecution(true, "App detenida: $packageName.", "exec")
@@ -537,5 +748,9 @@ class ShellExecutor(private val context: Context) {
         const val MAX_PACKAGE_NAMES = 30
         const val MAX_ERROR_CHARS = 240
         const val UNINSTALL_ACTION_PREFIX = "com.idupi.shell.UNINSTALL_RESULT."
+        const val MB = 1024L * 1024L
+        const val MAX_PROCESSES = 20
+        const val RAM_SETTLE_MS = 1_500L
+        val PSS_LINE = Regex("^\\s*([\\d,]+)K:\\s+(\\S+)\\s+\\(pid\\s+\\d+")
     }
 }

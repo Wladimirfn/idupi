@@ -16,6 +16,12 @@ enum class ShellAction(val wire: String) {
     ENABLE("enable"),
     UNINSTALL("uninstall"),
 
+    /** phone-guardian T2: kill cached processes and optionally stop packages. */
+    FREE_RAM("free-ram"),
+
+    /** phone-guardian T2: `am set-standby-bucket`. */
+    STANDBY("standby"),
+
     /** T7a: list one package's notification channels. */
     CHANNELS("channels"),
 
@@ -33,6 +39,18 @@ enum class ShellTopic(val wire: String) {
     MEMORY("memory"),
     BATTERY("battery"),
     PACKAGES("packages"),
+
+    /** phone-guardian T2: per-process PSS, top 20. */
+    PROCESSES("processes"),
+}
+
+/** App standby buckets the guardian may set (wire -> `am` value). */
+enum class StandbyBucket(val wire: String, val amValue: String) {
+    ACTIVE("active", "active"),
+    WORKING_SET("working_set", "working-set"),
+    FREQUENT("frequent", "frequent"),
+    RARE("rare", "rare"),
+    RESTRICTED("restricted", "restricted"),
 }
 
 data class ShellRequest(
@@ -42,6 +60,10 @@ data class ShellRequest(
     val topic: ShellTopic? = null,
     val channelId: String? = null,
     val importance: Int? = null,
+    /** `free-ram`'s optional force-stop list. */
+    val packages: List<String> = emptyList(),
+    /** `standby`'s bucket. */
+    val bucket: StandbyBucket? = null,
 )
 
 sealed interface ShellValidation {
@@ -63,6 +85,7 @@ object ShellRequestValidator {
 
     const val MAX_PACKAGE_CHARS = 200
     const val MAX_CHANNEL_ID_CHARS = 200
+    const val MAX_FREE_RAM_PACKAGES = 20
 
     /** `IMPORTANCE_NONE` (0) is refused: it blocks listener delivery (T7). */
     const val MIN_IMPORTANCE = 1
@@ -83,6 +106,9 @@ object ShellRequestValidator {
         "com.google.android.gms",
         "com.sec.android.app.launcher",
         "com.samsung.android.honeyboard",
+        // phone-guardian T2: the dialers are never stopped or restricted.
+        "com.samsung.android.dialer",
+        "com.google.android.dialer",
     )
 
     /** Same rule as the app's PackageNames: at least two letter-first segments. */
@@ -95,6 +121,8 @@ object ShellRequestValidator {
         topic: String?,
         channelId: String? = null,
         importance: Int? = null,
+        packages: List<String>? = null,
+        bucket: String? = null,
     ): ShellValidation {
         val requested = ShellAction.entries.firstOrNull { it.wire == action }
             ?: return ShellValidation.Invalid("acción inválida")
@@ -102,10 +130,14 @@ object ShellRequestValidator {
         val pkg = packageName?.takeIf { it.isNotEmpty() }
         val modeValue = mode?.takeIf { it.isNotEmpty() }
         val topicValue = topic?.takeIf { it.isNotEmpty() }
+        val bucketValue = bucket?.takeIf { it.isNotEmpty() }
+        val packagesValue = packages?.takeIf { it.isNotEmpty() }
 
         return when (requested) {
             ShellAction.INFO -> {
-                if (pkg != null || modeValue != null) {
+                if (pkg != null || modeValue != null ||
+                    packagesValue != null || bucketValue != null
+                ) {
                     return ShellValidation.Invalid("argumento no permitido")
                 }
                 val requestedTopic = ShellTopic.entries.firstOrNull { it.wire == topicValue }
@@ -113,7 +145,9 @@ object ShellRequestValidator {
                 ShellValidation.Valid(ShellRequest(ShellAction.INFO, topic = requestedTopic))
             }
             ShellAction.TRIM_CACHES -> {
-                if (pkg != null || modeValue != null || topicValue != null) {
+                if (pkg != null || modeValue != null || topicValue != null ||
+                    packagesValue != null || bucketValue != null
+                ) {
                     return ShellValidation.Invalid("argumento no permitido")
                 }
                 ShellValidation.Valid(ShellRequest(ShellAction.TRIM_CACHES))
@@ -121,10 +155,23 @@ object ShellRequestValidator {
             ShellAction.FORCE_STOP,
             ShellAction.DISABLE,
             ShellAction.UNINSTALL,
-            -> packageOnly(requested, pkg, modeValue, topicValue, refuseProtected = true)
-            ShellAction.ENABLE ->
-                packageOnly(requested, pkg, modeValue, topicValue, refuseProtected = false)
+            ShellAction.ENABLE,
+            -> {
+                if (packagesValue != null || bucketValue != null) {
+                    return ShellValidation.Invalid("argumento no permitido")
+                }
+                packageOnly(
+                    requested,
+                    pkg,
+                    modeValue,
+                    topicValue,
+                    refuseProtected = requested != ShellAction.ENABLE,
+                )
+            }
             ShellAction.BACKGROUND -> {
+                if (packagesValue != null || bucketValue != null) {
+                    return ShellValidation.Invalid("argumento no permitido")
+                }
                 // The mode is valid here, so it must not be rejected as an
                 // extra argument; topic still is.
                 val validated = packageOnly(
@@ -145,15 +192,64 @@ object ShellRequestValidator {
                     )
                 )
             }
+            ShellAction.FREE_RAM -> {
+                if (pkg != null || modeValue != null || topicValue != null || bucketValue != null) {
+                    return ShellValidation.Invalid("argumento no permitido")
+                }
+                val list = packages.orEmpty()
+                if (list.size > MAX_FREE_RAM_PACKAGES) {
+                    return ShellValidation.Invalid("demasiados paquetes")
+                }
+                val clean = mutableListOf<String>()
+                for (item in list) {
+                    if (item in PROTECTED_PACKAGES) {
+                        return ShellValidation.Invalid("paquete protegido")
+                    }
+                    if (item.length > MAX_PACKAGE_CHARS || !PACKAGE_NAME.matches(item)) {
+                        return ShellValidation.Invalid("paquete inválido")
+                    }
+                    clean += item
+                }
+                ShellValidation.Valid(
+                    ShellRequest(ShellAction.FREE_RAM, packages = clean.distinct())
+                )
+            }
+            ShellAction.STANDBY -> {
+                if (modeValue != null || topicValue != null || packagesValue != null) {
+                    return ShellValidation.Invalid("argumento no permitido")
+                }
+                val target = packageName ?: return ShellValidation.Invalid("falta el paquete")
+                // Protected first: framework ids like "android" fail the shape
+                // regex and must still be refused.
+                if (target in PROTECTED_PACKAGES) {
+                    return ShellValidation.Invalid("paquete protegido")
+                }
+                if (target.length > MAX_PACKAGE_CHARS || !PACKAGE_NAME.matches(target)) {
+                    return ShellValidation.Invalid("paquete inválido")
+                }
+                val requestedBucket = StandbyBucket.entries.firstOrNull { it.wire == bucketValue }
+                    ?: return ShellValidation.Invalid("bucket inválido")
+                ShellValidation.Valid(
+                    ShellRequest(
+                        ShellAction.STANDBY,
+                        packageName = target,
+                        bucket = requestedBucket,
+                    )
+                )
+            }
             ShellAction.CHANNELS -> {
-                if (modeValue != null || topicValue != null || channelId != null || importance != null) {
+                if (modeValue != null || topicValue != null || channelId != null ||
+                    importance != null || packagesValue != null || bucketValue != null
+                ) {
                     return ShellValidation.Invalid("argumento no permitido")
                 }
                 val pkg = validatedPackage(packageName) ?: return packageError(packageName)
                 ShellValidation.Valid(ShellRequest(ShellAction.CHANNELS, packageName = pkg))
             }
             ShellAction.CHANNEL_IMPORTANCE -> {
-                if (modeValue != null || topicValue != null) {
+                if (modeValue != null || topicValue != null ||
+                    packagesValue != null || bucketValue != null
+                ) {
                     return ShellValidation.Invalid("argumento no permitido")
                 }
                 // Protected first: the list also names framework ids that the
