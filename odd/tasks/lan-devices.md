@@ -59,9 +59,9 @@ generic and work for other users with other equipment, not only the owner's.
 - [x] T1 App: discovery (mDNS + SSDP + UPnP description), registry, driver
       interface, LG webOS driver, `devices` command, Ajustes screen + remote.
       Tests.
-- [ ] T2 Research + App: Android TV Remote v2 protocol spec (sources) and
+- [x] T2 Research + App: Android TV Remote v2 protocol spec (sources) and
       driver (pairing PIN flow, keys, power, volume, deep links). Tests.
-- [ ] T3 App: Roku ECP + Samsung Tizen drivers (untested-live). Tests.
+- [x] T3 App: Roku ECP + Samsung Tizen drivers (untested-live). Tests.
 - [x] T4 Server: `devices` command type, CLI, risk, docs, prompt. Tests.
 - [ ] T5 Live: owner's LG pairs and obeys power/volume/launch; Google TV pairs
       with PIN and obeys keys/launch; "apaga la tele" from the bubble.
@@ -78,3 +78,6 @@ generic and work for other users with other equipment, not only the owner's.
 | T4 | ca9e436 | work-2: `devices list|scan|pair|pin|do` validation with per-action value rules, risk `device` (list/scan free), CLI, docs, playbook (list -> scan -> one `do`; pair + spoken PIN -> `pin`). Touched tests 154 ok. |
 | T2 research | odd/research/android-tv-remote-v2.md | consult-1: pairing 6467 (polo proto, PIN digest over minimal magnitudes + 2-byte nonce, first byte check), remote 6466 (configure/set_active/ping, key inject codes, app links), framing varint. |
 | T1 | ac0cd08 | work-1: `data/lan/` registry + NsdManager (queued resolves) + SSDP/UPnP XML, KindInference, LanDriver/LanAction (Spanish aliases), LG webOS SSAP driver (wss 3001 trust-all only for private IPv4, ws 3000 fallback, PROMPT pairing, client-key in noBackupFilesDir, WoL), `devices` command, Ajustes card + remote. NEARBY_WIFI_DEVICES neverForLocation. App 1850 ok. 1.93-dispositivos (versionCode 94) via Entregas `dlv-30cc78434452`; server restarted. T2+T3 delegated. |
+| T2 | 7c957f2 | work-1: Android TV Remote v2 (hand-written protobuf, varint framing, RSA-2048 identity, PIN digest + first-byte check, TV key pinning, remote session with PING|KEY|POWER|VOLUME|APP_LINK), PIN dialog in Ajustes. |
+| T3 | 811c138 | work-1: Roku ECP + Samsung Tizen drivers, both marked "(sin probar)". App 1874 ok. |
+| Live LG 1 + fix | 71c5002 | 11:07 owner: LG found (`[LG] webOS TV UM7500PSB` 192.168.1.11) but Vincular said retry; log `register refused type=response` x4: the TV's interim PROMPT response was treated as refusal. Fix: `LgProtocol.registerVerdict` (registered / waiting / refused), handshake keeps waiting up to 60 s for `registered`. Google TV seen as `GoogleTV0657` 192.168.1.10. 1.94-tv-remotes (versionCode 95) installed by adb, app 1876 ok. |
