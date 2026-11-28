@@ -55,6 +55,16 @@ class PhoneCommandLogTest {
         assertFalse(entry.target.contains("secreto"))
         assertEquals(7L, entry.atMillis)
         assertTrue(entry.ok)
+
+        val message = PhoneCommand.Message("p", null, "whatsapp", "Ana", "hola")
+        assertEquals("message", PhoneCommandSummaries.typeLabel(message))
+        assertEquals("4 caracteres", PhoneCommandSummaries.target(message))
+        assertFalse(PhoneCommandSummaries.target(message).contains("Ana"))
+
+        val contacts = PhoneCommand.Contacts("p", null, "mi cachonin", 5)
+        assertEquals("contacts", PhoneCommandSummaries.typeLabel(contacts))
+        assertEquals("11 caracteres", PhoneCommandSummaries.target(contacts))
+        assertFalse(PhoneCommandSummaries.target(contacts).contains("cachonin"))
     }
 
     @Test

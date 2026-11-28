@@ -11,6 +11,7 @@ import androidx.core.app.Person
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.calendar.CalendarReporting
 import com.idupi.app.data.health.HealthReporting
+import com.idupi.app.data.inbox.chat.ChatTitleStore
 import com.idupi.app.data.inbox.quiet.QuietChannelManager
 import com.idupi.app.data.inbox.quiet.QuietNoticeDedupe
 import com.idupi.app.data.inbox.quiet.QuietNoticeRegistry
@@ -172,6 +173,12 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
 
     private val notifier by lazy { InboxNotifier(this) }
 
+    /**
+     * agent direct actions T3: the `contacts`/`message` commands use the chat
+     * titles this listener has seen. Persisted and bounded by the store.
+     */
+    private val chatTitles by lazy { ChatTitleStore(this) }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         connected = true
@@ -286,6 +293,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         // will not be uploaded; a group summary is refused inside.
         cacheContentIntent(sbn, snapshot, parsed)
         if (parsed == null) return
+        recordChatTitle(parsed)
 
         // An update of the same notification is not "read": cancel any pending
         // handled marking before remembering the refreshed capture.
@@ -496,6 +504,16 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     private fun CapturedMessage.withPackageLabel(): CapturedMessage =
         if (appLabel.isNotBlank()) this else copy(appLabel = appLabelOf(packageName))
 
+    /**
+     * agent direct actions T3: remember the chat title for the `contacts` and
+     * `message` commands. Mail subjects are not contact names, so mail presets
+     * are skipped. Never throws into the listener.
+     */
+    private fun recordChatTitle(captured: CapturedMessage) {
+        if (InboxApp.fromId(captured.app)?.isMail == true) return
+        runCatching { chatTitles.record(captured.app, captured.conversation) }
+    }
+
     // --- Active-notification scan and retry drain (inbox capture fix T1) ---
 
     override fun isCaptureConnected(): Boolean = connected
@@ -528,6 +546,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         var uploadDeferred = false
         for (raw in captured) {
             val parsed = raw.withPackageLabel()
+            recordChatTitle(parsed)
             // inbox-management T4: the same silence rules as a live post.
             val silenced = isSilenced(parsed)
             val message = parsed.copy(digestOnly = silenced)

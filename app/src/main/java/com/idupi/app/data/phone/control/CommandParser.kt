@@ -120,6 +120,61 @@ object CommandParser {
                     PhoneCommand.Reply(id, expiresAt, conversationKey, text, alertId, approval)
                 )
             }
+            "message" -> {
+                // agent direct actions T3: fixed app set, one recipient and one
+                // text; the phone resolves the name and picks the path.
+                unknownArg(args, setOf("app", "to", "text") + APPROVAL_ARG_KEYS)
+                    ?.let { return invalid(id, type, it) }
+                val app = args.string("app")?.takeIf { it.isNotBlank() }
+                    ?: return invalid(id, type, "falta la app")
+                if (app !in MESSAGE_APPS) return invalid(id, type, "app inválida")
+                val to = args.string("to")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return invalid(id, type, "falta el destinatario")
+                if (to.length > MAX_RECIPIENT_CHARS) {
+                    return invalid(id, type, "destinatario demasiado largo")
+                }
+                val text = args.string("text")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return invalid(id, type, "text inválido")
+                if (text.length > MAX_TEXT_CHARS) {
+                    return invalid(id, type, "text demasiado largo")
+                }
+                CommandParseResult.Valid(
+                    PhoneCommand.Message(
+                        id = id,
+                        expiresAt = expiresAt,
+                        app = app,
+                        to = to,
+                        text = text,
+                        approval = approval,
+                    )
+                )
+            }
+            "contacts" -> {
+                // Read-only: no approval hints are accepted.
+                unknownArg(args, setOf("query", "limit"))
+                    ?.let { return invalid(id, type, it) }
+                val query = args.string("query")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return invalid(id, type, "falta la búsqueda")
+                if (query.length > MAX_RECIPIENT_CHARS) {
+                    return invalid(id, type, "búsqueda demasiado larga")
+                }
+                val limit = when (val raw = args["limit"]) {
+                    null -> DEFAULT_CONTACTS_LIMIT
+                    else -> args.int("limit")
+                        ?: return invalid(id, type, "limit inválido")
+                }
+                if (limit !in 1..MAX_CONTACTS_LIMIT) {
+                    return invalid(id, type, "limit inválido")
+                }
+                CommandParseResult.Valid(
+                    PhoneCommand.Contacts(
+                        id = id,
+                        expiresAt = expiresAt,
+                        query = query,
+                        limit = limit,
+                    )
+                )
+            }
             "open-alert" -> {
                 unknownArg(args, setOf("conversationKey", "alertId"))
                     ?.let { return invalid(id, type, it) }
@@ -479,6 +534,12 @@ object CommandParser {
     private const val MAX_APPROVAL_ID_CHARS = 80
     private const val MAX_CONVERSATION_KEY_CHARS = 400
     private const val MAX_ALERT_ID_CHARS = 400
+    private const val MAX_RECIPIENT_CHARS = 200
+    private const val DEFAULT_CONTACTS_LIMIT = 5
+    private const val MAX_CONTACTS_LIMIT = 20
+
+    /** The fixed `message` app set from the agent direct actions contract. */
+    private val MESSAGE_APPS = setOf("whatsapp", "telegram", "messenger", "instagram", "sms")
 
     private val APPROVAL_ARG_KEYS = setOf(
         "approvalId",

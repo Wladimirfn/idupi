@@ -24,6 +24,11 @@
          turns the bubble on. Denying it keeps the system sheet working. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- Agent direct actions (T3): optional contact source for the `contacts`
+         and `message` commands. Without it, only chat titles are matched; the
+         WhatsApp phone link needs a number from here. Ajustes requests it. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+
     <!-- Phone calendar (phone-calendar T2/T3): read the phone's calendars and
          write an event only after the owner confirms it in the app. Both are
          runtime permissions; Ajustes > CALENDARIO requests them. -->

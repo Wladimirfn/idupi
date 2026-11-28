@@ -104,6 +104,7 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
     var accessibilityEnabled by remember { mutableStateOf(isAccessibilityControlEnabled(context)) }
     var phoneStateGranted by remember { mutableStateOf(hasReadPhoneState(context)) }
     var microphoneGranted by remember { mutableStateOf(MicPermission.isGranted(context)) }
+    var contactsGranted by remember { mutableStateOf(hasReadContacts(context)) }
     var assistantRoleHeld by remember { mutableStateOf(isAssistantRoleHeld(context)) }
 
     // Every grant below happens in the system settings or a system dialog:
@@ -116,6 +117,7 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
                 accessibilityEnabled = isAccessibilityControlEnabled(context)
                 phoneStateGranted = hasReadPhoneState(context)
                 microphoneGranted = MicPermission.isGranted(context)
+                contactsGranted = hasReadContacts(context)
                 assistantRoleHeld = isAssistantRoleHeld(context)
             }
         }
@@ -140,6 +142,11 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
     val microphonePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> microphoneGranted = granted }
+
+    // agent direct actions T3: optional contact source for `contacts`/`message`.
+    val contactsPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> contactsGranted = granted }
 
     val openAccessibilitySettings = {
         runCatching {
@@ -195,6 +202,11 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
                 if (enabled && !accessibilityEnabled) openAccessibilitySettings()
             },
             onOpenAccessibility = openAccessibilitySettings,
+        )
+
+        ContactsSourceCard(
+            granted = contactsGranted,
+            onRequest = { contactsPermission.launch(Manifest.permission.READ_CONTACTS) },
         )
 
         DigitalAssistantCard(
@@ -328,6 +340,58 @@ private fun PendingApprovalRow(
 private fun hasReadPhoneState(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) ==
         PackageManager.PERMISSION_GRANTED
+
+/** agent direct actions T3: optional Android Contacts source for sending. */
+private fun hasReadContacts(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+        PackageManager.PERMISSION_GRANTED
+
+/**
+ * agent direct actions T3: contact access is optional. Chat titles captured
+ * from notifications work without it; the WhatsApp phone link and the Android
+ * Contacts rows of `contacts` need it.
+ */
+@Composable
+private fun ContactsSourceCard(granted: Boolean, onRequest: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        ) {
+            Text("Contactos para enviar", style = AppTypography.bodyLarge, color = TextPrimary)
+            Text(
+                text = "IDUPI busca el nombre que dictas en tus contactos para enviar el mensaje " +
+                    "sin abrir el chat a mano. Es opcional.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary
+            )
+            if (granted) {
+                Text(
+                    text = "Acceso concedido",
+                    style = AppTypography.bodySmall,
+                    color = StatusConnected
+                )
+            } else {
+                Button(
+                    onClick = onRequest,
+                    shape = AppShapes.button,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryIndigo,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Permitir acceso a contactos", style = AppTypography.bodySmall)
+                }
+            }
+        }
+    }
+}
 
 /**
  * assistant-key T2: true when IDUPI holds the system's assistant role. The role

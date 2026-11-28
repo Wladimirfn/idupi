@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.provider.Telephony
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import com.idupi.app.data.IduPiClientProvider
@@ -19,8 +20,13 @@ import com.idupi.app.data.inbox.ContentIntentRegistry
 import com.idupi.app.data.inbox.InboxConversationKeys
 import com.idupi.app.data.inbox.InboxSession
 import com.idupi.app.data.inbox.ReplyActionRegistry
+import com.idupi.app.data.inbox.chat.ChatTitleStore
 import com.idupi.app.data.inbox.inboxConversationKey
 import com.idupi.app.data.phone.PhoneStatusReporting
+import com.idupi.app.data.phone.contacts.AndroidContacts
+import com.idupi.app.data.phone.contacts.ContactCandidate
+import com.idupi.app.data.phone.contacts.ContactLines
+import com.idupi.app.data.phone.contacts.ContactMatcher
 import com.idupi.app.data.phone.approval.ApprovalGate
 import com.idupi.app.data.phone.approval.ApprovalGateResult
 import com.idupi.app.data.phone.approval.ApprovalLedger
@@ -36,7 +42,9 @@ import com.idupi.app.data.phone.shell.ShellBridgeRecoveryPolicy
 import com.idupi.app.data.phone.shell.ShellCommandRules
 import com.idupi.app.data.phone.shell.ShellOperation
 import com.idupi.app.data.phone.shell.ShellRisk
+import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxItem
+import java.net.URLEncoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -74,6 +82,8 @@ class PhoneCommandExecutor(
             is PhoneCommand.OpenApp -> open(command.app)
             is PhoneCommand.Settings -> settings(command.screen, command.packageName)
             is PhoneCommand.Reply -> reply(command)
+            is PhoneCommand.Message -> message(command)
+            is PhoneCommand.Contacts -> contacts(command)
             is PhoneCommand.OpenAlert -> openAlert(command)
             is PhoneCommand.Shell -> shell(command)
             is PhoneCommand.Wait -> {
@@ -486,6 +496,263 @@ class PhoneCommandExecutor(
         return inboxConversationKey(item.app, item.conversation)
     }
 
+    // --- direct messages and contacts (agent direct actions, T3) -------------
+
+    /** The fixed app mapping of the `message` contract. */
+    private data class MessageApp(
+        val wire: String,
+        val packageName: String,
+        val inboxAppId: String,
+    )
+
+    private val chatTitles: ChatTitleStore by lazy { ChatTitleStore(service) }
+
+    private val androidContacts: AndroidContacts by lazy { AndroidContacts(service) }
+
+    private fun messageApp(wire: String): MessageApp? = when (wire) {
+        "whatsapp" -> MessageApp(wire, WHATSAPP_PACKAGE, InboxApp.WHATSAPP.id)
+        "telegram" -> MessageApp(wire, "org.telegram.messenger", InboxApp.TELEGRAM.id)
+        "messenger" -> MessageApp(wire, "com.facebook.orca", InboxApp.MESSENGER.id)
+        "instagram" -> MessageApp(wire, "com.instagram.android", InboxApp.INSTAGRAM.id)
+        "sms" -> {
+            val defaultPackage = runCatching {
+                Telephony.Sms.getDefaultSmsPackage(service)
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+            MessageApp(wire, defaultPackage, defaultPackage)
+        }
+        else -> null
+    }
+
+    /**
+     * Resolves [PhoneCommand.Message.to] and sends [PhoneCommand.Message.text]
+     * through the shortest path: a live notification reply action, WhatsApp's
+     * phone link, or the app's own search UI. The command's own approval was
+     * already consumed by the gate; the internal send tap is not a second
+     * approval. Ambiguity is a failure, never a guess.
+     */
+    private suspend fun message(command: PhoneCommand.Message): CommandOutcome {
+        when (val gate = ApprovalGate.checkReply(command.approval, ledger, nowMillis())) {
+            is ApprovalGateResult.Refused -> return CommandOutcome.failure(gate.error)
+            ApprovalGateResult.Allowed -> Unit
+        }
+        val app = messageApp(command.app)
+            ?: return CommandOutcome.failure("no path: app no disponible")
+        val resolution = ContactMatcher.resolve(command.to, contactCandidates(app))
+        val match = resolution.match
+        if (match == null) {
+            return if (resolution.ambiguous) {
+                val names = resolution.candidates.joinToString(" | ") { it.name }
+                CommandOutcome.failure("ambiguous: $names")
+            } else {
+                CommandOutcome.failure("not found")
+            }
+        }
+
+        // 1) The live notification reply action: no UI at all.
+        val replyKey = match.conversationKey?.takeIf { ReplyActionRegistry.has(it) }
+        if (replyKey != null && ReplyActionRegistry.send(service, replyKey, command.text)) {
+            Log.i(MESSAGE_TAG, "path=reply app=${app.wire}")
+            return messageSent("reply", match.name)
+        }
+
+        // 2) WhatsApp link with a phone number from Contacts.
+        if (app.wire == "whatsapp") {
+            val phone = match.phoneNumber?.takeIf { it.isNotBlank() }
+            if (phone != null && openWhatsAppLink(phone, command.text)) {
+                Log.i(MESSAGE_TAG, "path=link app=${app.wire}")
+                return messageSent("link", match.name)
+            }
+        }
+
+        // 3) The app's own search routine, one already-approved routine.
+        val searchFailure = sendViaSearch(app, match.name, command.text)
+        if (searchFailure == null) {
+            Log.i(MESSAGE_TAG, "path=search app=${app.wire}")
+            return messageSent("search", match.name)
+        }
+        Log.i(MESSAGE_TAG, "path=none app=${app.wire} reason=$searchFailure")
+        return CommandOutcome.failure("no path: $searchFailure")
+    }
+
+    private fun messageSent(path: String, name: String): CommandOutcome =
+        CommandOutcome.success(buildJsonObject { put("text", "sent via $path to \"$name\"") })
+
+    /** Chat titles of the app, its live reply keys, and every Android contact. */
+    private fun contactCandidates(app: MessageApp): List<ContactCandidate> {
+        val chats = chatTitles.records()
+            .filter { it.app == app.inboxAppId }
+            .map {
+                ContactCandidate(
+                    name = it.title,
+                    sources = setOf(ContactMatcher.SOURCE_CHATS),
+                    conversationKey = it.conversationKey,
+                )
+            }
+        val live = ReplyActionRegistry.keys().mapNotNull { key ->
+            val separator = key.indexOf('|')
+            if (separator <= 0) return@mapNotNull null
+            if (key.substring(0, separator) != app.inboxAppId) return@mapNotNull null
+            val title = key.substring(separator + 1)
+            if (title.isBlank()) return@mapNotNull null
+            ContactCandidate(
+                name = title,
+                sources = setOf(ContactMatcher.SOURCE_CHATS),
+                conversationKey = key,
+            )
+        }
+        return chats + live + androidContacts.candidates()
+    }
+
+    /**
+     * `https://api.whatsapp.com/send?phone=<digits>&text=<urlencoded>`, then
+     * wait up to [LINK_CHAT_TIMEOUT_MS] for the chat and tap the send id. The
+     * number gets the +56 default when the contact stored it without a plus.
+     */
+    private suspend fun openWhatsAppLink(rawNumber: String, text: String): Boolean {
+        val digits = whatsappPhone(rawNumber) ?: return false
+        val encoded = URLEncoder.encode(text, Charsets.UTF_8.name())
+        val uri = Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=$encoded")
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage(WHATSAPP_PACKAGE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (!runCatching { service.startActivity(intent) }.isSuccess) return false
+        val send = awaitNode(LINK_CHAT_TIMEOUT_MS) { isWhatsAppSend(it) } ?: return false
+        return clickNode(send)
+    }
+
+    private fun whatsappPhone(raw: String): String? {
+        val trimmed = raw.trim()
+        val digits = trimmed.filter { it.isDigit() }
+        if (digits.isEmpty()) return null
+        return if (trimmed.startsWith("+")) digits else "56$digits"
+    }
+
+    /**
+     * One routine: open the app, use its search affordance, open the matching
+     * result, write the text and tap send. Returns null on success or the
+     * operator-facing reason that stopped it. No name or text is logged.
+     */
+    private suspend fun sendViaSearch(app: MessageApp, name: String, text: String): String? {
+        val launch = service.packageManager.getLaunchIntentForPackage(app.packageName)
+            ?: return "app no instalada"
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!runCatching { service.startActivity(launch) }.isSuccess) return "no se pudo abrir"
+        delay(APP_LAUNCH_SETTLE_MS)
+        val searchEntry = awaitNode(STEP_TIMEOUT_MS) { isSearchEntry(it) } ?: return "sin buscador"
+        if (!clickNode(searchEntry)) return "sin buscador"
+        delay(STEP_SETTLE_MS)
+        val searchField = awaitNode(STEP_TIMEOUT_MS) { isComposeField(it) }
+            ?: return "sin campo de búsqueda"
+        if (!setNodeText(searchField, name)) return "sin campo de búsqueda"
+        delay(SEARCH_RESULT_WAIT_MS)
+        if (!clickMatchingResult(name)) return "sin resultado"
+        delay(CHAT_OPEN_SETTLE_MS)
+        val compose = awaitNode(STEP_TIMEOUT_MS) { isComposeField(it) }
+            ?: return "sin campo de mensaje"
+        if (!setNodeText(compose, text)) return "sin campo de mensaje"
+        delay(STEP_SETTLE_MS)
+        val send = awaitNode(STEP_TIMEOUT_MS) { isSendNode(it) } ?: return "sin botón enviar"
+        if (!clickNode(send)) return "sin botón enviar"
+        return null
+    }
+
+    /** Read-only contact lookup for the agent's disambiguation. */
+    private fun contacts(command: PhoneCommand.Contacts): CommandOutcome {
+        val candidates = chatTitles.candidates() + androidContacts.candidates()
+        val ranked = ContactMatcher.rank(command.query, candidates).take(command.limit)
+        return CommandOutcome.success(buildJsonObject { put("text", ContactLines.render(ranked)) })
+    }
+
+    private suspend fun awaitNode(
+        timeoutMs: Long,
+        predicate: (AccessibilityNodeInfo) -> Boolean,
+    ): AccessibilityNodeInfo? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            findLiveNode(predicate)?.let { return it }
+            delay(NODE_POLL_MS)
+        }
+        return null
+    }
+
+    private fun findLiveNode(
+        predicate: (AccessibilityNodeInfo) -> Boolean,
+    ): AccessibilityNodeInfo? {
+        liveRoots().forEach { root ->
+            findLiveNode(root, predicate)?.let { return it }
+        }
+        return null
+    }
+
+    private fun findLiveNode(
+        node: AccessibilityNodeInfo,
+        predicate: (AccessibilityNodeInfo) -> Boolean,
+    ): AccessibilityNodeInfo? {
+        if (node.isVisibleToUser && predicate(node)) return node
+        for (index in 0 until node.childCount) {
+            findLiveNode(node.getChild(index) ?: continue, predicate)?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun clickNode(node: AccessibilityNodeInfo): Boolean {
+        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.width() <= 0 || rect.height() <= 0) return false
+        return dispatchTap(rect.centerX().toFloat(), rect.centerY().toFloat(), longPress = false).ok
+    }
+
+    private fun setNodeText(node: AccessibilityNodeInfo, text: String): Boolean {
+        if (node.isPassword) return false
+        val arguments = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+    }
+
+    private suspend fun clickMatchingResult(name: String): Boolean {
+        val label = awaitNode(SEARCH_RESULT_WAIT_MS) { isResultLabel(it, name) } ?: return false
+        var target: AccessibilityNodeInfo? = label
+        while (target != null && !target.isClickable) {
+            target = runCatching { target?.parent }.getOrNull()
+        }
+        return clickNode(target ?: label)
+    }
+
+    private fun isSearchEntry(node: AccessibilityNodeInfo): Boolean {
+        if (!node.isVisibleToUser || !node.isClickable) return false
+        val id = node.viewIdResourceName.orEmpty().lowercase()
+        if (id.contains("search")) return true
+        return normalizedLabel(node) in SEARCH_LABELS
+    }
+
+    private fun isResultLabel(node: AccessibilityNodeInfo, name: String): Boolean {
+        if (!node.isVisibleToUser || node.isEditable) return false
+        val label = normalizedLabel(node)
+        val target = ContactMatcher.normalize(name)
+        return target.isNotEmpty() && (label == target || label.contains(target))
+    }
+
+    private fun isComposeField(node: AccessibilityNodeInfo): Boolean =
+        node.isVisibleToUser && node.isEditable && !node.isPassword
+
+    private fun isSendNode(node: AccessibilityNodeInfo): Boolean {
+        if (!node.isVisibleToUser) return false
+        val id = node.viewIdResourceName.orEmpty().lowercase()
+        if (id.endsWith("/send") || id.contains("send")) return true
+        return normalizedLabel(node) in SEND_LABELS
+    }
+
+    private fun isWhatsAppSend(node: AccessibilityNodeInfo): Boolean =
+        node.isVisibleToUser && node.viewIdResourceName == WHATSAPP_SEND_ID
+
+    private fun normalizedLabel(node: AccessibilityNodeInfo): String =
+        ContactMatcher.normalize(
+            node.text?.toString().orEmpty() + " " + node.contentDescription?.toString().orEmpty()
+        )
+
     /**
      * Opens the original message through the cached content intent, with the
      * source app's launcher as the fallback. Free (navigation): no gate.
@@ -809,6 +1076,21 @@ class PhoneCommandExecutor(
 
         /** Samsung Device Care dashboard (phone-dashboard T7, verified on the owner's phone). */
         private const val SAMSUNG_DEVICE_CARE_ACTION = "com.samsung.android.sm.ACTION_DASHBOARD"
+
+        /** agent direct actions T3: path/app only, never the recipient or text. */
+        private const val MESSAGE_TAG = "IdupiMessage"
+        private const val WHATSAPP_PACKAGE = "com.whatsapp"
+        private const val WHATSAPP_SEND_ID = "com.whatsapp:id/send"
+        private const val LINK_CHAT_TIMEOUT_MS = 8_000L
+        private const val STEP_TIMEOUT_MS = 3_000L
+        private const val SEARCH_RESULT_WAIT_MS = 3_000L
+        private const val NODE_POLL_MS = 250L
+        private const val APP_LAUNCH_SETTLE_MS = 800L
+        private const val STEP_SETTLE_MS = 400L
+        private const val CHAT_OPEN_SETTLE_MS = 800L
+
+        private val SEARCH_LABELS = setOf("buscar", "search")
+        private val SEND_LABELS = setOf("enviar", "send", "send message")
 
         private const val TAP_MILLIS = 50L
         private const val LONG_PRESS_MILLIS = 600L

@@ -498,4 +498,130 @@ class CommandParserTest {
             ).error.contains("argumento desconocido"),
         )
     }
+
+    @Test
+    fun `parses a direct message with its app recipient text and approval`() {
+        val parsed = valid(
+            """
+            {"id":"phc-10","type":"message","args":{
+              "app":"whatsapp","to":"mi cachonín amada","text":"Hola, ¿cómo estás?",
+              "approvalId":"apr-123456789abc","approvalReason":"message",
+              "ownerTurnId":"pat-0123456789ab","approvalCategory":"message",
+              "approvalExpiresAt":"2026-11-27T12:10:00.000Z"}}
+            """.trimIndent()
+        ) as PhoneCommand.Message
+
+        assertEquals("whatsapp", parsed.app)
+        assertEquals("mi cachonín amada", parsed.to)
+        assertEquals("Hola, ¿cómo estás?", parsed.text)
+        assertEquals(
+            CommandApproval(
+                approvalId = "apr-123456789abc",
+                approvedTarget = null,
+                reason = "message",
+                ownerTurnId = "pat-0123456789ab",
+                category = "message",
+                expiresAt = "2026-11-27T12:10:00.000Z",
+            ),
+            parsed.approval,
+        )
+    }
+
+    @Test
+    fun `message accepts exactly the five contract apps`() {
+        listOf("whatsapp", "telegram", "messenger", "instagram", "sms").forEach { app ->
+            assertEquals(
+                app,
+                (valid(
+                    """{"id":"phc-1","type":"message","args":{"app":"$app","to":"Ana","text":"Hola"}}"""
+                ) as PhoneCommand.Message).app,
+            )
+        }
+    }
+
+    @Test
+    fun `message rejects missing, blank, oversized and unknown fields`() {
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"message","args":{"to":"Ana","text":"Hola"}}""")
+                .error.contains("app"),
+        )
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"message","args":{"app":"signal","to":"Ana","text":"Hola"}}""")
+                .error.contains("app inválida"),
+        )
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"message","args":{"app":"whatsapp","text":"Hola"}}""")
+                .error.contains("destinatario"),
+        )
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"message","args":{"app":"whatsapp","to":"   ","text":"Hola"}}""")
+                .error.contains("destinatario"),
+        )
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"message","args":{"app":"whatsapp","to":"Ana"}}""")
+                .error.contains("text"),
+        )
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"message","args":{"app":"whatsapp","to":"Ana","text":"   "}}""")
+                .error.contains("text"),
+        )
+        assertTrue(
+            invalid(
+                """{"id":"phc-1","type":"message","args":{"app":"whatsapp","to":"Ana","text":"Hola","extra":1}}"""
+            ).error.contains("argumento desconocido"),
+        )
+        val longName = "a".repeat(201)
+        assertTrue(
+            invalid(
+                """{"id":"phc-1","type":"message","args":{"app":"whatsapp","to":"$longName","text":"Hola"}}"""
+            ).error.contains("destinatario"),
+        )
+        val longText = "x".repeat(4001)
+        assertTrue(
+            invalid(
+                """{"id":"phc-1","type":"message","args":{"app":"whatsapp","to":"Ana","text":"$longText"}}"""
+            ).error.contains("demasiado largo"),
+        )
+    }
+
+    @Test
+    fun `parses contacts with the default and a custom limit`() {
+        assertEquals(
+            PhoneCommand.Contacts("phc-1", null, "mi cachonin", 5),
+            valid("""{"id":"phc-1","type":"contacts","args":{"query":"mi cachonin"}}"""),
+        )
+        assertEquals(
+            PhoneCommand.Contacts("phc-1", null, "Ana", 3),
+            valid("""{"id":"phc-1","type":"contacts","args":{"query":"Ana","limit":3}}"""),
+        )
+    }
+
+    @Test
+    fun `contacts rejects a blank query, a bad limit and approval fields`() {
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"contacts","args":{"limit":3}}""")
+                .error.contains("búsqueda"),
+        )
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"contacts","args":{"query":"   "}}""")
+                .error.contains("búsqueda"),
+        )
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"contacts","args":{"query":"Ana","limit":0}}""")
+                .error.contains("limit"),
+        )
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"contacts","args":{"query":"Ana","limit":21}}""")
+                .error.contains("limit"),
+        )
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"contacts","args":{"query":"Ana","limit":"5"}}""")
+                .error.contains("limit"),
+        )
+        assertTrue(
+            invalid(
+                """{"id":"phc-1","type":"contacts","args":{"query":"Ana","approvalId":"apr-1"}}"""
+            ).error.contains("argumento desconocido"),
+        )
+    }
 }
