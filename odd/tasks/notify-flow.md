@@ -143,6 +143,17 @@ answers in one tap; the bubble header uses icons (minimize, expand -> Alertas).
   WhatsApp message arrives silent from WhatsApp and audible from IDUPI, calls
   still ring, toggle off restores.
 
+- Live 21:27 (1.86 + helper 0.6 installed by adb): toggle on ->
+  `apply(enabled): packages=75 lowered=263 failed=7` (the 7 = uninstalled
+  followed apps). dumpsys: WhatsApp individual_chat_defaults_4 and
+  group_chat_defaults_5 = 2, voip_notification_15 untouched = 4. The adopted
+  identity passes; the hidden API works on One UI 8.
+- Bug found live: 1.86 kept helper 0.5 running ("acción inválida"): an app
+  update does not stop the helper instrumentation and recovery returned
+  AlreadyActive. 267ae72: recovery treats an outdated helper as Proceed
+  (reinstall + restart), and MY_PACKAGE_REPLACED runs the recovery. 2 tests,
+  app 1688 ok. Not installed yet (owner testing a WhatsApp message).
+
 ## T7 research (consult-1, 2026-11-27; AOSP android16 sources in the run log)
 
 - No public listener-only switch hides another app's notification while
