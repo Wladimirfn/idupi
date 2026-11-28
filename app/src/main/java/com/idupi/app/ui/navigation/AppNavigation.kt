@@ -104,12 +104,42 @@ fun AppNavigation() {
     // shown via a single shared snackbar, instead of wiring it in each screen.
     val snackbarHostState = remember { SnackbarHostState() }
     ObserveViewModelError(mainViewModel.errorMessage, snackbarHostState, mainViewModel::clearError)
-    ObserveViewModelError(connectionViewModel.errorMessage, snackbarHostState, connectionViewModel::clearError)
-    ObserveViewModelError(alertsViewModel.errorMessage, snackbarHostState, alertsViewModel::clearError)
-    ObserveViewModelError(projectsViewModel.errorMessage, snackbarHostState, projectsViewModel::clearError)
-    ObserveViewModelError(terminalsViewModel.errorMessage, snackbarHostState, terminalsViewModel::clearError)
-    ObserveViewModelError(consoleViewModel.errorMessage, snackbarHostState, consoleViewModel::clearError)
-    ObserveViewModelError(deliveriesViewModel.errorMessage, snackbarHostState, deliveriesViewModel::clearError)
+    ObserveViewModelError(
+        connectionViewModel.errorMessage,
+        snackbarHostState,
+        connectionViewModel::clearError,
+        visible = currentScreen == Screen.CONNECTION,
+    )
+    ObserveViewModelError(
+        alertsViewModel.errorMessage,
+        snackbarHostState,
+        alertsViewModel::clearError,
+        visible = currentScreen == Screen.ALERTS,
+    )
+    ObserveViewModelError(
+        projectsViewModel.errorMessage,
+        snackbarHostState,
+        projectsViewModel::clearError,
+        visible = currentScreen == Screen.PROJECTS,
+    )
+    ObserveViewModelError(
+        terminalsViewModel.errorMessage,
+        snackbarHostState,
+        terminalsViewModel::clearError,
+        visible = currentScreen == Screen.TERMINALS,
+    )
+    ObserveViewModelError(
+        consoleViewModel.errorMessage,
+        snackbarHostState,
+        consoleViewModel::clearError,
+        visible = currentScreen == Screen.CONSOLE,
+    )
+    ObserveViewModelError(
+        deliveriesViewModel.errorMessage,
+        snackbarHostState,
+        deliveriesViewModel::clearError,
+        visible = currentScreen == Screen.DELIVERIES,
+    )
 
     // Manejo de BackButton del sistema
     androidx.activity.compose.BackHandler(enabled = drawerState.isOpen || currentScreen != Screen.TERMINALS) {
@@ -391,21 +421,28 @@ fun AppNavigation() {
 }
 
 /**
- * Observes a ViewModel's error stream and shows it as a snackbar once,
- * clearing it afterward so it does not re-show on recomposition.
- * Centralizes error display so screens do not each wire their own snackbar.
+ * Observes a ViewModel's error stream and shows it only while its own screen
+ * is visible (polish round T7). Navigating away cancels the snackbar and
+ * clears the error, so a 401 raised by Proyectos no longer follows the owner
+ * into Hogar or Ajustes.
  */
 @Composable
 private fun ObserveViewModelError(
     errorMessage: StateFlow<String?>,
     snackbarHostState: SnackbarHostState,
-    onShown: () -> Unit
+    onShown: () -> Unit,
+    visible: Boolean = true,
 ) {
     val error by errorMessage.collectAsState()
-    LaunchedEffect(error) {
-        val message = error
-        if (message != null) {
+    LaunchedEffect(error, visible) {
+        val message = error ?: return@LaunchedEffect
+        if (!visible) {
+            onShown()
+            return@LaunchedEffect
+        }
+        try {
             snackbarHostState.showSnackbar(message = message)
+        } finally {
             onShown()
         }
     }
