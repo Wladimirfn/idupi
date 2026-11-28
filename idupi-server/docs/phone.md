@@ -384,7 +384,11 @@ Risk and approvals ([`lib/phone-risk.mjs`](../lib/phone-risk.mjs)):
   category is auto-approved EXCEPT money. That covers `message`,
   `optimization`, `plan`, `device`, `destructive` (including tap deletes and data
   wipes) and `confirmation`; money (`pay`, `transfer`, bank or wallet packages) keeps
-  its notification and waits for an explicit decision. Outside an owner turn
+  its notification and waits for an explicit decision. Money wins over every
+  other category: while a bank or wallet package is in front, EVERY `tap` /
+  `long_press` (text label, resource id or coordinates, neutral labels included)
+  and `type --submit` is `category: "money"`, so an owner turn never
+  auto-approves it. Outside an owner turn
   every category keeps its normal gate. The server resolves the turn from the
   per-turn secret header, never from a client field.
 
@@ -400,7 +404,8 @@ apply to them, and they wait for the owner's decision on the phone.
 
 Free commands: `screen`, `status`, `scroll`, `global` (`back`, `home`,
 `recents`, `notifications`, `quick_settings`), `open`, `settings`, `open-alert`,
-`contacts`, `wait`, and `tap`/`long_press` by text that is not risky.
+`contacts`, `wait`, and `tap`/`long_press` by text that is not risky while a
+bank or wallet package is NOT in front.
 
 Gated commands:
 
@@ -410,14 +415,20 @@ Gated commands:
 - `tap`/`long_press` whose text matches a risky verb as a whole word, ignoring
   case and accents: `enviar`, `send`, `pagar`, `pay`, `eliminar`, `borrar`,
   `delete`, `desinstalar`, `desinstala`, `uninstall`, `aprobar`, `approve`,
-  `confirmar`, `confirm`, `comprar`, `buy`, `transferir`, `transfer`,
-  `publicar`, `post`, `share`, `compartir`. So "Reenviar", "Responder",
-  "Desinstalado" and "Pagaré mañana" stay free.
-- `tap`/`long_press` by `id` or `x + y` while the foreground app (from the
-  latest status snapshot) is a messaging, email, payment or banking app:
-  WhatsApp, Telegram, Messenger, Instagram, Gmail, Outlook, Samsung Messages,
-  Google Messages, Signal, Mercado Pago, PayPal, Santander Chile, BCI,
-  BancoEstado, and any package containing `bank`, `banco`, `pay` or `wallet`.
+  `confirmar`, `confirm`, `comprar`, `buy`, `transferir`, `transferencia`,
+  `transfer`, `giro`, `remesa`, `recargar`, `abonar`, `donar`, `donate`,
+  `enviar dinero`, `send money`, `top up`, `publicar`, `post`, `share`,
+  `compartir`. So "Reenviar", "Responder", "Desinstalado" and "Pagaré mañana"
+  stay free, and a plain "Enviar" outside a money app stays `message`.
+- `tap`/`long_press` of ANY form (text — neutral labels included —, `id` or
+  `x + y`) while the foreground app (from the latest status snapshot) is a bank
+  or wallet package: Mercado Pago, PayPal, Santander Chile, BCI, BancoEstado,
+  and any package containing `bank`, `banco`, `pay` or `wallet`. Money wins over
+  every other category there, `type --submit` included, because any press can
+  move the owner's money.
+- `tap`/`long_press` by `id` or `x + y` while the foreground app is a messaging
+  or email app: WhatsApp, Telegram, Messenger, Instagram, Gmail, Outlook,
+  Samsung Messages, Google Messages, Signal.
 
 Destructive steps include a `tap`/`long_press` whose text asks to clear app
 data or storage — `borrar datos`, `borrar almacenamiento`, `eliminar datos`,

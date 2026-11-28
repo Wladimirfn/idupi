@@ -13,8 +13,16 @@
 export const RISKY_VERB_CATEGORIES = {
     // Outbound text to another person: a bubble request already approves these.
     message: ["enviar", "send", "compartir", "share", "publicar", "post"],
-    // Money leaves the owner's account or changes a payment.
-    money: ["pagar", "pay", "comprar", "buy", "transferir", "transfer"],
+    // Money leaves the owner's account or changes a payment. Multi-word
+    // send-money phrases come first so "enviar dinero" resolves to money and
+    // never to the plain "enviar" message verb (money is also checked before
+    // message in CATEGORY_PRECEDENCE).
+    money: [
+        "enviar dinero", "send money", "top up",
+        "transferir", "transferencia", "transfer",
+        "giro", "remesa", "recargar", "abonar", "donar", "donate",
+        "pagar", "pay", "comprar", "buy",
+    ],
     // Removes data or content for good. Uninstalling an app (phone-dashboard
     // T3) is irreversible too: without these words the agent could uninstall
     // an app without the owner's approval.
@@ -211,9 +219,14 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
 
     if (type === "type") {
         if (args.submit === true) {
-            // Sending composed text is a messaging step: an owner turn covers
-            // it, the money/destructive categories never apply here.
-            return { gated: true, reason: RISK_REASONS.typeSubmit, category: "message" };
+            // Sending composed text is a messaging step, but inside a bank or
+            // wallet app that submit can move money, so money wins there
+            // (phase 2, F1). An owner turn covers the message case only.
+            return {
+                gated: true,
+                reason: RISK_REASONS.typeSubmit,
+                category: isMoneyPackage(foregroundPackage) ? "money" : "message",
+            };
         }
         // Composing text changes nothing until a send: the submit flag above
         // and the phone-side node check own that boundary.
@@ -236,6 +249,21 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
     }
 
     if (type === "tap" || type === "long_press") {
+        // Money first (phase 2, F1): inside a bank or wallet app ANY tap or
+        // long press can move the owner's money, including a neutral label
+        // ("Continuar", "Aceptar") or a coordinate press. Its own category
+        // never softens it to message/confirmation/destructive; the label, when
+        // there is one, only shapes the reason and the target.
+        if (isMoneyPackage(foregroundPackage)) {
+            const label = typeof args.text === "string" ? args.text : null;
+            const target = label ?? targetOf(args);
+            return {
+                gated: true,
+                reason: label !== null ? RISK_REASONS.riskyText : RISK_REASONS.sensitiveApp,
+                target,
+                category: "money",
+            };
+        }
         if (typeof args.text === "string") {
             // A data wipe is destructive like any other delete, but the owner
             // asked for a reasoned question, not a hard block: the approval
@@ -265,7 +293,7 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
                 gated: true,
                 reason: RISK_REASONS.sensitiveApp,
                 target,
-                category: isMoneyPackage(foregroundPackage) ? "money" : "message",
+                category: "message",
             };
         }
         return { gated: false, reason: "free" };
@@ -379,9 +407,9 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
                 gated: true,
                 reason: RISK_REASONS.shellPlan,
                 target: null,
-                // `plan` is deliberately outside the owner-turn auto-approval
-                // categories: a batch is never auto-approved, even inside an
-                // owner turn.
+                // `plan` is not money, so an owner turn auto-approves the whole
+                // batch as one grant (phone-store.test.mjs); outside a turn it
+                // waits as a single plan approval.
                 category: "plan",
                 ...(destructive ? { riskKind: RISK_KINDS.batchDestructive } : {}),
             };

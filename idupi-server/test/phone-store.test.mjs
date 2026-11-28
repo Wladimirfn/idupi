@@ -873,6 +873,10 @@ test("money keeps the gate in an owner turn; other gated categories are auto-app
     assert.equal(banking.state, "awaiting_approval");
     assert.equal(banking.approvalReason, "sensitive_app");
 
+    // Back to a messaging app: outside a money foreground these labels keep
+    // their own categories (phase 2, F1 gates them as money only in a bank).
+    store.recordStatus({ foregroundApp: { packageName: "com.whatsapp", label: "WhatsApp" } });
+
     // Every other gated category is the owner's own request: auto-approved.
     for (const args of [
         { text: "Eliminar chat" },
@@ -885,6 +889,36 @@ test("money keeps the gate in an owner turn; other gated categories are auto-app
         assert.equal(approval.state, "approved", JSON.stringify(args));
         assert.equal(approval.decidedBy, `owner-request:${OWNER_TURN}`);
     }
+});
+
+test("a tap on any label in a money app stays gated inside an owner turn", async (t) => {
+    const dir = await makeDir(t);
+    const clock = makeClock();
+    const { store, approvals } = approvalHarness(dir, clock);
+    store.recordStatus({
+        foregroundApp: { packageName: "cl.bancoestado.app", label: "Banco Estado" },
+    });
+
+    // Phase 2, F1: "Enviar" and a neutral "Continuar" both leave the account in
+    // a bank app, so the owner's turn never auto-approves them.
+    for (const args of [{ text: "Enviar" }, { text: "Continuar" }, { text: "Aceptar" }]) {
+        const command = store.createCommand({ type: "tap", args, ownerTurnId: OWNER_TURN });
+        assert.equal(command.state, "awaiting_approval", JSON.stringify(args));
+        assert.equal(command.args.approvalCategory, undefined, JSON.stringify(args));
+        assert.equal(approvals.getApproval(command.approvalId).state, "pending");
+    }
+    assert.equal(store.takeNext(), null, "nothing is delivered unasked");
+
+    // The same label outside the bank keeps the owner-turn grant.
+    store.recordStatus({ foregroundApp: { packageName: "com.whatsapp", label: "WhatsApp" } });
+    const send = store.createCommand({
+        type: "tap",
+        args: { text: "Enviar" },
+        ownerTurnId: OWNER_TURN,
+    });
+    assert.equal(send.state, "pending");
+    assert.equal(send.args.approvalCategory, "message");
+    assert.equal(approvals.getApproval(send.approvalId).state, "approved");
 });
 
 test("requestedBy from the body never authorizes an owner turn", async (t) => {
