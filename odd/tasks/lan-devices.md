@@ -1,0 +1,77 @@
+# LAN devices (phase 2 backlog F6)
+
+Locator: `odd/tasks/lan-devices.md` · Engram mirror: `odd/lan-devices/tasks`
+Branch: `feat/alert-actions` (published together with F1-F5)
+
+## Objective
+
+IDUPI finds the devices on the phone's Wi-Fi (TVs, players, speakers) and
+controls the ones with an open local API: "apaga la tele", "sube el volumen",
+"abre YouTube en la TV". Owner rule (2026-11-28): the first iteration must be
+generic and work for other users with other equipment, not only the owner's.
+
+## Evidence (home LAN scan from the PC, 2026-11-28 10:40)
+
+- LG webOS TV "LG webOS TV E533" at 192.168.1.11 (`LGwebOSTV.local`, mDNS
+  `_hap._tcp` with `md=WEBOS`), SSAP ports 3000 and 3001 open.
+- Owner also has an Android TV / Google TV (not on the network during the
+  scan); a Huawei AP (SSDP), a PC with Spotify Connect, Samsung devices
+  announcing `_FC9F5ED42C8A._tcp`.
+
+## Design
+
+- Runs on the phone (it is the device on the same Wi-Fi and the one the owner
+  talks to). Package `data/lan/`.
+- Discovery: Android `NsdManager` (mDNS) for `_androidtvremote2._tcp`,
+  `_googlecast._tcp`, `_hap._tcp`, `_airplay._tcp`, `_spotify-connect._tcp`,
+  `_amzn-wplay._tcp`, plus SSDP M-SEARCH (`ssdp:all`, MulticastLock) reading
+  each LOCATION's UPnP description (friendlyName, manufacturer, modelName,
+  device type). Results merge by IP into one `LanDevice` (id = stable hash of
+  MAC/uuid/host, name, ip, manufacturer, model, kind tv|speaker|player|
+  router|computer|other, capabilities, driver id, lastSeen).
+- Drivers behind one interface `LanDriver { id; matches(device); pair(...);
+  execute(action) }`. Actions (common vocabulary): power_off, power_on,
+  volume_up, volume_down, volume_set <0-100>, mute <on|off>, key <home|back|
+  up|down|left|right|ok|play|pause|menu>, launch <app name or id>, open_url
+  <url>, input <name>, info. Unsupported actions fail with a clear text.
+  Drivers in this feature:
+  - LG webOS (SSAP websocket ws://ip:3000 / wss://ip:3001): pairing prompt on
+    the TV, client-key stored; power_off, volume, mute, launch (YouTube,
+    Netflix, browser...), open_url, toast, input, key via the pointer socket;
+    power_on through Wake-on-LAN with the stored MAC.
+  - Android TV / Google TV Remote v2 (TLS 6467 pairing with the 6-hex PIN
+    shown on the TV, 6466 remote): keys, power, volume, launch by deep link.
+  - Roku ECP (HTTP 8060), Samsung Tizen (ws 8001/wss 8002 remote control):
+    implemented to the public protocol, marked untested-live until a user
+    proves them.
+  - Generic UPnP/DLNA: listed with info only (media casting is later).
+- Pairing data per device in encrypted/no-backup storage.
+- Phone command `devices`: `{ action: list|scan|pair|pin|do, id?, pin?,
+  do?: { action, value? } }` (id may be a name: fuzzy match like contacts).
+- UI: Ajustes "Dispositivos de tu Wi-Fi": scan, list with kind icon and
+  status, "Vincular" (LG prompt / Android TV PIN entry), and a small remote
+  (power, volume, mute, arrows/OK, home/back, app shortcuts).
+- Server: `devices` command type (validation, CLI, risk: `device` category,
+  auto-approved in owner turns; power_on/off included), prompt playbook.
+
+## Tasks
+
+- [ ] T1 App: discovery (mDNS + SSDP + UPnP description), registry, driver
+      interface, LG webOS driver, `devices` command, Ajustes screen + remote.
+      Tests.
+- [ ] T2 Research + App: Android TV Remote v2 protocol spec (sources) and
+      driver (pairing PIN flow, keys, power, volume, deep links). Tests.
+- [ ] T3 App: Roku ECP + Samsung Tizen drivers (untested-live). Tests.
+- [ ] T4 Server: `devices` command type, CLI, risk, docs, prompt. Tests.
+- [ ] T5 Live: owner's LG pairs and obeys power/volume/launch; Google TV pairs
+      with PIN and obeys keys/launch; "apaga la tele" from the bubble.
+
+## Checks
+
+- App: `./gradlew :app:testDebugUnitTest :app:assembleRelease`.
+- Server: `node --test` on touched test files.
+
+## Progress / evidence
+
+| Task | Commit | Checks |
+|------|--------|--------|
