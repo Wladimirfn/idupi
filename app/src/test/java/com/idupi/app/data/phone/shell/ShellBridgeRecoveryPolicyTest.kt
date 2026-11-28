@@ -317,4 +317,32 @@ class ShellBridgeRecoveryPolicyTest {
         org.junit.Assert.assertFalse(ShellBridgeRecoveryPolicy.shouldRetoggleAdbWifi(ShellBootstrapException("x")))
         org.junit.Assert.assertFalse(ShellBridgeRecoveryPolicy.shouldRetoggleAdbWifi(null))
     }
+
+    @Test
+    fun `an active bridge with an outdated helper proceeds to reinstall it`() {
+        assertEquals(
+            ShellBridgeRecoveryPolicy.Preflight.Proceed,
+            ShellBridgeRecoveryPolicy.preflight(
+                paired = true,
+                bridgeActive = true,
+                writeSecureSettings = true,
+                onWifi = true,
+                helperOutdated = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `an outdated helper off Wi-Fi keeps the old bridge`() {
+        assertEquals(
+            ShellBridgeRecoveryPolicy.Preflight.Skip(ShellBridgeRecoverySkip.NOT_ON_WIFI),
+            ShellBridgeRecoveryPolicy.preflight(
+                paired = true,
+                bridgeActive = true,
+                writeSecureSettings = true,
+                onWifi = false,
+                helperOutdated = true,
+            ),
+        )
+    }
 }
