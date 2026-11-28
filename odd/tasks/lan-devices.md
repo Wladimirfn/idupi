@@ -62,7 +62,7 @@ generic and work for other users with other equipment, not only the owner's.
 - [ ] T2 Research + App: Android TV Remote v2 protocol spec (sources) and
       driver (pairing PIN flow, keys, power, volume, deep links). Tests.
 - [ ] T3 App: Roku ECP + Samsung Tizen drivers (untested-live). Tests.
-- [ ] T4 Server: `devices` command type, CLI, risk, docs, prompt. Tests.
+- [x] T4 Server: `devices` command type, CLI, risk, docs, prompt. Tests.
 - [ ] T5 Live: owner's LG pairs and obeys power/volume/launch; Google TV pairs
       with PIN and obeys keys/launch; "apaga la tele" from the bubble.
 
@@ -75,3 +75,5 @@ generic and work for other users with other equipment, not only the owner's.
 
 | Task | Commit | Checks |
 |------|--------|--------|
+| T4 | ca9e436 | work-2: `devices list|scan|pair|pin|do` validation with per-action value rules, risk `device` (list/scan free), CLI, docs, playbook (list -> scan -> one `do`; pair + spoken PIN -> `pin`). Touched tests 154 ok. |
+| T2 research | odd/research/android-tv-remote-v2.md | consult-1: pairing 6467 (polo proto, PIN digest over minimal magnitudes + 2-byte nonce, first byte check), remote 6466 (configure/set_active/ping, key inject codes, app links), framing varint. |
