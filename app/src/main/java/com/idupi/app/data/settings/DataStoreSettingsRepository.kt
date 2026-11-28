@@ -69,6 +69,7 @@ class DataStoreSettingsRepository(
                     ?: InboxSettings.DEFAULT_AUTO_REPLY_TEMPLATE,
                 silencedConversations = (prefs[INBOX_SILENCED_CONVERSATIONS_KEY] ?: emptySet())
                     .toSet(),
+                silencedSince = SilencedChats.decode(prefs[INBOX_SILENCED_SINCE_KEY]),
                 clearCapturedFromShade = prefs[INBOX_CLEAR_CAPTURED_FROM_SHADE_KEY] ?: true,
                 bubbleAlertLevel = BubbleAlertLevel.normalize(
                     prefs[INBOX_BUBBLE_ALERT_LEVEL_KEY]
@@ -125,7 +126,30 @@ class DataStoreSettingsRepository(
     }
 
     override suspend fun setInboxSilencedConversations(conversations: Set<String>) {
-        dataStore.edit { prefs -> prefs[INBOX_SILENCED_CONVERSATIONS_KEY] = conversations }
+        dataStore.edit { prefs ->
+            val since = SilencedChats.sinceFor(
+                conversations,
+                SilencedChats.decode(prefs[INBOX_SILENCED_SINCE_KEY]),
+                System.currentTimeMillis(),
+            )
+            prefs[INBOX_SILENCED_CONVERSATIONS_KEY] = conversations
+            prefs[INBOX_SILENCED_SINCE_KEY] = SilencedChats.encode(since)
+        }
+    }
+
+    /**
+     * Fills the timestamp for entries written by a build that stored only the
+     * key set. Called once from [SettingsProvider]; preserves known dates.
+     */
+    suspend fun migrateSilencedSince(nowMillis: Long = System.currentTimeMillis()) {
+        dataStore.edit { prefs ->
+            val keys = prefs[INBOX_SILENCED_CONVERSATIONS_KEY] ?: return@edit
+            val stored = SilencedChats.decode(prefs[INBOX_SILENCED_SINCE_KEY])
+            if (keys.all { (stored[it] ?: 0L) > 0L }) return@edit
+            prefs[INBOX_SILENCED_SINCE_KEY] = SilencedChats.encode(
+                SilencedChats.sinceFor(keys, stored, nowMillis)
+            )
+        }
     }
 
     override suspend fun setInboxClearCapturedFromShade(enabled: Boolean) {
@@ -196,6 +220,15 @@ class DataStoreSettingsRepository(
         dataStore.edit { prefs -> prefs[CALENDAR_VIEW_MODE_KEY] = mode }
     }
 
+    // polish-round T4: mirror of the PC's Agenda auto mode switch. Missing key
+    // means OFF, the same default the server stores.
+    override val calendarAutoAccept: Flow<Boolean> =
+        dataStore.data.map { prefs -> prefs[CALENDAR_AUTO_ACCEPT_KEY] ?: false }
+
+    override suspend fun setCalendarAutoAccept(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[CALENDAR_AUTO_ACCEPT_KEY] = enabled }
+    }
+
     private inline fun <reified T : Enum<T>> enumValue(raw: String?, fallback: T): T =
         raw?.let { stored -> enumValues<T>().firstOrNull { it.name == stored } } ?: fallback
 
@@ -233,6 +266,10 @@ class DataStoreSettingsRepository(
          */
         val INBOX_SILENCED_CONVERSATIONS_KEY: Preferences.Key<Set<String>> =
             stringSetPreferencesKey("inbox_silenced_conversations")
+
+        /** polish round T1: JSON map of conversation key -> silenced-at millis. */
+        val INBOX_SILENCED_SINCE_KEY: Preferences.Key<String> =
+            stringPreferencesKey("inbox_silenced_since")
 
         /**
          * alerts-flow A1: clear captured notifications from the shade once the
@@ -276,6 +313,10 @@ class DataStoreSettingsRepository(
         /** phone-calendar T5: last Agenda view mode (list, week or month). */
         val CALENDAR_VIEW_MODE_KEY: Preferences.Key<String> =
             stringPreferencesKey("calendar_view_mode")
+
+        /** polish-round T4: Agenda auto mode mirror; default OFF. */
+        val CALENDAR_AUTO_ACCEPT_KEY: Preferences.Key<Boolean> =
+            booleanPreferencesKey("calendar_auto_accept")
 
         private val DEFAULT_VIEW_MODE = CalendarViewMode.DEFAULT.storageValue
     }

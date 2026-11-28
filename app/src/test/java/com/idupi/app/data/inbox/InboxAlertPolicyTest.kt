@@ -104,6 +104,28 @@ class InboxAlertPolicyTest {
     }
 
     @Test
+    fun `a silenced conversation never qualifies for the bubble`() {
+        val item = item("silenced")
+
+        assertTrue(InboxAlertPolicy.qualifies(item, BubbleAlertLevel.HIGH))
+        assertFalse(
+            InboxAlertPolicy.qualifies(
+                item,
+                BubbleAlertLevel.HIGH,
+                isSilenced = { key -> key == "whatsapp|Ana" }
+            )
+        )
+        assertEquals(
+            emptyList<String>(),
+            InboxAlertPolicy.select(
+                listOf(item),
+                BubbleAlertLevel.HIGH,
+                isSilenced = { true }
+            ).map { it.id }
+        )
+    }
+
+    @Test
     fun `one row per conversation keeps the newest item`() {
         val selected = InboxAlertPolicy.select(
             listOf(

@@ -76,6 +76,7 @@ import com.idupi.app.data.inbox.InboxCaptureSummary
 import com.idupi.app.data.inbox.InboxConversationGroup
 import com.idupi.app.data.inbox.InboxConversationGroups
 import com.idupi.app.data.inbox.InboxNotifier
+import com.idupi.app.data.inbox.inboxConversationKey
 import com.idupi.app.data.calendar.CalendarEventBuilder
 import com.idupi.app.data.phone.approval.AppLabels
 import com.idupi.app.data.phone.approval.ApprovalCardText
@@ -420,8 +421,14 @@ fun AlertsScreen(
     )
 
     interactingItem?.let { item ->
+        val conversationKey = inboxConversationKey(item.app, item.conversation)
+        val silenced = conversationKey in silencedConversations
         AgentInteractionSheet(
             projects = projects,
+            silenced = silenced,
+            onToggleSilence = {
+                viewModel.setConversationSilenced(conversationKey, !silenced)
+            },
             onOpen = { viewModel.openAlert(item) },
             onSend = { instruction, projectId ->
                 viewModel.interact(item.id, instruction, projectId)
@@ -441,6 +448,8 @@ fun AlertsScreen(
 @Composable
 private fun AgentInteractionSheet(
     projects: List<Project>,
+    silenced: Boolean,
+    onToggleSilence: () -> Unit,
     onOpen: () -> Unit,
     onSend: (instruction: String, projectId: String?) -> Unit,
     onDismiss: () -> Unit,
@@ -561,6 +570,28 @@ private fun AgentInteractionSheet(
             ) {
                 Text("Enviar al agente", fontWeight = FontWeight.Bold)
             }
+
+            // Polish round T1: the same "silence but read" action the card menu
+            // offers, right where the owner is already looking at the chat.
+            TextButton(
+                onClick = onToggleSilence,
+                contentPadding = PaddingValues(horizontal = AppSpacing.xs)
+            ) {
+                Text(
+                    text = if (silenced) "Quitar silencio" else "Silenciar en IDUPI",
+                    style = AppTypography.labelSmall,
+                    color = PrimaryIndigo
+                )
+            }
+            Text(
+                text = if (silenced) {
+                    "IDUPI ya no te avisa de este chat, pero lo sigue leyendo."
+                } else {
+                    "IDUPI seguirá leyendo el chat, pero dejará de avisarte."
+                },
+                style = AppTypography.labelSmall,
+                color = TextSecondary
+            )
         }
     }
 }
@@ -760,9 +791,9 @@ private fun ConversationMenu(
                 text = {
                     Text(
                         text = if (silenced) {
-                            "Dejar de silenciar"
+                            "Quitar silencio"
                         } else {
-                            "Silenciar en el teléfono (seguir leyendo)"
+                            "Silenciar en IDUPI"
                         },
                         style = AppTypography.bodySmall,
                         color = TextPrimary

@@ -46,8 +46,10 @@ object InboxAlertPolicy {
         item: InboxItem,
         level: String,
         alreadyAnnounced: Set<String> = emptySet(),
+        isSilenced: (String) -> Boolean = { false },
     ): Boolean {
         if (item.id.isBlank() || item.id in alreadyAnnounced) return false
+        if (isSilenced(inboxConversationKey(item.app, item.conversation))) return false
         if (item.state != InboxItemState.OPEN) return false
         if (item.status != InboxItemStatus.READY) return false
         if (item.promotion || item.isSuperseded) return false
@@ -63,13 +65,17 @@ object InboxAlertPolicy {
     /**
      * Newest item per conversation among the qualifiers, newest conversation
      * first. This is what the listener offers to [InboxAlertHost] once.
+     *
+     * [isSilenced] implements "silence but read" (polish round T1): a chat the
+     * owner silenced inside IDUPI never pops, whatever the importance says.
      */
     fun select(
         items: List<InboxItem>,
         level: String,
         alreadyAnnounced: Set<String> = emptySet(),
+        isSilenced: (String) -> Boolean = { false },
     ): List<InboxItem> = items.asSequence()
-        .filter { qualifies(it, level, alreadyAnnounced) }
+        .filter { qualifies(it, level, alreadyAnnounced, isSilenced) }
         .groupBy { inboxConversationKey(it.app, it.conversation) }
         .values
         .mapNotNull { group -> group.maxByOrNull(InboxConversationGroups::newestMillis) }

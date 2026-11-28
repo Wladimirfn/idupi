@@ -197,4 +197,42 @@ class InboxSettingsDataStoreTest {
 
         assertTrue(reopen().inboxSettings.first().quietAlertsEnabled)
     }
+
+    @Test
+    fun `silenced chats remember when each one was added`() = runTest {
+        repo.setInboxSilencedConversations(setOf("whatsapp|Equipo"))
+        val firstSince = reopen().inboxSettings.first()
+            .silencedSince
+            .getValue("whatsapp|Equipo")
+        assertTrue(firstSince > 0L)
+
+        repo.setInboxSilencedConversations(setOf("whatsapp|Equipo", "telegram|Grupo"))
+        val second = repo.inboxSettings.first()
+
+        assertEquals(firstSince, second.silencedSince["whatsapp|Equipo"])
+        assertTrue(second.silencedSince.getValue("telegram|Grupo") > 0L)
+    }
+
+    @Test
+    fun `a key set written before the dates existed migrates once`() = runTest {
+        store.edit { prefs ->
+            prefs[DataStoreSettingsRepository.INBOX_SILENCED_CONVERSATIONS_KEY] =
+                setOf("whatsapp|Equipo", "telegram|Grupo")
+        }
+
+        repo.migrateSilencedSince(nowMillis = 1_700_000_000_000L)
+
+        val settings = reopen().inboxSettings.first()
+        assertEquals(
+            setOf("whatsapp|Equipo", "telegram|Grupo"),
+            settings.silencedConversations
+        )
+        assertEquals(
+            mapOf(
+                "whatsapp|Equipo" to 1_700_000_000_000L,
+                "telegram|Grupo" to 1_700_000_000_000L,
+            ),
+            settings.silencedSince
+        )
+    }
 }

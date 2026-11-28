@@ -41,8 +41,8 @@ android {
         // "which APK am I running" is answerable from the system settings.
         // Same-versionCode installs get silently skipped by some phone
         // installers -- that is how a stale build masqueraded as the new one.
-        versionCode = 100
-        versionName = "1.99-volumen"
+        versionCode = 101
+        versionName = "2.00-pulido"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

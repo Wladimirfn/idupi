@@ -301,7 +301,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         val silenced = isSilenced(parsed)
         // T10: the owner's own line is a style sample, never a silent alert.
         val captured = parsed.copy(
-            digestOnly = if (parsed.fromOwner) false else silenced
+            digestOnly = InboxSilencePolicy.digestOnly(parsed.fromOwner, silenced)
         )
         registerReplyAction(sbn, captured)
         InboxSession.remember(captured)
@@ -549,7 +549,9 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             recordChatTitle(parsed)
             // inbox-management T4: the same silence rules as a live post.
             val silenced = isSilenced(parsed)
-            val message = parsed.copy(digestOnly = silenced)
+            val message = parsed.copy(
+                digestOnly = InboxSilencePolicy.digestOnly(parsed.fromOwner, silenced)
+            )
             pendingHandled.remove(message.notificationKey)?.cancel()
             if (message.notificationKey.isNotBlank()) {
                 sbnByKey[message.notificationKey]?.let { sbn ->
@@ -810,7 +812,9 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         val selected = InboxAlertPolicy.select(
             items = freshReady,
             level = settings.bubbleAlertLevel,
-            alreadyAnnounced = announcedBubbleAlerts
+            alreadyAnnounced = announcedBubbleAlerts,
+            // Polish round T1: a chat silenced inside IDUPI never pops.
+            isSilenced = { conversationKey -> conversationKey in silencedConversations }
         )
         if (selected.isNotEmpty()) {
             selected.forEach { announcedBubbleAlerts += it.id }
