@@ -20,6 +20,7 @@ class LanRepository private constructor(context: Context) {
 
     private val appContext = context.applicationContext
     private val store = LanDeviceStore(appContext)
+    private val homeStore = LanHomeStore(appContext)
     private val discovery = LanDiscovery(appContext)
     private val drivers = LanDriverRegistry(
         listOf(
@@ -61,8 +62,49 @@ class LanRepository private constructor(context: Context) {
         sorted(merged)
     }
 
-    fun resolve(query: String): LanDeviceMatch =
-        LanDeviceMatcher.resolve(query, devices())
+    fun homeState(): LanHomeState = homeStore.load()
+
+    fun homeDevices(): List<HomeDevice> {
+        val state = homeStore.load()
+        return devices().map { device ->
+            val entry = state.devices[device.id]
+            HomeDevice(device, entry?.room, entry?.nickname)
+        }
+    }
+
+    fun homeGroups(): List<HomeGroup> = LanHome.groupDevices(homeDevices(), homeStore.load())
+
+    fun homeRooms(): List<String> = homeStore.load().rooms
+
+    fun resolve(query: String): LanDeviceMatch {
+        val state = homeStore.load()
+        val devices = homeDevices()
+        return LanDeviceMatcher.resolve(query, devices) { kind, room ->
+            LanHome.defaultFor(state, kind, room)
+        }
+    }
+
+    /** Saves the room and/or nickname; null leaves that field untouched. */
+    fun setHomeLabel(deviceId: String, room: String? = null, nickname: String? = null): Boolean {
+        if (room == null && nickname == null) return false
+        val device = devices().firstOrNull { it.id == deviceId } ?: return false
+        val state = homeStore.load()
+        homeStore.save(LanHome.update(state, device.id, device.kind, room, nickname))
+        return true
+    }
+
+    fun clearHomeRoom(deviceId: String): Boolean {
+        val device = devices().firstOrNull { it.id == deviceId } ?: return false
+        val state = homeStore.load()
+        homeStore.save(LanHome.clearRoom(state, device.id, device.kind))
+        return true
+    }
+
+    fun addHomeRoom(name: String): List<String> {
+        val state = homeStore.load()
+        homeStore.save(LanHome.addRoom(state, name))
+        return homeStore.load().rooms
+    }
 
     fun driverFor(device: LanDevice): LanDriver? = drivers.driverFor(device)
 

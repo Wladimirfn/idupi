@@ -21,9 +21,6 @@ import com.idupi.app.data.phone.guardian.GuardianScheduler
 import com.idupi.app.data.phone.guardian.GuardianSource
 import com.idupi.app.data.phone.guardian.GuardianStore
 import com.idupi.app.data.phone.guardian.GuardianSuggestion
-import com.idupi.app.data.lan.LanAction
-import com.idupi.app.data.lan.LanDevice
-import com.idupi.app.data.lan.LanRepository
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
 import com.idupi.app.domain.model.PhoneApproval
@@ -60,17 +57,6 @@ data class PhoneGuardianState(
     val suggestions: List<GuardianSuggestion> = emptyList(),
     val report: GuardianReport? = null,
     val busy: Boolean = false,
-    val message: String? = null,
-)
-
-/** "Dispositivos de tu Wi-Fi" card state (lan-devices T1). */
-data class PhoneLanState(
-    val scanning: Boolean = false,
-    val devices: List<LanDevice> = emptyList(),
-    val selectedId: String? = null,
-    val busyId: String? = null,
-    val pinDeviceId: String? = null,
-    val pinSubmitting: Boolean = false,
     val message: String? = null,
 )
 
@@ -112,7 +98,6 @@ class PhoneAgentSettingsViewModel(
             .getInstalledPackages(0)
             .mapTo(mutableSetOf()) { it.packageName }
     },
-    private val lanRepository: () -> LanRepository = { LanRepository.get(IduPiApp.instance) },
     private val reportNow: suspend () -> Boolean = { PhoneStatusReporting.reportNow() },
 ) : ViewModel() {
 
@@ -136,9 +121,6 @@ class PhoneAgentSettingsViewModel(
 
     private val _guardian = MutableStateFlow(PhoneGuardianState())
     val guardian: StateFlow<PhoneGuardianState> = _guardian.asStateFlow()
-
-    private val _lan = MutableStateFlow(PhoneLanState())
-    val lan: StateFlow<PhoneLanState> = _lan.asStateFlow()
 
     init {
         // The store is process-wide (phone-approvals T4): mirroring it here
@@ -262,145 +244,6 @@ class PhoneAgentSettingsViewModel(
 
     fun clearGuardianMessage() {
         _guardian.update { it.copy(message = null) }
-    }
-
-    // --- LAN devices (lan-devices T1) --------------------------------------
-
-    fun refreshLanDevices() {
-        viewModelScope.launch { refreshLanNow() }
-    }
-
-    fun scanLanDevices() {
-        if (_lan.value.scanning) return
-        _lan.update { it.copy(scanning = true, message = null) }
-        viewModelScope.launch {
-            try {
-                val devices = lanRepository().scan()
-                _lan.update {
-                    it.copy(
-                        scanning = false,
-                        devices = devices,
-                        message = if (devices.isEmpty()) {
-                            "No encontré dispositivos. Revisa que estén en la misma Wi-Fi."
-                        } else {
-                            null
-                        },
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(TAG, "lan scan failed: ${error.javaClass.simpleName}")
-                _lan.update {
-                    it.copy(scanning = false, message = "No pude buscar dispositivos.")
-                }
-            }
-        }
-    }
-
-    fun pairLanDevice(id: String) {
-        val device = _lan.value.devices.firstOrNull { it.id == id } ?: return
-        if (_lan.value.busyId != null) return
-        _lan.update {
-            it.copy(
-                busyId = id,
-                message = if (device.paired) null else "Acepta el aviso en la TV.",
-            )
-        }
-        viewModelScope.launch {
-            try {
-                val result = lanRepository().pair(device)
-                _lan.update {
-                    it.copy(
-                        busyId = null,
-                        message = result.text,
-                        pinDeviceId = if (result.needsPin) id else null,
-                    )
-                }
-                refreshLanNow()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(TAG, "lan pair failed: ${error.javaClass.simpleName}")
-                _lan.update {
-                    it.copy(busyId = null, message = "No pude vincular el dispositivo.")
-                }
-            }
-        }
-    }
-
-    fun runLanAction(id: String, action: String, value: String? = null) {
-        val device = _lan.value.devices.firstOrNull { it.id == id } ?: return
-        val parsed = LanAction.parse(action, value)
-        if (parsed == null) {
-            _lan.update { it.copy(message = "No entiendo esa acción.") }
-            return
-        }
-        if (_lan.value.busyId != null) return
-        _lan.update { it.copy(busyId = id, message = null) }
-        viewModelScope.launch {
-            try {
-                val result = lanRepository().execute(device, parsed)
-                _lan.update { it.copy(busyId = null, message = result.text) }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(TAG, "lan action failed: ${error.javaClass.simpleName}")
-                _lan.update {
-                    it.copy(busyId = null, message = "No pude controlar el dispositivo.")
-                }
-            }
-        }
-    }
-
-    fun submitLanPin(pin: String) {
-        val deviceId = _lan.value.pinDeviceId ?: return
-        val device = _lan.value.devices.firstOrNull { it.id == deviceId } ?: return
-        if (_lan.value.pinSubmitting) return
-        _lan.update { it.copy(pinSubmitting = true, message = null) }
-        viewModelScope.launch {
-            try {
-                val result = lanRepository().pair(device, pin)
-                _lan.update {
-                    it.copy(pinSubmitting = false, pinDeviceId = null, message = result.text)
-                }
-                if (result.ok) refreshLanNow()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(TAG, "lan pin failed: ${error.javaClass.simpleName}")
-                _lan.update {
-                    it.copy(
-                        pinSubmitting = false,
-                        pinDeviceId = null,
-                        message = "No pude enviar el PIN.",
-                    )
-                }
-            }
-        }
-    }
-
-    fun cancelLanPin() {
-        _lan.update { it.copy(pinDeviceId = null, pinSubmitting = false) }
-    }
-
-    fun selectLanDevice(id: String?) {
-        _lan.update { it.copy(selectedId = if (it.selectedId == id) null else id) }
-    }
-
-    fun clearLanMessage() {
-        _lan.update { it.copy(message = null) }
-    }
-
-    private suspend fun refreshLanNow() {
-        val devices = withContext(Dispatchers.IO) { lanRepository().devices() }
-        _lan.update { state ->
-            state.copy(
-                devices = devices,
-                selectedId = state.selectedId?.takeIf { id -> devices.any { it.id == id } },
-                pinDeviceId = state.pinDeviceId?.takeIf { id -> devices.any { it.id == id } },
-            )
-        }
     }
 
     private suspend fun refreshGuardianNow() {

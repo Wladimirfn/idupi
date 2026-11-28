@@ -1,0 +1,296 @@
+package com.idupi.app.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.idupi.app.IduPiApp
+import com.idupi.app.data.lan.HomeDevice
+import com.idupi.app.data.lan.HomeGroup
+import com.idupi.app.data.lan.LanAction
+import com.idupi.app.data.lan.LanDriverResult
+import com.idupi.app.data.lan.LanHome
+import com.idupi.app.data.lan.LanRepository
+import com.idupi.app.data.lan.canRepeat
+import com.idupi.app.data.lan.wireName
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** One section of the Hogar list. */
+data class HomeUiState(
+    val groups: List<HomeGroup> = emptyList(),
+    val rooms: List<String> = emptyList(),
+    val scanning: Boolean = false,
+    val message: String? = null,
+)
+
+/**
+ * Per-device remote state (home-control T2). Kept in the ViewModel so a tap
+ * never resets the sheet and the list does not recompose.
+ *
+ * One command in flight per device, except volume up/down which the owner may
+ * repeat; [inFlight] counts outstanding commands so a repeat cannot unlock the
+ * other buttons early.
+ */
+data class HomeRemoteState(
+    val inFlight: Int = 0,
+    val status: String = "",
+    val failed: Boolean = false,
+) {
+    /** Null means the tap is debounced; otherwise the state with one more in flight. */
+    fun start(action: LanAction): HomeRemoteState? {
+        if (inFlight > 0 && !action.canRepeat()) return null
+        return copy(inFlight = inFlight + 1)
+    }
+
+    fun finish(ok: Boolean, text: String): HomeRemoteState = copy(
+        inFlight = (inFlight - 1).coerceAtLeast(0),
+        status = text,
+        failed = !ok,
+    )
+}
+
+/** Everything the device sheet renders, hoisted per selected device. */
+data class HomeSheetState(
+    val device: HomeDevice,
+    val room: String?,
+    val nickname: String?,
+    val driverId: String?,
+    val driverUntested: Boolean,
+    val requiresPairing: Boolean,
+    val supported: Set<String>,
+    val supportsLaunch: Boolean,
+    val rooms: List<String> = emptyList(),
+    val remote: HomeRemoteState = HomeRemoteState(),
+    val pairing: Boolean = false,
+    val pinRequired: Boolean = false,
+    val pinSubmitting: Boolean = false,
+)
+
+/**
+ * Hogar (home-control T2): room/nickname editing, pairing, and the remote.
+ * Commands run in [viewModelScope], so sheet recomposition never cancels them.
+ */
+class HomeViewModel(
+    private val repository: () -> LanRepository = { LanRepository.get(IduPiApp.instance) },
+) : ViewModel() {
+
+    private val _ui = MutableStateFlow(HomeUiState())
+    val ui: StateFlow<HomeUiState> = _ui.asStateFlow()
+
+    private val _sheet = MutableStateFlow<HomeSheetState?>(null)
+    val sheet: StateFlow<HomeSheetState?> = _sheet.asStateFlow()
+
+    fun refresh() {
+        viewModelScope.launch { refreshNow() }
+    }
+
+    fun scan() {
+        if (_ui.value.scanning) return
+        _ui.update { it.copy(scanning = true, message = null) }
+        viewModelScope.launch {
+            try {
+                val devices = repository().scan()
+                refreshNow()
+                _ui.update {
+                    it.copy(
+                        scanning = false,
+                        message = if (devices.isEmpty()) {
+                            "No encontré dispositivos. Revisa que estén en la misma Wi-Fi."
+                        } else {
+                            null
+                        },
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "home scan failed: ${error.javaClass.simpleName}")
+                _ui.update {
+                    it.copy(scanning = false, message = "No pude buscar dispositivos.")
+                }
+            }
+        }
+    }
+
+    fun open(deviceId: String) {
+        viewModelScope.launch {
+            val repository = repository()
+            val device = withContext(Dispatchers.IO) {
+                repository.homeDevices().firstOrNull { it.device.id == deviceId }
+            } ?: return@launch
+            val driver = repository.driverFor(device.device)
+            _sheet.value = HomeSheetState(
+                device = device,
+                room = device.room,
+                nickname = device.nickname,
+                driverId = driver?.id,
+                driverUntested = driver?.untestedLive == true,
+                requiresPairing = driver?.requiresPairing ?: false,
+                supported = driver?.actions?.map { it.wireName() }?.toSet().orEmpty(),
+                supportsLaunch = driver?.supports(LanAction.Launch("")) == true,
+                rooms = withContext(Dispatchers.IO) { repository.homeRooms() },
+            )
+        }
+    }
+
+    fun close() {
+        _sheet.value = null
+    }
+
+    fun pair() {
+        val sheet = _sheet.value ?: return
+        if (sheet.pairing) return
+        _sheet.value = sheet.copy(pairing = true, remote = sheet.remote.copy(failed = false))
+        viewModelScope.launch {
+            val result = try {
+                repository().pair(sheet.device.device)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "home pair failed: ${error.javaClass.simpleName}")
+                LanDriverResult(false, "No pude vincular el dispositivo.")
+            }
+            val current = _sheet.value ?: return@launch
+            _sheet.value = current.copy(
+                pairing = false,
+                pinRequired = result.needsPin,
+                remote = current.remote.copy(status = result.text, failed = !result.ok),
+            )
+            if (result.ok) refreshNow()
+        }
+    }
+
+    fun submitPin(pin: String) {
+        val sheet = _sheet.value ?: return
+        if (sheet.pinSubmitting || pin.length < 4) return
+        _sheet.value = sheet.copy(pinSubmitting = true)
+        viewModelScope.launch {
+            val result = try {
+                repository().pair(sheet.device.device, pin)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "home pin failed: ${error.javaClass.simpleName}")
+                LanDriverResult(false, "No pude enviar el PIN.")
+            }
+            val current = _sheet.value ?: return@launch
+            _sheet.value = current.copy(
+                pinSubmitting = false,
+                pinRequired = false,
+                remote = current.remote.copy(status = result.text, failed = !result.ok),
+            )
+            if (result.ok) refreshNow()
+        }
+    }
+
+    fun run(action: LanAction) {
+        val sheet = _sheet.value ?: return
+        if (action.wireName() !in sheet.supported) return
+        val started = sheet.remote.start(action) ?: return
+        _sheet.value = sheet.copy(remote = started)
+        viewModelScope.launch {
+            val result = try {
+                repository().execute(sheet.device.device, action)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "home action failed: ${error.javaClass.simpleName}")
+                LanDriverResult(false, "No pude controlar el dispositivo.")
+            }
+            val current = _sheet.value ?: return@launch
+            if (current.device.device.id != sheet.device.device.id) return@launch
+            _sheet.value = current.copy(
+                remote = current.remote.finish(result.ok, result.text),
+            )
+        }
+    }
+
+    fun setRoom(room: String?) {
+        val sheet = _sheet.value ?: return
+        val id = sheet.device.device.id
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                if (room.isNullOrBlank()) {
+                    repository().clearHomeRoom(id)
+                } else {
+                    repository().setHomeLabel(id, room = room)
+                }
+            }
+            if (ok) refreshNow() else noteSheet("No pude guardar la habitación.")
+        }
+    }
+
+    fun setNickname(nickname: String) {
+        val sheet = _sheet.value ?: return
+        if (nickname.isBlank()) return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                repository().setHomeLabel(sheet.device.device.id, nickname = nickname)
+            }
+            if (ok) refreshNow() else noteSheet("No pude guardar el apodo.")
+        }
+    }
+
+    /** Adds the room and puts the open device in it. */
+    fun addRoom(name: String) {
+        val sheet = _sheet.value ?: return
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val rooms = withContext(Dispatchers.IO) { repository().addHomeRoom(name) }
+            val canonical = rooms.firstOrNull {
+                LanHome.normalize(it) == LanHome.normalize(name)
+            } ?: return@launch
+            val ok = withContext(Dispatchers.IO) {
+                repository().setHomeLabel(sheet.device.device.id, room = canonical)
+            }
+            if (ok) refreshNow() else noteSheet("No pude crear la habitación.")
+        }
+    }
+
+    fun clearMessage() {
+        _ui.update { it.copy(message = null) }
+    }
+
+    private fun noteSheet(text: String) {
+        val current = _sheet.value ?: return
+        _sheet.value = current.copy(remote = current.remote.copy(status = text, failed = true))
+    }
+
+    private suspend fun refreshNow() {
+        val repository = repository()
+        val devices = withContext(Dispatchers.IO) { repository.devices() }
+        val state = withContext(Dispatchers.IO) { repository.homeState() }
+        val home = devices.map { device ->
+            val entry = state.devices[device.id]
+            HomeDevice(device, entry?.room, entry?.nickname)
+        }
+        _ui.update {
+            it.copy(
+                groups = LanHome.groupDevices(home, state),
+                rooms = state.rooms,
+            )
+        }
+        val current = _sheet.value ?: return
+        val updated = home.firstOrNull { it.device.id == current.device.device.id }
+        _sheet.value = if (updated == null) {
+            null
+        } else {
+            current.copy(
+                device = updated,
+                room = updated.room,
+                nickname = updated.nickname,
+                rooms = state.rooms,
+            )
+        }
+    }
+
+    private companion object {
+        const val TAG = "IduPiHome"
+    }
+}

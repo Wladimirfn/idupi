@@ -41,8 +41,8 @@ android {
         // "which APK am I running" is answerable from the system settings.
         // Same-versionCode installs get silently skipped by some phone
         // installers -- that is how a stale build masqueraded as the new one.
-        versionCode = 96
-        versionName = "1.95-google-tv"
+        versionCode = 97
+        versionName = "1.96-hogar"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

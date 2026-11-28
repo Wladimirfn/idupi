@@ -103,7 +103,8 @@ fun SettingsScreen(
     onMenuClick: () -> Unit,
     onNavigateToConnection: () -> Unit,
     onNavigateToWelcome: () -> Unit,
-    onNavigateToCommands: () -> Unit
+    onNavigateToCommands: () -> Unit,
+    onNavigateToHome: () -> Unit
 ) {
     val themeSettings by mainViewModel.themeSettings.collectAsState()
 
@@ -165,7 +166,7 @@ fun SettingsScreen(
             title = "Asistente del teléfono",
             onBack = goBack,
         ) {
-            PhoneAgentSection(phoneAgentViewModel)
+            PhoneAgentSection(phoneAgentViewModel, onNavigateToHome)
         }
         SettingsRoute.PhoneShell -> SettingsSubScreen(
             title = "Acceso avanzado del teléfono",

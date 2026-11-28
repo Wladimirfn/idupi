@@ -110,6 +110,10 @@ sealed interface PhoneCommand {
         val pin: String? = null,
         val doAction: String? = null,
         val doValue: String? = null,
+        /** `set`: room label; null means untouched. */
+        val room: String? = null,
+        /** `set`: nickname; null means untouched. */
+        val nickname: String? = null,
         val approval: CommandApproval? = null,
     ) : PhoneCommand
 

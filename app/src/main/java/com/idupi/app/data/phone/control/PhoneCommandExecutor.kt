@@ -1064,6 +1064,34 @@ class PhoneCommandExecutor(
                 Log.i(LAN_TAG, "scan devices=${devices.size}")
                 lanList(repository, devices)
             }
+            "set" -> {
+                // Home-control T2: labelling changes nothing on the device, so
+                // the server classifies it as a free command.
+                val query = command.deviceId ?: return CommandOutcome.failure("falta el id")
+                val match = repository.resolve(query)
+                val device = match.device ?: return CommandOutcome.failure(
+                    if (match.ambiguous) {
+                        "Hay más de un dispositivo: " +
+                            match.candidates.joinToString(" | ") { it.displayName }
+                    } else {
+                        "No conozco «$query». Ejecuta devices scan primero."
+                    }
+                )
+                val before = repository.homeState().devices[device.id]
+                val oldDisplay = before?.nickname ?: device.name
+                if (!repository.setHomeLabel(device.id, command.room, command.nickname)) {
+                    return CommandOutcome.failure("No pude guardar los datos de «${device.name}».")
+                }
+                val entry = repository.homeState().devices[device.id]
+                val room = entry?.room
+                val text = when {
+                    room != null && command.nickname != null ->
+                        "«$oldDisplay» ahora está en $room y se llama «${command.nickname}»."
+                    room != null -> "«$oldDisplay» ahora está en $room."
+                    else -> "«$oldDisplay» ahora se llama «${command.nickname}»."
+                }
+                CommandOutcome.success(buildJsonObject { put("text", text) })
+            }
             "pair", "pin", "do" -> {
                 when (val gate = ApprovalGate.checkDevice(
                     command.approval,
@@ -1078,7 +1106,7 @@ class PhoneCommandExecutor(
                 val device = match.device ?: return CommandOutcome.failure(
                     if (match.ambiguous) {
                         "Hay más de un dispositivo: " +
-                            match.candidates.joinToString(" | ") { it.name }
+                            match.candidates.joinToString(" | ") { it.displayName }
                     } else {
                         "No conozco «$query». Ejecuta devices scan primero."
                     }

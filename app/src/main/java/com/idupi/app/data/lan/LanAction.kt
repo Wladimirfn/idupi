@@ -169,6 +169,10 @@ sealed interface LanAction {
     }
 }
 
+/** Volume is the one action the owner may repeat while a command is running. */
+fun LanAction.canRepeat(): Boolean =
+    this is LanAction.VolumeUp || this is LanAction.VolumeDown
+
 /** Wire name used by the server command, the capability list and the log. */
 fun LanAction.wireName(): String = when (this) {
     LanAction.PowerOff -> "power_off"

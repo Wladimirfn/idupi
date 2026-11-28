@@ -32,6 +32,7 @@ enum class Screen(val title: String) {
     WELCOME("Bienvenido"),
     CONNECTION("Conexión"),
     DASHBOARD("Dashboard"),
+    HOME("Hogar"),
     ALERTS("Alertas"),
     AGENDA("Agenda"),
     HEALTH("Salud"),
@@ -74,6 +75,7 @@ fun AppNavigation() {
     val deliveriesViewModel: DeliveriesViewModel = viewModel()
     val dashboardViewModel: DashboardViewModel = viewModel()
     val phoneDashboardViewModel: PhoneDashboardViewModel = viewModel()
+    val homeViewModel: HomeViewModel = viewModel()
 
     // Drawer badge = open high-importance inbox items (phone-inbox T5). The
     // ViewModel publishes this while Alertas polls, so the badge is live.
@@ -217,6 +219,7 @@ fun AppNavigation() {
                                     Screen.DELIVERIES to Icons.Default.FileDownload,
                                     Screen.CONSOLE to Icons.Default.List,
                                     Screen.DASHBOARD to Icons.Default.Dashboard,
+                                    Screen.HOME to Icons.Default.Home,
                                     Screen.PROJECTS to Icons.Default.Folder,
                                     Screen.ALERTS to Icons.Default.Notifications,
                                     Screen.AGENDA to Icons.Default.CalendarMonth,
@@ -277,6 +280,10 @@ fun AppNavigation() {
                                 phoneViewModel = phoneDashboardViewModel,
                                 onMenuClick = { scope.launch { drawerState.open() } }
                             )
+                            Screen.HOME -> HomeScreen(
+                                viewModel = homeViewModel,
+                                onMenuClick = { scope.launch { drawerState.open() } }
+                            )
                             Screen.TERMINALS -> TerminalsScreen(
                                 viewModel = terminalsViewModel,
                                 onMenuClick = { scope.launch { drawerState.open() } },
@@ -329,7 +336,8 @@ fun AppNavigation() {
                                 onMenuClick = { scope.launch { drawerState.open() } },
                                 onNavigateToConnection = { navigateTo(Screen.CONNECTION) },
                                 onNavigateToWelcome = { navigateTo(Screen.WELCOME) },
-                                onNavigateToCommands = { navigateTo(Screen.COMMANDS) }
+                                onNavigateToCommands = { navigateTo(Screen.COMMANDS) },
+                                onNavigateToHome = { navigateTo(Screen.HOME) }
                             )
                             Screen.COMMANDS -> CommandsScreen(
                                 onBack = { currentScreen = Screen.SETTINGS }

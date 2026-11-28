@@ -145,6 +145,78 @@ class DevicesCommandParserTest {
     }
 
     @Test
+    fun `set labels a device by room nickname or both`() {
+        val room = devices(""""action":"set","id":"lan-tv","room":"Living"""")
+        assertEquals("set", room.action)
+        assertEquals("Living", room.room)
+        assertNull(room.nickname)
+
+        val nickname = devices(""""action":"set","id":"lan-tv","nickname":"Tele grande"""")
+        assertEquals("Tele grande", nickname.nickname)
+        assertNull(nickname.room)
+
+        val both = devices(
+            """"action":"set","id":"lan-tv","room":"Cuarto","nickname":"La del cuarto""""
+        )
+        assertEquals("Cuarto", both.room)
+        assertEquals("La del cuarto", both.nickname)
+    }
+
+    @Test
+    fun `set rejects missing and invalid labels`() {
+        assertEquals(
+            "falta la habitación o el apodo",
+            invalid("""{"id":"phc-1","type":"devices","args":{"action":"set","id":"lan-tv"}}""")
+                .error,
+        )
+        assertEquals(
+            "habitación inválida",
+            invalid(
+                """{"id":"phc-1","type":"devices","args":{""" +
+                    """"action":"set","id":"lan-tv","room":"${"x".repeat(41)}"}}"""
+            ).error,
+        )
+        assertEquals(
+            "apodo inválido",
+            invalid(
+                """{"id":"phc-1","type":"devices","args":{""" +
+                    """"action":"set","id":"lan-tv","nickname":"${"y".repeat(41)}"}}"""
+            ).error,
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid(
+                """{"id":"phc-1","type":"devices","args":{""" +
+                    """"action":"set","id":"lan-tv","room":"Living","pin":"123456"}}"""
+            ).error,
+        )
+    }
+
+    @Test
+    fun `room and nickname are only allowed with set`() {
+        assertEquals(
+            "argumento no permitido",
+            invalid(
+                """{"id":"phc-1","type":"devices","args":{""" +
+                    """"action":"pair","id":"lan-tv","room":"Living"}}"""
+            ).error,
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid(
+                """{"id":"phc-1","type":"devices","args":{""" +
+                    """"action":"do","id":"lan-tv","nickname":"x","do":{"action":"power_off"}}}"""
+            ).error,
+        )
+    }
+
+    @Test
+    fun `set carries no approval because it only labels`() {
+        val command = devices(""""action":"set","id":"lan-tv","room":"Living"""")
+        assertNull(command.approval)
+    }
+
+    @Test
     fun `do carries the owner-turn approval hints`() {
         val command = devices(
             """"action":"do","id":"lan-tv","do":{"action":"power_off"},""" +
