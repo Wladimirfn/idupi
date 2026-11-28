@@ -189,7 +189,7 @@ class LanDiscovery(
     private fun candidateFrom(info: NsdServiceInfo): LanDevice? {
         val ip = addressOf(info) ?: return null
         val txt = runCatching { MdnsTxt.parse(info.attributes) }.getOrDefault(emptyMap())
-        val serviceType = info.serviceType.orEmpty().lowercase()
+        val serviceType = LanRegistry.normalizeService(info.serviceType.orEmpty())
         val name = MdnsTxt.displayName(info.serviceName.orEmpty(), txt)
         val idValue = txt["id"]
         val mac = LanRegistry.macOrNull(idValue)
@@ -321,7 +321,7 @@ class LanDiscovery(
 
     private companion object {
         const val TAG = "IdupiLan"
-        const val MDNS_WINDOW_MS = 3_000L
+        const val MDNS_WINDOW_MS = 5_000L
         const val RESOLVE_TIMEOUT_MS = 2_000L
         const val RESOLVE_GRACE_MS = 600L
         const val SSDP_HOST = "239.255.255.250"

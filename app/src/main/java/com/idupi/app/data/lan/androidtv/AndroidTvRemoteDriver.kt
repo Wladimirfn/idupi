@@ -75,7 +75,9 @@ class AndroidTvRemoteDriver(context: Context) : LanDriver {
     private val idleJobs = ConcurrentHashMap<String, Job>()
 
     override fun matches(device: LanDevice): Boolean =
-        device.services.any { it.startsWith("_androidtvremote2", ignoreCase = true) }
+        device.services.any {
+            com.idupi.app.data.lan.LanRegistry.normalizeService(it).startsWith("_androidtvremote2")
+        }
 
     override suspend fun pair(device: LanDevice, pin: String?): LanDriverResult =
         withContext(Dispatchers.IO) {

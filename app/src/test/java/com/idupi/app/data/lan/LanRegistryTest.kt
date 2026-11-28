@@ -120,4 +120,19 @@ class LanRegistryTest {
         val merged = LanRegistry.merge(emptyList(), many, nowMillis = 3L)
         assertEquals(LanRegistry.MAX_DEVICES, merged.size)
     }
+
+    @Test
+    fun `resolved mDNS service types are normalized`() {
+        org.junit.Assert.assertEquals("_androidtvremote2._tcp", LanRegistry.normalizeService("._androidtvremote2._tcp"))
+        org.junit.Assert.assertEquals("_googlecast._tcp", LanRegistry.normalizeService("_googlecast._tcp.local."))
+        org.junit.Assert.assertEquals("_spotify-connect._tcp", LanRegistry.normalizeService(" ._Spotify-Connect._tcp. "))
+    }
+
+    @Test
+    fun `a dotted Android TV service is a TV with the android-tv rule`() {
+        val kind = KindInference.infer(
+            LanEvidence(name = "GoogleTV0657", services = setOf("._androidtvremote2._tcp"), txt = emptyMap(), model = null)
+        )
+        org.junit.Assert.assertEquals(LanKind.TV, kind)
+    }
 }

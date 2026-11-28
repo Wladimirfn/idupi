@@ -13,7 +13,7 @@ import java.util.Locale
 object KindInference {
 
     fun infer(evidence: LanEvidence): LanKind {
-        val services = evidence.services.map { it.lowercase(Locale.ROOT) }
+        val services = evidence.services.map(LanRegistry::normalizeService)
         val text = normalize(
             listOfNotNull(evidence.manufacturer, evidence.model, evidence.name)
                 .joinToString(" ")

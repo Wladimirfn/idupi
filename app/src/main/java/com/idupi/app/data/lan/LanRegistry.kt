@@ -12,6 +12,22 @@ import java.util.Locale
  */
 object LanRegistry {
 
+    /**
+     * Canonical mDNS service type. A resolved `NsdServiceInfo` reports its
+     * type with a leading dot (`._androidtvremote2._tcp`), so every
+     * `startsWith("_...")` rule missed mDNS services: live 2026-11-28 the
+     * Google TV stayed "other" with no driver and Spotify Connect was not a
+     * speaker. Lowercase, no leading dots, no trailing `.local` / dot.
+     */
+    fun normalizeService(raw: String): String {
+        var value = raw.trim().lowercase()
+        value = value.trimStart('.')
+        value = value.trimEnd('.')
+        if (value.endsWith(".local")) value = value.removeSuffix(".local")
+        return value.trimEnd('.')
+    }
+
+
     const val MAX_DEVICES = 60
 
     /** Merges a fresh discovery into the stored list; unseen rows are kept. */
@@ -99,7 +115,7 @@ object LanRegistry {
             lastSeenMillis = maxOf(existing.lastSeenMillis, incoming.lastSeenMillis, nowMillis),
             mac = macOrNull(incoming.mac) ?: macOrNull(existing.mac),
             uuid = incoming.uuid?.takeIf { it.isNotBlank() } ?: existing.uuid,
-            services = (existing.services + incoming.services).distinct(),
+            services = (existing.services + incoming.services).map(::normalizeService).distinct(),
             txt = existing.txt + incoming.txt,
             ports = (existing.ports + incoming.ports).distinct(),
         )
