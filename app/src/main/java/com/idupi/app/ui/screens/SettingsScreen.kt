@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
@@ -68,6 +69,7 @@ import com.idupi.app.ui.screens.settings.connectionSummary
 import com.idupi.app.ui.screens.settings.healthSummary
 import com.idupi.app.ui.screens.settings.nextColorsExpanded
 import com.idupi.app.ui.screens.settings.phoneAssistantSummary
+import com.idupi.app.ui.screens.settings.xiaomiAccountSummary
 import com.idupi.app.ui.theme.AppShapes
 import com.idupi.app.ui.theme.AppSpacing
 import com.idupi.app.ui.theme.AppTypography
@@ -85,6 +87,7 @@ import com.idupi.app.viewmodel.CalendarSettingsViewModel
 import com.idupi.app.viewmodel.HealthSettingsViewModel
 import com.idupi.app.viewmodel.PhoneAgentSettingsViewModel
 import com.idupi.app.viewmodel.PhoneShellViewModel
+import com.idupi.app.viewmodel.XiaomiAccountViewModel
 import java.util.Locale
 
 /**
@@ -100,6 +103,7 @@ fun SettingsScreen(
     phoneShellViewModel: PhoneShellViewModel,
     calendarViewModel: CalendarSettingsViewModel,
     healthViewModel: HealthSettingsViewModel,
+    xiaomiViewModel: XiaomiAccountViewModel,
     onMenuClick: () -> Unit,
     onNavigateToConnection: () -> Unit,
     onNavigateToWelcome: () -> Unit,
@@ -139,6 +143,7 @@ fun SettingsScreen(
             phoneShellViewModel = phoneShellViewModel,
             calendarViewModel = calendarViewModel,
             healthViewModel = healthViewModel,
+            xiaomiViewModel = xiaomiViewModel,
             onMenuClick = onMenuClick,
             onNavigateToConnection = onNavigateToConnection,
             onNavigateToCommands = onNavigateToCommands,
@@ -180,6 +185,9 @@ fun SettingsScreen(
         SettingsRoute.Health -> SettingsSubScreen("Salud", onBack = goBack) {
             HealthSection(healthViewModel)
         }
+        SettingsRoute.XiaomiAccount -> SettingsSubScreen("Cuenta Xiaomi", onBack = goBack) {
+            XiaomiAccountSection(xiaomiViewModel)
+        }
         SettingsRoute.Actions -> SettingsSubScreen("Acciones y seguridad", onBack = goBack) {
             ActionsSection(
                 onDiagnostics = {
@@ -214,6 +222,7 @@ private fun SettingsHub(
     phoneShellViewModel: PhoneShellViewModel,
     calendarViewModel: CalendarSettingsViewModel,
     healthViewModel: HealthSettingsViewModel,
+    xiaomiViewModel: XiaomiAccountViewModel,
     onMenuClick: () -> Unit,
     onNavigateToConnection: () -> Unit,
     onNavigateToCommands: () -> Unit,
@@ -226,6 +235,7 @@ private fun SettingsHub(
     val calendarShareEnabled by calendarViewModel.shareEnabled.collectAsState()
     val calendarPermission by calendarViewModel.permission.collectAsState()
     val healthState by healthViewModel.state.collectAsState()
+    val xiaomiState by xiaomiViewModel.state.collectAsState()
     val notificationAccess = rememberNotificationAccess()
 
     // The summary is read from the process-wide holder; this only refreshes it
@@ -301,6 +311,17 @@ private fun SettingsHub(
                 title = "Salud",
                 summary = healthSummary(healthState),
                 onClick = { onOpenRoute(SettingsRoute.Health) },
+            )
+
+            SettingsCategoryRow(
+                icon = Icons.Default.Link,
+                title = "Cuenta Xiaomi",
+                summary = xiaomiAccountSummary(
+                    importedDevices = xiaomiState.importedDevices.size,
+                    storedKeys = xiaomiState.storedKeys.byMac.size +
+                        if (xiaomiState.storedKeys.defaultKey != null) 1 else 0,
+                ),
+                onClick = { onOpenRoute(SettingsRoute.XiaomiAccount) },
             )
 
             SettingsCategoryRow(

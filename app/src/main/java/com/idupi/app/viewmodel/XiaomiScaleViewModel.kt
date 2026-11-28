@@ -7,11 +7,11 @@ import androidx.lifecycle.viewModelScope
 import com.idupi.app.data.health.scale.HealthWeightWriter
 import com.idupi.app.data.health.scale.MiBeaconCrypto
 import com.idupi.app.data.health.scale.MiBeaconFrame
-import com.idupi.app.data.health.scale.ScaleBindkeyStore
 import com.idupi.app.data.health.scale.ScaleFrameLog
 import com.idupi.app.data.health.scale.ScaleFrameRecord
 import com.idupi.app.data.health.scale.ScalePermissions
 import com.idupi.app.data.health.scale.XiaomiScaleScanner
+import com.idupi.app.data.xiaomi.store.XiaomiBleKeyStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -61,7 +61,7 @@ data class XiaomiScaleState(
 class XiaomiScaleViewModel(application: Application) : AndroidViewModel(application) {
 
     private val frameLog = ScaleFrameLog()
-    private val bindkeyStore = ScaleBindkeyStore(application)
+    private val keyStore = XiaomiBleKeyStore(application)
     private val weightWriter = HealthWeightWriter(application)
 
     @Volatile
@@ -82,7 +82,7 @@ class XiaomiScaleViewModel(application: Application) : AndroidViewModel(applicat
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            val loaded = bindkeyStore.load()
+            val loaded = keyStore.loadAll().defaultKey
             bindkey = loaded
             _state.update { it.copy(hasBindkey = loaded != null) }
         }
@@ -136,7 +136,7 @@ class XiaomiScaleViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) { bindkeyStore.save(parsed) }
+            val saved = withContext(Dispatchers.IO) { keyStore.saveForMac(null, parsed) }
             if (saved) {
                 bindkey = parsed
                 _state.update {
@@ -153,7 +153,7 @@ class XiaomiScaleViewModel(application: Application) : AndroidViewModel(applicat
 
     fun clearBindkey() {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { bindkeyStore.clear() }
+            withContext(Dispatchers.IO) { keyStore.clearDefault() }
             bindkey = null
             _state.update {
                 it.copy(hasBindkey = false, bindkeyMessage = "Bindkey eliminado.")
