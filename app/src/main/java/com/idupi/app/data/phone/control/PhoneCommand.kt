@@ -114,6 +114,18 @@ sealed interface PhoneCommand {
         val room: String? = null,
         /** `set`: nickname; null means untouched. */
         val nickname: String? = null,
+        /** `care`: options|info|updates|optimize. */
+        val op: String? = null,
+        /** `explain`/`apply`/`revert`: catalog key. */
+        val careKey: String? = null,
+        /** `adb-pair`: optional host override; defaults to the device IP. */
+        val host: String? = null,
+        /** `adb-pair` pairing port / `adb-connect` connect port. */
+        val port: Int? = null,
+        /** `adb-pair`: six-digit pairing code. */
+        val code: String? = null,
+        /** `adb-shell`: one shell command on the TV. */
+        val cmd: String? = null,
         val approval: CommandApproval? = null,
     ) : PhoneCommand
 

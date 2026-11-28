@@ -12,6 +12,14 @@ import org.xml.sax.InputSource
 /** One Roku app from `/query/apps`. */
 data class RokuApp(val id: String, val name: String)
 
+/** Model and software from `/query/device-info`. */
+data class RokuDeviceInfo(
+    val model: String? = null,
+    val softwareVersion: String? = null,
+    val serial: String? = null,
+    val friendlyName: String? = null,
+)
+
 /**
  * Roku ECP request builders and parsers (lan-devices T3). The protocol is
  * plain HTTP on port 8060, no pairing: `/keypress/<Key>` and `/launch/<id>`,
@@ -46,6 +54,31 @@ object RokuProtocol {
             .replace("+", "%20")
 
     fun appsUrl(ip: String): String = "http://$ip:$PORT/query/apps"
+
+    /** Parses the fields of `/query/device-info`. */
+    fun parseDeviceInfo(xml: String): RokuDeviceInfo? {
+        if (xml.isBlank()) return null
+        val document = runCatching {
+            val factory = DocumentBuilderFactory.newInstance()
+            runCatching { factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+            runCatching {
+                factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            }
+            factory.isExpandEntityReferences = false
+            factory.newDocumentBuilder().parse(InputSource(StringReader(xml)))
+        }.getOrNull() ?: return null
+        fun text(tag: String): String? =
+            document.getElementsByTagName(tag).item(0)?.textContent?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        val info = RokuDeviceInfo(
+            model = text("modelName"),
+            softwareVersion = text("softwareVersion"),
+            serial = text("serialNumber"),
+            friendlyName = text("friendly-device-name") ?: text("user-device-name"),
+        )
+        if (info == RokuDeviceInfo()) return null
+        return info
+    }
 
     /** Parses `<apps><app id="12">Netflix</app>…</apps>`. */
     fun parseApps(xml: String): List<RokuApp> {

@@ -2,6 +2,7 @@ package com.idupi.app.data.lan
 
 import android.content.Context
 import com.idupi.app.data.lan.androidtv.AndroidTvRemoteDriver
+import com.idupi.app.data.lan.care.LanCareService
 import com.idupi.app.data.lan.lg.LgWebOsDriver
 import com.idupi.app.data.lan.roku.RokuEcpDriver
 import com.idupi.app.data.lan.samsung.SamsungTizenDriver
@@ -22,6 +23,7 @@ class LanRepository private constructor(context: Context) {
     private val store = LanDeviceStore(appContext)
     private val homeStore = LanHomeStore(appContext)
     private val discovery = LanDiscovery(appContext)
+    private val careService = LanCareService(appContext, driverFor = { device -> drivers.driverFor(device) })
     private val drivers = LanDriverRegistry(
         listOf(
             LgWebOsDriver(appContext),
@@ -61,6 +63,8 @@ class LanRepository private constructor(context: Context) {
         store.save(merged)
         sorted(merged)
     }
+
+    fun care(): LanCareService = careService
 
     fun homeState(): LanHomeState = homeStore.load()
 

@@ -43,6 +43,8 @@ import com.idupi.app.data.lan.LanAction
 import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanDriverResult
 import com.idupi.app.data.lan.LanRepository
+import com.idupi.app.data.lan.care.CareCatalog
+import com.idupi.app.data.lan.care.CareResult
 import com.idupi.app.data.lan.wireName
 import com.idupi.app.data.phone.shell.BatchStepOutcome
 import com.idupi.app.data.phone.shell.BridgeResult
@@ -1092,6 +1094,87 @@ class PhoneCommandExecutor(
                 }
                 CommandOutcome.success(buildJsonObject { put("text", text) })
             }
+            "care", "explain", "apply", "revert",
+            "adb-pair", "adb-connect", "adb-shell",
+            -> {
+                val mutating = command.action in setOf(
+                    "apply", "revert", "adb-pair", "adb-connect", "adb-shell",
+                ) || (command.action == "care" && command.op == "optimize")
+                if (mutating) {
+                    when (val gate = ApprovalGate.checkDevice(
+                        command.approval,
+                        ledger,
+                        nowMillis(),
+                    )) {
+                        is ApprovalGateResult.Refused -> return CommandOutcome.failure(gate.error)
+                        ApprovalGateResult.Allowed -> Unit
+                    }
+                }
+                val query = command.deviceId ?: return CommandOutcome.failure("falta el id")
+                val match = repository.resolve(query)
+                val device = match.device ?: return CommandOutcome.failure(
+                    if (match.ambiguous) {
+                        "Hay más de un dispositivo: " +
+                            match.candidates.joinToString(" | ") { it.displayName }
+                    } else {
+                        "No conozco «$query». Ejecuta devices scan primero."
+                    }
+                )
+                val care = repository.care()
+                when (command.action) {
+                    "care" -> when (command.op) {
+                        "options" -> {
+                            val options = care.options(device)
+                            CommandOutcome.success(buildJsonObject {
+                                put(
+                                    "text",
+                                    if (options.isEmpty()) {
+                                        "Sin opciones de cuidado para este equipo."
+                                    } else {
+                                        CareCatalog.lines(options)
+                                    },
+                                )
+                                put("options", options.size)
+                            })
+                        }
+                        "info" -> careOutcome(care.info(device))
+                        "updates" -> careOutcome(care.updates(device))
+                        "optimize" -> careOutcome(care.optimize(device))
+                        else -> CommandOutcome.failure("operación inválida")
+                    }
+                    "explain" -> {
+                        val key = command.careKey ?: return CommandOutcome.failure("falta la clave")
+                        val option = care.find(device, key)
+                            ?: return CommandOutcome.failure(
+                                "No conozco esa opción para este equipo."
+                            )
+                        CommandOutcome.success(buildJsonObject {
+                            put("text", CareCatalog.explain(option))
+                        })
+                    }
+                    "apply" -> {
+                        val key = command.careKey ?: return CommandOutcome.failure("falta la clave")
+                        careOutcome(care.apply(device, key))
+                    }
+                    "revert" -> {
+                        val key = command.careKey ?: return CommandOutcome.failure("falta la clave")
+                        careOutcome(care.revert(device, key))
+                    }
+                    "adb-pair" -> {
+                        val port = command.port ?: return CommandOutcome.failure("falta el puerto")
+                        val code = command.code ?: return CommandOutcome.failure("falta el código")
+                        val host = command.host ?: device.ip
+                        careOutcome(care.adbPair(device, host, port, code))
+                    }
+                    "adb-connect" -> careOutcome(care.adbConnect(device, command.port))
+                    "adb-shell" -> {
+                        val commandText = command.cmd
+                            ?: return CommandOutcome.failure("falta el comando")
+                        careOutcome(care.adbShell(device, commandText))
+                    }
+                    else -> CommandOutcome.failure("acción inválida")
+                }
+            }
             "pair", "pin", "do" -> {
                 when (val gate = ApprovalGate.checkDevice(
                     command.approval,
@@ -1139,6 +1222,13 @@ class PhoneCommandExecutor(
         put("text", repository.wireLines(devices))
         put("devices", devices.size)
     })
+
+    private fun careOutcome(result: CareResult): CommandOutcome =
+        if (result.ok) {
+            CommandOutcome.success(buildJsonObject { put("text", result.text) })
+        } else {
+            CommandOutcome.failure(result.text)
+        }
 
     private fun lanResult(result: LanDriverResult): CommandOutcome =
         if (result.ok) {

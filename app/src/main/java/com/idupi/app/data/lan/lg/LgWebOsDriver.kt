@@ -8,6 +8,10 @@ import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanDriver
 import com.idupi.app.data.lan.LanDriverResult
 import com.idupi.app.data.lan.LanKind
+import com.idupi.app.data.lan.care.LgCarePayloads
+import com.idupi.app.data.lan.care.LgCareWrite
+import com.idupi.app.data.lan.care.LgUpdateInfo
+import java.io.IOException
 import java.net.URI
 import com.idupi.app.data.lan.WakeOnLan
 import java.security.SecureRandom
@@ -24,7 +28,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -302,6 +308,171 @@ class LgWebOsDriver(
             LanDriverResult(true, "Encendiendo «${device.name}».")
         } else {
             fail("No pude enviar el encendido. Revisa que el teléfono esté en la misma Wi-Fi.")
+        }
+    }
+
+    // --- care (home-control T7) --------------------------------------------
+
+    suspend fun careReadSettings(
+        device: LanDevice,
+        category: String,
+        keys: List<String>,
+    ): Map<String, String?> = withContext(Dispatchers.IO) {
+        withCareSession(device) { session -> readSettingsIn(session, category, keys) }
+    }
+
+    suspend fun careApplySettings(
+        device: LanDevice,
+        category: String,
+        settings: Map<String, String>,
+        luna: Boolean,
+    ): LgCareWrite = withContext(Dispatchers.IO) {
+        withCareSession(device) { session ->
+            val keys = settings.keys.toList()
+            val originals = readSettingsIn(session, category, keys)
+            writeSettingsIn(session, category, settings, luna)
+            val after = readSettingsIn(session, category, keys)
+            LgCareWrite(
+                originals = originals,
+                after = after,
+                verified = settings.all { (key, value) -> after[key] == value },
+            )
+        }
+    }
+
+    suspend fun careRevertSettings(
+        device: LanDevice,
+        category: String,
+        originals: Map<String, String?>,
+        luna: Boolean,
+    ): LgCareWrite = withContext(Dispatchers.IO) {
+        withCareSession(device) { session ->
+            val writes = originals.filterValues { !it.isNullOrBlank() }
+                .mapValues { (_, value) -> value.orEmpty() }
+            if (writes.isEmpty()) {
+                return@withCareSession LgCareWrite(originals, emptyMap(), verified = true)
+            }
+            val before = readSettingsIn(session, category, writes.keys.toList())
+            writeSettingsIn(session, category, writes, luna)
+            val after = readSettingsIn(session, category, writes.keys.toList())
+            LgCareWrite(
+                originals = before,
+                after = after,
+                verified = writes.all { (key, value) -> after[key] == value },
+            )
+        }
+    }
+
+    suspend fun careUpdateInfo(device: LanDevice): LgUpdateInfo = withContext(Dispatchers.IO) {
+        withCareSession(device) { session ->
+            val update = request(
+                session,
+                "req_update_info",
+                "ssap://com.webos.service.update/getCurrentSWInformation",
+            ) ?: throw IOException("La TV no respondió.")
+            val updateInfo = LgCarePayloads.parseUpdateInfo(update["payload"] as? JsonObject)
+            val system = request(
+                session,
+                "req_system_info",
+                "ssap://com.webos.service.tv.systemproperty/getSystemInfo",
+                LgProtocol.systemInfoPayload(),
+            )
+            val systemInfo = LgCarePayloads.parseSystemInfo(system?.get("payload") as? JsonObject)
+            LgUpdateInfo(
+                model = updateInfo.model ?: systemInfo.model,
+                version = updateInfo.version ?: systemInfo.version,
+                firmware = updateInfo.firmware ?: systemInfo.firmware,
+            )
+        }
+    }
+
+    /** Opens the TV's own settings app (guided options). */
+    suspend fun careOpenSettings(device: LanDevice): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            withCareSession(device) { session ->
+                val response = request(
+                    session,
+                    "req_open_settings",
+                    "ssap://system.launcher/launch",
+                    buildJsonObject { put("id", "com.palm.app.settings") },
+                )
+                LgCarePayloads.returnValue(response?.get("payload") as? JsonObject) != false
+            }
+        }.getOrDefault(false)
+    }
+
+    private suspend fun <T> withCareSession(
+        device: LanDevice,
+        block: suspend (Session) -> T,
+    ): T {
+        val clientKey = credentials.get(device.id)?.clientKey
+            ?: throw IOException("Vincula la TV primero.")
+        val opened = open(device, clientKey, LgProtocol.REQUEST_TIMEOUT_MS)
+        val session = opened.session
+            ?: throw IOException(opened.error ?: "No pude conectar con la TV.")
+        return try {
+            block(session)
+        } finally {
+            session.close()
+        }
+    }
+
+    private suspend fun readSettingsIn(
+        session: Session,
+        category: String,
+        keys: List<String>,
+    ): Map<String, String?> {
+        val response = request(
+            session,
+            "req_get_settings",
+            "ssap://settings/getSystemSettings",
+            LgCarePayloads.readPayload(category, keys),
+        ) ?: throw IOException("La TV no respondió.")
+        val payload = response["payload"] as? JsonObject
+        val accepted = LgCarePayloads.accepted(payload)
+            ?: throw IOException(
+                LgCarePayloads.errorText(payload) ?: "La TV rechazó la lectura."
+            )
+        return LgCarePayloads.parseSettings(accepted)
+    }
+
+    private suspend fun writeSettingsIn(
+        session: Session,
+        category: String,
+        settings: Map<String, String>,
+        luna: Boolean,
+    ) {
+        if (luna) {
+            val created = request(
+                session,
+                "req_create_alert",
+                "ssap://system.notifications/createAlert",
+                LgCarePayloads.alertPayload(category, settings),
+            ) ?: throw IOException("La TV no respondió al aviso.")
+            val payload = created["payload"] as? JsonObject
+            val alertId = LgCarePayloads.parseAlertId(payload)
+                ?: throw IOException(
+                    LgCarePayloads.errorText(payload) ?: "La TV no devolvió el aviso."
+                )
+            request(
+                session,
+                "req_close_alert",
+                "ssap://system.notifications/closeAlert",
+                LgCarePayloads.closeAlertPayload(alertId),
+            )
+        } else {
+            val response = request(
+                session,
+                "req_set_settings",
+                "ssap://settings/setSystemSettings",
+                LgCarePayloads.writePayload(category, settings),
+            ) ?: throw IOException("La TV no respondió.")
+            val payload = response["payload"] as? JsonObject
+            if (LgCarePayloads.returnValue(payload) == false) {
+                throw IOException(
+                    LgCarePayloads.errorText(payload) ?: "La TV rechazó el cambio."
+                )
+            }
         }
     }
 

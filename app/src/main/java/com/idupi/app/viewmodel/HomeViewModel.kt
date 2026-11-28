@@ -11,6 +11,9 @@ import com.idupi.app.data.lan.LanDriverResult
 import com.idupi.app.data.lan.LanHome
 import com.idupi.app.data.lan.LanRepository
 import com.idupi.app.data.lan.canRepeat
+import com.idupi.app.data.lan.care.AdbTarget
+import com.idupi.app.data.lan.care.CareOption
+import com.idupi.app.data.lan.care.CareResult
 import com.idupi.app.data.lan.wireName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +69,13 @@ data class HomeSheetState(
     val supported: Set<String>,
     val supportsLaunch: Boolean,
     val rooms: List<String> = emptyList(),
+    val careOptions: List<CareOption> = emptyList(),
+    val careApplied: Set<String> = emptySet(),
+    val careBusyKey: String? = null,
+    val adbTarget: AdbTarget? = null,
+    val adbBusy: Boolean = false,
+    val helpStatus: String = "",
+    val helpFailed: Boolean = false,
     val remote: HomeRemoteState = HomeRemoteState(),
     val pairing: Boolean = false,
     val pinRequired: Boolean = false,
@@ -135,6 +145,9 @@ class HomeViewModel(
                 supported = driver?.actions?.map { it.wireName() }?.toSet().orEmpty(),
                 supportsLaunch = driver?.supports(LanAction.Launch("")) == true,
                 rooms = withContext(Dispatchers.IO) { repository.homeRooms() },
+                careOptions = repository.care().options(device.device),
+                careApplied = repository.care().appliedKeys(device.device),
+                adbTarget = repository.care().adbTarget(device.device),
             )
         }
     }
@@ -211,6 +224,111 @@ class HomeViewModel(
         }
     }
 
+    fun applyCare(key: String) {
+        val sheet = _sheet.value ?: return
+        if (sheet.careBusyKey != null) return
+        _sheet.value = sheet.copy(
+            careBusyKey = key,
+            remote = sheet.remote.copy(failed = false),
+        )
+        viewModelScope.launch {
+            val result = try {
+                repository().care().apply(sheet.device.device, key)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "care apply failed: ${error.javaClass.simpleName}")
+                CareResult(false, "No pude aplicar esa opción.")
+            }
+            val current = _sheet.value ?: return@launch
+            val care = repository().care()
+            _sheet.value = current.copy(
+                careBusyKey = null,
+                careApplied = care.appliedKeys(sheet.device.device),
+                helpStatus = result.text,
+                helpFailed = !result.ok,
+            )
+        }
+    }
+
+    fun revertCare(key: String) {
+        val sheet = _sheet.value ?: return
+        if (sheet.careBusyKey != null) return
+        _sheet.value = sheet.copy(
+            careBusyKey = key,
+            remote = sheet.remote.copy(failed = false),
+        )
+        viewModelScope.launch {
+            val result = try {
+                repository().care().revert(sheet.device.device, key)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "care revert failed: ${error.javaClass.simpleName}")
+                CareResult(false, "No pude deshacer esa opción.")
+            }
+            val current = _sheet.value ?: return@launch
+            val care = repository().care()
+            _sheet.value = current.copy(
+                careBusyKey = null,
+                careApplied = care.appliedKeys(sheet.device.device),
+                helpStatus = result.text,
+                helpFailed = !result.ok,
+            )
+        }
+    }
+
+    fun pairAdb(port: Int, code: String, host: String? = null) {
+        val sheet = _sheet.value ?: return
+        if (sheet.adbBusy) return
+        _sheet.value = sheet.copy(adbBusy = true, helpFailed = false)
+        viewModelScope.launch {
+            val result = try {
+                repository().care().adbPair(
+                    sheet.device.device,
+                    host ?: sheet.device.device.ip,
+                    port,
+                    code,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "adb pair failed: ${error.javaClass.simpleName}")
+                CareResult(false, "No pude vincular adb.")
+            }
+            val current = _sheet.value ?: return@launch
+            _sheet.value = current.copy(
+                adbBusy = false,
+                adbTarget = repository().care().adbTarget(sheet.device.device),
+                helpStatus = result.text,
+                helpFailed = !result.ok,
+            )
+        }
+    }
+
+    fun connectAdb(port: Int? = null) {
+        val sheet = _sheet.value ?: return
+        if (sheet.adbBusy) return
+        _sheet.value = sheet.copy(adbBusy = true, helpFailed = false)
+        viewModelScope.launch {
+            val result = try {
+                repository().care().adbConnect(sheet.device.device, port)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "adb connect failed: ${error.javaClass.simpleName}")
+                CareResult(false, "No pude conectar adb.")
+            }
+            val current = _sheet.value ?: return@launch
+            _sheet.value = current.copy(
+                adbBusy = false,
+                adbTarget = repository().care().adbTarget(sheet.device.device),
+                helpStatus = result.text,
+                helpFailed = !result.ok,
+            )
+        }
+    }
+
     fun setRoom(room: String?) {
         val sheet = _sheet.value ?: return
         val id = sheet.device.device.id
@@ -281,11 +399,15 @@ class HomeViewModel(
         _sheet.value = if (updated == null) {
             null
         } else {
+            val care = repository().care()
             current.copy(
                 device = updated,
                 room = updated.room,
                 nickname = updated.nickname,
                 rooms = state.rooms,
+                careOptions = care.options(updated.device),
+                careApplied = care.appliedKeys(updated.device),
+                adbTarget = care.adbTarget(updated.device),
             )
         }
     }

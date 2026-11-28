@@ -211,6 +211,116 @@ class DevicesCommandParserTest {
     }
 
     @Test
+    fun `care parses the four operations`() {
+        listOf("options", "info", "updates", "optimize").forEach { op ->
+            val command = devices(""""action":"care","id":"lan-tv","op":"$op"""")
+            assertEquals("care", command.action)
+            assertEquals(op, command.op)
+        }
+        assertEquals(
+            "falta la operación",
+            invalid("""{"id":"phc-1","type":"devices","args":{"action":"care","id":"lan-tv"}}""")
+                .error,
+        )
+        assertEquals(
+            "operación inválida",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"care","id":"lan-tv","op":"magia"}}""").error,
+        )
+    }
+
+    @Test
+    fun `explain apply and revert carry one care key`() {
+        listOf("explain", "apply", "revert").forEach { action ->
+            val command = devices(""""action":"$action","id":"lan-tv","key":"lg.promotion.ssap"""")
+            assertEquals(action, command.action)
+            assertEquals("lg.promotion.ssap", command.careKey)
+        }
+        assertEquals(
+            "falta la clave",
+            invalid("""{"id":"phc-1","type":"devices","args":{"action":"apply","id":"lan-tv"}}""")
+                .error,
+        )
+        assertEquals(
+            "clave inválida",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"apply","id":"lan-tv","key":"clave con espacios"}}""").error,
+        )
+    }
+
+    @Test
+    fun `adb pair takes host port and six digit code`() {
+        val pair = devices(
+            """"action":"adb-pair","id":"lan-gtv","host":"192.168.1.40","port":37123,"code":"123456""""
+        )
+        assertEquals("adb-pair", pair.action)
+        assertEquals("192.168.1.40", pair.host)
+        assertEquals(37123, pair.port)
+        assertEquals("123456", pair.code)
+
+        val noHost = devices(""""action":"adb-pair","id":"lan-gtv","port":37123,"code":"123456"""")
+        assertNull(noHost.host)
+        assertEquals(
+            "falta el puerto",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"adb-pair","id":"lan-gtv","code":"123456"}}""").error,
+        )
+        assertEquals(
+            "código inválido",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"adb-pair","id":"lan-gtv","port":37123,"code":"12AB56"}}""").error,
+        )
+        assertEquals(
+            "puerto inválido",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"adb-pair","id":"lan-gtv","port":70000,"code":"123456"}}""").error,
+        )
+    }
+
+    @Test
+    fun `adb connect takes an optional port and adb shell one command`() {
+        val connect = devices(""""action":"adb-connect","id":"lan-gtv"""")
+        assertNull(connect.port)
+        assertEquals(
+            4444,
+            devices(""""action":"adb-connect","id":"lan-gtv","port":4444""").port,
+        )
+        assertEquals(
+            "puerto inválido",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"adb-connect","id":"lan-gtv","port":0}}""").error,
+        )
+        val shell = devices(""""action":"adb-shell","id":"lan-gtv","cmd":"getprop ro.product.model"""")
+        assertEquals("getprop ro.product.model", shell.cmd)
+        assertEquals(
+            "falta el comando",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"adb-shell","id":"lan-gtv"}}""").error,
+        )
+        assertEquals(
+            "comando demasiado largo",
+            invalid(
+                """{"id":"phc-1","type":"devices","args":{""" +
+                    """"action":"adb-shell","id":"lan-gtv","cmd":"${"x".repeat(2001)}"}}"""
+            ).error,
+        )
+    }
+
+    @Test
+    fun `care keys are only accepted by care actions`() {
+        assertEquals(
+            "argumento no permitido",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"list","op":"info"}}""").error,
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"set","id":"lan-tv","key":"x"}}""").error,
+        )
+    }
+
+    @Test
     fun `set carries no approval because it only labels`() {
         val command = devices(""""action":"set","id":"lan-tv","room":"Living"""")
         assertNull(command.approval)

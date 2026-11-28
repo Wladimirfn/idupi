@@ -20,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -32,6 +33,10 @@ import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanKind
 import com.idupi.app.data.lan.LanPermissions
 import com.idupi.app.data.lan.canRepeat
+import com.idupi.app.data.lan.care.CareCatalog
+import com.idupi.app.data.lan.care.CareNeed
+import com.idupi.app.data.lan.care.CareOption
+import com.idupi.app.data.lan.care.CareRisk
 import com.idupi.app.data.lan.wireName
 import com.idupi.app.viewmodel.HomeRemoteState
 import com.idupi.app.viewmodel.HomeSheetState
@@ -292,6 +297,10 @@ private fun HomeSheetHost(viewModel: HomeViewModel) {
             onSetRoom = viewModel::setRoom,
             onAddRoom = viewModel::addRoom,
             onSetNickname = viewModel::setNickname,
+            onApplyCare = viewModel::applyCare,
+            onRevertCare = viewModel::revertCare,
+            onAdbPair = { port, code -> viewModel.pairAdb(port, code) },
+            onAdbConnect = viewModel::connectAdb,
         )
     }
 }
@@ -305,8 +314,14 @@ private fun HomeDeviceSheet(
     onSetRoom: (String?) -> Unit,
     onAddRoom: (String) -> Unit,
     onSetNickname: (String) -> Unit,
+    onApplyCare: (String) -> Unit,
+    onRevertCare: (String) -> Unit,
+    onAdbPair: (Int, String) -> Unit,
+    onAdbConnect: (Int?) -> Unit,
 ) {
     var newRoomDialog by remember { mutableStateOf(false) }
+    var explainKey by remember(sheet.device.device.id) { mutableStateOf<String?>(null) }
+    val explainOption = sheet.careOptions.firstOrNull { it.key == explainKey }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -447,6 +462,14 @@ private fun HomeDeviceSheet(
                 onRun = onRun,
             )
         }
+
+        if (sheet.careOptions.isNotEmpty()) {
+            Divider(color = SlateBorder)
+            CareSection(
+                options = sheet.careOptions,
+                onOpen = { option -> explainKey = option.key },
+            )
+        }
     }
 
     if (newRoomDialog) {
@@ -458,6 +481,245 @@ private fun HomeDeviceSheet(
             },
         )
     }
+
+    if (explainOption != null) {
+        CareExplanationDialog(
+            sheet = sheet,
+            option = explainOption,
+            onApply = onApplyCare,
+            onRevert = onRevertCare,
+            onAdbPair = onAdbPair,
+            onAdbConnect = onAdbConnect,
+            onDismiss = { explainKey = null },
+        )
+    }
+}
+
+@Composable
+private fun CareSection(options: List<CareOption>, onOpen: (CareOption) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+        Text("Cuidar", style = AppTypography.titleSmall, color = TextSecondary)
+        Text(
+            "Opciones para esta TV; tú eliges. Cada una dice el riesgo y cómo deshacerla.",
+            style = AppTypography.bodySmall,
+            color = TextSecondary,
+        )
+        options.forEach { option ->
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpen(option) },
+                shape = AppShapes.card,
+                color = SlateBg,
+            ) {
+                Row(
+                    modifier = Modifier.padding(AppSpacing.md),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                    ) {
+                        Text(option.title, style = AppTypography.bodySmall, color = TextPrimary)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RiskChip(option.risk)
+                            ReversibleIcon(option.reversible)
+                            NeedChip(option.need)
+                        }
+                    }
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = "Ver ${option.title}",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RiskChip(risk: CareRisk) {
+    val color = when (risk) {
+        CareRisk.LOW -> StatusConnected
+        CareRisk.MEDIUM -> Color(0xFFD9A441)
+        CareRisk.HIGH -> StatusError
+    }
+    Text(
+        text = risk.label,
+        style = AppTypography.bodySmall,
+        color = color,
+        modifier = Modifier
+            .clip(AppShapes.button)
+            .background(color.copy(alpha = 0.15f))
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun ReversibleIcon(reversible: Boolean) {
+    Icon(
+        imageVector = if (reversible) Icons.Default.Undo else Icons.Default.Block,
+        contentDescription = if (reversible) "Reversible" else "No reversible",
+        tint = TextSecondary,
+        modifier = Modifier.size(16.dp),
+    )
+}
+
+@Composable
+private fun NeedChip(need: CareNeed) {
+    if (need == CareNeed.NONE) return
+    Text(
+        text = need.label,
+        style = AppTypography.bodySmall,
+        color = TextSecondary,
+        modifier = Modifier
+            .clip(AppShapes.button)
+            .background(SlateBorder.copy(alpha = 0.5f))
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun CareExplanationDialog(
+    sheet: HomeSheetState,
+    option: CareOption,
+    onApply: (String) -> Unit,
+    onRevert: (String) -> Unit,
+    onAdbPair: (Int, String) -> Unit,
+    onAdbConnect: (Int?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val applied = option.key in sheet.careApplied
+    val busy = sheet.careBusyKey == option.key
+    var pairingPort by remember(option.key) { mutableStateOf("") }
+    var pairingCode by remember(option.key) { mutableStateOf("") }
+    var connectPort by remember(option.key) { mutableStateOf("") }
+    val validPairing = pairingPort.toIntOrNull()?.let { it in 1..65535 } == true &&
+        pairingCode.length == 6
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(option.title, style = AppTypography.bodyLarge, color = TextPrimary) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RiskChip(option.risk)
+                    ReversibleIcon(option.reversible)
+                    NeedChip(option.need)
+                }
+                Text(
+                    CareCatalog.explain(option),
+                    style = AppTypography.bodySmall,
+                    color = TextPrimary,
+                )
+                if (option.need == CareNeed.ADB_PAIRING) {
+                    Divider(color = SlateBorder)
+                    Text("Activar adb", style = AppTypography.titleSmall, color = TextSecondary)
+                    Text(
+                        "En la TV: Ajustes > Sistema > Acerca de > Compilación (7 toques) > " +
+                            "Opciones de desarrollador > Depuración inalámbrica > Vincular " +
+                            "con código. Copia el puerto y el código.",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                        OutlinedTextField(
+                            value = pairingPort,
+                            onValueChange = { pairingPort = it.filter(Char::isDigit).take(5) },
+                            label = { Text("Puerto", style = AppTypography.bodySmall) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = pairingCode,
+                            onValueChange = { pairingCode = it.filter(Char::isDigit).take(6) },
+                            label = { Text("Código", style = AppTypography.bodySmall) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Button(
+                        onClick = { onAdbPair(pairingPort.toIntOrNull() ?: 0, pairingCode) },
+                        enabled = validPairing && !sheet.adbBusy,
+                        shape = AppShapes.button,
+                    ) {
+                        Text(
+                            if (sheet.adbBusy) "Vinculando…" else "Vincular adb",
+                            style = AppTypography.bodySmall,
+                        )
+                    }
+                    sheet.adbTarget?.let { target ->
+                        Text(
+                            "adb guardado en ${target.host}:${target.port}",
+                            style = AppTypography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = connectPort,
+                            onValueChange = { connectPort = it.filter(Char::isDigit).take(5) },
+                            label = {
+                                Text("Conexión (opcional)", style = AppTypography.bodySmall)
+                            },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { onAdbConnect(connectPort.toIntOrNull()) },
+                            enabled = !sheet.adbBusy,
+                        ) {
+                            Text("Conectar", style = AppTypography.bodySmall, color = PrimaryIndigo)
+                        }
+                    }
+                }
+                if (sheet.helpStatus.isNotBlank()) {
+                    Text(
+                        sheet.helpStatus,
+                        style = AppTypography.bodySmall,
+                        color = if (sheet.helpFailed) StatusError else TextSecondary,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (applied) {
+                TextButton(
+                    onClick = { onRevert(option.key) },
+                    enabled = !busy && sheet.careBusyKey == null,
+                ) {
+                    Text(if (busy) "Deshaciendo…" else "Deshacer", style = AppTypography.bodySmall)
+                }
+            } else {
+                TextButton(
+                    onClick = { onApply(option.key) },
+                    enabled = !busy && sheet.careBusyKey == null,
+                ) {
+                    Text(if (busy) "Aplicando…" else "Aplicar", style = AppTypography.bodySmall)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cerrar", style = AppTypography.bodySmall)
+            }
+        },
+    )
 }
 
 /** Fixed-height status slot: a command never pushes the remote around. */
