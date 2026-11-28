@@ -41,8 +41,8 @@ android {
         // "which APK am I running" is answerable from the system settings.
         // Same-versionCode installs get silently skipped by some phone
         // installers -- that is how a stale build masqueraded as the new one.
-        versionCode = 92
-        versionName = "1.91-guardian"
+        versionCode = 93
+        versionName = "1.92-ram-sin-silenciar"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

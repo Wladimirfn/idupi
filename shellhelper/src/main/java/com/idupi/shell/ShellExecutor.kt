@@ -318,8 +318,13 @@ class ShellExecutor(private val context: Context) {
                 skipped += packageName
                 continue
             }
-            val stopped = run(listOf("/system/bin/am", "force-stop", packageName), TIMEOUT_MS)
-            if (!stopped.ok) failed += packageName
+            // `am kill` ends the package's background processes without the
+            // "stopped" state that `force-stop` leaves: a force-stopped app
+            // receives no push until the owner opens it again, which silenced
+            // followed chat apps (Instagram) after a live free-ram on
+            // 2026-11-28. The freed RAM is the same.
+            val killed = run(listOf("/system/bin/am", "kill", packageName), TIMEOUT_MS)
+            if (!killed.ok) failed += packageName
         }
         Thread.sleep(RAM_SETTLE_MS)
         val (after, _) = memoryTotalsBytes()
@@ -334,7 +339,7 @@ class ShellExecutor(private val context: Context) {
                 append(" Omitidas (protegidas): ${skipped.joinToString(", ")}.")
             }
             if (failed.isNotEmpty()) {
-                append(" No se pudieron detener: ${failed.joinToString(", ")}.")
+                append(" No se pudieron cerrar: ${failed.joinToString(", ")}.")
             }
         }
         return ShellExecution(true, text, "exec")

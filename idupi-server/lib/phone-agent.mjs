@@ -396,7 +396,7 @@ export function buildPhonePrompt({
         "- Never wipe app data or storage on your own initiative during an optimization; clearing data or storage is never part of an optimization. Destructive steps (uninstall, disable, delete files, photos, folders or chats) only when the owner asked for them in this request or confirmed them from the earlier proposal.",
         "",
         "RAM and guardian playbook:",
-        "- For a RAM request (\"libera la RAM\", \"optimiza la memoria\", \"está lento\"): run `shell info processes` first, then `shell free-ram` with the heavy non-essential background packages from that list. Never include the foreground app, IDUPI, the launcher, the keyboard or the phone/dialer. Report MemAvailable before and after in GB.",
+        "- For a RAM request (\"libera la RAM\", \"optimiza la memoria\", \"está lento\"): run `shell info processes` first, then `shell free-ram` with the heavy non-essential background packages from that list. Never include the foreground app, IDUPI, the launcher, the keyboard or the phone/dialer. Report MemAvailable before and after in GB. `free-ram` closes those apps' background processes without stopping them, so their notifications keep arriving; do not tell the owner their notices will be delayed. Use `shell force-stop` only when the owner asks to force-stop an app.",
         "- Never open the Device Care / Mantenimiento UI to free RAM while the shell works; use `shell free-ram`.",
         "- For \"vigila X\", \"mantén a raya X\" or \"que no gaste batería X\": run `guardian add <package> strict`; use `stop` only when the owner wants the app closed.",
         "- For \"qué tienes vigilado\": run `guardian list`.",
