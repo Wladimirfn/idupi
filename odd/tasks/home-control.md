@@ -64,14 +64,14 @@ community-tools research.
 - [x] T3 Server: `devices` room/nickname fields + `devices set` (room,
       nickname), prompt rules for room-qualified requests. Tests.
 - [x] T4 Plan C + D from T1 (tasks T6-T8 below).
-- [ ] T6 App: Android/Google TV care over network adb with the existing
+- [x] T6 App: Android/Google TV care over network adb with the existing
       libadb client: pair with the TV's Wireless debugging code (or 5555 +
       RSA prompt), then `devices care <id> <optimize|updates|ads>`:
       optimize = trim-caches + storage report (force-stop only on request);
       updates = build/security patch + open the update screen; ads = list the
       vetted candidates present and disable only the ones the owner approves,
       originals recorded and restorable; never launcherx/gms/setupwraith.
-- [ ] T7 App: LG/Samsung/Roku care as a ranked options menu (official and
+- [x] T7 App: LG/Samsung/Roku care as a ranked options menu (official and
       community methods: ads, ACR, telemetry, optimize, updates) with risk,
       reversibility and revert; the agent runs the owner's pick over SSAP /
       ECP / Tizen, or guides step by step when only the TV remote can do it.
@@ -83,7 +83,7 @@ community-tools research.
       `/proc/net/arp`, bounded ping sweep), IEEE OUI vendor downloaded and
       cached, private-MAC label, rooms/nicknames for every device, "equipo
       nuevo visto" notice (opt-in).
-- [ ] T9 Server: `devices care` + inventory commands, prompt playbook.
+- [x] T9 Server: `devices care` + inventory commands, prompt playbook.
 - [ ] T5 Live: "sube el volumen a 30 en la tele del cuarto" from the bubble.
 
 ## Checks
@@ -100,3 +100,6 @@ community-tools research.
 | T2 | 867c5f6 | work-1: Hogar drawer destination after Dashboard (Ajustes keeps a one-line link), rooms grouping (defaults + custom, "Sin habitación" last), device sheet (nickname, room picker, Vincular/PIN, remote); remote redesign (fixed 24 dp status line, circular D-pad with icons + round OK, volume rocker, mute, power, home/back, app chips only with launch, disabled not hidden, haptics, one command in flight, volume repeat, list and sheet state split); LanHome store + matcher (cuarto/dormitorio/LG/living, ambiguity, room default); `devices set`; 8-column list lines. App 1901 ok. 1.96-hogar (versionCode 97) installed by adb; server restarted (4cb6ebc live). |
 | Live T2 | 04dfed1 | 11:53 owner: Ajustes vanished from the drawer after Hogar was added (11 items, no scroll). Fix: scrollable destination list, compact header; 1.97-menu (versionCode 98) by adb. Owner 11:58: "ya apareció, perfecto, corriendo bien". |
 | Research 2 | odd/research/tv-cleanup-options.md | consult-1: clean-your-tv-lg-webos, lglow, tv-detox, cleanyourtv, free-my-tv, tellyscope (GPL), tcl optimizer; ranked LG and Google TV menus with exact SSAP/Luna/adb calls, risk and revert. |
+| T6+T7 | b3b39b5 | work-1: `data/lan/care/` CareCatalog (LG 8, Google TV 5, Samsung 2, Roku 3) with why/why-not/revert/steps; LG SSAP + Luna-alert apply with originals in noBackupFilesDir `lan/care.json` and read-back verified/unverified; revert by recorded values; Android TV `TvAdbClient` (separate libadb manager per target, same AdbKeyStore), adb-pair/connect/shell (8 KB cap), info/updates/optimize, telemetry disable only feedback + remotecontrol.logging; Hogar "Cuidar" section + "Activar adb" flow. App 1927 ok. |
+| T9 | 14cd5c7 | work-2: care/explain/apply/revert/adb-pair/adb-connect/adb-shell validation, risk, CLI, advisor playbook. Touched tests 154 ok. |
+| Live smoke | - | 1.98-cuidar-tv (versionCode 99) by adb; server restarted. `devices care LG options` lists the 8 LG options; `care info/updates` only return the platform name + guided update path (getCurrentSWInformation likely denied: needs READ_UPDATE_INFO; follow-up). Nothing applied yet: owner picks. |
