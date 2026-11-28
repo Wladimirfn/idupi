@@ -30,10 +30,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +61,10 @@ import com.idupi.app.data.phone.control.PhoneCommandLogEntry
 import com.idupi.app.data.phone.control.PhoneCommandLogFormat
 import com.idupi.app.data.phone.control.accessibilitySettingsIntent
 import com.idupi.app.data.phone.control.isAccessibilityControlEnabled
+import com.idupi.app.data.phone.guardian.GuardianEntry
+import com.idupi.app.data.phone.guardian.GuardianLevel
+import com.idupi.app.data.phone.guardian.lineText
+import com.idupi.app.data.phone.guardian.GuardianSuggestion
 import com.idupi.app.data.phone.isUsageAccessGranted
 import com.idupi.app.data.phone.usageAccessSettingsIntent
 import com.idupi.app.domain.model.PhoneApproval
@@ -77,6 +83,7 @@ import com.idupi.app.ui.theme.TextSecondary
 import com.idupi.app.viewmodel.PhoneAgentReportState
 import com.idupi.app.viewmodel.PhoneAgentSettingsViewModel
 import com.idupi.app.viewmodel.PhoneApprovalsState
+import com.idupi.app.viewmodel.PhoneGuardianState
 
 /**
  * Ajustes > ASISTENTE DEL TELÉFONO (phone-agent T2/T3): status reporting, the
@@ -96,6 +103,7 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
     val report by viewModel.reportState.collectAsState()
     val recentCommands by viewModel.recentCommands.collectAsState()
     val approvals by viewModel.approvals.collectAsState()
+    val guardianState by viewModel.guardian.collectAsState()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -132,6 +140,10 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
     // One immediate pending refresh while the section is visible. The 10 s poll
     // lives in PhoneApprovals and feeds the same store Alertas reads.
     LaunchedEffect(Unit) { viewModel.startApprovalPolling() }
+
+    // phone-guardian T2: the card reads the persisted watch list and the OEM
+    // suggestions for this phone each time the section appears.
+    LaunchedEffect(Unit) { viewModel.refreshGuardian() }
 
     val phoneStatePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -212,6 +224,16 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
         DigitalAssistantCard(
             roleHeld = assistantRoleHeld,
             onChooseAssistant = { openAssistantSettings(context) },
+        )
+
+        GuardianCard(
+            state = guardianState,
+            onEnabledChange = viewModel::setGuardianEnabled,
+            onLevelChange = viewModel::setGuardianLevel,
+            onRemove = viewModel::removeGuardianEntry,
+            onAddSuggestion = viewModel::addGuardianSuggestion,
+            onRunNow = viewModel::runGuardianNow,
+            onDismissMessage = viewModel::clearGuardianMessage,
         )
 
         // Empty state stays hidden: the card only exists when something needs
@@ -897,6 +919,238 @@ private fun DigitalAssistantCard(
         }
     }
 }
+
+/**
+ * phone-guardian T2: "Guardián del teléfono". Off by default; when on, the
+ * watch list is applied by the 6 h pass and at screen off, and the owner can
+ * add OEM suggestions with one tap. Levels cycle with the chip; removing a row
+ * restores that app (background allow + standby active).
+ */
+@Composable
+private fun GuardianCard(
+    state: PhoneGuardianState,
+    onEnabledChange: (Boolean) -> Unit,
+    onLevelChange: (String, GuardianLevel) -> Unit,
+    onRemove: (String) -> Unit,
+    onAddSuggestion: (GuardianSuggestion) -> Unit,
+    onRunNow: () -> Unit,
+    onDismissMessage: () -> Unit,
+) {
+    val context = LocalContext.current
+    val labelFor = remember(context) { AppLabels.resolver(context) }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(SlateBorder, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.PhoneAndroid,
+                        contentDescription = null,
+                        tint = if (state.enabled) StatusConnected else TextSecondary
+                    )
+                }
+                Spacer(modifier = Modifier.width(AppSpacing.lg))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Guardián del teléfono",
+                        style = AppTypography.bodyLarge,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "Mantiene a raya las apps que gastan batería o datos, " +
+                            "con un pase cada 6 horas y al apagar la pantalla.",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+                Switch(
+                    checked = state.enabled,
+                    onCheckedChange = onEnabledChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = PrimaryIndigo,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = SlateBg,
+                        uncheckedBorderColor = SlateBorder
+                    )
+                )
+            }
+
+            state.message?.let { message ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = message,
+                        style = AppTypography.bodySmall,
+                        color = StatusError,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onDismissMessage) {
+                        Text("Cerrar", style = AppTypography.bodySmall)
+                    }
+                }
+            }
+
+            if (!state.enabled) {
+                Text(
+                    text = "Apagado: ninguna app se limita y no corre ningún pase.",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary
+                )
+            } else {
+                Divider(color = SlateBorder)
+
+                if (state.entries.isEmpty()) {
+                    Text(
+                        text = "La lista está vacía. Añade una app desde «Sugeridas» o pide " +
+                            "al agente «vigila <app>».",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary
+                    )
+                } else {
+                    state.entries.forEach { entry ->
+                        GuardianEntryRow(
+                            entry = entry,
+                            label = labelFor(entry.packageName) ?: entry.packageName,
+                            onLevelChange = { level -> onLevelChange(entry.packageName, level) },
+                            onRemove = { onRemove(entry.packageName) },
+                        )
+                    }
+                }
+
+                if (state.suggestions.isNotEmpty()) {
+                    Divider(color = SlateBorder)
+                    Text(
+                        text = "Sugeridas para este teléfono",
+                        style = AppTypography.bodySmall,
+                        color = TextPrimary
+                    )
+                    state.suggestions.forEach { suggestion ->
+                        GuardianSuggestionRow(
+                            suggestion = suggestion,
+                            label = labelFor(suggestion.packageName) ?: suggestion.label,
+                            onAdd = { onAddSuggestion(suggestion) },
+                        )
+                    }
+                }
+
+                Divider(color = SlateBorder)
+
+                Button(
+                    onClick = onRunNow,
+                    enabled = !state.busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = AppShapes.button,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryIndigo,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(
+                        if (state.busy) "Pasando…" else "Pasar ahora",
+                        style = AppTypography.bodySmall
+                    )
+                }
+
+                state.report?.let { report ->
+                    Text(
+                        text = report.lineText(),
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuardianEntryRow(
+    entry: GuardianEntry,
+    label: String,
+    onLevelChange: (GuardianLevel) -> Unit,
+    onRemove: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = label, style = AppTypography.bodySmall, color = TextPrimary)
+            Text(
+                text = entry.packageName,
+                style = AppTypography.bodySmall,
+                color = TextSecondary
+            )
+        }
+        FilterChip(
+            selected = false,
+            onClick = { onLevelChange(nextGuardianLevel(entry.level)) },
+            label = {
+                Text(entry.level.label, style = AppTypography.bodySmall)
+            }
+        )
+        Spacer(modifier = Modifier.width(AppSpacing.sm))
+        TextButton(onClick = onRemove) {
+            Text("Quitar", style = AppTypography.bodySmall, color = StatusError)
+        }
+    }
+}
+
+@Composable
+private fun GuardianSuggestionRow(
+    suggestion: GuardianSuggestion,
+    label: String,
+    onAdd: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = label, style = AppTypography.bodySmall, color = TextPrimary)
+            if (suggestion.reason.isNotBlank()) {
+                Text(
+                    text = suggestion.reason,
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(AppSpacing.sm))
+        TextButton(onClick = onAdd) {
+            Text("Añadir", style = AppTypography.bodySmall, color = PrimaryIndigo)
+        }
+    }
+}
+
+/** None -> background -> strict -> stop -> none; the chip is the level picker. */
+internal fun nextGuardianLevel(level: GuardianLevel): GuardianLevel = when (level) {
+    GuardianLevel.NONE -> GuardianLevel.BACKGROUND
+    GuardianLevel.BACKGROUND -> GuardianLevel.STRICT
+    GuardianLevel.STRICT -> GuardianLevel.STOP
+    GuardianLevel.STOP -> GuardianLevel.NONE
+}
+
 
 @Composable
 private fun RecentCommandRow(entry: PhoneCommandLogEntry) {

@@ -58,6 +58,10 @@ class ShellBridgeClient private constructor(private val appContext: Context) {
             operation.packageName()?.let { putString(EXTRA_PACKAGE, it) }
             operation.mode()?.let { putString(EXTRA_MODE, it.wire) }
             operation.topic()?.let { putString(EXTRA_TOPIC, it.wire) }
+            (operation as? ShellOperation.FreeRam)?.let {
+                putStringArrayList(EXTRA_PACKAGES, ArrayList(it.packages))
+            }
+            operation.bucket()?.let { putString(EXTRA_BUCKET, it.wire) }
         }
         val aggregate = operation is ShellOperation.TrimCaches
         val uninstall = operation is ShellOperation.Uninstall
@@ -215,6 +219,8 @@ class ShellBridgeClient private constructor(private val appContext: Context) {
         private const val EXTRA_TOPIC = "topic"
         private const val EXTRA_CHANNEL_ID = "channelId"
         private const val EXTRA_IMPORTANCE = "importance"
+        private const val EXTRA_PACKAGES = "packages"
+        private const val EXTRA_BUCKET = "bucket"
 
         private const val EXTRA_OK = "ok"
         private const val EXTRA_TEXT = "text"

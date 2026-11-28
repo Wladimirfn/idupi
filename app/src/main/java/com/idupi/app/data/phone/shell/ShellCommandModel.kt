@@ -17,10 +17,27 @@ enum class ShellTopic(val wire: String) {
     MEMORY("memory"),
     BATTERY("battery"),
     PACKAGES("packages"),
+
+    /** phone-guardian T2: per-process PSS, top 20. */
+    PROCESSES("processes"),
     ;
 
     companion object {
         fun fromWire(value: String?): ShellTopic? = entries.firstOrNull { it.wire == value }
+    }
+}
+
+/** App standby buckets the guardian may set (phone-guardian T2). */
+enum class StandbyBucket(val wire: String) {
+    ACTIVE("active"),
+    WORKING_SET("working_set"),
+    FREQUENT("frequent"),
+    RARE("rare"),
+    RESTRICTED("restricted"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): StandbyBucket? = entries.firstOrNull { it.wire == value }
     }
 }
 
@@ -39,6 +56,12 @@ sealed interface ShellOperation {
     data class Uninstall(val packageName: String) : ShellOperation
 
     data class Info(val topic: ShellTopic) : ShellOperation
+
+    /** phone-guardian T2: `am kill-all` plus an optional force-stop list. */
+    data class FreeRam(val packages: List<String> = emptyList()) : ShellOperation
+
+    /** phone-guardian T2: `am set-standby-bucket`. */
+    data class Standby(val packageName: String, val bucket: StandbyBucket) : ShellOperation
 
     /** Runs in the app: sizes, usage and cleanup candidates (T4b). */
     data object Scan : ShellOperation
@@ -81,6 +104,9 @@ object ShellCommandRules {
         "com.google.android.gms",
         "com.sec.android.app.launcher",
         "com.samsung.android.honeyboard",
+        // phone-guardian T2: both stock dialers are never restricted.
+        "com.samsung.android.dialer",
+        "com.google.android.dialer",
     )
 
     fun isProtected(packageName: String): Boolean = packageName in PROTECTED_PACKAGES
@@ -90,6 +116,8 @@ object ShellCommandRules {
         is ShellOperation.TrimCaches,
         is ShellOperation.ForceStop,
         is ShellOperation.Background,
+        is ShellOperation.FreeRam,
+        is ShellOperation.Standby,
         -> ShellRisk.OPTIMIZATION
         is ShellOperation.Disable, is ShellOperation.Uninstall -> ShellRisk.DESTRUCTIVE
         is ShellOperation.Batch -> ShellRisk.PLAN
@@ -109,6 +137,8 @@ fun ShellOperation.wireAction(): String = when (this) {
     is ShellOperation.Enable -> "enable"
     is ShellOperation.Uninstall -> "uninstall"
     is ShellOperation.Info -> "info"
+    is ShellOperation.FreeRam -> "free-ram"
+    is ShellOperation.Standby -> "standby"
     is ShellOperation.Scan -> "scan"
     is ShellOperation.Batch -> "batch"
 }
@@ -119,11 +149,15 @@ fun ShellOperation.packageName(): String? = when (this) {
     is ShellOperation.Disable -> packageName
     is ShellOperation.Enable -> packageName
     is ShellOperation.Uninstall -> packageName
+    is ShellOperation.Standby -> packageName
     else -> null
 }
 
 fun ShellOperation.mode(): ShellMode? =
     (this as? ShellOperation.Background)?.mode
+
+fun ShellOperation.bucket(): StandbyBucket? =
+    (this as? ShellOperation.Standby)?.bucket
 
 fun ShellOperation.topic(): ShellTopic? =
     (this as? ShellOperation.Info)?.topic
@@ -141,6 +175,8 @@ fun ShellOperation.summary(): String = when (this) {
     is ShellOperation.Enable -> "enable $packageName"
     is ShellOperation.Uninstall -> "uninstall $packageName"
     is ShellOperation.Info -> "info ${topic.wire}"
+    is ShellOperation.FreeRam -> "free-ram ${packages.size} apps"
+    is ShellOperation.Standby -> "standby $packageName ${bucket.wire}"
     is ShellOperation.Scan -> "scan"
     is ShellOperation.Batch -> "batch ${steps.size} pasos"
 }

@@ -22,6 +22,7 @@ import com.idupi.app.data.inbox.InboxSession
 import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.inbox.chat.ChatTitleStore
 import com.idupi.app.data.inbox.inboxConversationKey
+import com.idupi.app.data.phone.ActiveWindowPackage
 import com.idupi.app.data.phone.PhoneStatusReporting
 import com.idupi.app.data.phone.contacts.AndroidContacts
 import com.idupi.app.data.phone.contacts.ContactCandidate
@@ -30,6 +31,14 @@ import com.idupi.app.data.phone.contacts.ContactMatcher
 import com.idupi.app.data.phone.approval.ApprovalGate
 import com.idupi.app.data.phone.approval.ApprovalGateResult
 import com.idupi.app.data.phone.approval.ApprovalLedger
+import com.idupi.app.data.phone.guardian.GuardianLevel
+import com.idupi.app.data.phone.guardian.GuardianReport
+import com.idupi.app.data.phone.guardian.GuardianRunner
+import com.idupi.app.data.phone.guardian.GuardianScheduler
+import com.idupi.app.data.phone.guardian.GuardianSource
+import com.idupi.app.data.phone.guardian.GuardianStore
+import com.idupi.app.data.phone.guardian.commandText
+import com.idupi.app.data.phone.guardian.guardianListText
 import com.idupi.app.data.phone.shell.BatchStepOutcome
 import com.idupi.app.data.phone.shell.BridgeResult
 import com.idupi.app.data.phone.shell.BridgeUnavailableException
@@ -86,6 +95,7 @@ class PhoneCommandExecutor(
             is PhoneCommand.Contacts -> contacts(command)
             is PhoneCommand.OpenAlert -> openAlert(command)
             is PhoneCommand.Shell -> shell(command)
+            is PhoneCommand.Guardian -> guardian(command)
             is PhoneCommand.Wait -> {
                 delay(command.millis.toLong())
                 CommandOutcome.success()
@@ -836,12 +846,30 @@ class PhoneCommandExecutor(
                 ApprovalGateResult.Allowed -> Unit
             }
         }
+        // phone-guardian T2: the app in front is never stopped or restricted by
+        // an interactive shell command. The helper re-checks what it can; this
+        // covers the foreground package only the accessibility window knows.
+        protectForeground(command.operation)?.let { return CommandOutcome.failure(it) }
 
         return when (val operation = command.operation) {
             is ShellOperation.Scan -> scan()
             is ShellOperation.Batch -> batch(operation)
             else -> executeShellOperation(operation)
         }
+    }
+
+    /** The current foreground package, when it is one of the targets. */
+    private fun protectForeground(operation: ShellOperation): String? {
+        val current = ActiveWindowPackage.current() ?: return null
+        val targets = when (operation) {
+            is ShellOperation.ForceStop -> listOf(operation.packageName)
+            is ShellOperation.Standby -> listOf(operation.packageName)
+            is ShellOperation.FreeRam -> operation.packages
+            is ShellOperation.Batch,
+            -> return operation.steps.firstNotNullOfOrNull(::protectForeground)
+            else -> return null
+        }
+        return if (current in targets) "paquete protegido" else null
     }
 
     /**
@@ -933,6 +961,81 @@ class PhoneCommandExecutor(
                 )
             },
         )
+    }
+
+    // --- phone guardian (phone-guardian T2) --------------------------------
+
+    /**
+     * Owns the watch list and the pass. `list` is free and `remove` only
+     * restores the app, so neither needs a gate; `add` and `run` change the
+     * phone and check the same optimization approval as a shell step. `add`
+     * turns the switch on: the owner (or the PC acting for them) explicitly
+     * asked to keep that app in check.
+     */
+    private suspend fun guardian(command: PhoneCommand.Guardian): CommandOutcome {
+        if (command.action == "list") {
+            return CommandOutcome.success(buildJsonObject {
+                put("text", guardianListText(GuardianStore(service).load()))
+            })
+        }
+        // `remove` restores the app's normal behaviour: it never needs a gate.
+        if (command.action != "remove") {
+            when (val gate = ApprovalGate.checkShell(
+                command.approval,
+                ShellRisk.OPTIMIZATION,
+                ledger,
+                nowMillis(),
+            )) {
+                is ApprovalGateResult.Refused -> return CommandOutcome.failure(gate.error)
+                ApprovalGateResult.Allowed -> Unit
+            }
+        }
+
+        val store = GuardianStore(service)
+        return when (command.action) {
+            "add" -> {
+                val pkg = command.packageName ?: return CommandOutcome.failure("falta el paquete")
+                if (ShellCommandRules.isProtected(pkg)) {
+                    return CommandOutcome.failure("paquete protegido")
+                }
+                val level = GuardianLevel.fromWire(command.level)
+                    ?: return CommandOutcome.failure("nivel inválido")
+                store.setEnabled(true)
+                val state = store.add(
+                    packageName = pkg,
+                    level = level,
+                    source = GuardianSource.OWNER,
+                )
+                val entry = state.entries.first { it.packageName == pkg }
+                GuardianRunner(service).applyEntry(entry)
+                GuardianScheduler.attach(service)
+                CommandOutcome.success(buildJsonObject {
+                    put("text", "Guardián: $pkg en nivel ${level.wire}.")
+                })
+            }
+            "remove" -> {
+                val pkg = command.packageName ?: return CommandOutcome.failure("falta el paquete")
+                store.remove(pkg)
+                GuardianRunner(service).restorePackage(pkg)
+                CommandOutcome.success(buildJsonObject {
+                    put("text", "Guardián: $pkg fuera de la lista.")
+                })
+            }
+            "run" -> {
+                if (!store.load().enabled) {
+                    return CommandOutcome.failure("el guardián está apagado")
+                }
+                val report: GuardianReport = GuardianRunner(service).runPass(screenOff = false)
+                CommandOutcome.success(buildJsonObject {
+                    put("text", report.commandText())
+                    put("apps", report.apps)
+                    put("failures", report.failures)
+                    report.ramBeforeMb?.let { put("ramBeforeMb", it) }
+                    report.ramAfterMb?.let { put("ramAfterMb", it) }
+                })
+            }
+            else -> CommandOutcome.failure("acción inválida")
+        }
     }
 
     // --- settings (phone-dashboard, T7) -------------------------------------

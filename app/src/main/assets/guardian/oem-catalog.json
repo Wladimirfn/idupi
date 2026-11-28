@@ -1,0 +1,26 @@
+{
+  "samsung": [],
+  "motorola": [],
+  "xiaomi": [],
+  "honor": [],
+  "common": [
+    {
+      "package": "com.facebook.appmanager",
+      "label": "Facebook App Manager",
+      "reason": "Actualizaciones y telemetría de Facebook en segundo plano",
+      "level": "strict"
+    },
+    {
+      "package": "com.facebook.services",
+      "label": "Facebook Services",
+      "reason": "Servicios de Facebook que corren en segundo plano",
+      "level": "strict"
+    },
+    {
+      "package": "com.facebook.system",
+      "label": "Facebook System",
+      "reason": "Componente de sistema de Facebook que corre en segundo plano",
+      "level": "strict"
+    }
+  ]
+}

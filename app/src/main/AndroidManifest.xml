@@ -98,6 +98,13 @@
         <package android:name="com.strava" />
         <package android:name="com.huawei.health" />
         <package android:name="com.hihonor.health" />
+        <!-- Phone guardian (phone-guardian T2): the shipped OEM catalog lists
+             one package per entry so "installed-only" can be checked without
+             QUERY_ALL_PACKAGES. A new catalog entry also declares its package
+             here. -->
+        <package android:name="com.facebook.appmanager" />
+        <package android:name="com.facebook.services" />
+        <package android:name="com.facebook.system" />
         <!-- Phone shell (phone-shell T3b): the app checks the helper's install
              state and version through PackageManager. -->
         <package android:name="com.idupi.shell" />

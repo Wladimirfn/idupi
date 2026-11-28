@@ -1,12 +1,15 @@
 package com.idupi.app.data.phone.control
 
+import com.idupi.app.data.phone.guardian.GuardianLevel
 import com.idupi.app.data.phone.shell.PackageNames
 import com.idupi.app.data.phone.shell.ShellCommandRules
 import com.idupi.app.data.phone.shell.ShellMode
 import com.idupi.app.data.phone.shell.ShellOperation
 import com.idupi.app.data.phone.shell.ShellTopic
+import com.idupi.app.data.phone.shell.StandbyBucket
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -242,6 +245,68 @@ object CommandParser {
                 )
             }
             "shell" -> shellCommand(id, expiresAt, args, approval)
+            "guardian" -> {
+                // phone-guardian T2: the app owns the watch list and the pass.
+                unknownArg(args, setOf("action", "package", "level") + APPROVAL_ARG_KEYS)
+                    ?.let { return invalid(id, type, it) }
+                val action = args.string("action")?.takeIf { it.isNotBlank() }
+                    ?: return invalid(id, type, "falta la acción")
+                val packageName = args.string("package")?.takeIf { it.isNotBlank() }
+                val rawLevel = args.string("level")?.takeIf { it.isNotBlank() }
+                val level = rawLevel?.let(GuardianLevel::fromWire)
+                return when (action) {
+                    "list", "run" -> {
+                        if (packageName != null || rawLevel != null) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Guardian(
+                                id,
+                                expiresAt,
+                                action,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    "add" -> {
+                        val pkg = packageName
+                            ?: return invalid(id, type, "falta el paquete")
+                        if (!isValidPackageName(pkg) || pkg.length > MAX_APP_CHARS) {
+                            return invalid(id, type, "paquete inválido")
+                        }
+                        val requestedLevel = level
+                            ?: return invalid(id, type, "nivel inválido")
+                        CommandParseResult.Valid(
+                            PhoneCommand.Guardian(
+                                id,
+                                expiresAt,
+                                action = "add",
+                                packageName = pkg,
+                                level = requestedLevel.wire,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    "remove" -> {
+                        val pkg = packageName
+                            ?: return invalid(id, type, "falta el paquete")
+                        if (!isValidPackageName(pkg) || pkg.length > MAX_APP_CHARS) {
+                            return invalid(id, type, "paquete inválido")
+                        }
+                        if (rawLevel != null) return invalid(id, type, "argumento no permitido")
+                        CommandParseResult.Valid(
+                            PhoneCommand.Guardian(
+                                id,
+                                expiresAt,
+                                action = "remove",
+                                packageName = pkg,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    else -> invalid(id, type, "acción inválida")
+                }
+            }
             "wait" -> {
                 unknownArg(args, setOf("ms"))?.let { return invalid(id, type, it) }
                 val millis = args.int("ms")?.takeIf { it in 0..MAX_WAIT_MS }
@@ -283,7 +348,17 @@ object CommandParser {
         val packageName = args.string("package")?.takeIf { it.isNotBlank() }
         val mode = args.string("mode")?.takeIf { it.isNotBlank() }
         val topic = args.string("topic")?.takeIf { it.isNotBlank() }
-        return when (val parsed = parseShellStep(action, packageName, mode, topic)) {
+        val bucket = args.string("bucket")?.takeIf { it.isNotBlank() }
+        val rawPackages = args["packages"]
+        val packages = if (rawPackages == null) {
+            null
+        } else {
+            stringList(rawPackages)
+                ?: return invalid(id, "shell", "packages inválidos")
+        }
+        return when (
+            val parsed = parseShellStep(action, packageName, mode, topic, packages, bucket)
+        ) {
             is ShellStepParse.Ok -> CommandParseResult.Valid(
                 PhoneCommand.Shell(id, expiresAt, parsed.operation, approval)
             )
@@ -327,16 +402,27 @@ object CommandParser {
                 "force-stop", "disable", "enable", "uninstall" ->
                     setOf("action", "package")
                 "background" -> setOf("action", "package", "mode")
+                "free-ram" -> setOf("action", "packages")
+                "standby" -> setOf("action", "package", "bucket")
                 else -> return invalid(id, "shell", "paso ${index + 1}: acción inválida")
             }
             unknownArg(step, allowed)
                 ?.let { return invalid(id, "shell", "paso ${index + 1}: $it") }
+            val rawStepPackages = step["packages"]
+            val stepPackages = if (rawStepPackages == null) {
+                null
+            } else {
+                stringList(rawStepPackages)
+                    ?: return invalid(id, "shell", "paso ${index + 1}: packages inválidos")
+            }
             when (
                 val parsed = parseShellStep(
                     action = stepAction,
                     packageName = step.string("package")?.takeIf { it.isNotBlank() },
                     mode = step.string("mode")?.takeIf { it.isNotBlank() },
                     topic = null,
+                    packages = stepPackages,
+                    bucket = step.string("bucket")?.takeIf { it.isNotBlank() },
                 )
             ) {
                 is ShellStepParse.Error -> return invalid(
@@ -362,10 +448,14 @@ object CommandParser {
         packageName: String?,
         mode: String?,
         topic: String?,
+        packages: List<String>?,
+        bucket: String?,
     ): ShellStepParse {
         return when (action) {
             "info" -> {
-                if (packageName != null || mode != null) {
+                if (packageName != null || mode != null ||
+                    packages != null || bucket != null
+                ) {
                     return ShellStepParse.Error("argumento no permitido")
                 }
                 val requestedTopic = ShellTopic.fromWire(topic)
@@ -373,14 +463,16 @@ object CommandParser {
                 ShellStepParse.Ok(ShellOperation.Info(requestedTopic))
             }
             "trim-caches" -> {
-                if (packageName != null || mode != null || topic != null) {
+                if (packageName != null || mode != null || topic != null ||
+                    packages != null || bucket != null
+                ) {
                     ShellStepParse.Error("argumento no permitido")
                 } else {
                     ShellStepParse.Ok(ShellOperation.TrimCaches)
                 }
             }
             "force-stop", "disable", "enable", "uninstall" -> {
-                if (mode != null || topic != null) {
+                if (mode != null || topic != null || packages != null || bucket != null) {
                     return ShellStepParse.Error("argumento no permitido")
                 }
                 val pkg = packageName ?: return ShellStepParse.Error("falta el paquete")
@@ -398,7 +490,9 @@ object CommandParser {
                 )
             }
             "background" -> {
-                if (topic != null) return ShellStepParse.Error("argumento no permitido")
+                if (topic != null || packages != null || bucket != null) {
+                    return ShellStepParse.Error("argumento no permitido")
+                }
                 val pkg = packageName ?: return ShellStepParse.Error("falta el paquete")
                 if (ShellCommandRules.isProtected(pkg)) {
                     return ShellStepParse.Error("paquete protegido")
@@ -407,6 +501,39 @@ object CommandParser {
                 val requestedMode = ShellMode.fromWire(mode)
                     ?: return ShellStepParse.Error("modo inválido")
                 ShellStepParse.Ok(ShellOperation.Background(pkg, requestedMode))
+            }
+            "free-ram" -> {
+                if (packageName != null || mode != null || topic != null || bucket != null) {
+                    return ShellStepParse.Error("argumento no permitido")
+                }
+                val list = packages.orEmpty()
+                if (list.size > MAX_FREE_RAM_PACKAGES) {
+                    return ShellStepParse.Error("demasiados paquetes")
+                }
+                val clean = mutableListOf<String>()
+                for (pkg in list) {
+                    if (ShellCommandRules.isProtected(pkg)) {
+                        return ShellStepParse.Error("paquete protegido")
+                    }
+                    if (!isShellPackage(pkg)) {
+                        return ShellStepParse.Error("paquete inválido")
+                    }
+                    clean += pkg
+                }
+                ShellStepParse.Ok(ShellOperation.FreeRam(clean.distinct()))
+            }
+            "standby" -> {
+                if (topic != null || packages != null || mode != null) {
+                    return ShellStepParse.Error("argumento no permitido")
+                }
+                val pkg = packageName ?: return ShellStepParse.Error("falta el paquete")
+                if (ShellCommandRules.isProtected(pkg)) {
+                    return ShellStepParse.Error("paquete protegido")
+                }
+                if (!isShellPackage(pkg)) return ShellStepParse.Error("paquete inválido")
+                val requestedBucket = StandbyBucket.fromWire(bucket)
+                    ?: return ShellStepParse.Error("bucket inválido")
+                ShellStepParse.Ok(ShellOperation.Standby(pkg, requestedBucket))
             }
             else -> ShellStepParse.Error("acción inválida")
         }
@@ -421,6 +548,8 @@ object CommandParser {
         is ShellOperation.Enable -> "enable|$packageName"
         is ShellOperation.Uninstall -> "uninstall|$packageName"
         is ShellOperation.Info -> "info|${topic.wire}"
+        is ShellOperation.FreeRam -> "free-ram|" + packages.sorted().joinToString(",")
+        is ShellOperation.Standby -> "standby|$packageName|${bucket.wire}"
         is ShellOperation.Scan -> "scan"
         is ShellOperation.Batch -> "batch"
     }
@@ -521,6 +650,19 @@ object CommandParser {
     private fun JsonObject.int(key: String): Int? =
         (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
 
+    /** A JSON array of non-empty strings, or null when any item is not one. */
+    private fun stringList(element: JsonElement): List<String>? {
+        val array = element as? JsonArray ?: return null
+        val values = mutableListOf<String>()
+        for (item in array) {
+            val primitive = item as? JsonPrimitive
+            if (primitive == null || !primitive.isString) return null
+            if (primitive.content.isEmpty()) return null
+            values += primitive.content
+        }
+        return values
+    }
+
     private fun kotlinx.serialization.json.JsonElement.isBoolean(): Boolean =
         (this as? JsonPrimitive)?.let { !it.isString && (it.content == "true" || it.content == "false") }
             ?: false
@@ -532,6 +674,7 @@ object CommandParser {
     private const val MAX_COORDINATE = 100_000
     private const val MAX_WAIT_MS = 10_000
     private const val MAX_APPROVAL_ID_CHARS = 80
+    private const val MAX_FREE_RAM_PACKAGES = 20
     private const val MAX_CONVERSATION_KEY_CHARS = 400
     private const val MAX_ALERT_ID_CHARS = 400
     private const val MAX_RECIPIENT_CHARS = 200
@@ -551,7 +694,8 @@ object CommandParser {
     )
 
     /** `shell` keys plus the common approval hints; each action rejects the rest. */
-    private val SHELL_ARG_KEYS = setOf("action", "package", "mode", "topic") + APPROVAL_ARG_KEYS
+    private val SHELL_ARG_KEYS =
+        setOf("action", "package", "mode", "topic", "packages", "bucket") + APPROVAL_ARG_KEYS
 
     private const val MAX_BATCH_STEPS = 30
     private val NON_BATCH_ACTIONS = setOf("info", "scan", "batch")

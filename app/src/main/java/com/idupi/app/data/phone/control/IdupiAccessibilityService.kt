@@ -26,6 +26,7 @@ import com.idupi.app.data.phone.bubble.BubbleGate
 import com.idupi.app.data.phone.bubble.BubbleRequestHost
 import com.idupi.app.data.phone.bubble.PhoneBubbleOverlay
 import com.idupi.app.data.phone.bubble.SuggestionBubbleHost
+import com.idupi.app.data.phone.guardian.GuardianScheduler
 import com.idupi.app.data.inbox.ForegroundAppTracker
 import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.phone.tailscale.TailscaleLink
@@ -132,6 +133,10 @@ class IdupiAccessibilityService : AccessibilityService() {
         PhoneStatusReporting.start(this)
         CalendarReporting.start(this)
         HealthReporting.start(this)
+
+        // phone-guardian T2: the service is the long-lived host that registers
+        // the screen-off pass and keeps the 6 h schedule alive.
+        GuardianScheduler.attach(this)
 
         // phone-shell T9: the accessibility service starts at boot and hosts
         // the pollers, so this is the earliest reliable link check. It runs

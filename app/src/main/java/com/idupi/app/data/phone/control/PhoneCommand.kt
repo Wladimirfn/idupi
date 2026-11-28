@@ -83,6 +83,20 @@ sealed interface PhoneCommand {
     ) : PhoneCommand
 
     /**
+     * Phone guardian (phone-guardian T2): list / add / remove / run the watch
+     * list. [level] is one of none|background|strict|stop and is present only
+     * for `add`.
+     */
+    data class Guardian(
+        override val id: String,
+        override val expiresAt: String?,
+        val action: String,
+        val packageName: String? = null,
+        val level: String? = null,
+        val approval: CommandApproval? = null,
+    ) : PhoneCommand
+
+    /**
      * Opens the original message through the cached notification content intent,
      * falling back to the source app's launcher (alert actions T2). Free.
      */

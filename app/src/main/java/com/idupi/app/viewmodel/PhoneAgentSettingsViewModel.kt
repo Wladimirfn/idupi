@@ -1,5 +1,6 @@
 package com.idupi.app.viewmodel
 
+import android.os.Build
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,11 +12,21 @@ import com.idupi.app.data.phone.approval.PendingApprovalsStore
 import com.idupi.app.data.phone.approval.PhoneApprovals
 import com.idupi.app.data.phone.control.PhoneCommandLog
 import com.idupi.app.data.phone.control.PhoneCommandLogEntry
+import com.idupi.app.data.phone.guardian.GuardianCatalog
+import com.idupi.app.data.phone.guardian.GuardianEntry
+import com.idupi.app.data.phone.guardian.GuardianLevel
+import com.idupi.app.data.phone.guardian.GuardianReport
+import com.idupi.app.data.phone.guardian.GuardianRunner
+import com.idupi.app.data.phone.guardian.GuardianScheduler
+import com.idupi.app.data.phone.guardian.GuardianSource
+import com.idupi.app.data.phone.guardian.GuardianStore
+import com.idupi.app.data.phone.guardian.GuardianSuggestion
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
 import com.idupi.app.domain.model.PhoneApproval
 import com.idupi.app.domain.model.PhoneApprovalDecisionResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Feedback for the manual "Enviar ahora" action. */
 data class PhoneAgentReportState(
@@ -35,6 +47,16 @@ data class PhoneAgentReportState(
 data class PhoneApprovalsState(
     val pending: List<PhoneApproval> = emptyList(),
     val decidingIds: Set<String> = emptySet(),
+    val message: String? = null,
+)
+
+/** "Guardián del teléfono" card state (phone-guardian T2). */
+data class PhoneGuardianState(
+    val enabled: Boolean = false,
+    val entries: List<GuardianEntry> = emptyList(),
+    val suggestions: List<GuardianSuggestion> = emptyList(),
+    val report: GuardianReport? = null,
+    val busy: Boolean = false,
     val message: String? = null,
 )
 
@@ -66,6 +88,16 @@ class PhoneAgentSettingsViewModel(
     private val refreshPendingApprovals: suspend () -> Boolean = {
         PhoneApprovals.refreshPending()
     },
+    private val guardianStore: () -> GuardianStore = { GuardianStore(IduPiApp.instance) },
+    private val guardianRunner: () -> GuardianRunner = { GuardianRunner(IduPiApp.instance) },
+    private val guardianCatalog: () -> List<GuardianSuggestion> = {
+        GuardianCatalog.load(IduPiApp.instance)
+    },
+    private val guardianInstalled: () -> Set<String> = {
+        IduPiApp.instance.packageManager
+            .getInstalledPackages(0)
+            .mapTo(mutableSetOf()) { it.packageName }
+    },
     private val reportNow: suspend () -> Boolean = { PhoneStatusReporting.reportNow() },
 ) : ViewModel() {
 
@@ -86,6 +118,9 @@ class PhoneAgentSettingsViewModel(
 
     private val _approvals = MutableStateFlow(PhoneApprovalsState())
     val approvals: StateFlow<PhoneApprovalsState> = _approvals.asStateFlow()
+
+    private val _guardian = MutableStateFlow(PhoneGuardianState())
+    val guardian: StateFlow<PhoneGuardianState> = _guardian.asStateFlow()
 
     init {
         // The store is process-wide (phone-approvals T4): mirroring it here
@@ -113,6 +148,116 @@ class PhoneAgentSettingsViewModel(
     fun setPhoneBubbleEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setPhoneBubbleEnabled(enabled)
+        }
+    }
+
+    // --- phone guardian (phone-guardian T2) --------------------------------
+
+    /** Re-reads the persisted state plus the OEM suggestions for this phone. */
+    fun refreshGuardian() {
+        viewModelScope.launch { refreshGuardianNow() }
+    }
+
+    fun setGuardianEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val store = guardianStore()
+            store.setEnabled(enabled)
+            GuardianScheduler.setEnabled(IduPiApp.instance, enabled)
+            if (enabled) {
+                guardianRunner().runPass(screenOff = false)
+            } else {
+                // Off means normal behaviour again; the watch list stays so
+                // turning it back on re-applies the owner's choices.
+                guardianRunner().restoreAll()
+            }
+            refreshGuardianNow()
+        }
+    }
+
+    /** "Sugeridas": one tap adds the suggested OEM package at its catalog level. */
+    fun addGuardianSuggestion(suggestion: GuardianSuggestion) {
+        viewModelScope.launch {
+            val store = guardianStore()
+            store.add(
+                packageName = suggestion.packageName,
+                level = suggestion.level,
+                source = GuardianSource.SUGGESTED,
+            )
+            store.setEnabled(true)
+            GuardianScheduler.setEnabled(IduPiApp.instance, true)
+            val entry = store.load().entries
+                .firstOrNull { it.packageName == suggestion.packageName }
+            if (entry != null) guardianRunner().applyEntry(entry)
+            refreshGuardianNow()
+        }
+    }
+
+    fun setGuardianLevel(packageName: String, level: GuardianLevel) {
+        viewModelScope.launch {
+            val store = guardianStore()
+            store.setLevel(packageName, level)
+            val state = store.load()
+            val entry = state.entries.firstOrNull { it.packageName == packageName }
+            if (entry != null && state.enabled) guardianRunner().applyEntry(entry)
+            refreshGuardianNow()
+        }
+    }
+
+    fun removeGuardianEntry(packageName: String) {
+        viewModelScope.launch {
+            guardianStore().remove(packageName)
+            guardianRunner().restorePackage(packageName)
+            refreshGuardianNow()
+        }
+    }
+
+    /** "Pasar ahora": one pass with the current list, even off schedule. */
+    fun runGuardianNow() {
+        if (_guardian.value.busy) return
+        _guardian.update { it.copy(busy = true, message = null) }
+        viewModelScope.launch {
+            try {
+                if (!guardianStore().load().enabled) {
+                    _guardian.update {
+                        it.copy(busy = false, message = "Enciende el guardián primero.")
+                    }
+                    return@launch
+                }
+                guardianRunner().runPass(screenOff = false)
+                refreshGuardianNow()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "guardian pass failed: ${error.javaClass.simpleName}")
+                _guardian.update {
+                    it.copy(busy = false, message = "No se pudo pasar el guardián.")
+                }
+            }
+        }
+    }
+
+    fun clearGuardianMessage() {
+        _guardian.update { it.copy(message = null) }
+    }
+
+    private suspend fun refreshGuardianNow() {
+        val loaded = withContext(Dispatchers.IO) { guardianStore().load() }
+        val suggestions = withContext(Dispatchers.IO) {
+            GuardianCatalog.suggestions(
+                catalog = guardianCatalog(),
+                manufacturer = Build.MANUFACTURER,
+                installed = guardianInstalled(),
+                watched = loaded.entries.mapTo(mutableSetOf()) { it.packageName },
+            )
+        }
+        _guardian.update {
+            it.copy(
+                enabled = loaded.enabled,
+                entries = loaded.entries,
+                suggestions = suggestions,
+                report = loaded.lastReport,
+                busy = false,
+            )
         }
     }
 
