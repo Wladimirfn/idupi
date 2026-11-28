@@ -1,7 +1,7 @@
 # IDUPI server — documentation index
 
 The IDUPI server is a zero-dependency Node.js HTTP server that runs on the user's
-Windows PC. It owns the interactive PTY terminals, the PC-to-phone APK deliveries,
+Windows PC. It owns the interactive PTY terminals, the PC-to-phone file deliveries,
 the system metrics and process list, the remote screen stream and the legacy agent
 chat endpoints. The Android app and the PC CLIs talk to it over LAN or Tailscale.
 
@@ -60,7 +60,7 @@ there). Source: [`lib/pty-context.mjs`](../lib/pty-context.mjs); it is sampled
 at most every 3 s, only while terminals exist, and any failure degrades to
 `null` fields instead of failing the list.
 
-### APK deliveries
+### File deliveries
 
 Source: [`lib/delivery-routes.mjs`](../lib/delivery-routes.mjs), registry in
 [`lib/delivery-registry.mjs`](../lib/delivery-registry.mjs).
@@ -68,13 +68,22 @@ Source: [`lib/delivery-routes.mjs`](../lib/delivery-routes.mjs), registry in
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
 | GET | `/api/v1/deliveries` | Bearer | List published deliveries |
-| POST | `/api/v1/deliveries` | Bearer | Register an existing `.apk`; body `{path}` (absolute, regular file, max 300 MB); snapshots it and returns `{id, name, size, sha256, createdAt}` |
-| GET / HEAD | `/api/v1/deliveries/{id}/download` | Bearer | Stream the APK snapshot with `Content-Length`; HEAD returns headers only |
+| POST | `/api/v1/deliveries` | Bearer | Register an existing file; body `{path, name?}` (absolute, regular file, max 4 GiB); snapshots it and returns `{id, name, kind, mimeType, file, size, sha256, sourcePath, createdAt}` |
+| GET / HEAD | `/api/v1/deliveries/{id}/download` | Bearer | Stream the snapshot with its `Content-Type` and `Content-Length`; HEAD returns headers only |
 | DELETE | `/api/v1/deliveries/{id}` | Bearer | Remove a delivery |
 
-Snapshots live in `idupi-server/deliveries/` (index plus `dlv-*.apk`); the newest
-10 entries are kept. The hash is computed while copying, so later rebuilds do not
-change the bytes of an already-published delivery.
+Any regular file is accepted: the extension decides `kind` (`apk` for `.apk`,
+`file` otherwise) and `mimeType` (a small built-in map, `application/octet-stream`
+when unknown). The snapshot is stored as `<id>.<ext>` with the extension
+sanitized to `[a-z0-9]{1,10}`, or as the bare `<id>` when there is none. Entries
+written before files were supported have no `kind`: they are read as `apk` and
+keep their `<id>.apk` path.
+
+Snapshots live in `idupi-server/deliveries/` (`index.json` plus the stored
+files); the newest 10 entries are kept. The hash is computed while copying, so
+later rebuilds do not change the bytes of an already-published delivery. The
+download always names the file after the delivery: an ASCII-safe `filename` plus
+the exact name in RFC 5987 `filename*` when it has accents.
 
 ### PC observability
 
@@ -309,7 +318,7 @@ not use them.
 | Tool | Usage |
 |------|-------|
 | [`bin/idupi-term.mjs`](../bin/idupi-term.mjs) (`idupi-term.cmd`) | `idupi-term` lists/attaches (creates if none), `ls`, `new [--cwd DIR]`, `attach <ref>`, `web`; `Ctrl+]` detaches without killing |
-| [`bin/idupi-push.mjs`](../bin/idupi-push.mjs) (`idupi-push.cmd`) | `idupi-push <archivo.apk>` publishes an APK, `idupi-push ls` lists deliveries |
+| [`bin/idupi-push.mjs`](../bin/idupi-push.mjs) (`idupi-push.cmd`) | `idupi-push <archivo> [--name <nombre>]` publishes any file (APK or not), `idupi-push ls` lists deliveries with their kind |
 | [`bin/idupi-phone.mjs`](../bin/idupi-phone.mjs) (`idupi-phone.cmd`) | `idupi-phone status`, `screen`, `tap`, `long-press`, `type`, `scroll`, `back`/`home`/`recents`/`notifications`, `open`, `reply`, `open-alert`, `message <app> <to> <texto>`, `contacts <query>`, `wait`, `calendar [agenda\|free\|propose\|proposals]`, `log`; see [`phone.md`](phone.md) |
 
 Both CLIs read the token from `.idupi-token` or `IDUPI_TOKEN`, use `IDUPI_PORT`
@@ -334,7 +343,7 @@ is unreachable.
 |------|----------|
 | `.idupi-token` | Access token (repo root) |
 | `idupi-server/projects.json` | Registered projects and active project |
-| `idupi-server/deliveries/` | Delivery index and APK snapshots (newest 10) |
+| `idupi-server/deliveries/` | Delivery index and file snapshots (newest 10) |
 | `idupi-server/data/` | Phone inbox items/config, conversation digests, owner style samples, `phone-status.json`, `phone-calendar.json`, `phone-calendar-proposals.json`, `health.json` and `adb-targets.json` (gitignored) |
 | `idupi-server/logs/` | Server stdout/stderr from `start-server.ps1` |
 | `%ProgramData%\IDUPI\` | Sensor helper, LibreHardwareMonitor DLLs and `sensors.json` |

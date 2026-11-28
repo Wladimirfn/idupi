@@ -1321,7 +1321,7 @@ const ptyContext = createPtyContext({
 });
 const handlePtyRoute = createPtyRoutes(ptyManager, { context: ptyContext });
 
-// PC -> phone APK deliveries: the snapshot store lives next to this file and
+// PC -> phone file deliveries: the snapshot store lives next to this file and
 // travels with the server checkout. The registry loads its index synchronously
 // (at most maxEntries rows), so construction stays cheap at module scope.
 const deliveryRegistry = createDeliveryRegistry({
@@ -3527,7 +3527,7 @@ const handleRequest = async (req, res) => {
     // Interactive PTY terminals live in lib/pty-routes.mjs; it answers true
     // when the path is theirs. Still behind requireAuth like everything below.
     if (await handlePtyRoute(req, res, pathname)) return;
-    // APK deliveries live in lib/delivery-routes.mjs; behind the same token.
+    // File deliveries live in lib/delivery-routes.mjs; behind the same token.
     if (await handleDeliveryRoute(req, res, pathname)) return;
     // Dashboard metrics live in lib/system-metrics-routes.mjs; behind the same token.
     if (await handleSystemMetricsRoute(req, res, pathname)) return;
