@@ -56,13 +56,13 @@ its own).
 
 ## Tasks
 
-- [ ] T1 Research: OEM catalog (Samsung One UI, Motorola, Xiaomi HyperOS/MIUI,
+- [x] T1 Research: OEM catalog (Samsung One UI, Motorola, Xiaomi HyperOS/MIUI,
       Honor MagicOS) of telemetry/ads/analytics and known resource hogs safe
       to restrict, with sources; what "efecto de video" is on One UI.
 - [ ] T2 Helper 0.7 + app: `info processes`, `free-ram`, `standby`, guardian
       store/worker/Ajustes card/report, OEM catalog asset, phone commands
       `guardian ...`. Tests.
-- [ ] T3 Server: command types, CLI, risk, docs, agent playbook. Tests.
+- [x] T3 Server: command types, CLI, risk, docs, agent playbook. Tests.
 - [ ] T4 Live: "libera la RAM" frees measurable RAM; guardian keeps a watch
       list restricted across a reboot; restore works.
 
@@ -75,3 +75,6 @@ its own).
 
 | Task | Commit | Checks |
 |------|--------|--------|
+| T1 | (research) | consult-1 (sources: UAD-NG uad_lists.json, sysapps.bayton.org, technastic, XDA): 5 Samsung, 6 Motorola, 6 Xiaomi, 6 Honor, 4 common candidates, all reversible levels; never gms/gsf/xmsf. "Efecto de video" = Samsung Video call effects `com.samsung.android.vtcamerasettings` (runs during calls; restriction untested, prefer its own toggle); Video enhancer package unverified. Rule adopted: record each package's original appop + standby bucket and restore those. |
+| T3 | cc95a26 | work-2: info processes, free-ram, standby, guardian list/add/remove/run; risk optimization; CLI; docs; RAM/guardian playbook. Touched tests 149 ok. |
+| T2 | 34359e9, d4fc488 | work-1: helper 0.7 (processes, free-ram, standby, protected set), guardian store/plan/worker (6 h + screen-off 30 min throttle), Ajustes card, `guardian` command. App 1783 ok, helper 19 ok. Follow-up running: original-state restore (helper 0.8 `app-state`) + catalog content. |
