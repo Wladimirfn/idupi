@@ -55,17 +55,17 @@ interrupt a send, and a voice approval never types its own words into the chat.
 
 ## Tasks
 
-- [ ] T1 App: owner-turn grants apply to phone-detected risky taps whatever
+- [x] T1 App: owner-turn grants apply to phone-detected risky taps whatever
       the foreground app (non-money), and the foreground package comes from
       the accessibility active window, not a stale tracker. Tests.
-- [ ] T2 App: voice approval classifier: approve = sí/dale/ok/envía/enviar/
+- [x] T2 App: voice approval classifier: approve = sí/dale/ok/envía/enviar/
       envíalo/mándalo/hazlo/listo/confirmo...; reject = no/cancela/elimina/
       borra/para/detente...; compose append only with an explicit prefix
       (agrega/añade/escribe ...) and never the decision words. Tests.
-- [ ] T3 App: `message` and `contacts` executors + pure contact matcher,
+- [x] T3 App: `message` and `contacts` executors + pure contact matcher,
       chat-title source from captured notifications, READ_CONTACTS request
       in Ajustes (optional source). Tests.
-- [ ] T4 Server: `message` / `contacts` command types (validation, risk
+- [x] T4 Server: `message` / `contacts` command types (validation, risk
       `message`, CLI, docs), phone-agent prompt rules above. Tests.
 - [ ] T5 Live: "envía hola a mi cachonín amada" sends in one command; a
       dictation error still resolves; voice "envía" approves.
@@ -79,3 +79,7 @@ interrupt a send, and a voice approval never types its own words into the chat.
 
 | Task | Commit | Checks |
 |------|--------|--------|
+| T1 | a16208b | work-1: `ForegroundPackagePolicy` (active window first; the evidence's stale `com.twitter.android` loses to `com.whatsapp`), owner-turn grants allow phone-detected risky taps except money. |
+| T2 | f2d672a | work-1: `ApprovalAnswerClassifier` (reject first; "envía"/"enviar" approve, "elimina enviar" rejects), unclear re-asked once then notification, never appended; edits only with agrega/añade/escribe/pon. |
+| T3 | 0240ecb | work-1: `message` / `contacts` executors, `ContactMatcher` ("mi cachonin llamada" -> "Mi Canchonini Amada"), `ChatTitleStore`, optional READ_CONTACTS card (Ajustes > Asistente del teléfono), reply -> WhatsApp link (+56 default) -> search routine, tag `IdupiMessage`. App 1737 ok. 1.88-envio-directo (versionCode 89). |
+| T4 | 73a6b9b | work-2 (stuck on the full-suite screen-stream hang; parent stopped it and committed): command types, risk (`message` = message, `contacts` free), CLI, docs, prompt rules (one `message`, no calls unless asked, pending request wins, STT name errors). Touched tests 141 ok; full suite not rerun (known hang). Server restarted 23:10, 1.88 installed by adb. |
