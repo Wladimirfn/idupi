@@ -2,7 +2,6 @@ package com.idupi.app.data.phone.bubble
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
-import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
@@ -72,8 +71,9 @@ class ApprovalScreenReader(private val service: AccessibilityService) {
     }
 
     /**
-     * Appends [addition] to the compose field with `ACTION_SET_TEXT`, preserving
-     * what the owner already wrote and separating it with a single space.
+     * Writes [addition] into the compose field with `ACTION_SET_TEXT`. An empty
+     * field receives only the addition; typed text is kept and separated with a
+     * single space.
      *
      * @return false when no editable field exists or the app refuses the text;
      *   the caller then asks whether to send it as it is.
@@ -82,16 +82,25 @@ class ApprovalScreenReader(private val service: AccessibilityService) {
         val text = addition.trim()
         if (text.isEmpty()) return false
         val field = composeField(roots()) ?: run {
-            Log.i(TAG, "append skipped: no compose field")
+            Log.i(COMPOSE_TAG, "compose field hasField=false additionLength=0 success=false")
             return false
         }
         if (field.isPassword) return false
+        val rawText = field.text?.toString()
+        val hint = field.hintText?.toString()
+        val description = field.contentDescription?.toString()
+        val paneTitle = field.paneTitle?.toString()
+        val tooltip = field.tooltipText?.toString()
         val current = ComposeFieldText.typed(
-            text = field.text?.toString(),
-            hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) field.hintText?.toString() else null,
-            showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && field.isShowingHintText,
+            text = rawText,
+            hint = hint,
+            showingHint = field.isShowingHintText,
+            contentDescription = description,
+            paneTitle = paneTitle,
+            tooltipText = tooltip,
         )
-        val combined = if (current.isBlank()) text else current.trimEnd() + " " + text
+        val empty = current.isBlank()
+        val combined = ComposeFieldText.merge(current, text)
         val arguments = Bundle().apply {
             putCharSequence(
                 AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
@@ -99,7 +108,21 @@ class ApprovalScreenReader(private val service: AccessibilityService) {
             )
         }
         val appended = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
-        Log.i(TAG, "append to compose field: ${if (appended) "ok" else "refused"}")
+        // Diagnosis only, never message text: booleans, lengths and node
+        // identity are enough to tell a placeholder from real input.
+        Log.i(
+            COMPOSE_TAG,
+            "compose field hasField=true replaced=$empty success=$appended " +
+                "textLength=${rawText.orEmpty().length} " +
+                "hasHint=${!hint.isNullOrBlank()} hintLength=${hint.orEmpty().length} " +
+                "showingHint=${field.isShowingHintText} " +
+                "hasContentDescription=${!description.isNullOrBlank()} " +
+                "descriptionLength=${description.orEmpty().length} " +
+                "hasPaneTitle=${!paneTitle.isNullOrBlank()} " +
+                "hasTooltip=${!tooltip.isNullOrBlank()} " +
+                "className=${field.className} packageName=${field.packageName} " +
+                "additionLength=${text.length}"
+        )
         return appended
     }
 
@@ -273,6 +296,9 @@ class ApprovalScreenReader(private val service: AccessibilityService) {
     private companion object {
         private const val TAG = "ApprovalScreenReader"
 
+        /** Same diagnostic tag as the bubble overlay; carries no message text. */
+        private const val COMPOSE_TAG = "IdupiBubble"
+
         /** Top band where a conversation title normally sits. */
         private const val TOP_BAND_FRACTION = 0.22f
 
@@ -298,14 +324,65 @@ class ApprovalScreenReader(private val service: AccessibilityService) {
 
 /**
  * What the owner actually typed in a compose field. An empty field reports its
- * placeholder as text on some apps (WhatsApp's "Mensaje"), so appending to it
- * produced "Mensaje hola amor..." (owner, 2026-11-27).
+ * placeholder as text on some apps (WhatsApp's "Mensaje", Instagram's
+ * "Mensaje…", Messenger's "Aa", Gmail's "Responder"), so appending to it
+ * produced "Mensaje hola amor..." (owner, 2026-11-27; polish round T2).
+ *
+ * Empty means: the field is showing its hint, or its text equals the hint,
+ * contentDescription, paneTitle, tooltip, or one of the placeholders an app
+ * shows with no typed input. Comparison trims, folds case and ignores a
+ * trailing ellipsis.
  */
 internal object ComposeFieldText {
-    fun typed(text: String?, hint: String?, showingHint: Boolean): String {
-        val current = text.orEmpty()
+
+    private val KNOWN_PLACEHOLDERS = setOf(
+        "mensaje",
+        "message",
+        "escribe un mensaje",
+        "type a message",
+        "aa",
+        "enviar mensaje",
+        "responder",
+        "reply",
+        "write a message",
+        "escribe aquí",
+        "escribe aqui",
+    )
+
+    fun typed(
+        text: String?,
+        hint: String?,
+        showingHint: Boolean,
+        contentDescription: String? = null,
+        paneTitle: String? = null,
+        tooltipText: String? = null,
+    ): String {
         if (showingHint) return ""
-        if (!hint.isNullOrBlank() && current.trim() == hint.trim()) return ""
+        val current = text.orEmpty()
+        if (current.isBlank()) return ""
+        if (isPlaceholder(current, hint, contentDescription, paneTitle, tooltipText)) return ""
         return current
     }
+
+    /** True when [value] is a placeholder, either known or one of [labels]. */
+    fun isPlaceholder(value: String?, vararg labels: String?): Boolean {
+        val normalized = normalize(value)
+        if (normalized.isEmpty()) return false
+        return normalized in KNOWN_PLACEHOLDERS || labels.any { normalize(it) == normalized }
+    }
+
+    /** What to put in the field: the addition alone, or after a single space. */
+    fun merge(currentTyped: String, addition: String): String {
+        val extra = addition.trim()
+        if (extra.isEmpty()) return currentTyped
+        if (currentTyped.isBlank()) return extra
+        return currentTyped.trimEnd() + " " + extra
+    }
+
+    /** Trimmed, case-folded text without a trailing ellipsis. */
+    fun normalize(raw: String?): String = raw.orEmpty()
+        .trim()
+        .lowercase()
+        .trimEnd('.', '…')
+        .trim()
 }
