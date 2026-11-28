@@ -75,8 +75,10 @@ community-tools research.
       community methods: ads, ACR, telemetry, optimize, updates) with risk,
       reversibility and revert; the agent runs the owner's pick over SSAP /
       ECP / Tizen, or guides step by step when only the TV remote can do it.
-      Research running: community tools (clean-your-tv-lg-webos, lglow,
-      tv-detox, google-tv-debloat topic, LG Luna techniques).
+      Research done: `odd/research/tv-cleanup-options.md`. LG: SSAP
+      get/setSystemSettings (homePromotion, screenSaverAd, adCookie,
+      option.livePlus...) with snapshot + revert, Luna-through-alert option,
+      update info; guided steps for the rest.
 - [ ] T8 App: network inventory through the shell bridge (`ip neigh`,
       `/proc/net/arp`, bounded ping sweep), IEEE OUI vendor downloaded and
       cached, private-MAC label, rooms/nicknames for every device, "equipo
@@ -96,3 +98,5 @@ community-tools research.
 | T1 | odd/research/home-control.md | consult-1: per-platform care (Google TV via network adb is the only platform with real local ads/optimize/update control; LG/Samsung/Roku privacy and updates only via on-TV settings), repos (wifi-guardian MIT, Devices_in_Wifi MIT, dispositivos_conectados unlicensed), OUI data licensing unresolved -> runtime IEEE download, room model. |
 | T3 | 4cb6ebc | work-2: `devices set {id, room?, nickname?}` (free), list lines with room + nickname, CLI, prompt (room/nickname/kind resolution, volume_set N, ask once when ambiguous). Touched tests 154 ok. |
 | T2 | 867c5f6 | work-1: Hogar drawer destination after Dashboard (Ajustes keeps a one-line link), rooms grouping (defaults + custom, "Sin habitación" last), device sheet (nickname, room picker, Vincular/PIN, remote); remote redesign (fixed 24 dp status line, circular D-pad with icons + round OK, volume rocker, mute, power, home/back, app chips only with launch, disabled not hidden, haptics, one command in flight, volume repeat, list and sheet state split); LanHome store + matcher (cuarto/dormitorio/LG/living, ambiguity, room default); `devices set`; 8-column list lines. App 1901 ok. 1.96-hogar (versionCode 97) installed by adb; server restarted (4cb6ebc live). |
+| Live T2 | 04dfed1 | 11:53 owner: Ajustes vanished from the drawer after Hogar was added (11 items, no scroll). Fix: scrollable destination list, compact header; 1.97-menu (versionCode 98) by adb. Owner 11:58: "ya apareció, perfecto, corriendo bien". |
+| Research 2 | odd/research/tv-cleanup-options.md | consult-1: clean-your-tv-lg-webos, lglow, tv-detox, cleanyourtv, free-my-tv, tellyscope (GPL), tcl optimizer; ranked LG and Google TV menus with exact SSAP/Luna/adb calls, risk and revert. |
