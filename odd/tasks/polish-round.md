@@ -41,6 +41,12 @@ Advisor rule applies (recommend options with tradeoffs, execute the pick).
       through the existing accept path, the owner gets "Agendé: <título>
       <fecha>" and the source alert is marked handled; a short undo window.
       Tests.
+- [ ] T6 App: S200 scale (owner said "perfecto" 15:50): consented live
+      capture of FE95 MiBeacon frames while the owner steps on the scale
+      (product id 0x45C9/0x4C04/0x4DCB, frame control, counter, raw hex; no
+      key, MAC redacted), then decide passive bindkey decode (object 0x4E16,
+      weight uint32 LE / 100 kg) vs authenticated GATT; write WeightRecord
+      with clientRecordId after the owner confirms against the display.
 - [ ] T5 Live: each item verified on the owner's phone.
 
 ## Checks
