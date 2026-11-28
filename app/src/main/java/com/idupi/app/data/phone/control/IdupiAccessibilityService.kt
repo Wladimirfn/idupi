@@ -12,10 +12,12 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.content.ContextCompat
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.calendar.CalendarReporting
 import com.idupi.app.data.health.HealthReporting
+import com.idupi.app.data.phone.ActiveWindowPackage
 import com.idupi.app.data.phone.PhoneStatusReporting
 import com.idupi.app.data.phone.approval.PhoneApprovalReporting
 import com.idupi.app.data.phone.approval.PhoneApprovals
@@ -124,6 +126,9 @@ class IdupiAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         AccessibilityControlState.update(true)
+        // agent direct actions T1: the status report prefers this over the
+        // stale UsageStats foreground.
+        refreshActiveWindowPackage()
         PhoneStatusReporting.start(this)
         CalendarReporting.start(this)
         HealthReporting.start(this)
@@ -229,6 +234,10 @@ class IdupiAccessibilityService : AccessibilityService() {
         // Commands read the tree on demand; T5/T9/T10 need window changes and
         // the compose field events.
         when (e.eventType) {
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                refreshActiveWindowPackage()
+                composeCapture.onEvent(e)
+            }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 // The screen/unlock broadcasts can be missed (2026-11-27: after
                 // an update installed on a locked phone the unlock never arrived
@@ -236,11 +245,13 @@ class IdupiAccessibilityService : AccessibilityService() {
                 // reaching the foreground is a cheap, reliable moment to re-read
                 // the lock.
                 refreshKeyguardLocked()
+                refreshActiveWindowPackage()
                 ForegroundAppTracker.onForeground(packageName)
                 packageName?.let(bubbleOverlay::onForegroundPackageChanged)
                 composeCapture.onEvent(e)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                refreshActiveWindowPackage()
                 ForegroundAppTracker.onForeground(packageName)
                 composeCapture.onEvent(e)
             }
@@ -281,6 +292,7 @@ class IdupiAccessibilityService : AccessibilityService() {
         inboxSettingsJob = null
         composeCapture.reset()
         ForegroundAppTracker.onForeground(null)
+        ActiveWindowPackage.update(null)
         return super.onUnbind(intent)
     }
 
@@ -304,6 +316,7 @@ class IdupiAccessibilityService : AccessibilityService() {
         inboxSettingsJob = null
         composeCapture.reset()
         ForegroundAppTracker.onForeground(null)
+        ActiveWindowPackage.update(null)
         scope.cancel()
         super.onDestroy()
     }
@@ -352,6 +365,34 @@ class IdupiAccessibilityService : AccessibilityService() {
     private fun stopControlLoop() {
         controlJob?.cancel()
         controlJob = null
+    }
+
+    /**
+     * agent direct actions T1: the package actually in front, read from the
+     * accessibility tree rather than UsageStats. `rootInActiveWindow` is the
+     * first truth; when the bubble itself owns it (or the root is missing),
+     * the focused application window answers. IDUPI's own package is never
+     * reported.
+     */
+    private fun refreshActiveWindowPackage() {
+        val own = packageName
+        val fromRoot = runCatching {
+            rootInActiveWindow?.packageName?.toString()?.takeIf { it.isNotBlank() && it != own }
+        }.getOrNull()
+        val fromWindow = if (fromRoot != null) {
+            null
+        } else {
+            runCatching {
+                windows
+                    .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                    .firstOrNull { it.isFocused || it.isActive }
+                    ?.root
+                    ?.packageName
+                    ?.toString()
+                    ?.takeIf { it.isNotBlank() && it != own }
+            }.getOrNull()
+        }
+        ActiveWindowPackage.update(fromRoot ?: fromWindow)
     }
 
     /**
