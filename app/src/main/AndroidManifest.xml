@@ -72,6 +72,17 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.HOME" />
         </intent>
+        <!-- Entregas (deliveries-everything T2): resolving the viewer and the
+             share targets for a saved file. Without this, Android 11+ hides
+             every handler and the app would wrongly say there is no app. -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="*/*" />
+        </intent>
         <package android:name="com.google.android.apps.healthdata" />
         <package android:name="com.sec.android.app.shealth" />
         <package android:name="com.mi.health" />
@@ -209,6 +220,12 @@
              targets this component explicitly, so it stays unexported. -->
         <receiver
             android:name="com.idupi.app.data.install.InstallResultReceiver"
+            android:exported="false" />
+
+        <!-- deliveries-everything T2: "Guardar y abrir" from the delivery
+             notice saves in the background, then opens or posts the follow-up. -->
+        <receiver
+            android:name="com.idupi.app.data.notification.DeliverySaveAndOpenReceiver"
             android:exported="false" />
 
         <!-- Phone shell (phone-shell T3/T3b). Short-lived foreground service:
