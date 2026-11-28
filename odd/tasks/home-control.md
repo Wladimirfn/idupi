@@ -44,15 +44,30 @@ themselves. Generic for other users' equipment (owner rule 2026-11-28).
 
 ## Tasks
 
-- [ ] T1 Research: C per platform (what is possible locally, commands,
+- [x] T1 Research (`odd/research/home-control.md`): C per platform (what is possible locally, commands,
       risks, what each needs from the owner once), the four shared repos
       (what they do, reusable ideas/licenses), and the room/nickname model of
       Google Home / Alexa / SmartThings / Mi Home.
 - [ ] T2 App: "Hogar" section + remote redesign + rooms/nicknames (store,
       UI, matcher, `devices` command fields). Tests.
-- [ ] T3 Server: `devices` room/nickname fields + `devices set` (room,
+- [x] T3 Server: `devices` room/nickname fields + `devices set` (room,
       nickname), prompt rules for room-qualified requests. Tests.
-- [ ] T4 Plan C + D from T1 (new tasks added after the research).
+- [x] T4 Plan C + D from T1 (tasks T6-T8 below).
+- [ ] T6 App: Android/Google TV care over network adb with the existing
+      libadb client: pair with the TV's Wireless debugging code (or 5555 +
+      RSA prompt), then `devices care <id> <optimize|updates|ads>`:
+      optimize = trim-caches + storage report (force-stop only on request);
+      updates = build/security patch + open the update screen; ads = list the
+      vetted candidates present and disable only the ones the owner approves,
+      originals recorded and restorable; never launcherx/gms/setupwraith.
+- [ ] T7 App: LG/Samsung/Roku care = what is possible: device info, power,
+      WoL readiness check, and guided steps (open the TV's privacy/update
+      settings, say what to switch off) instead of undocumented hacks.
+- [ ] T8 App: network inventory through the shell bridge (`ip neigh`,
+      `/proc/net/arp`, bounded ping sweep), IEEE OUI vendor downloaded and
+      cached, private-MAC label, rooms/nicknames for every device, "equipo
+      nuevo visto" notice (opt-in).
+- [ ] T9 Server: `devices care` + inventory commands, prompt playbook.
 - [ ] T5 Live: "sube el volumen a 30 en la tele del cuarto" from the bubble.
 
 ## Checks
@@ -64,3 +79,5 @@ themselves. Generic for other users' equipment (owner rule 2026-11-28).
 
 | Task | Commit | Checks |
 |------|--------|--------|
+| T1 | odd/research/home-control.md | consult-1: per-platform care (Google TV via network adb is the only platform with real local ads/optimize/update control; LG/Samsung/Roku privacy and updates only via on-TV settings), repos (wifi-guardian MIT, Devices_in_Wifi MIT, dispositivos_conectados unlicensed), OUI data licensing unresolved -> runtime IEEE download, room model. |
+| T3 | 4cb6ebc | work-2: `devices set {id, room?, nickname?}` (free), list lines with room + nickname, CLI, prompt (room/nickname/kind resolution, volume_set N, ask once when ambiguous). Touched tests 154 ok. |
