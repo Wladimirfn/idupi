@@ -41,13 +41,13 @@ Advisor rule applies (recommend options with tradeoffs, execute the pick).
       through the existing accept path, the owner gets "Agendé: <título>
       <fecha>" and the source alert is marked handled; a short undo window.
       Tests.
-- [ ] T6 App: S200 scale (owner said "perfecto" 15:50): consented live
+- [x] T6 App: S200 scale (owner said "perfecto" 15:50): consented live
       capture of FE95 MiBeacon frames while the owner steps on the scale
       (product id 0x45C9/0x4C04/0x4DCB, frame control, counter, raw hex; no
       key, MAC redacted), then decide passive bindkey decode (object 0x4E16,
       weight uint32 LE / 100 kg) vs authenticated GATT; write WeightRecord
       with clientRecordId after the owner confirms against the display.
-- [ ] T7 App: error banners are scoped to the screen that raised them
+- [x] T7 App: error banners are scoped to the screen that raised them
       (device matrix screenshots: Proyectos/Terminales 401 banner shown on
       Hogar and Ajustes); clear or hide on navigation.
 - [ ] T5 Live: each item verified on the owner's phone.
@@ -65,3 +65,4 @@ Advisor rule applies (recommend options with tradeoffs, execute the pick).
 | T2 | 6a35c4f | work-1: `ComposeFieldText` empty when hint shown or text equals hint/contentDescription/paneTitle/tooltip/known placeholders (ellipsis-insensitive) -> set text, else append with one space; `IdupiBubble` paste log (booleans/lengths/class/package only). |
 | T4 | 1602daf | work-2: `GET/PUT /api/v1/phone/calendar/settings {autoAccept}`, safe proposals auto-accepted with `autoAcceptedAt`, source inbox item handled, app writes the event, notice "Agendé: <título> · <fecha hora>" + Deshacer (5 min, deletes the event, rejects the proposal); Agenda switch "Agendar automáticamente". Server 32 ok, app 1964 ok. |
 | Install | - | 2.00-pulido (versionCode 101) by adb 15:35; server restarted. Owner's scale = Xiaomi Smart Scale S200 MJTZC02YM (Xiaomi Home): follow-up research running. |
+| T6+T7 | dc4acd7, 971a04c | work-1: Salud card "Pesa Xiaomi S200": 60 s FE95 scan, MiBeacon parser, 200-frame diagnostic with Copiar (MAC redacted), optional bindkey (Keystore AES-GCM), AES-CCM decrypt + object 0x4E16 (tested with the xiaomi-ble S200 vector, 62.25 kg), WeightRecord write after owner confirmation; error snackbars scoped to their screen. Unit tests + 2-AVD matrix PASSED. 2.01-pesa (versionCode 102) via Entregas (adb off). Live capture pending. |
