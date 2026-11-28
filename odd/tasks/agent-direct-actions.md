@@ -67,7 +67,7 @@ interrupt a send, and a voice approval never types its own words into the chat.
       in Ajustes (optional source). Tests.
 - [x] T4 Server: `message` / `contacts` command types (validation, risk
       `message`, CLI, docs), phone-agent prompt rules above. Tests.
-- [ ] T5 Live: "envía hola a mi cachonín amada" sends in one command; a
+- [x] T5 Live (owner 23:50 "ya fue mejor"; turns 02:45-02:46 UTC: `message` alone, `contacts` once, `IdupiMessage: path=link app=whatsapp`): "envía hola a mi cachonín amada" sends in one command; a
       dictation error still resolves; voice "envía" approves.
 
 ## Checks
