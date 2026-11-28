@@ -16,13 +16,20 @@ import { HOST, resolvePort, resolveToken } from "../lib/term-cli.mjs";
 import { validateHostPort } from "../lib/adb-connection.mjs";
 import {
     DEVICE_ACTIONS,
+    DEVICE_ADB_CODE_PATTERN,
+    DEVICE_CARE_OPS,
     DEVICE_DO_ACTIONS,
     DEVICE_DO_VALUE_ACTIONS,
+    DEVICE_HOST_PATTERN,
+    DEVICE_KEY_PATTERN,
     DEVICE_KEYS,
     DEVICE_PIN_PATTERN,
+    DEVICE_PORT_MAX,
+    DEVICE_PORT_MIN,
     DEVICE_URL_PATTERN,
     GUARDIAN_ACTIONS,
     GUARDIAN_LEVELS,
+    MAX_DEVICE_CMD_CHARS,
     MAX_DEVICE_ID_CHARS,
     MAX_DEVICE_LABEL_CHARS,
     MAX_DEVICE_VALUE_CHARS,
@@ -101,6 +108,20 @@ Uso:
                                         launch <app>, open_url <url>, input <nombre>, info
   idupi-phone devices set <id> [--room <sala>] [--nickname <nombre>]
                                         Etiqueta un dispositivo con su sala y/o nombre
+  idupi-phone devices care <id> <options|info|updates|optimize>
+                                        Lee o ejecuta el cuidado de una TV
+  idupi-phone devices explain <id> <key>
+                                        Explica una opción de cuidado (riesgo, reversión)
+  idupi-phone devices apply <id> <key>
+                                        Aplica una opción de cuidado (pide tu aprobación)
+  idupi-phone devices revert <id> <key>
+                                        Deshace una opción aplicada (pide tu aprobación)
+  idupi-phone devices adb-pair <id> <puerto> <código> [--host <ip>]
+                                        Empareja ADB inalámbrico con una Android TV
+  idupi-phone devices adb-connect <id> [puerto]
+                                        Conecta ADB inalámbrico con la TV
+  idupi-phone devices adb-shell <id> <comando...>
+                                        Ejecuta un comando adb en la TV (pide tu aprobación)
   idupi-phone wait <ms>                 Espera en el teléfono (0..10000)
   idupi-phone calendar [agenda] [--days N] [--json]
                                         Agenda de los calendarios del teléfono (7 días por defecto)
@@ -355,7 +376,12 @@ const DEVICES_USAGE =
     "idupi-phone devices pair <id> | " +
     "idupi-phone devices pin <id> <pin> | " +
     "idupi-phone devices do <id> <" + DEVICE_DO_ACTIONS.join("|") + "> [valor] | " +
-    "idupi-phone devices set <id> [--room <sala>] [--nickname <nombre>]";
+    "idupi-phone devices set <id> [--room <sala>] [--nickname <nombre>] | " +
+    "idupi-phone devices care <id> <" + DEVICE_CARE_OPS.join("|") + "> | " +
+    "idupi-phone devices explain|apply|revert <id> <key> | " +
+    "idupi-phone devices adb-pair <id> <puerto> <código> [--host <ip>] | " +
+    "idupi-phone devices adb-connect <id> [puerto] | " +
+    "idupi-phone devices adb-shell <id> <comando...>";
 
 /**
  * Parses the typed shell surface (phone-shell T4). Only the contract's actions
@@ -491,9 +517,29 @@ function isValidDeviceValue(action, value) {
     }
 }
 
+/** Pre-flight TCP port check for the adb actions. */
+function devicePort(value) {
+    if (typeof value !== "string" || !/^\d{1,5}$/.test(value)) return null;
+    const port = Number(value);
+    if (!Number.isInteger(port) || port < DEVICE_PORT_MIN || port > DEVICE_PORT_MAX) return null;
+    return port;
+}
+
+/** Pre-flight adb host check; the server repeats it. */
+function deviceHost(value) {
+    if (typeof value !== "string") return null;
+    return DEVICE_HOST_PATTERN.test(value) ? value : null;
+}
+
+/** Pre-flight adb-shell command check; the server repeats it. */
+function isValidDeviceCmd(value) {
+    return typeof value === "string" && value.trim().length > 0 &&
+        value.length <= MAX_DEVICE_CMD_CHARS && !value.includes("\0");
+}
+
 /**
- * `devices list|scan|pair <id>|pin <id> <pin>|do <id> <action> [value]`: the
- * closed LAN-device surface. `id` may be a name, so quote it when it has
+ * `devices list|scan|pair <id>|pin <id> <pin>|do <id> <action> [value]|set ...|care ...`:
+ * the closed LAN-device surface. `id` may be a name, so quote it when it has
  * spaces; the phone resolves it like a contact.
  */
 function parseDevicesArgs(rest) {
@@ -551,6 +597,60 @@ function parseDevicesArgs(rest) {
         if (room !== null) parsed.room = room;
         if (nickname !== null) parsed.nickname = nickname;
         return parsed;
+    }
+    if (action === "care") {
+        // care <id> <options|info|updates|optimize>
+        if (tail.length !== 2 || !DEVICE_CARE_OPS.includes(tail[1])) return fail();
+        const id = deviceId(tail[0]);
+        if (id === null) return fail();
+        return { command: "devices", action: "care", id, op: tail[1] };
+    }
+    if (action === "explain" || action === "apply" || action === "revert") {
+        // explain|apply|revert <id> <key>
+        if (tail.length !== 2) return fail();
+        const id = deviceId(tail[0]);
+        if (id === null || !DEVICE_KEY_PATTERN.test(tail[1])) return fail();
+        return { command: "devices", action, id, key: tail[1] };
+    }
+    if (action === "adb-pair") {
+        // adb-pair <id> <port> <code> [--host ip]
+        if (tail.length < 3) return fail();
+        const id = deviceId(tail[0]);
+        if (id === null) return fail();
+        const port = devicePort(tail[1]);
+        if (port === null || !DEVICE_ADB_CODE_PATTERN.test(tail[2])) return fail();
+        const extra = tail.slice(3);
+        let host = null;
+        if (extra.length > 0) {
+            if (extra.length !== 2 || extra[0] !== "--host") return fail();
+            host = deviceHost(extra[1]);
+            if (host === null) return fail();
+        }
+        const parsed = { command: "devices", action: "adb-pair", id, port, code: tail[2] };
+        if (host !== null) parsed.host = host;
+        return parsed;
+    }
+    if (action === "adb-connect") {
+        // adb-connect <id> [port]
+        if (tail.length < 1 || tail.length > 2) return fail();
+        const id = deviceId(tail[0]);
+        if (id === null) return fail();
+        const parsed = { command: "devices", action: "adb-connect", id };
+        if (tail.length === 2) {
+            const port = devicePort(tail[1]);
+            if (port === null) return fail();
+            parsed.port = port;
+        }
+        return parsed;
+    }
+    if (action === "adb-shell") {
+        // adb-shell <id> <cmd...>: the remaining words are the command.
+        if (tail.length < 2) return fail();
+        const id = deviceId(tail[0]);
+        if (id === null) return fail();
+        const cmd = tail.slice(1).join(" ");
+        if (!isValidDeviceCmd(cmd)) return fail();
+        return { command: "devices", action: "adb-shell", id, cmd };
     }
 
     // do <id> <action> [value...]
@@ -2146,6 +2246,12 @@ export function actionFor(parsed) {
             if (parsed.room) args.room = parsed.room;
             if (parsed.nickname) args.nickname = parsed.nickname;
             if (parsed.do) args.do = parsed.do;
+            if (parsed.op) args.op = parsed.op;
+            if (parsed.key) args.key = parsed.key;
+            if (parsed.host) args.host = parsed.host;
+            if (parsed.port !== undefined) args.port = parsed.port;
+            if (parsed.code) args.code = parsed.code;
+            if (parsed.cmd) args.cmd = parsed.cmd;
             return { type: "devices", args };
         }
         case "reply": {

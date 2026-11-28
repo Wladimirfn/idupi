@@ -552,6 +552,98 @@ test("parseArgs handles the devices surface (lan-devices T4)", () => {
         },
     );
 
+    // home-control T9: care, explain/apply/revert and the network-adb actions.
+    for (const op of ["options", "info", "updates", "optimize"]) {
+        assert.deepEqual(parseArgs(["devices", "care", "dev1", op]), {
+            command: "devices",
+            action: "care",
+            id: "dev1",
+            op,
+        });
+    }
+    for (const action of ["explain", "apply", "revert"]) {
+        assert.deepEqual(parseArgs(["devices", action, "dev1", "lg.homepromotion"]), {
+            command: "devices",
+            action,
+            id: "dev1",
+            key: "lg.homepromotion",
+        });
+    }
+    assert.deepEqual(parseArgs(["devices", "adb-pair", "dev1", "37123", "123456"]), {
+        command: "devices",
+        action: "adb-pair",
+        id: "dev1",
+        port: 37123,
+        code: "123456",
+    });
+    assert.deepEqual(
+        parseArgs(["devices", "adb-pair", "dev1", "37123", "123456", "--host", "192.168.1.12"]),
+        {
+            command: "devices",
+            action: "adb-pair",
+            id: "dev1",
+            port: 37123,
+            code: "123456",
+            host: "192.168.1.12",
+        },
+    );
+    assert.deepEqual(parseArgs(["devices", "adb-connect", "dev1"]), {
+        command: "devices",
+        action: "adb-connect",
+        id: "dev1",
+    });
+    assert.deepEqual(parseArgs(["devices", "adb-connect", "dev1", "65535"]), {
+        command: "devices",
+        action: "adb-connect",
+        id: "dev1",
+        port: 65535,
+    });
+    assert.deepEqual(
+        parseArgs(["devices", "adb-shell", "dev1", "getprop", "ro.build.version.release"]),
+        {
+            command: "devices",
+            action: "adb-shell",
+            id: "dev1",
+            cmd: "getprop ro.build.version.release",
+        },
+    );
+
+    // Wire shape the agent sends for the T9 actions.
+    assert.deepEqual(actionFor(parseArgs(["devices", "care", "dev1", "options"])), {
+        type: "devices",
+        args: { action: "care", id: "dev1", op: "options" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["devices", "apply", "dev1", "lg.homepromotion"])), {
+        type: "devices",
+        args: { action: "apply", id: "dev1", key: "lg.homepromotion" },
+    });
+    assert.deepEqual(
+        actionFor(parseArgs([
+            "devices", "adb-pair", "dev1", "37123", "123456", "--host", "192.168.1.12",
+        ])),
+        {
+            type: "devices",
+            args: {
+                action: "adb-pair",
+                id: "dev1",
+                port: 37123,
+                code: "123456",
+                host: "192.168.1.12",
+            },
+        },
+    );
+    assert.deepEqual(actionFor(parseArgs(["devices", "adb-connect", "dev1", "5555"])), {
+        type: "devices",
+        args: { action: "adb-connect", id: "dev1", port: 5555 },
+    });
+    assert.deepEqual(
+        actionFor(parseArgs(["devices", "adb-shell", "dev1", "pm", "list", "packages"])),
+        {
+            type: "devices",
+            args: { action: "adb-shell", id: "dev1", cmd: "pm list packages" },
+        },
+    );
+
     for (const argv of [
         ["devices"],
         ["devices", "exec"],
@@ -588,6 +680,29 @@ test("parseArgs handles the devices surface (lan-devices T4)", () => {
         ["devices", "set", "dev1", "--bogus", "Living"],
         ["devices", "set", "dev1", "Living"],
         ["devices", "set", "dev1", "--room", "--nickname", "x"],
+        // home-control T9: care/explain/apply/revert/adb-* are closed shapes.
+        ["devices", "care", "dev1"],
+        ["devices", "care", "dev1", "exec"],
+        ["devices", "care", "dev1", "options", "extra"],
+        ["devices", "explain", "dev1"],
+        ["devices", "explain", "dev1", "ab"],
+        ["devices", "apply", "dev1", "UPPER"],
+        ["devices", "revert", "dev1", "x".repeat(61)],
+        ["devices", "adb-pair", "dev1", "37123"],
+        ["devices", "adb-pair", "dev1", "0", "123456"],
+        ["devices", "adb-pair", "dev1", "65536", "123456"],
+        ["devices", "adb-pair", "dev1", "37123", "12345"],
+        ["devices", "adb-pair", "dev1", "37123", "123456", "--host"],
+        ["devices", "adb-pair", "dev1", "37123", "123456", "--bogus", "x"],
+        ["devices", "adb-pair", "dev1", "37123", "123456", "--host", "a b"],
+        ["devices", "adb-connect"],
+        ["devices", "adb-connect", "dev1", "0"],
+        ["devices", "adb-connect", "dev1", "65536"],
+        ["devices", "adb-connect", "dev1", "5555", "extra"],
+        ["devices", "adb-shell", "dev1"],
+        ["devices", "adb-shell", "dev1", "   "],
+        ["devices", "adb-shell", "dev1", "x".repeat(2001)],
+        ["devices", "adb-shell", "dev1", "ls", "\0"],
     ]) {
         assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
         assert.ok(parseArgs(argv).error, JSON.stringify(argv));

@@ -272,18 +272,38 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
     }
 
     if (type === "devices") {
-        // lan-devices T4 + home-control T3: listing and scanning the Wi-Fi is a
-        // read, and `set` only labels a device (room/nickname), so both are
-        // free. Pairing, sending the TV PIN and any remote action control
-        // another physical device, so they are the `device` category:
-        // auto-approved inside an owner turn (not money) and waiting for the
-        // owner outside one.
+        // lan-devices T4 + home-control T3/T9: listing and scanning the Wi-Fi
+        // is a read, `set` only labels a device, and `care options|info|updates`
+        // plus `explain` only read/rank care. All of those are free. Pairing,
+        // sending the TV PIN, any remote action, `care optimize`, an
+        // `apply`/`revert` and the network-adb actions change another physical
+        // device, so they are the `device` category: auto-approved inside an
+        // owner turn (not money) and waiting for the owner outside one.
         const action = typeof args.action === "string" ? args.action : "";
-        if (action === "pair" || action === "pin" || action === "do") {
+        const target = typeof args.id === "string" ? args.id : null;
+        if (action === "care") {
+            if (args.op === "optimize") {
+                return {
+                    gated: true,
+                    reason: RISK_REASONS.deviceControl,
+                    target,
+                    category: "device",
+                };
+            }
+            return { gated: false, reason: "free" };
+        }
+        if (action === "explain") {
+            return { gated: false, reason: "free" };
+        }
+        if (
+            action === "pair" || action === "pin" || action === "do" ||
+            action === "apply" || action === "revert" ||
+            action === "adb-pair" || action === "adb-connect" || action === "adb-shell"
+        ) {
             return {
                 gated: true,
                 reason: RISK_REASONS.deviceControl,
-                target: typeof args.id === "string" ? args.id : null,
+                target,
                 category: "device",
             };
         }

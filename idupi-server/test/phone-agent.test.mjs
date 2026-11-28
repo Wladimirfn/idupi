@@ -359,8 +359,28 @@ test("the prompt teaches the Wi-Fi devices playbook (lan-devices T4)", () => {
     );
     assert.match(prompt, /Always send ONE `devices do` per request/);
 
+    // home-control T9: the binding advisor rule and the TV care actions.
+    assert.match(prompt, /TV care playbook \(advisor rule, binding\)/);
+    assert.match(prompt, /devices care <id> options/);
+    assert.match(prompt, /SHORT ranked recommendation/);
+    assert.match(prompt, /method, its risk, whether it is reversible \(yes\/no\)/);
+    assert.match(prompt, /devices explain <id> <key>/);
+    assert.match(prompt, /Never answer "no se puede" or "no es oficial"/);
+    assert.match(prompt, /"dale la primera", "hazlo con la de Luna"/);
+    assert.match(prompt, /devices apply <id> <key>/);
+    assert.match(prompt, /verified or unverified/);
+    assert.match(prompt, /"deshazlo".*devices revert <id> <key>/);
+    assert.match(prompt, /Wireless debugging/);
+    assert.match(prompt, /devices adb-pair <id> <port> <code> --host <ip>/);
+    assert.match(prompt, /devices adb-connect <id> \[port\]/);
+    assert.match(prompt, /devices adb-shell <id> <command>/);
+    assert.match(prompt, /launcherx.*gms.*setupwraith/);
+
     // The allowlisted surface lists the new command and its actions.
-    assert.match(prompt, /devices \[list\|scan\|pair\|pin\|do\|set\]/);
+    assert.match(
+        prompt,
+        /devices \[list\|scan\|pair\|pin\|do\|set\|care\|explain\|apply\|revert\|adb-pair\|adb-connect\|adb-shell\]/,
+    );
 });
 
 test("recent turns are selected by window, count and current id", () => {

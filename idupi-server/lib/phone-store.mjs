@@ -137,7 +137,21 @@ export const GUARDIAN_LEVELS = ["none", "background", "strict", "stop"];
 // LAN devices (lan-devices T4): one closed remote-control surface for TVs,
 // players and speakers announced on the phone's Wi-Fi. `id` is the stable id
 // from `devices list`; the phone may also resolve a name like contacts.
-export const DEVICE_ACTIONS = ["list", "scan", "pair", "pin", "do", "set"];
+export const DEVICE_ACTIONS = [
+    "list",
+    "scan",
+    "pair",
+    "pin",
+    "do",
+    "set",
+    "care",
+    "explain",
+    "apply",
+    "revert",
+    "adb-pair",
+    "adb-connect",
+    "adb-shell",
+];
 export const DEVICE_DO_ACTIONS = [
     "power_off",
     "power_on",
@@ -180,6 +194,20 @@ export const MAX_DEVICE_ID_CHARS = 120;
 export const MAX_DEVICE_VALUE_CHARS = 300;
 // `set` labels a device: room and/or nickname, 1..40 chars each.
 export const MAX_DEVICE_LABEL_CHARS = 40;
+
+// home-control T9 (TV care): `care` reads/ranks the device care options;
+// `explain`/`apply`/`revert` act on one option key; the `adb-*` actions drive a
+// network-adb session the phone owns. The key grammar keeps option ids simple.
+export const DEVICE_CARE_OPS = ["options", "info", "updates", "optimize"];
+export const DEVICE_KEY_PATTERN = /^[a-z0-9.\-]{3,60}$/;
+// A host or IP with no whitespace/NUL; the phone resolves what it needs.
+export const DEVICE_HOST_PATTERN = /^[^\s\0]{1,255}$/;
+// Android TV / Google TV Wireless debugging pairing code.
+export const DEVICE_ADB_CODE_PATTERN = /^\d{6}$/;
+export const DEVICE_PORT_MIN = 1;
+export const DEVICE_PORT_MAX = 65535;
+export const MAX_DEVICE_HOST_CHARS = 255;
+export const MAX_DEVICE_CMD_CHARS = 2000;
 // Refused on both sides even though they are valid package ids: stopping,
 // background-limiting or disabling them breaks the phone, IDUPI itself or the
 // channel the command travels through.
@@ -584,6 +612,53 @@ function normalizeDeviceDo(raw) {
     return normalized;
 }
 
+/** Validates a TV care option key (`[a-z0-9.-]{3,60}`). */
+function requireDeviceKey(value) {
+    if (typeof value !== "string" || !DEVICE_KEY_PATTERN.test(value)) {
+        throw typedError(
+            "INVALID_COMMAND",
+            "key must be 3 to 60 chars of a-z, 0-9, dot or dash",
+        );
+    }
+    return value;
+}
+
+/** Validates a TCP port for the network-adb actions. */
+function requireDevicePort(value) {
+    if (!Number.isInteger(value) || value < DEVICE_PORT_MIN || value > DEVICE_PORT_MAX) {
+        throw typedError(
+            "INVALID_COMMAND",
+            `port must be an integer between ${DEVICE_PORT_MIN} and ${DEVICE_PORT_MAX}`,
+        );
+    }
+    return value;
+}
+
+/** Validates the optional adb host: a bounded host or IP, never blank. */
+function requireDeviceHost(value) {
+    if (typeof value !== "string" || !DEVICE_HOST_PATTERN.test(value)) {
+        throw typedError("INVALID_COMMAND", "host must be a host or IP address");
+    }
+    return value;
+}
+
+/** Validates an adb-shell command: 1..2000 chars and no NUL. */
+function requireDeviceCommand(value) {
+    const text = requireString(value, "cmd", MAX_DEVICE_CMD_CHARS);
+    if (text.includes("\0")) {
+        throw typedError("INVALID_COMMAND", "cmd must not contain NUL");
+    }
+    return text;
+}
+
+/** Validates the 6-digit Wireless debugging pairing code. */
+function requireAdbPairingCode(value) {
+    if (typeof value !== "string" || !DEVICE_ADB_CODE_PATTERN.test(value)) {
+        throw typedError("INVALID_COMMAND", "code must be exactly 6 digits");
+    }
+    return value;
+}
+
 /** Validates one command type and returns the normalized args. */
 export function normalizeCommandArgs(type, rawArgs) {
     if (!COMMAND_TYPES.includes(type)) {
@@ -784,11 +859,15 @@ export function normalizeCommandArgs(type, rawArgs) {
             return { action: "add", package: args.package, level: args.level };
         }
         case "devices": {
-            // lan-devices T4 + home-control T3: `list`/`scan` read the Wi-Fi;
-            // `pair`, `pin` and `do` act on one device named by id; `set` only
-            // labels it (room/nickname) and changes nothing on the device. The
-            // surface is closed: each action accepts exactly its own keys.
-            rejectUnknownArgs(args, ["action", "id", "pin", "do", "room", "nickname"]);
+            // lan-devices T4 + home-control T3/T9: `list`/`scan` read the
+            // Wi-Fi; `pair`, `pin`, `do`, `care`, `explain`, `apply`, `revert`
+            // and the `adb-*` actions act on one device named by id; `set`
+            // only labels it. The surface is closed: each action accepts
+            // exactly its own keys.
+            rejectUnknownArgs(args, [
+                "action", "id", "pin", "do", "room", "nickname",
+                "op", "key", "host", "port", "code", "cmd",
+            ]);
             if (!DEVICE_ACTIONS.includes(args.action)) {
                 throw typedError(
                     "INVALID_COMMAND",
@@ -796,61 +875,75 @@ export function normalizeCommandArgs(type, rawArgs) {
                 );
             }
             if (args.action === "list" || args.action === "scan") {
-                if (
-                    args.id !== undefined || args.pin !== undefined || args.do !== undefined ||
-                    args.room !== undefined || args.nickname !== undefined
-                ) {
-                    throw typedError(
-                        "INVALID_COMMAND",
-                        `only action is allowed with ${args.action}`,
-                    );
-                }
+                rejectUnknownArgs(args, ["action"]);
                 return { action: args.action };
             }
             const id = requireString(args.id, "id", MAX_DEVICE_ID_CHARS);
-            if (args.action === "set") {
-                if (args.pin !== undefined || args.do !== undefined) {
-                    throw typedError("INVALID_COMMAND", "pin and do are not allowed with set");
+            switch (args.action) {
+                case "pair":
+                    rejectUnknownArgs(args, ["action", "id"]);
+                    return { action: "pair", id };
+                case "pin":
+                    rejectUnknownArgs(args, ["action", "id", "pin"]);
+                    if (typeof args.pin !== "string" || !DEVICE_PIN_PATTERN.test(args.pin)) {
+                        throw typedError("INVALID_COMMAND", "pin must be 4 to 8 hex digits");
+                    }
+                    return { action: "pin", id, pin: args.pin };
+                case "do":
+                    rejectUnknownArgs(args, ["action", "id", "do"]);
+                    return { action: "do", id, do: normalizeDeviceDo(args.do) };
+                case "set": {
+                    rejectUnknownArgs(args, ["action", "id", "room", "nickname"]);
+                    if (args.room === undefined && args.nickname === undefined) {
+                        throw typedError("INVALID_COMMAND", "room or nickname is required");
+                    }
+                    const normalized = { action: "set", id };
+                    if (args.room !== undefined) {
+                        normalized.room = requireString(args.room, "room", MAX_DEVICE_LABEL_CHARS);
+                    }
+                    if (args.nickname !== undefined) {
+                        normalized.nickname = requireString(
+                            args.nickname,
+                            "nickname",
+                            MAX_DEVICE_LABEL_CHARS,
+                        );
+                    }
+                    return normalized;
                 }
-                if (args.room === undefined && args.nickname === undefined) {
-                    throw typedError("INVALID_COMMAND", "room or nickname is required");
+                case "care":
+                    rejectUnknownArgs(args, ["action", "id", "op"]);
+                    if (!DEVICE_CARE_OPS.includes(args.op)) {
+                        throw typedError(
+                            "INVALID_COMMAND",
+                            "op must be one of: " + DEVICE_CARE_OPS.join(", "),
+                        );
+                    }
+                    return { action: "care", id, op: args.op };
+                case "explain":
+                case "apply":
+                case "revert":
+                    rejectUnknownArgs(args, ["action", "id", "key"]);
+                    return { action: args.action, id, key: requireDeviceKey(args.key) };
+                case "adb-pair": {
+                    rejectUnknownArgs(args, ["action", "id", "host", "port", "code"]);
+                    const normalized = { action: "adb-pair", id };
+                    if (args.host !== undefined) normalized.host = requireDeviceHost(args.host);
+                    normalized.port = requireDevicePort(args.port);
+                    normalized.code = requireAdbPairingCode(args.code);
+                    return normalized;
                 }
-                const normalized = { action: "set", id };
-                if (args.room !== undefined) {
-                    normalized.room = requireString(args.room, "room", MAX_DEVICE_LABEL_CHARS);
+                case "adb-connect": {
+                    rejectUnknownArgs(args, ["action", "id", "port"]);
+                    const normalized = { action: "adb-connect", id };
+                    if (args.port !== undefined) normalized.port = requireDevicePort(args.port);
+                    return normalized;
                 }
-                if (args.nickname !== undefined) {
-                    normalized.nickname = requireString(
-                        args.nickname,
-                        "nickname",
-                        MAX_DEVICE_LABEL_CHARS,
-                    );
-                }
-                return normalized;
+                case "adb-shell":
+                    rejectUnknownArgs(args, ["action", "id", "cmd"]);
+                    return { action: "adb-shell", id, cmd: requireDeviceCommand(args.cmd) };
+                default:
+                    throw typedError("INVALID_COMMAND", "unknown devices action");
             }
-            if (args.room !== undefined || args.nickname !== undefined) {
-                throw typedError("INVALID_COMMAND", "room and nickname are only allowed with set");
-            }
-            if (args.action === "pair") {
-                if (args.pin !== undefined || args.do !== undefined) {
-                    throw typedError("INVALID_COMMAND", "pin and do are not allowed with pair");
-                }
-                return { action: "pair", id };
-            }
-            if (args.action === "pin") {
-                if (args.do !== undefined) {
-                    throw typedError("INVALID_COMMAND", "do is not allowed with pin");
-                }
-                if (typeof args.pin !== "string" || !DEVICE_PIN_PATTERN.test(args.pin)) {
-                    throw typedError("INVALID_COMMAND", "pin must be 4 to 8 hex digits");
-                }
-                return { action: "pin", id, pin: args.pin };
-            }
-            // do
-            if (args.pin !== undefined) {
-                throw typedError("INVALID_COMMAND", "pin is not allowed with do");
-            }
-            return { action: "do", id, do: normalizeDeviceDo(args.do) };
         }
         case "wait":
             rejectUnknownArgs(args, ["ms"]);

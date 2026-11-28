@@ -494,6 +494,11 @@ test("devices list/scan are free and pair/pin/do are the device category (lan-de
         { action: "scan" },
         { action: "set", id: "dev1", room: "Living" },
         { action: "set", id: "dev1", nickname: "Tele grande" },
+        // home-control T9: care reads/ranks and explain only read.
+        { action: "care", id: "dev1", op: "options" },
+        { action: "care", id: "dev1", op: "info" },
+        { action: "care", id: "dev1", op: "updates" },
+        { action: "explain", id: "dev1", key: "lg.homepromotion" },
     ]) {
         const verdict = classifyCommand({ type: "devices", args });
         assert.equal(verdict.gated, false, JSON.stringify(args));
@@ -504,6 +509,13 @@ test("devices list/scan are free and pair/pin/do are the device category (lan-de
         { action: "pair", id: "dev1" },
         { action: "pin", id: "dev1", pin: "1A2B3C" },
         { action: "do", id: "dev1", do: { action: "power_off" } },
+        // `care optimize` and the apply/revert/adb actions change the device.
+        { action: "care", id: "dev1", op: "optimize" },
+        { action: "apply", id: "dev1", key: "lg.homepromotion" },
+        { action: "revert", id: "dev1", key: "lg.homepromotion" },
+        { action: "adb-pair", id: "dev1", port: 37123, code: "123456" },
+        { action: "adb-connect", id: "dev1" },
+        { action: "adb-shell", id: "dev1", cmd: "getprop ro.build.version.release" },
     ]) {
         const verdict = classifyCommand({ type: "devices", args });
         assert.equal(verdict.gated, true, JSON.stringify(args));

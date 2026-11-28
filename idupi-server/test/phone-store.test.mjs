@@ -1420,6 +1420,56 @@ test("devices validates its closed surface (lan-devices T4)", () => {
         { action: "set", id: "dev1", room: "Cuarto", nickname: "Tele chica" },
     );
 
+    // home-control T9: care reads/ranks; explain/apply/revert use one key.
+    for (const op of ["options", "info", "updates", "optimize"]) {
+        assert.deepEqual(normalizeCommandArgs("devices", { action: "care", id: "dev1", op }), {
+            action: "care",
+            id: "dev1",
+            op,
+        });
+    }
+    for (const action of ["explain", "apply", "revert"]) {
+        assert.deepEqual(
+            normalizeCommandArgs("devices", { action, id: "dev1", key: "lg.homepromotion" }),
+            { action, id: "dev1", key: "lg.homepromotion" },
+        );
+    }
+    assert.deepEqual(
+        normalizeCommandArgs("devices", {
+            action: "adb-pair",
+            id: "dev1",
+            port: 37123,
+            code: "123456",
+        }),
+        { action: "adb-pair", id: "dev1", port: 37123, code: "123456" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", {
+            action: "adb-pair",
+            id: "dev1",
+            host: "192.168.1.12",
+            port: 1,
+            code: "000000",
+        }),
+        { action: "adb-pair", id: "dev1", host: "192.168.1.12", port: 1, code: "000000" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", { action: "adb-connect", id: "dev1" }),
+        { action: "adb-connect", id: "dev1" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", { action: "adb-connect", id: "dev1", port: 65535 }),
+        { action: "adb-connect", id: "dev1", port: 65535 },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", {
+            action: "adb-shell",
+            id: "dev1",
+            cmd: "getprop ro.build.version.release",
+        }),
+        { action: "adb-shell", id: "dev1", cmd: "getprop ro.build.version.release" },
+    );
+
     const doCommand = (action, value) => {
         const args = { action: "do", id: "dev1", do: value === undefined ? { action } : { action, value } };
         return normalizeCommandArgs("devices", args);
@@ -1526,6 +1576,35 @@ test("devices validates its closed surface (lan-devices T4)", () => {
         ["devices", { action: "pin", id: "dev1", pin: "1234", nickname: "x" }],
         ["devices", { action: "do", id: "dev1", room: "Living", do: { action: "info" } }],
         ["devices", { action: "list", room: "Living" }],
+        // home-control T9: care/explain/apply/revert/adb-* are closed shapes.
+        ["devices", { action: "care", id: "dev1" }],
+        ["devices", { action: "care", id: "dev1", op: "exec" }],
+        ["devices", { action: "care", id: "dev1", op: "options", key: "x.y.z" }],
+        ["devices", { action: "explain", id: "dev1" }],
+        ["devices", { action: "apply", id: "dev1", key: "ab" }],
+        ["devices", { action: "revert", id: "dev1", key: "UPPER" }],
+        ["devices", { action: "revert", id: "dev1", key: "x".repeat(61) }],
+        ["devices", { action: "explain", id: "dev1", key: "a.b", extra: true }],
+        ["devices", { action: "adb-pair", id: "dev1", code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 37123 }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 0, code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 65536, code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 1.5, code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: "37123", code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 37123, code: "12345" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 37123, code: "12345a" }],
+        ["devices", { action: "adb-pair", id: "dev1", host: "  ", port: 37123, code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", host: "a b", port: 37123, code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 37123, code: "123456", pin: "1234" }],
+        ["devices", { action: "adb-connect" }],
+        ["devices", { action: "adb-connect", id: "dev1", port: 0 }],
+        ["devices", { action: "adb-connect", id: "dev1", port: 65536 }],
+        ["devices", { action: "adb-connect", id: "dev1", port: 1, code: "123456" }],
+        ["devices", { action: "adb-shell", id: "dev1" }],
+        ["devices", { action: "adb-shell", id: "dev1", cmd: "" }],
+        ["devices", { action: "adb-shell", id: "dev1", cmd: "ls\0" }],
+        ["devices", { action: "adb-shell", id: "dev1", cmd: "x".repeat(2001) }],
+        ["devices", { action: "adb-shell", id: "dev1", cmd: "ls", port: 5555 }],
     ];
     for (const [type, args] of invalid) {
         assert.throws(
@@ -1548,6 +1627,20 @@ test("devices pair/pin/do are device-category gates and list/scan are free", asy
             type: "devices",
             args: { action: "do", id: "dev1", do: { action: "power_off" } },
         },
+        // home-control T9: care optimize and the apply/revert/adb actions
+        // change the device, so they wait for the owner outside a turn.
+        { type: "devices", args: { action: "care", id: "dev1", op: "optimize" } },
+        { type: "devices", args: { action: "apply", id: "dev1", key: "lg.homepromotion" } },
+        { type: "devices", args: { action: "revert", id: "dev1", key: "lg.homepromotion" } },
+        {
+            type: "devices",
+            args: { action: "adb-pair", id: "dev1", port: 37123, code: "123456" },
+        },
+        { type: "devices", args: { action: "adb-connect", id: "dev1" } },
+        {
+            type: "devices",
+            args: { action: "adb-shell", id: "dev1", cmd: "getprop ro.build.version.release" },
+        },
     ];
     for (const command of gated) {
         const created = store.createCommand(command);
@@ -1558,12 +1651,17 @@ test("devices pair/pin/do are device-category gates and list/scan are free", asy
     }
     assert.equal(store.takeNext(), null);
 
-    // `set` only labels the device: free like list/scan, outside an owner turn.
+    // Reads and labels are free outside an owner turn: list/scan/set and the
+    // care reads/ranks (`options`/`info`/`updates`) plus `explain`.
     for (const args of [
         { action: "list" },
         { action: "scan" },
         { action: "set", id: "dev1", room: "Living" },
         { action: "set", id: "dev1", nickname: "Tele grande" },
+        { action: "care", id: "dev1", op: "options" },
+        { action: "care", id: "dev1", op: "info" },
+        { action: "care", id: "dev1", op: "updates" },
+        { action: "explain", id: "dev1", key: "lg.homepromotion" },
     ]) {
         const created = store.createCommand({ type: "devices", args });
         assert.equal(created.state, "pending", JSON.stringify(args));

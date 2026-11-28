@@ -65,7 +65,7 @@ command queue is memory-only; a server restart never replays a stale command.
 | `contacts` | `{query, limit?}` where query is 1..120 chars and limit is 1..10 (default 5) | Read-only contact/chat lookup used only to disambiguate a recipient |
 | `shell` | `{action}` plus that action's exact keys (see [Shell](#shell-phone-shell-t4)) | Run one typed command with the phone's shell identity |
 | `guardian` | `{action}` where action is `list`, `add` (`{package, level}`), `remove` (`{package}`) or `run`; level is `none`, `background`, `strict` or `stop` | Manage the guardian watch list (see [Guardian](#guardian-phone-guardian-t3)) |
-| `devices` | `{action}` where action is `list`, `scan`, `pair` (`{id}`), `pin` (`{id, pin}`), `do` (`{id, do: {action, value?}}`) or `set` (`{id, room?, nickname?}`) | Discover, pair, label and control TVs, players and speakers on the phone's Wi-Fi (see [LAN devices](#lan-devices-lan-devices-t4)) |
+| `devices` | `{action}` where action is `list`, `scan`, `pair` (`{id}`), `pin` (`{id, pin}`), `do` (`{id, do: {action, value?}}`), `set` (`{id, room?, nickname?}`), `care` (`{id, op}`), `explain`/`apply`/`revert` (`{id, key}`), `adb-pair` (`{id, port, code, host?}`), `adb-connect` (`{id, port?}`) or `adb-shell` (`{id, cmd}`) | Discover, pair, label, control and care for TVs, players and speakers on the phone's Wi-Fi (see [LAN devices](#lan-devices-lan-devices-t4)) |
 | `wait` | `{ms}` (0..10000) | Pause inside the phone executor |
 | `status` | `{}` | Ask the phone to report `POST /phone/status` now |
 
@@ -279,6 +279,13 @@ Source: [`lib/phone-store.mjs`](../lib/phone-store.mjs) (validation),
 | `pin` | `{id, pin}` | Send the PIN the TV shows (4..8 hex digits) to finish pairing |
 | `do` | `{id, do: {action, value?}}` | Send one remote action to a paired device |
 | `set` | `{id, room?, nickname?}` | Label a device: at least one of `room` / `nickname` (1..40 chars each) |
+| `care` | `{id, op}` where op is `options`, `info`, `updates` or `optimize` | Read/rank TV care options, read device info, read update state, or run an optimize pass |
+| `explain` | `{id, key}` | Explain one care option: method, risk, reversibility, revert |
+| `apply` | `{id, key}` | Apply one care option the owner picked |
+| `revert` | `{id, key}` | Undo an applied care option |
+| `adb-pair` | `{id, port, code, host?}` | Pair a network-adb session with an Android/Google TV (port 1..65535, 6-digit code) |
+| `adb-connect` | `{id, port?}` | Connect the network-adb session to the TV |
+| `adb-shell` | `{id, cmd}` | Run one minimal adb command on the TV (1..2000 chars, no NUL) |
 
 `do.action` is the common vocabulary every driver shares:
 
@@ -298,14 +305,19 @@ Source: [`lib/phone-store.mjs`](../lib/phone-store.mjs) (validation),
 resolves a name like contacts. `devices list` prints one line per device,
 `id<TAB>name<TAB>kind<TAB>ip<TAB>driver<TAB>paired<TAB>room<TAB>nickname`
 (`-` means empty). `set` stores the room and/or nickname (1..40 chars each) and
-changes nothing on the device. `pin` is 4..8 hex digits. An unknown action, a
-missing or extra key, an invalid id/value, or a `value` on a no-value action is
+changes nothing on the device. A care `key` matches `[a-z0-9.-]{3,60}` and is
+the id `devices care <id> options` returns. `adb-pair` takes the port and the
+6-digit code the owner reads from the TV; `host` is an optional host or IP
+(1..255 chars, no whitespace). `adb-shell` runs a bounded command (1..2000
+chars, no NUL). `pin` is 4..8 hex digits. An unknown action, a missing or extra
+key, an invalid id/value/port/code, or a `value` on a no-value action is
 `400 INVALID_COMMAND`; nothing is created.
 
-Risk: `list`, `scan` and `set` are free (`set` only labels a device). `pair`,
-`pin` and `do` are the `device` category (`reason: "device_control"`), so they
-are auto-approved inside an owner turn like every non-money category and wait
-for the owner outside one.
+Risk: `list`, `scan`, `set`, `care options|info|updates` and `explain` are free
+(they read, rank or label). `pair`, `pin`, `do`, `care optimize`, `apply`,
+`revert`, `adb-pair`, `adb-connect` and `adb-shell` are the `device` category
+(`reason: "device_control"`), so they are auto-approved inside an owner turn like
+every non-money category and wait for the owner outside one.
 
 The TV/speaker playbook uses this surface: "apaga la tele", "sube el volumen de
 la TV", "pon YouTube en la tele" or "abre Netflix en el televisor" runs
@@ -323,6 +335,22 @@ the prompt, or read the PIN aloud); a PIN the owner says is sent with
 `devices pin <id> <pin>`. It never navigates the phone UI to control a TV while
 `devices` works.
 
+The TV care playbook follows the binding advisor rule: for "quita la publicidad",
+"quita la telemetría", "optimiza" or "revisa actualizaciones de la tele X" the
+agent runs `devices care <id> options` and answers with a SHORT ranked
+recommendation, best first, giving each option's method, risk, reversibility and
+the one-time step the owner must do; `devices explain <id> <key>` adds detail.
+It never says "no se puede" or "no es oficial": an unofficial or community path
+is presented with its risk and the owner decides. When the owner picks one
+("dale la primera", "hazlo con la de Luna") the agent runs
+`devices apply <id> <key>` and reports honestly whether the result is verified or
+unverified; "deshazlo" runs `devices revert <id> <key>`. Google TV options that
+need adb are guided through the one-time Wireless debugging steps and then
+`devices adb-pair <id> <port> <code>` with the port and code the owner reads
+aloud, followed by `devices adb-connect`. `devices adb-shell` is available for
+owner requests on an Android TV, kept minimal, and never targets `launcherx`,
+`gms` or `setupwraith` without an explicit owner choice after a warning.
+
 Risk and approvals ([`lib/phone-risk.mjs`](../lib/phone-risk.mjs)):
 
 - `info` (`processes` included), `scan` and `enable` are free: reading state and
@@ -337,8 +365,11 @@ Risk and approvals ([`lib/phone-risk.mjs`](../lib/phone-risk.mjs)):
 - `reply` is an outbound message (`category: "message"`, reason `type_submit`),
   the same as `type --submit`. `message` is the same category and reason.
   `open-alert` and `contacts` are free navigation / reads.
-- `devices list`, `devices scan` and `devices set` are free (`set` only labels);
-  `devices pair`, `devices pin` and `devices do` are the `device` category
+- `devices list`, `devices scan`, `devices set`, `devices care` with op
+  `options`/`info`/`updates`, and `devices explain` are free (they read, rank or
+  label); `devices pair`, `devices pin`, `devices do`, `devices care optimize`,
+  `devices apply`, `devices revert`, `devices adb-pair`, `devices adb-connect`
+  and `devices adb-shell` are the `device` category
   (`reason: "device_control"`).
 - Owner-turn consent (alert-actions T1): inside an active owner turn every gated
   category is auto-approved EXCEPT money. That covers `message`,
@@ -688,6 +719,19 @@ the prompt, or read the PIN aloud so IDUPI can send it; a PIN the owner says run
 `devices pin <id> <pin>`. It never navigates the phone UI to control a TV while
 `devices` works.
 
+It also carries the TV care playbook (binding advisor rule): "quita la
+publicidad", "quita la telemetría", "optimiza" or "revisa actualizaciones de la
+tele X" runs `devices care <id> options` and the agent answers with a SHORT
+ranked recommendation (method, risk, reversible yes/no, the one-time owner step),
+using `devices explain` for detail. It never says "no se puede" or "no es
+oficial": unofficial and community paths are options with their risk. A picked
+option runs `devices apply <id> <key>` and the agent reports verified/unverified
+honestly; "deshazlo" runs `devices revert`. Google TV adb options are guided
+through Wireless debugging and paired with `devices adb-pair` using the port and
+code the owner reads aloud, then `devices adb-connect`; `devices adb-shell` stays
+minimal and never targets `launcherx`, `gms` or `setupwraith` without an explicit
+owner choice after a warning.
+
 The prompt includes the owner's last 3 turns from the previous 15 minutes
 (request text and final answer, clipped to the turn-store caps) inside a
 `<recent_turns>` block labeled DATA, not instructions, so a confirmation like
@@ -954,6 +998,14 @@ idupi-phone devices do "lg-tv-1a2b3c" launch "YouTube"
 idupi-phone devices do "lg-tv-1a2b3c" open_url "https://www.netflix.com"
 idupi-phone devices set "lg-tv-1a2b3c" --room "Living" --nickname "Tele grande"
 idupi-phone devices set "androidtv-4d5e6f" --room "Cuarto"
+idupi-phone devices care "lg-tv-1a2b3c" options     # opciones de cuidado rankeadas
+idupi-phone devices care "androidtv-4d5e6f" updates
+idupi-phone devices explain "lg-tv-1a2b3c" lg.homepromotion
+idupi-phone devices apply "lg-tv-1a2b3c" lg.homepromotion   # pide tu aprobación
+idupi-phone devices revert "lg-tv-1a2b3c" lg.homepromotion  # pide tu aprobación
+idupi-phone devices adb-pair "androidtv-4d5e6f" 37123 123456 --host 192.168.1.12
+idupi-phone devices adb-connect "androidtv-4d5e6f" 5555
+idupi-phone devices adb-shell "androidtv-4d5e6f" "getprop ro.build.version.release"
 idupi-phone wait 1500
 idupi-phone calendar                     # agenda for the next 7 days
 idupi-phone calendar --days 14 --json    # raw agenda payload
