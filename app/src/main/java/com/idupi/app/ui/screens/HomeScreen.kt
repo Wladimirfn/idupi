@@ -770,6 +770,20 @@ private fun HomeRemote(
         verticalArrangement = Arrangement.spacedBy(AppSpacing.md),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (sheet.volumeText.isNotBlank()) {
+                Text(
+                    text = sheet.volumeText,
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary,
+                )
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -945,21 +959,21 @@ private fun VolumeRocker(
                 .padding(vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            IconButton(onClick = { onPress(LanAction.VolumeUp) }, enabled = can(LanAction.VolumeUp)) {
+            IconButton(onClick = { onPress(LanAction.VolumeUp()) }, enabled = can(LanAction.VolumeUp())) {
                 Icon(
                     Icons.Default.VolumeUp,
                     contentDescription = "Subir volumen",
-                    tint = if (can(LanAction.VolumeUp)) TextPrimary else TextSecondary,
+                    tint = if (can(LanAction.VolumeUp())) TextPrimary else TextSecondary,
                 )
             }
             IconButton(
-                onClick = { onPress(LanAction.VolumeDown) },
-                enabled = can(LanAction.VolumeDown),
+                onClick = { onPress(LanAction.VolumeDown()) },
+                enabled = can(LanAction.VolumeDown()),
             ) {
                 Icon(
                     Icons.Default.VolumeDown,
                     contentDescription = "Bajar volumen",
-                    tint = if (can(LanAction.VolumeDown)) TextPrimary else TextSecondary,
+                    tint = if (can(LanAction.VolumeDown())) TextPrimary else TextSecondary,
                 )
             }
         }

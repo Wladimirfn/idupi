@@ -22,8 +22,8 @@ class RokuProtocolTest {
     fun `key paths cover the supported actions`() {
         assertEquals("PowerOff", RokuProtocol.keyPressPath(LanAction.PowerOff))
         assertEquals("PowerOn", RokuProtocol.keyPressPath(LanAction.PowerOn))
-        assertEquals("VolumeUp", RokuProtocol.keyPressPath(LanAction.VolumeUp))
-        assertEquals("VolumeDown", RokuProtocol.keyPressPath(LanAction.VolumeDown))
+        assertEquals("VolumeUp", RokuProtocol.keyPressPath(LanAction.VolumeUp()))
+        assertEquals("VolumeDown", RokuProtocol.keyPressPath(LanAction.VolumeDown()))
         assertEquals("VolumeMute", RokuProtocol.keyPressPath(LanAction.MuteOn))
         assertEquals("VolumeMute", RokuProtocol.keyPressPath(LanAction.MuteOff))
         assertEquals("Home", RokuProtocol.keyPressPath(LanAction.Home))

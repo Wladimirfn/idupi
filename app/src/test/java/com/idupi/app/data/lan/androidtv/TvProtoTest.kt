@@ -141,6 +141,21 @@ class TvProtoTest {
     }
 
     @Test
+    fun `remote volume state decodes from field 50`() {
+        val raw = ProtoWriter().apply {
+            message(50) {
+                int32(6, 100)
+                int32(7, 15)
+                bool(8, true)
+            }
+        }.toByteArray()
+        val volume = TvRemoteCodec.decode(raw).setVolumeLevel
+        assertEquals(100, volume?.max)
+        assertEquals(15, volume?.level)
+        assertEquals(true, volume?.muted)
+    }
+
+    @Test
     fun `remote messages from the tv decode`() {
         val raw = ProtoWriter().apply {
             message(1) {

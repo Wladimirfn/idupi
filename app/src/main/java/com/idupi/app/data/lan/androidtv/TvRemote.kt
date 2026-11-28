@@ -100,6 +100,9 @@ data class RemotePingResponse(val val1: Int)
 
 data class RemoteKeyInject(val keyCode: Int, val direction: Int)
 
+/** `remote_set_volume_level` state the TV pushes on connect and on every change. */
+data class RemoteSetVolumeLevel(val level: Int, val max: Int, val muted: Boolean)
+
 data class RemoteStart(val started: Boolean)
 
 /** The RemoteMessage fields the client reacts to; unknown fields are skipped. */
@@ -111,6 +114,7 @@ data class RemoteFrame(
     val keyInject: RemoteKeyInject? = null,
     val start: RemoteStart? = null,
     val appLink: String? = null,
+    val setVolumeLevel: RemoteSetVolumeLevel? = null,
 )
 
 /** Hand-written codec for RemoteMessage (proto3, research notes §2). */
@@ -163,6 +167,7 @@ object TvRemoteCodec {
         var keyInject: RemoteKeyInject? = null
         var start: RemoteStart? = null
         var appLink: String? = null
+        var volume: RemoteSetVolumeLevel? = null
         val reader = ProtoReader(data)
         while (reader.hasMore()) {
             val tag = reader.nextTag()
@@ -173,11 +178,21 @@ object TvRemoteCodec {
                 9 -> pingResponse = RemotePingResponse(decodeSingleInt(reader.readBytes(), 1))
                 10 -> keyInject = decodeKeyInject(reader.readBytes())
                 40 -> start = RemoteStart(decodeSingleInt(reader.readBytes(), 1) != 0)
+                50 -> volume = decodeSetVolumeLevel(reader.readBytes())
                 90 -> appLink = decodeSingleString(reader.readBytes(), 1)
                 else -> reader.skip(tag and 7)
             }
         }
-        return RemoteFrame(configure, setActive, pingRequest, pingResponse, keyInject, start, appLink)
+        return RemoteFrame(
+            configure,
+            setActive,
+            pingRequest,
+            pingResponse,
+            keyInject,
+            start,
+            appLink,
+            volume,
+        )
     }
 
     private fun decodeConfigure(data: ByteArray): RemoteConfigure {
@@ -246,6 +261,23 @@ object TvRemoteCodec {
             }
         }
         return RemoteKeyInject(keyCode, direction)
+    }
+
+    private fun decodeSetVolumeLevel(data: ByteArray): RemoteSetVolumeLevel {
+        var level = 0
+        var max = 0
+        var muted = false
+        val reader = ProtoReader(data)
+        while (reader.hasMore()) {
+            val tag = reader.nextTag()
+            when (tag ushr 3) {
+                6 -> max = reader.readVarint().toInt()
+                7 -> level = reader.readVarint().toInt()
+                8 -> muted = reader.readVarint() != 0L
+                else -> reader.skip(tag and 7)
+            }
+        }
+        return RemoteSetVolumeLevel(level, max, muted)
     }
 
     private fun decodeSingleString(data: ByteArray, field: Int): String? {

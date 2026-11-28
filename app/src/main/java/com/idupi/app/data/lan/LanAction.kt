@@ -15,9 +15,10 @@ import java.util.Locale
 sealed interface LanAction {
     data object PowerOff : LanAction
     data object PowerOn : LanAction
-    data object VolumeUp : LanAction
-    data object VolumeDown : LanAction
+    data class VolumeUp(val steps: Int = 1) : LanAction
+    data class VolumeDown(val steps: Int = 1) : LanAction
     data class VolumeSet(val value: Int) : LanAction
+    data object VolumeGet : LanAction
     data object MuteOn : LanAction
     data object MuteOff : LanAction
     data object Home : LanAction
@@ -51,6 +52,19 @@ sealed interface LanAction {
                         ?: return null
                     return VolumeSet(number)
                 }
+                "volume_up", "sube", "subir" -> {
+                    val steps = valueText?.let { raw ->
+                        raw.toIntOrNull()?.takeIf { it in 1..50 } ?: return null
+                    } ?: 1
+                    return VolumeUp(steps)
+                }
+                "volume_down", "baja", "bajar" -> {
+                    val steps = valueText?.let { raw ->
+                        raw.toIntOrNull()?.takeIf { it in 1..50 } ?: return null
+                    } ?: 1
+                    return VolumeDown(steps)
+                }
+                "volume_get", "volumen_get", "get_volume" -> return VolumeGet
                 "mute", "silenciar", "silencio" -> {
                     if (valueText != null) {
                         return when (normalize(valueText)) {
@@ -83,10 +97,13 @@ sealed interface LanAction {
                     phrase == "enciende" || phrase.startsWith("enciende ") ||
                     phrase == "encender" || phrase.startsWith("encender ") ||
                     phrase == "prende" || phrase.startsWith("prende ") -> PowerOn
-                phrase in VOLUME_UP -> VolumeUp
-                phrase.startsWith("sube ") -> VolumeUp
-                phrase in VOLUME_DOWN -> VolumeDown
-                phrase.startsWith("baja ") -> VolumeDown
+                phrase in VOLUME_GET -> VolumeGet
+                phrase in VOLUME_UP || phrase.startsWith("sube ") ||
+                    phrase.startsWith("volume up") ->
+                    VolumeUp(phraseSteps(phrase))
+                phrase in VOLUME_DOWN || phrase.startsWith("baja ") ||
+                    phrase.startsWith("volume down") ->
+                    VolumeDown(phraseSteps(phrase))
                 phrase in MUTE_ON -> MuteOn
                 phrase in MUTE_OFF -> MuteOff
                 VOLUME_PHRASE.matches(phrase) -> {
@@ -130,6 +147,19 @@ sealed interface LanAction {
             else -> null
         }
 
+        private fun phraseSteps(phrase: String): Int =
+            phrase.split(' ').firstNotNullOfOrNull { it.toIntOrNull() }
+                ?.takeIf { it in 1..50 } ?: 1
+
+        private val VOLUME_GET = setOf(
+            "cual es el volumen",
+            "que volumen",
+            "cuanto volumen",
+            "volumen actual",
+            "estado del volumen",
+            "volume get",
+            "get volume",
+        )
         private val VOLUME_UP = setOf(
             "sube",
             "subir",
@@ -177,9 +207,10 @@ fun LanAction.canRepeat(): Boolean =
 fun LanAction.wireName(): String = when (this) {
     LanAction.PowerOff -> "power_off"
     LanAction.PowerOn -> "power_on"
-    LanAction.VolumeUp -> "volume_up"
-    LanAction.VolumeDown -> "volume_down"
+    is LanAction.VolumeUp -> "volume_up"
+    is LanAction.VolumeDown -> "volume_down"
     is LanAction.VolumeSet -> "volume_set"
+    LanAction.VolumeGet -> "volume_get"
     LanAction.MuteOn -> "mute_on"
     LanAction.MuteOff -> "mute_off"
     LanAction.Home -> "key_home"

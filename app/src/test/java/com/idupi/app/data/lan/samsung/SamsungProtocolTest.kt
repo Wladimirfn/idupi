@@ -65,8 +65,8 @@ class SamsungProtocolTest {
     @Test
     fun `key map and app ids follow the contract`() {
         assertEquals("KEY_POWER", SamsungProtocol.KEYS[LanAction.PowerOff])
-        assertEquals("KEY_VOLUP", SamsungProtocol.KEYS[LanAction.VolumeUp])
-        assertEquals("KEY_VOLDOWN", SamsungProtocol.KEYS[LanAction.VolumeDown])
+        assertEquals("KEY_VOLUP", SamsungProtocol.KEYS[LanAction.VolumeUp()])
+        assertEquals("KEY_VOLDOWN", SamsungProtocol.KEYS[LanAction.VolumeDown()])
         assertEquals("KEY_MUTE", SamsungProtocol.KEYS[LanAction.MuteOn])
         assertEquals("KEY_RETURN", SamsungProtocol.KEYS[LanAction.Back])
         assertEquals("KEY_ENTER", SamsungProtocol.KEYS[LanAction.Ok])

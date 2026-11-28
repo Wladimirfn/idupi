@@ -104,7 +104,7 @@ class LgProtocolTest {
         assertEquals("ENTER", LgProtocol.buttonFor(LanAction.Ok))
         assertEquals("PLAY", LgProtocol.buttonFor(LanAction.Play))
         assertEquals("PAUSE", LgProtocol.buttonFor(LanAction.Pause))
-        assertNull(LgProtocol.buttonFor(LanAction.VolumeUp))
+        assertNull(LgProtocol.buttonFor(LanAction.VolumeUp()))
         assertNull(LgProtocol.buttonFor(LanAction.PowerOff))
     }
 
@@ -181,6 +181,31 @@ class LgProtocolTest {
             }
         )
         assertEquals(1, parsed.size)
+    }
+
+    @Test
+    fun `parses getVolume from volumeStatus and muteStatus`() {
+        val payload = json.parseToJsonElement(
+            """{"returnValue":true,"volume":30,"muteStatus":true,""" +
+                """"volumeStatus":{"volume":30,"maxVolume":100}}"""
+        ) as JsonObject
+        val volume = LgProtocol.parseVolume(payload)!!
+        assertEquals(30, volume.level)
+        assertEquals(100, volume.max)
+        assertTrue(volume.muted)
+
+        val statusOnly = json.parseToJsonElement(
+            """{"volumeStatus":{"volume":20,"maxVolume":50},"muteStatus":false}"""
+        ) as JsonObject
+        val second = LgProtocol.parseVolume(statusOnly)!!
+        assertEquals(20, second.level)
+        assertEquals(50, second.max)
+        assertEquals(false, second.muted)
+
+        val flat = json.parseToJsonElement("""{"volume":10}""") as JsonObject
+        assertEquals(100, LgProtocol.parseVolume(flat)?.max)
+        assertNull(LgProtocol.parseVolume(json.parseToJsonElement("""{"returnValue":false}""") as JsonObject))
+        assertNull(LgProtocol.parseVolume(null))
     }
 
     @Test

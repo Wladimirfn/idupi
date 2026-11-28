@@ -22,6 +22,7 @@ import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -62,8 +63,9 @@ class LgWebOsDriver(
     override val actions: List<LanAction> = listOf(
         LanAction.PowerOff,
         LanAction.PowerOn,
-        LanAction.VolumeUp,
-        LanAction.VolumeDown,
+        LanAction.VolumeUp(),
+        LanAction.VolumeDown(),
+        LanAction.VolumeGet,
         LanAction.VolumeSet(0),
         LanAction.MuteOn,
         LanAction.MuteOff,
@@ -179,22 +181,30 @@ class LgWebOsDriver(
                         "ssap://system/turnOff",
                         name = "Apagando «${device.name}».",
                     )
-                    LanAction.VolumeUp -> requestOk(
-                        session,
-                        "ssap://audio/volumeUp",
-                        name = "Subiendo el volumen.",
-                    )
-                    LanAction.VolumeDown -> requestOk(
-                        session,
-                        "ssap://audio/volumeDown",
-                        name = "Bajando el volumen.",
-                    )
-                    is LanAction.VolumeSet -> requestOk(
-                        session,
-                        "ssap://audio/setVolume",
-                        LgProtocol.setVolumePayload(action.value),
-                        name = "Volumen en ${action.value}.",
-                    )
+                    is LanAction.VolumeUp -> volumeSteps(session, up = true, action.steps)
+                    is LanAction.VolumeDown -> volumeSteps(session, up = false, action.steps)
+                    is LanAction.VolumeSet -> {
+                        val written = requestOk(
+                            session,
+                            "ssap://audio/setVolume",
+                            LgProtocol.setVolumePayload(action.value),
+                            name = "Volumen en ${action.value}.",
+                        )
+                        if (!written.ok) {
+                            written
+                        } else {
+                            val text = readVolumeText(session, includeMuted = false)
+                            LanDriverResult(true, text ?: written.text)
+                        }
+                    }
+                    LanAction.VolumeGet -> {
+                        val volume = readVolume(session)
+                        if (volume == null) {
+                            fail("No pude leer el volumen de la TV.")
+                        } else {
+                            LanDriverResult(true, volumeText(volume, includeMuted = true))
+                        }
+                    }
                     LanAction.MuteOn -> requestOk(
                         session,
                         "ssap://audio/setMute",
@@ -310,6 +320,49 @@ class LgWebOsDriver(
             fail("No pude enviar el encendido. Revisa que el teléfono esté en la misma Wi-Fi.")
         }
     }
+
+    // --- volume (home-control live fix) -------------------------------------
+
+    private suspend fun volumeSteps(
+        session: Session,
+        up: Boolean,
+        steps: Int,
+    ): LanDriverResult {
+        val count = steps.coerceIn(1, 50)
+        repeat(count) {
+            val response = request(
+                session,
+                "req_volume_step",
+                if (up) "ssap://audio/volumeUp" else "ssap://audio/volumeDown",
+            ) ?: return fail("La TV no respondió.")
+            val payload = response["payload"] as? JsonObject
+            if (LgCarePayloads.returnValue(payload) == false) {
+                return fail(
+                    LgCarePayloads.errorText(payload) ?: "La TV rechazó el cambio de volumen."
+                )
+            }
+            delay(VOLUME_STEP_MS)
+        }
+        val current = readVolumeText(session, includeMuted = false)
+        return LanDriverResult(
+            true,
+            (if (up) "Subiendo el volumen." else "Bajando el volumen.") +
+                (current?.let { " $it" } ?: ""),
+        )
+    }
+
+    private suspend fun readVolume(session: Session): LgVolume? {
+        val response = request(session, "req_volume_get", "ssap://audio/getVolume")
+            ?: return null
+        return LgProtocol.parseVolume(response["payload"] as? JsonObject)
+    }
+
+    private suspend fun readVolumeText(session: Session, includeMuted: Boolean): String? =
+        readVolume(session)?.let { volumeText(it, includeMuted) }
+
+    private fun volumeText(volume: LgVolume, includeMuted: Boolean): String =
+        "Volumen: ${volume.level}/${volume.max}" +
+            if (includeMuted && volume.muted) " (silenciado)" else ""
 
     // --- care (home-control T7) --------------------------------------------
 
@@ -685,6 +738,7 @@ class LgWebOsDriver(
 
     private companion object {
         const val TAG = "IdupiLan"
+        const val VOLUME_STEP_MS = 120L
         const val WSS_PORT = 3001
         const val WS_PORT = 3000
         const val NOT_LOCAL = "La dirección de la TV no es de la red local."

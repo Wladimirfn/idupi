@@ -17,6 +17,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -38,8 +39,9 @@ class SamsungTizenDriver(context: Context) : LanDriver {
     override val actions: List<LanAction> = listOf(
         LanAction.PowerOff,
         LanAction.PowerOn,
-        LanAction.VolumeUp,
-        LanAction.VolumeDown,
+        LanAction.VolumeUp(),
+        LanAction.VolumeDown(),
+        LanAction.VolumeGet,
         LanAction.MuteOn,
         LanAction.MuteOff,
         LanAction.Home,
@@ -133,6 +135,32 @@ class SamsungTizenDriver(context: Context) : LanDriver {
             if (action == LanAction.Info) {
                 return@withContext LanDriverResult(true, "TV Samsung «${device.name}».")
             }
+            if (action == LanAction.VolumeGet) {
+                return@withContext fail("No puedo leer el volumen en esta TV.")
+            }
+            val volumeSteps = when (action) {
+                is LanAction.VolumeUp -> action.steps.coerceIn(1, 50)
+                is LanAction.VolumeDown -> action.steps.coerceIn(1, 50)
+                else -> 0
+            }
+            if (volumeSteps > 0) {
+                val up = action is LanAction.VolumeUp
+                val token = tokens.get(device.id) ?: return@withContext fail("Vincula la TV primero.")
+                val connected = connect(device, token, CONNECT_TIMEOUT_MS)
+                    ?: return@withContext fail("La TV no aceptó la conexión. Vuelve a vincularla.")
+                val key = if (up) "KEY_VOLUP" else "KEY_VOLDOWN"
+                repeat(volumeSteps) {
+                    connected.socket.send(SamsungProtocol.keyMessage(key))
+                    delay(VOLUME_STEP_MS)
+                }
+                connected.socket.close(1000, null)
+                val text = if (volumeSteps == 1) {
+                    if (up) "Subiendo el volumen." else "Bajando el volumen."
+                } else {
+                    (if (up) "Subiendo" else "Bajando") + " $volumeSteps pasos."
+                }
+                return@withContext LanDriverResult(true, text)
+            }
             val message = when (action) {
                 is LanAction.Launch -> {
                     val appId = SamsungProtocol.appIdFor(action.query)
@@ -189,8 +217,8 @@ class SamsungTizenDriver(context: Context) : LanDriver {
 
     private fun textFor(action: LanAction): String = when (action) {
         LanAction.PowerOff -> "Apagando la TV."
-        LanAction.VolumeUp -> "Subiendo el volumen."
-        LanAction.VolumeDown -> "Bajando el volumen."
+        is LanAction.VolumeUp -> "Subiendo el volumen."
+        is LanAction.VolumeDown -> "Bajando el volumen."
         LanAction.MuteOn, LanAction.MuteOff -> "Silencio alternado."
         LanAction.Home -> "Inicio."
         LanAction.Back -> "Atrás."
@@ -205,5 +233,6 @@ class SamsungTizenDriver(context: Context) : LanDriver {
         const val TIMEOUT_MS = 5_000L
         const val CONNECT_TIMEOUT_MS = 5_000L
         const val PAIR_TIMEOUT_MS = 60_000L
+        const val VOLUME_STEP_MS = 120L
     }
 }

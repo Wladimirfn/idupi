@@ -76,6 +76,7 @@ data class HomeSheetState(
     val adbBusy: Boolean = false,
     val helpStatus: String = "",
     val helpFailed: Boolean = false,
+    val volumeText: String = "",
     val remote: HomeRemoteState = HomeRemoteState(),
     val pairing: Boolean = false,
     val pinRequired: Boolean = false,
@@ -135,7 +136,7 @@ class HomeViewModel(
                 repository.homeDevices().firstOrNull { it.device.id == deviceId }
             } ?: return@launch
             val driver = repository.driverFor(device.device)
-            _sheet.value = HomeSheetState(
+            val sheet = HomeSheetState(
                 device = device,
                 room = device.room,
                 nickname = device.nickname,
@@ -149,6 +150,8 @@ class HomeViewModel(
                 careApplied = repository.care().appliedKeys(device.device),
                 adbTarget = repository.care().adbTarget(device.device),
             )
+            _sheet.value = sheet
+            refreshVolume(sheet)
         }
     }
 
@@ -218,8 +221,10 @@ class HomeViewModel(
             }
             val current = _sheet.value ?: return@launch
             if (current.device.device.id != sheet.device.device.id) return@launch
+            val volume = if (result.ok) volumeLine(result.text) else null
             _sheet.value = current.copy(
                 remote = current.remote.finish(result.ok, result.text),
+                volumeText = volume ?: current.volumeText,
             )
         }
     }
@@ -410,6 +415,34 @@ class HomeViewModel(
                 adbTarget = care.adbTarget(updated.device),
             )
         }
+    }
+
+    private fun refreshVolume(sheet: HomeSheetState) {
+        if ("volume_get" !in sheet.supported) return
+        viewModelScope.launch {
+            val result = try {
+                repository().execute(sheet.device.device, LanAction.VolumeGet)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "volume read failed: ${error.javaClass.simpleName}")
+                null
+            } ?: return@launch
+            val line = if (result.ok) volumeLine(result.text) else null
+            if (line == null) return@launch
+            _sheet.update { current ->
+                if (current?.device?.device?.id == sheet.device.device.id) {
+                    current.copy(volumeText = line)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    private fun volumeLine(text: String): String? {
+        val index = text.indexOf("Volumen:")
+        return if (index >= 0) text.substring(index).trim() else null
     }
 
     private companion object {

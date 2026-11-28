@@ -14,9 +14,9 @@ class LanActionTest {
         assertEquals(LanAction.PowerOff, LanAction.parse("apaga la tele"))
         assertEquals(LanAction.PowerOn, LanAction.parse("enciende"))
         assertEquals(LanAction.PowerOn, LanAction.parse("prende la tele"))
-        assertEquals(LanAction.VolumeUp, LanAction.parse("sube"))
-        assertEquals(LanAction.VolumeUp, LanAction.parse("sube el volumen"))
-        assertEquals(LanAction.VolumeDown, LanAction.parse("baja el volumen"))
+        assertEquals(LanAction.VolumeUp(), LanAction.parse("sube"))
+        assertEquals(LanAction.VolumeUp(), LanAction.parse("sube el volumen"))
+        assertEquals(LanAction.VolumeDown(), LanAction.parse("baja el volumen"))
         assertEquals(LanAction.MuteOn, LanAction.parse("silencia"))
         assertEquals(LanAction.MuteOn, LanAction.parse("silenciar"))
         assertEquals(LanAction.MuteOff, LanAction.parse("activa el sonido"))
@@ -79,7 +79,7 @@ class LanActionTest {
     fun `wire names match the server vocabulary`() {
         assertEquals("power_off", LanAction.PowerOff.wireName())
         assertEquals("power_on", LanAction.PowerOn.wireName())
-        assertEquals("volume_up", LanAction.VolumeUp.wireName())
+        assertEquals("volume_up", LanAction.VolumeUp().wireName())
         assertEquals("volume_set", LanAction.VolumeSet(10).wireName())
         assertEquals("mute_on", LanAction.MuteOn.wireName())
         assertEquals("key_home", LanAction.Home.wireName())
@@ -87,6 +87,21 @@ class LanActionTest {
         assertEquals("open_url", LanAction.OpenUrl("x").wireName())
         assertEquals("input", LanAction.Input("x").wireName())
         assertEquals("info", LanAction.Info.wireName())
+    }
+
+    @Test
+    fun `parses volume steps get and the a-phrase`() {
+        assertEquals(LanAction.VolumeSet(15), LanAction.parse("volumen a 15"))
+        assertEquals(LanAction.VolumeUp(5), LanAction.parse("sube 5"))
+        assertEquals(LanAction.VolumeUp(3), LanAction.parse("sube 3 pasos"))
+        assertEquals(LanAction.VolumeDown(3), LanAction.parse("baja 3 pasos"))
+        assertEquals(LanAction.VolumeUp(5), LanAction.parse("volume_up", "5"))
+        assertEquals(LanAction.VolumeDown(2), LanAction.parse("volume_down", "2"))
+        assertEquals(LanAction.VolumeGet, LanAction.parse("cuál es el volumen"))
+        assertEquals(LanAction.VolumeGet, LanAction.parse("volume_get"))
+        assertEquals("volume_get", LanAction.VolumeGet.wireName())
+        assertNull(LanAction.parse("volume_up", "0"))
+        assertNull(LanAction.parse("volume_up", "51"))
     }
 
     @Test

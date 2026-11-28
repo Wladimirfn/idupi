@@ -22,9 +22,9 @@ class HomeRemoteStateTest {
     @Test
     fun `volume repeats while another command runs`() {
         val started = HomeRemoteState().start(LanAction.Home)!!
-        val repeat = started.start(LanAction.VolumeUp)!!
+        val repeat = started.start(LanAction.VolumeUp())!!
         assertEquals(2, repeat.inFlight)
-        val again = repeat.start(LanAction.VolumeDown)!!
+        val again = repeat.start(LanAction.VolumeDown())!!
         assertEquals(3, again.inFlight)
     }
 
@@ -49,8 +49,8 @@ class HomeRemoteStateTest {
 
     @Test
     fun `two volume commands finish independently`() {
-        var state = HomeRemoteState().start(LanAction.VolumeUp)!!
-        state = state.start(LanAction.VolumeUp)!!
+        var state = HomeRemoteState().start(LanAction.VolumeUp())!!
+        state = state.start(LanAction.VolumeUp())!!
         assertEquals(2, state.inFlight)
         state = state.finish(ok = true, text = "Subiendo.")
         assertEquals(1, state.inFlight)

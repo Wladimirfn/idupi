@@ -12,6 +12,9 @@ import org.xml.sax.InputSource
 /** One Roku app from `/query/apps`. */
 data class RokuApp(val id: String, val name: String)
 
+/** Current volume from `/query/volume`. */
+data class RokuVolume(val level: Int, val max: Int, val muted: Boolean)
+
 /** Model and software from `/query/device-info`. */
 data class RokuDeviceInfo(
     val model: String? = null,
@@ -33,8 +36,8 @@ object RokuProtocol {
     fun keyPressPath(action: LanAction): String? = when (action) {
         LanAction.PowerOff -> "PowerOff"
         LanAction.PowerOn -> "PowerOn"
-        LanAction.VolumeUp -> "VolumeUp"
-        LanAction.VolumeDown -> "VolumeDown"
+        is LanAction.VolumeUp -> "VolumeUp"
+        is LanAction.VolumeDown -> "VolumeDown"
         LanAction.MuteOn, LanAction.MuteOff -> "VolumeMute"
         LanAction.Home -> "Home"
         LanAction.Back -> "Back"
@@ -54,6 +57,29 @@ object RokuProtocol {
             .replace("+", "%20")
 
     fun appsUrl(ip: String): String = "http://$ip:$PORT/query/apps"
+
+    fun volumeUrl(ip: String): String = "http://$ip:$PORT/query/volume"
+
+    /** Parses `<volume><max>100</max><level>25</level><muted>false</muted></volume>`. */
+    fun parseVolume(xml: String): RokuVolume? {
+        if (xml.isBlank()) return null
+        val document = runCatching {
+            val factory = DocumentBuilderFactory.newInstance()
+            runCatching { factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+            runCatching {
+                factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            }
+            factory.isExpandEntityReferences = false
+            factory.newDocumentBuilder().parse(InputSource(StringReader(xml)))
+        }.getOrNull() ?: return null
+        fun text(tag: String): String? =
+            document.getElementsByTagName(tag).item(0)?.textContent?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        val level = text("level")?.toIntOrNull() ?: return null
+        val max = text("max")?.toIntOrNull()?.takeIf { it > 0 } ?: 100
+        val muted = text("muted")?.lowercase() == "true"
+        return RokuVolume(level.coerceIn(0, max), max, muted)
+    }
 
     /** Parses the fields of `/query/device-info`. */
     fun parseDeviceInfo(xml: String): RokuDeviceInfo? {

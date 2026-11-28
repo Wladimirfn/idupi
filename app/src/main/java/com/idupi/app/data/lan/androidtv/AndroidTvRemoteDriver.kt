@@ -47,8 +47,10 @@ class AndroidTvRemoteDriver(context: Context) : LanDriver {
     override val actions: List<LanAction> = listOf(
         LanAction.PowerOff,
         LanAction.PowerOn,
-        LanAction.VolumeUp,
-        LanAction.VolumeDown,
+        LanAction.VolumeUp(),
+        LanAction.VolumeDown(),
+        LanAction.VolumeSet(0),
+        LanAction.VolumeGet,
         LanAction.MuteOn,
         LanAction.MuteOff,
         LanAction.Home,
@@ -100,8 +102,10 @@ class AndroidTvRemoteDriver(context: Context) : LanDriver {
                     TvKeys.POWER,
                     "Enviando encendido. Solo funciona si la TV está alcanzable.",
                 )
-                LanAction.VolumeUp -> sendKey(device, TvKeys.VOLUME_UP, "Subiendo el volumen.")
-                LanAction.VolumeDown -> sendKey(device, TvKeys.VOLUME_DOWN, "Bajando el volumen.")
+                is LanAction.VolumeUp -> volumeSteps(device, up = true, action.steps)
+                is LanAction.VolumeDown -> volumeSteps(device, up = false, action.steps)
+                is LanAction.VolumeSet -> volumeSet(device, action.value)
+                LanAction.VolumeGet -> volumeGet(device)
                 LanAction.MuteOn, LanAction.MuteOff ->
                     sendKey(device, TvKeys.MUTE, "Silencio alternado.")
                 LanAction.Home -> sendKey(device, TvKeys.HOME, "Inicio.")
@@ -354,6 +358,14 @@ class AndroidTvRemoteDriver(context: Context) : LanDriver {
                 frame.pingRequest?.let { ping ->
                     session.write(TvRemoteCodec.encodePingResponse(ping.val1))
                 }
+                frame.setVolumeLevel?.let { volume ->
+                    session.volume = TvVolume(
+                        level = volume.level.coerceIn(0, volume.max.coerceAtLeast(0)),
+                        max = volume.max.coerceAtLeast(0),
+                        muted = volume.muted,
+                        atMillis = System.currentTimeMillis(),
+                    )
+                }
                 frame.start?.let {
                     session.ready.complete(negotiated)
                 }
@@ -369,6 +381,128 @@ class AndroidTvRemoteDriver(context: Context) : LanDriver {
             remotes.remove(session.deviceId, session)
         }
     }
+
+    // --- volume (home-control live fix) -----------------------------------
+
+    private suspend fun volumeGet(device: LanDevice): LanDriverResult {
+        val session = readySession(device)
+            ?: return fail(volumeConnectError(device))
+        val state = awaitVolume(session, VOLUME_INITIAL_WAIT_MS)
+            ?: return fail("No pude leer el volumen de la TV.")
+        session.touch()
+        scheduleIdleClose(session)
+        return LanDriverResult(true, volumeText(state, includeMuted = true))
+    }
+
+    private suspend fun volumeSet(device: LanDevice, requested: Int): LanDriverResult {
+        val session = readySession(device)
+            ?: return fail(volumeConnectError(device))
+        val start = awaitVolume(session, VOLUME_INITIAL_WAIT_MS)
+            ?: return fail("No pude leer el volumen de la TV.")
+        val target = VolumeSetPlan.target(start.level, requested, start.max)
+        if (start.level == target) {
+            return LanDriverResult(true, volumeText(start, includeMuted = false))
+        }
+        idleJobs.remove(device.id)?.cancel()
+        var seenAt = start.atMillis
+        val finalLevel = VolumeSetPlan.run(
+            start = start.level,
+            target = target,
+            max = start.max,
+            read = {
+                val updated = awaitVolumeChange(session, seenAt, VOLUME_READ_MS)
+                if (updated != null) seenAt = updated.atMillis
+                updated?.level
+            },
+            press = { direction ->
+                sendVolumeKey(session, direction)
+                delay(VOLUME_PRESS_SPACING_MS)
+            },
+        )
+        session.touch()
+        scheduleIdleClose(session)
+        return LanDriverResult(true, "Volumen: $finalLevel/${start.max}")
+    }
+
+    private suspend fun volumeSteps(
+        device: LanDevice,
+        up: Boolean,
+        steps: Int,
+    ): LanDriverResult {
+        val session = readySession(device)
+            ?: return fail(volumeConnectError(device))
+        idleJobs.remove(device.id)?.cancel()
+        val count = steps.coerceIn(1, 50)
+        val seenAt = session.volume?.atMillis ?: 0L
+        repeat(count) {
+            sendVolumeKey(session, if (up) 1 else -1)
+            delay(VOLUME_PRESS_SPACING_MS)
+        }
+        session.touch()
+        scheduleIdleClose(session)
+        val state = awaitVolumeChange(session, seenAt, VOLUME_STEPS_WAIT_MS)
+            ?: session.volume
+        val suffix = state?.let { " " + volumeText(it, includeMuted = false) } ?: ""
+        return LanDriverResult(
+            true,
+            (if (up) "Subiendo el volumen." else "Bajando el volumen.") + suffix,
+        )
+    }
+
+    private suspend fun readySession(device: LanDevice): RemoteSession? {
+        val session = ensureRemote(device) ?: return null
+        val ready = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { session.ready.await() } != null
+        if (!ready) {
+            closeSession(session)
+            return null
+        }
+        return session
+    }
+
+    private suspend fun sendVolumeKey(session: RemoteSession, direction: Int) {
+        session.writeMutex.withLock {
+            session.write(
+                TvRemoteCodec.encodeKeyInject(
+                    if (direction > 0) TvKeys.VOLUME_UP else TvKeys.VOLUME_DOWN,
+                    TvRemoteCodec.DIRECTION_SHORT,
+                )
+            )
+        }
+    }
+
+    private suspend fun awaitVolume(session: RemoteSession, timeoutMs: Long): TvVolume? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            session.volume?.let { return it }
+            if (System.currentTimeMillis() >= deadline) return null
+            delay(VOLUME_POLL_MS)
+        }
+    }
+
+    private suspend fun awaitVolumeChange(
+        session: RemoteSession,
+        sinceMillis: Long,
+        timeoutMs: Long,
+    ): TvVolume? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val volume = session.volume
+            if (volume != null && volume.atMillis > sinceMillis) return volume
+            if (System.currentTimeMillis() >= deadline) return null
+            delay(VOLUME_POLL_MS)
+        }
+    }
+
+    private fun volumeText(volume: TvVolume, includeMuted: Boolean): String =
+        "Volumen: ${volume.level}/${volume.max}" +
+            if (includeMuted && volume.muted) " (silenciado)" else ""
+
+    private fun volumeConnectError(device: LanDevice): String =
+        if (pins.get(device.id) == null) {
+            "Vincula la TV primero."
+        } else {
+            "No pude conectar con la TV. Revisa que esté encendida y en la misma Wi-Fi."
+        }
 
     private suspend fun sendKey(device: LanDevice, keyCode: Int, text: String): LanDriverResult =
         sendCommand(device, text) { session ->
@@ -483,6 +617,9 @@ class AndroidTvRemoteDriver(context: Context) : LanDriver {
         var closed = false
 
         @Volatile
+        var volume: TvVolume? = null
+
+        @Volatile
         var lastUsedMillis: Long = System.currentTimeMillis()
 
         var reader: Job? = null
@@ -559,6 +696,13 @@ class AndroidTvRemoteDriver(context: Context) : LanDriver {
         }
     }
 
+    private data class TvVolume(
+        val level: Int,
+        val max: Int,
+        val muted: Boolean,
+        val atMillis: Long,
+    )
+
     companion object {
         const val DRIVER_ID = "android-tv"
         private const val TAG = "IdupiLan"
@@ -570,6 +714,11 @@ class AndroidTvRemoteDriver(context: Context) : LanDriver {
         private const val CONNECT_TIMEOUT_MS = 5_000L
         private const val READ_TIMEOUT_MS = 65_000L
         private const val IDLE_CLOSE_MS = 60_000L
+        private const val VOLUME_PRESS_SPACING_MS = 120L
+        private const val VOLUME_READ_MS = 400L
+        private const val VOLUME_INITIAL_WAIT_MS = 1_500L
+        private const val VOLUME_STEPS_WAIT_MS = 800L
+        private const val VOLUME_POLL_MS = 25L
         private val PASSWORD = charArrayOf('i', 'd', 'u', 'p', 'i')
 
         private val TRUST_ANY = arrayOf<TrustManager>(

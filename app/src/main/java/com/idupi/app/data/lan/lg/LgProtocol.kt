@@ -10,10 +10,14 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+
+/** Audio state from `ssap://audio/getVolume`. */
+data class LgVolume(val level: Int, val max: Int, val muted: Boolean)
 
 /** One app the TV reports through `com.webos.applicationManager/listApps`. */
 data class LgApp(val id: String, val title: String)
@@ -217,6 +221,27 @@ object LgProtocol {
      */
     fun magicPacket(mac: String): ByteArray? =
         com.idupi.app.data.lan.WakeOnLan.magicPacket(mac)
+
+    /**
+     * Parses the getVolume payload: `volumeStatus.volume` (or `volume`) and
+     * `muteStatus`. The max is `volumeStatus.maxVolume` when present, else 100.
+     */
+    fun parseVolume(payload: JsonObject?): LgVolume? {
+        if (payload == null) return null
+        if ((payload["returnValue"] as? JsonPrimitive)?.booleanOrNull == false) return null
+        val status = payload["volumeStatus"] as? JsonObject
+        fun int(key: String, source: JsonObject?): Int? =
+            (source?.get(key) as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                ?: (payload[key] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        val level = int("volume", status) ?: return null
+        val max = int("maxVolume", status)?.takeIf { it > 0 } ?: 100
+        val muted = when (val value = payload["muteStatus"] as? JsonPrimitive) {
+            null -> false
+            else -> value.booleanOrNull
+                ?: (value.contentOrNull?.lowercase(Locale.ROOT) == "true")
+        }
+        return LgVolume(level = level.coerceIn(0, max), max = max, muted = muted)
+    }
 
     /** First MAC-shaped string found under [element] (network interface info). */
     fun findMac(element: JsonElement?): String? = when (element) {

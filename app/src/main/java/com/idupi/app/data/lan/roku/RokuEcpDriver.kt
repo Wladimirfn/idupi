@@ -8,6 +8,7 @@ import com.idupi.app.data.lan.LanDriver
 import com.idupi.app.data.lan.LanDriverResult
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,8 +27,9 @@ class RokuEcpDriver : LanDriver {
     override val actions: List<LanAction> = listOf(
         LanAction.PowerOff,
         LanAction.PowerOn,
-        LanAction.VolumeUp,
-        LanAction.VolumeDown,
+        LanAction.VolumeUp(),
+        LanAction.VolumeDown(),
+        LanAction.VolumeGet,
         LanAction.MuteOn,
         LanAction.MuteOff,
         LanAction.Home,
@@ -67,6 +69,9 @@ class RokuEcpDriver : LanDriver {
             }
             when (action) {
                 is LanAction.Launch -> launch(device, action.query)
+                LanAction.VolumeGet -> volumeGet(device)
+                is LanAction.VolumeUp -> volumeSteps(device, up = true, action.steps)
+                is LanAction.VolumeDown -> volumeSteps(device, up = false, action.steps)
                 LanAction.Info -> LanDriverResult(true, "Roku «${device.name}».")
                 else -> {
                     val key = RokuProtocol.keyPressPath(action)
@@ -80,6 +85,45 @@ class RokuEcpDriver : LanDriver {
                 }
             }
         }
+
+    private fun volumeGet(device: LanDevice): LanDriverResult {
+        val volume = readVolume(device)
+            ?: return fail("El Roku no respondió con el volumen.")
+        return LanDriverResult(true, volumeText(volume, includeMuted = true))
+    }
+
+    private fun volumeSteps(
+        device: LanDevice,
+        up: Boolean,
+        steps: Int,
+    ): LanDriverResult {
+        val key = if (up) "VolumeUp" else "VolumeDown"
+        val count = steps.coerceIn(1, 50)
+        repeat(count) {
+            if (!post(RokuProtocol.keyPressUrl(device.ip, key))) {
+                return fail("El Roku no respondió. Revisa que esté encendido y en la misma Wi-Fi.")
+            }
+            Thread.sleep(VOLUME_STEP_MS)
+        }
+        val volume = readVolume(device)
+        val suffix = volume?.let { " " + volumeText(it, includeMuted = false) } ?: ""
+        return LanDriverResult(
+            true,
+            (if (up) "Subiendo el volumen." else "Bajando el volumen.") + suffix,
+        )
+    }
+
+    private fun readVolume(device: LanDevice): RokuVolume? = runCatching {
+        http.newCall(Request.Builder().url(RokuProtocol.volumeUrl(device.ip)).get().build())
+            .execute().use { response ->
+                if (!response.isSuccessful) null
+                else RokuProtocol.parseVolume(response.peekBody(MAX_BODY).string())
+            }
+    }.getOrNull()
+
+    private fun volumeText(volume: RokuVolume, includeMuted: Boolean): String =
+        "Volumen: ${volume.level}/${volume.max}" +
+            if (includeMuted && volume.muted) " (silenciado)" else ""
 
     private fun launch(device: LanDevice, query: String): LanDriverResult {
         val apps = runCatching {
@@ -113,8 +157,8 @@ class RokuEcpDriver : LanDriver {
     private fun textFor(action: LanAction): String = when (action) {
         LanAction.PowerOff -> "Apagando el Roku."
         LanAction.PowerOn -> "Encendiendo el Roku."
-        LanAction.VolumeUp -> "Subiendo el volumen."
-        LanAction.VolumeDown -> "Bajando el volumen."
+        is LanAction.VolumeUp -> "Subiendo el volumen."
+        is LanAction.VolumeDown -> "Bajando el volumen."
         LanAction.MuteOn, LanAction.MuteOff -> "Silencio alternado."
         LanAction.Home -> "Inicio."
         LanAction.Back -> "Atrás."
@@ -126,6 +170,7 @@ class RokuEcpDriver : LanDriver {
     private companion object {
         const val TAG = "IdupiLan"
         const val TIMEOUT_MS = 3_000L
+        const val VOLUME_STEP_MS = 120L
         const val MAX_BODY = 64L * 1024L
     }
 }

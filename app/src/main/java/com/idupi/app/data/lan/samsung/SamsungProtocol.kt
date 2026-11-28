@@ -25,8 +25,8 @@ object SamsungProtocol {
 
     val KEYS: Map<LanAction, String> = mapOf(
         LanAction.PowerOff to "KEY_POWER",
-        LanAction.VolumeUp to "KEY_VOLUP",
-        LanAction.VolumeDown to "KEY_VOLDOWN",
+        LanAction.VolumeUp() to "KEY_VOLUP",
+        LanAction.VolumeDown() to "KEY_VOLDOWN",
         LanAction.MuteOn to "KEY_MUTE",
         LanAction.MuteOff to "KEY_MUTE",
         LanAction.Home to "KEY_HOME",
