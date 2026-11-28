@@ -23,6 +23,17 @@ themselves. Generic for other users' equipment (owner rule 2026-11-28).
 - Shared repos to evaluate: EnriqueForte/wifi-guardian, Art-Phy/Devices_in_Wifi,
   sukigsx/dispositivos_conectados, GitHub topic wifi-analyzer.
 
+## Owner rule (2026-11-28 11:50, binding)
+
+"No quiero limitaciones, quiero recomendaciones y que me sigas y que me
+adviertas de cuál es mejor, por qué sí, por qué no... el usuario sabe sus
+límites, el agente te limpia la vista." Unofficial / community paths
+(clean-your-tv-lg-webos, lglow, tv-detox, google-tv-debloat projects, LG
+Luna tricks) are OPTIONS ranked with risk, reversibility and the revert step;
+the agent recommends, the owner picks, the agent executes or guides. Never
+"no se puede porque no es oficial". T7 is rewritten accordingly after the
+community-tools research.
+
 ## Scope
 
 - A. Own top-level section "Hogar": rooms with their devices, device detail,
@@ -60,9 +71,12 @@ themselves. Generic for other users' equipment (owner rule 2026-11-28).
       updates = build/security patch + open the update screen; ads = list the
       vetted candidates present and disable only the ones the owner approves,
       originals recorded and restorable; never launcherx/gms/setupwraith.
-- [ ] T7 App: LG/Samsung/Roku care = what is possible: device info, power,
-      WoL readiness check, and guided steps (open the TV's privacy/update
-      settings, say what to switch off) instead of undocumented hacks.
+- [ ] T7 App: LG/Samsung/Roku care as a ranked options menu (official and
+      community methods: ads, ACR, telemetry, optimize, updates) with risk,
+      reversibility and revert; the agent runs the owner's pick over SSAP /
+      ECP / Tizen, or guides step by step when only the TV remote can do it.
+      Research running: community tools (clean-your-tv-lg-webos, lglow,
+      tv-detox, google-tv-debloat topic, LG Luna techniques).
 - [ ] T8 App: network inventory through the shell bridge (`ip neigh`,
       `/proc/net/arp`, bounded ping sweep), IEEE OUI vendor downloaded and
       cached, private-MAC label, rooms/nicknames for every device, "equipo
