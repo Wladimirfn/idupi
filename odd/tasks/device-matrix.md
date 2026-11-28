@@ -20,7 +20,7 @@ is cut off (the 1.96 drawer hid Ajustes on the owner's S24). Owner request
 
 ## Tasks
 
-- [ ] T1 Tooling: install SDK cmdline-tools, system images android-29 and
+- [x] T1 Tooling: install SDK cmdline-tools, system images android-29 and
       android-31 (google_apis x86_64); create AVDs: `idupi-small-29`
       (4.7" 720x1280), `idupi-pixel-31`, `idupi-pixel8-34`, `Pixel_8` (36),
       `idupi-large-36` (6.9" + font scale 1.3), `idupi-tablet-34`.
@@ -48,3 +48,4 @@ is cut off (the 1.96 drawer hid Ajustes on the owner's S24). Owner request
 
 | Task | Commit | Checks |
 |------|--------|--------|
+| T1 | (tooling, no repo change) | cmdline-tools 11076708 into `Sdk/cmdline-tools/latest`; images android-29/31 google_apis x86_64; AVDs idupi-small-29 (Nexus 4), idupi-pixel-31 (pixel_5), idupi-pixel8-34 (pixel_7 profile: pixel_8/pixel_9 profiles absent in this avdmanager), idupi-large-36 (pixel_7_pro; font scale set at run time), idupi-tablet-34 (pixel_tablet), plus the existing Pixel_8 (36). |
