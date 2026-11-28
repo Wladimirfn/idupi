@@ -132,9 +132,12 @@ class ShellRequestValidatorTest {
     }
 
     @Test
-    fun `background requires allow or ignore`() {
+    fun `background accepts every appops mode`() {
         assertEquals("modo inválido", invalid("background", "com.example.app"))
-        assertEquals("modo inválido", invalid("background", "com.example.app", mode = "deny"))
+        assertEquals("modo inválido", invalid("background", "com.example.app", mode = "sometimes"))
+        listOf("allow", "ignore", "default", "deny", "foreground").forEach { mode ->
+            assertEquals(mode, valid("background", "com.example.app", mode = mode).mode?.wire)
+        }
         assertEquals(
             ShellRequest(
                 ShellAction.BACKGROUND,
@@ -349,6 +352,24 @@ class ShellRequestValidatorTest {
         assertEquals(
             "argumento no permitido",
             invalid("standby", "com.example.app", mode = "allow", bucket = "active"),
+        )
+    }
+
+    @Test
+    fun `app-state reads one package`() {
+        assertEquals(
+            ShellRequest(ShellAction.APP_STATE, packageName = "com.example.app"),
+            valid("app-state", "com.example.app"),
+        )
+        assertEquals("falta el paquete", invalid("app-state"))
+        assertEquals("paquete inválido", invalid("app-state", "not-a-package"))
+        assertEquals(
+            "argumento no permitido",
+            invalid("app-state", "com.example.app", mode = "allow"),
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid("app-state", "com.example.app", bucket = "active"),
         )
     }
 

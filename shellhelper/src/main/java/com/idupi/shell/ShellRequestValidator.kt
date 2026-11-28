@@ -22,6 +22,9 @@ enum class ShellAction(val wire: String) {
     /** phone-guardian T2: `am set-standby-bucket`. */
     STANDBY("standby"),
 
+    /** phone-guardian T2 follow-up: read the current appops mode and bucket. */
+    APP_STATE("app-state"),
+
     /** T7a: list one package's notification channels. */
     CHANNELS("channels"),
 
@@ -29,9 +32,17 @@ enum class ShellAction(val wire: String) {
     CHANNEL_IMPORTANCE("channel-importance"),
 }
 
+/**
+ * RUN_ANY_IN_BACKGROUND modes. The public `background` action uses allow and
+ * ignore; the guardian also restores whatever the app had before it restricted
+ * it, so the read action can return the other AppOps modes too.
+ */
 enum class ShellMode(val wire: String) {
     ALLOW("allow"),
     IGNORE("ignore"),
+    DEFAULT("default"),
+    DENY("deny"),
+    FOREGROUND("foreground"),
 }
 
 enum class ShellTopic(val wire: String) {
@@ -245,6 +256,15 @@ object ShellRequestValidator {
                 }
                 val pkg = validatedPackage(packageName) ?: return packageError(packageName)
                 ShellValidation.Valid(ShellRequest(ShellAction.CHANNELS, packageName = pkg))
+            }
+            ShellAction.APP_STATE -> {
+                if (modeValue != null || topicValue != null || channelId != null ||
+                    importance != null || packagesValue != null || bucketValue != null
+                ) {
+                    return ShellValidation.Invalid("argumento no permitido")
+                }
+                val pkg = validatedPackage(packageName) ?: return packageError(packageName)
+                ShellValidation.Valid(ShellRequest(ShellAction.APP_STATE, packageName = pkg))
             }
             ShellAction.CHANNEL_IMPORTANCE -> {
                 if (modeValue != null || topicValue != null ||

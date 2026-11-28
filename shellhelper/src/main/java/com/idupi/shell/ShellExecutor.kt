@@ -71,6 +71,9 @@ class ShellExecutor(private val context: Context) {
                 request.packageName ?: return failure("falta el paquete"),
                 request.bucket ?: return failure("bucket inválido"),
             )
+            ShellAction.APP_STATE -> appState(
+                request.packageName ?: return failure("falta el paquete")
+            )
             ShellAction.CHANNELS -> channels(
                 request.packageName ?: return failure("falta el paquete")
             )
@@ -356,6 +359,53 @@ class ShellExecutor(private val context: Context) {
     }
 
     /**
+     * `runAnyInBackground<TAB><mode>` plus `standby<TAB><bucket>` (phone-guardian
+     * T2 follow-up). The guardian stores this before its first restriction and
+     * writes it back on restore, so a pre-existing owner or system restriction
+     * is never loosened by IDUPI.
+     */
+    private fun appState(packageName: String): ShellExecution {
+        val appOps = run(
+            listOf("/system/bin/cmd", "appops", "get", packageName, "RUN_ANY_IN_BACKGROUND"),
+            TIMEOUT_MS,
+        )
+        if (!appOps.ok) {
+            return failure(
+                "No se pudo leer el estado de $packageName." + shortSuffix(appOps.output),
+                "exec",
+            )
+        }
+        val mode = appOps.output.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith(APP_OPS_PREFIX) }
+            ?.substringAfter(':')
+            ?.substringBefore(';')
+            ?.trim()
+            ?.substringBefore(' ')
+            ?.takeIf { it.isNotEmpty() }
+            ?: "unknown"
+        val standby = run(
+            listOf("/system/bin/am", "get-standby-bucket", packageName),
+            TIMEOUT_MS,
+        )
+        val bucket = if (standby.ok) {
+            STANDBY_NUMBER.findAll(standby.output)
+                .lastOrNull()
+                ?.value
+                ?.toIntOrNull()
+                ?.let(STANDBY_BUCKETS::get)
+                ?: "unknown"
+        } else {
+            "unknown"
+        }
+        return ShellExecution(
+            true,
+            "runAnyInBackground\t$mode\nstandby\t$bucket",
+            "exec",
+        )
+    }
+
+    /**
      * Static protected ids plus what only the running phone knows: the default
      * launcher, the current IME, the dialer and the app in front. The guardian
      * never stops or restricts those.
@@ -476,10 +526,10 @@ class ShellExecutor(private val context: Context) {
                 "exec",
             )
         }
-        val text = if (mode == ShellMode.ALLOW) {
-            "Segundo plano permitido para $packageName."
-        } else {
-            "Segundo plano ignorado para $packageName."
+        val text = when (mode) {
+            ShellMode.ALLOW -> "Segundo plano permitido para $packageName."
+            ShellMode.IGNORE -> "Segundo plano ignorado para $packageName."
+            else -> "Segundo plano de $packageName: $wire."
         }
         return ShellExecution(true, text, "exec")
     }
@@ -752,5 +802,16 @@ class ShellExecutor(private val context: Context) {
         const val MAX_PROCESSES = 20
         const val RAM_SETTLE_MS = 1_500L
         val PSS_LINE = Regex("^\\s*([\\d,]+)K:\\s+(\\S+)\\s+\\(pid\\s+\\d+")
+        const val APP_OPS_PREFIX = "RUN_ANY_IN_BACKGROUND:"
+        val STANDBY_NUMBER = Regex("\\b\\d+\\b")
+        val STANDBY_BUCKETS = mapOf(
+            5 to "exempted",
+            10 to "active",
+            20 to "working_set",
+            30 to "frequent",
+            40 to "rare",
+            45 to "restricted",
+            50 to "never",
+        )
     }
 }
