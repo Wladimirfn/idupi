@@ -158,6 +158,7 @@ export const DEVICE_DO_ACTIONS = [
     "volume_up",
     "volume_down",
     "volume_set",
+    "volume_get",
     "mute",
     "key",
     "launch",
@@ -165,7 +166,8 @@ export const DEVICE_DO_ACTIONS = [
     "input",
     "info",
 ];
-// `do` actions that require a value; the rest must not carry one.
+// `do` actions that require a value; the rest must not carry one unless they
+// are in the optional list below.
 export const DEVICE_DO_VALUE_ACTIONS = [
     "volume_set",
     "mute",
@@ -174,6 +176,9 @@ export const DEVICE_DO_VALUE_ACTIONS = [
     "open_url",
     "input",
 ];
+// Volume steps are optional: `volume_down 4` steps four times, `volume_down`
+// keeps the single-step form. `volume_get` reads only and takes no value.
+export const DEVICE_DO_OPTIONAL_VALUE_ACTIONS = ["volume_up", "volume_down"];
 export const DEVICE_KEYS = [
     "home",
     "back",
@@ -566,6 +571,18 @@ function normalizeDeviceValue(action, value) {
             }
             return text;
         }
+        case "volume_up":
+        case "volume_down": {
+            // Optional step count: `volume_down 4` presses it four times.
+            if (!/^\d{1,2}$/.test(text)) {
+                throw typedError("INVALID_COMMAND", "value must be an integer between 1 and 50");
+            }
+            const steps = Number(text);
+            if (!Number.isInteger(steps) || steps < 1 || steps > 50) {
+                throw typedError("INVALID_COMMAND", "value must be an integer between 1 and 50");
+            }
+            return text;
+        }
         case "mute":
             if (text !== "on" && text !== "off") {
                 throw typedError("INVALID_COMMAND", "value must be one of: on, off");
@@ -606,6 +623,10 @@ function normalizeDeviceDo(raw) {
     const normalized = { action: raw.action };
     if (DEVICE_DO_VALUE_ACTIONS.includes(raw.action)) {
         normalized.value = normalizeDeviceValue(raw.action, raw.value);
+    } else if (DEVICE_DO_OPTIONAL_VALUE_ACTIONS.includes(raw.action)) {
+        if (raw.value !== undefined) {
+            normalized.value = normalizeDeviceValue(raw.action, raw.value);
+        }
     } else if (raw.value !== undefined) {
         throw typedError("INVALID_COMMAND", `value is not allowed with ${raw.action}`);
     }

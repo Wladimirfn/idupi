@@ -295,8 +295,19 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
         if (action === "explain") {
             return { gated: false, reason: "free" };
         }
+        if (action === "do") {
+            // `devices do volume_get` only reads the current level.
+            const doAction = args.do && typeof args.do === "object" ? args.do.action : null;
+            if (doAction === "volume_get") return { gated: false, reason: "free" };
+            return {
+                gated: true,
+                reason: RISK_REASONS.deviceControl,
+                target,
+                category: "device",
+            };
+        }
         if (
-            action === "pair" || action === "pin" || action === "do" ||
+            action === "pair" || action === "pin" ||
             action === "apply" || action === "revert" ||
             action === "adb-pair" || action === "adb-connect" || action === "adb-shell"
         ) {

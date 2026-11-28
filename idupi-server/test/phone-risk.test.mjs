@@ -499,6 +499,8 @@ test("devices list/scan are free and pair/pin/do are the device category (lan-de
         { action: "care", id: "dev1", op: "info" },
         { action: "care", id: "dev1", op: "updates" },
         { action: "explain", id: "dev1", key: "lg.homepromotion" },
+        // `volume_get` reads the level; nothing changes.
+        { action: "do", id: "dev1", do: { action: "volume_get" } },
     ]) {
         const verdict = classifyCommand({ type: "devices", args });
         assert.equal(verdict.gated, false, JSON.stringify(args));
@@ -509,6 +511,9 @@ test("devices list/scan are free and pair/pin/do are the device category (lan-de
         { action: "pair", id: "dev1" },
         { action: "pin", id: "dev1", pin: "1A2B3C" },
         { action: "do", id: "dev1", do: { action: "power_off" } },
+        { action: "do", id: "dev1", do: { action: "volume_set", value: "15" } },
+        { action: "do", id: "dev1", do: { action: "volume_up", value: "5" } },
+        { action: "do", id: "dev1", do: { action: "volume_down", value: "4" } },
         // `care optimize` and the apply/revert/adb actions change the device.
         { action: "care", id: "dev1", op: "optimize" },
         { action: "apply", id: "dev1", key: "lg.homepromotion" },

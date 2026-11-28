@@ -292,8 +292,9 @@ Source: [`lib/phone-store.mjs`](../lib/phone-store.mjs) (validation),
 | `do.action` | `value` | Meaning |
 |-------------|---------|---------|
 | `power_off`, `power_on` | none | Power the device off/on |
-| `volume_up`, `volume_down` | none | Step the volume |
-| `volume_set` | integer 0..100 | Set the volume |
+| `volume_up`, `volume_down` | optional integer 1..50 (default 1) | Step the volume |
+| `volume_set` | integer 0..100 | Set the volume; on an Android TV the phone steps to the exact level and reports `Volumen: x/y` |
+| `volume_get` | none | Read the current volume (`Volumen: x/y`) |
 | `mute` | `on` or `off` | Mute/unmute |
 | `key` | `home`, `back`, `up`, `down`, `left`, `right`, `ok`, `play`, `pause` or `menu` | Send a remote key |
 | `launch` | app name or id (1..300 chars) | Open an app on the device |
@@ -313,11 +314,12 @@ chars, no NUL). `pin` is 4..8 hex digits. An unknown action, a missing or extra
 key, an invalid id/value/port/code, or a `value` on a no-value action is
 `400 INVALID_COMMAND`; nothing is created.
 
-Risk: `list`, `scan`, `set`, `care options|info|updates` and `explain` are free
-(they read, rank or label). `pair`, `pin`, `do`, `care optimize`, `apply`,
-`revert`, `adb-pair`, `adb-connect` and `adb-shell` are the `device` category
-(`reason: "device_control"`), so they are auto-approved inside an owner turn like
-every non-money category and wait for the owner outside one.
+Risk: `list`, `scan`, `set`, `care options|info|updates`, `explain` and
+`do volume_get` are free (they read, rank or label). `pair`, `pin`, any other
+`do`, `care optimize`, `apply`, `revert`, `adb-pair`, `adb-connect` and
+`adb-shell` are the `device` category (`reason: "device_control"`), so they are
+auto-approved inside an owner turn like every non-money category and wait for the
+owner outside one.
 
 The TV/speaker playbook uses this surface: "apaga la tele", "sube el volumen de
 la TV", "pon YouTube en la tele" or "abre Netflix en el televisor" runs
@@ -325,10 +327,17 @@ la TV", "pon YouTube en la tele" or "abre Netflix en el televisor" runs
 is missing). The target is resolved by nickname, room and kind: "la tele del
 cuarto" is the `tv` whose room is Cuarto/Dormitorio, and "la LG" matches the
 name or nickname. When two devices match, the agent asks once and names them by
-room; it never guesses. A number such as "volumen a 30" becomes
-`devices do <id> volume_set 30`, and the agent always sends ONE `devices do` per
-request. When the owner says where a device is or how it is called ("la LG está
-en el living", "llámala tele grande"), the agent runs `devices set <id> --room`
+room; it never guesses. Absolute volume ("volumen a 15", "déjala en 15") is ONE
+`devices do <id> volume_set 15`: the phone steps an Android TV to the exact level
+and reports `Volumen: x/y`, which the agent reports as the truth. Relative
+volume ("a la mitad", "bájale un poco", "sube 5") first runs
+`devices do <id> volume_get`, then ONE `devices do <id> volume_set <computed>`
+("un poco" = 3 steps); the agent never asks the owner to repeat "baja" step by
+step and never suggests adb for volume. If `volume_set` answers unsupported it
+uses ONE `devices do <id> volume_up <steps>` or `volume_down <steps>`. Every
+other device request is ONE `devices do`. When the owner says where a device is
+or how it is called ("la LG está en el living", "llámala tele grande"), the agent
+runs `devices set <id> --room`
 or `devices set <id> --nickname`. A device that is not paired runs
 `devices pair <id>` and the agent tells the owner what to do on the TV (accept
 the prompt, or read the PIN aloud); a PIN the owner says is sent with
@@ -710,10 +719,13 @@ nothing is listed or the device is missing), then ONE `devices do <id> <action>
 `id<TAB>name<TAB>kind<TAB>ip<TAB>driver<TAB>paired<TAB>room<TAB>nickname`
 (`-` means empty), and the agent resolves the target by nickname, room and kind
 ("la tele del cuarto" = kind tv + room Cuarto/Dormitorio; "la LG" = name or
-nickname); when two devices match it asks once naming them by room. When the
-owner says where a device is or how it is called ("la LG está en el living",
-"llámala tele grande") it runs `devices set <id> --room` or `--nickname`, and
-"volumen a 30" becomes `devices do <id> volume_set 30`. An unpaired device runs
+nickname); when two devices match it asks once naming them by room. Absolute
+volume ("volumen a 15", "déjala en 15") is ONE `devices do <id> volume_set 15`
+and the phone reports `Volumen: x/y`, the truth to report; relative volume
+("a la mitad", "bájale un poco", "sube 5") runs `devices do <id> volume_get`
+first, then ONE `volume_set <computed>` ("un poco" = 3 steps), never asking the
+owner to repeat "baja" step by step and never suggesting adb for volume. An
+unpaired device runs
 `devices pair <id>` and the agent tells the owner what to do on the TV: accept
 the prompt, or read the PIN aloud so IDUPI can send it; a PIN the owner says runs
 `devices pin <id> <pin>`. It never navigates the phone UI to control a TV while
@@ -994,6 +1006,8 @@ idupi-phone devices pair "lg-tv-1a2b3c"       # acepta el aviso en la TV
 idupi-phone devices pin "androidtv-4d5e6f" 1A2B3C
 idupi-phone devices do "lg-tv-1a2b3c" power_off
 idupi-phone devices do "lg-tv-1a2b3c" volume_set 30
+idupi-phone devices do "lg-tv-1a2b3c" volume_get    # Volumen: x/y
+idupi-phone devices do "lg-tv-1a2b3c" volume_down 4 # baja 4 pasos
 idupi-phone devices do "lg-tv-1a2b3c" launch "YouTube"
 idupi-phone devices do "lg-tv-1a2b3c" open_url "https://www.netflix.com"
 idupi-phone devices set "lg-tv-1a2b3c" --room "Living" --nickname "Tele grande"

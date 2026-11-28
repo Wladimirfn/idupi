@@ -462,6 +462,40 @@ test("parseArgs handles the devices surface (lan-devices T4)", () => {
         id: "dev1",
         do: { action: "volume_set", value: "30" },
     });
+    // Volume read and stepped relative volume (phone volume fix).
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "volume_get"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "volume_get" },
+    });
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "volume_down", "4"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "volume_down", value: "4" },
+    });
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "volume_up", "5"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "volume_up", value: "5" },
+    });
+    // Without a step count the action keeps the single-step form.
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "volume_up"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "volume_up" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["devices", "do", "dev1", "volume_get"])), {
+        type: "devices",
+        args: { action: "do", id: "dev1", do: { action: "volume_get" } },
+    });
+    assert.deepEqual(actionFor(parseArgs(["devices", "do", "dev1", "volume_down", "4"])), {
+        type: "devices",
+        args: { action: "do", id: "dev1", do: { action: "volume_down", value: "4" } },
+    });
     // The remaining words become a launch label, so an unquoted name works.
     assert.deepEqual(parseArgs(["devices", "do", "dev1", "launch", "YouTube", "TV"]), {
         command: "devices",
@@ -664,6 +698,12 @@ test("parseArgs handles the devices surface (lan-devices T4)", () => {
         ["devices", "do", "dev1", "power_off", "extra"],
         ["devices", "do", "dev1", "volume_set"],
         ["devices", "do", "dev1", "volume_set", "101"],
+        // Volume steps are 1..50 and volume_get takes no value.
+        ["devices", "do", "dev1", "volume_get", "1"],
+        ["devices", "do", "dev1", "volume_down", "0"],
+        ["devices", "do", "dev1", "volume_down", "51"],
+        ["devices", "do", "dev1", "volume_up", "4.5"],
+        ["devices", "do", "dev1", "volume_up", "abc"],
         ["devices", "do", "dev1", "mute", "maybe"],
         ["devices", "do", "dev1", "key", "power"],
         ["devices", "do", "dev1", "open_url", "file:///etc/passwd"],

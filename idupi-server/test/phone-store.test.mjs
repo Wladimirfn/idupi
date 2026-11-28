@@ -1474,7 +1474,7 @@ test("devices validates its closed surface (lan-devices T4)", () => {
         const args = { action: "do", id: "dev1", do: value === undefined ? { action } : { action, value } };
         return normalizeCommandArgs("devices", args);
     };
-    for (const apply of ["power_off", "power_on", "volume_up", "volume_down", "info"]) {
+    for (const apply of ["power_off", "power_on", "volume_up", "volume_down", "volume_get", "info"]) {
         assert.deepEqual(doCommand(apply), {
             action: "do",
             id: "dev1",
@@ -1486,6 +1486,19 @@ test("devices validates its closed surface (lan-devices T4)", () => {
             action: "do",
             id: "dev1",
             do: { action: "volume_set", value: volume },
+        });
+    }
+    // `volume_up`/`volume_down` take an optional step count (1..50).
+    for (const [action, steps] of [
+        ["volume_up", "1"],
+        ["volume_up", "50"],
+        ["volume_down", "4"],
+        ["volume_down", "50"],
+    ]) {
+        assert.deepEqual(doCommand(action, steps), {
+            action: "do",
+            id: "dev1",
+            do: { action, value: steps },
         });
     }
     for (const mute of ["on", "off"]) {
@@ -1547,6 +1560,13 @@ test("devices validates its closed surface (lan-devices T4)", () => {
         ["devices", { action: "do", id: "dev1", do: { action: "volume_set", value: "-1" } }],
         ["devices", { action: "do", id: "dev1", do: { action: "volume_set", value: "101" } }],
         ["devices", { action: "do", id: "dev1", do: { action: "volume_set", value: "50.5" } }],
+        // volume steps are 1..50 and volume_get takes no value.
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_down", value: "0" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_down", value: "51" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_up", value: "4.5" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_up", value: "abc" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_get", value: "1" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_get", extra: true } }],
         ["devices", { action: "do", id: "dev1", do: { action: "mute" } }],
         ["devices", { action: "do", id: "dev1", do: { action: "mute", value: "maybe" } }],
         ["devices", { action: "do", id: "dev1", do: { action: "key" } }],
@@ -1627,6 +1647,14 @@ test("devices pair/pin/do are device-category gates and list/scan are free", asy
             type: "devices",
             args: { action: "do", id: "dev1", do: { action: "power_off" } },
         },
+        {
+            type: "devices",
+            args: { action: "do", id: "dev1", do: { action: "volume_set", value: "15" } },
+        },
+        {
+            type: "devices",
+            args: { action: "do", id: "dev1", do: { action: "volume_down", value: "4" } },
+        },
         // home-control T9: care optimize and the apply/revert/adb actions
         // change the device, so they wait for the owner outside a turn.
         { type: "devices", args: { action: "care", id: "dev1", op: "optimize" } },
@@ -1662,6 +1690,8 @@ test("devices pair/pin/do are device-category gates and list/scan are free", asy
         { action: "care", id: "dev1", op: "info" },
         { action: "care", id: "dev1", op: "updates" },
         { action: "explain", id: "dev1", key: "lg.homepromotion" },
+        // Volume read only: no gate.
+        { action: "do", id: "dev1", do: { action: "volume_get" } },
     ]) {
         const created = store.createCommand({ type: "devices", args });
         assert.equal(created.state, "pending", JSON.stringify(args));

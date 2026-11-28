@@ -351,7 +351,21 @@ test("the prompt teaches the Wi-Fi devices playbook (lan-devices T4)", () => {
     assert.match(prompt, /"la LG" matches the name or nickname/);
     assert.match(prompt, /When two devices match, ask the owner ONCE and name them by room/);
     assert.match(prompt, /Never guess between two matches/);
-    assert.match(prompt, /"volumen a 30" means `devices do <id> volume_set 30`/);
+    // Phone volume fix: absolute volume is one volume_set; relative volume
+    // reads the level then sets the computed number.
+    assert.match(
+        prompt,
+        /"volumen a 15", "déjala en 15"\) is ONE `devices do <id> volume_set 15`/,
+    );
+    assert.match(prompt, /reports `Volumen: x\/y`; that text is the truth to report/);
+    assert.match(prompt, /"a la mitad", "bájale un poco" or "sube 5"/);
+    assert.match(prompt, /devices do <id> volume_get/);
+    assert.match(prompt, /"un poco" = 3 steps/);
+    assert.match(prompt, /Never ask the owner to repeat "baja" step by step/);
+    assert.match(prompt, /Never suggest adb or any other setup for volume/);
+    assert.match(prompt, /Only if `volume_set` answers unsupported/);
+    assert.match(prompt, /devices do <id> volume_up <steps>.*volume_down <steps>/);
+    assert.match(prompt, /Always send ONE `devices do` per request otherwise/);
     assert.match(prompt, /"la LG está en el living", "llámala tele grande"/);
     assert.match(
         prompt,

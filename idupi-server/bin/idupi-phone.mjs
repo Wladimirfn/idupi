@@ -19,6 +19,7 @@ import {
     DEVICE_ADB_CODE_PATTERN,
     DEVICE_CARE_OPS,
     DEVICE_DO_ACTIONS,
+    DEVICE_DO_OPTIONAL_VALUE_ACTIONS,
     DEVICE_DO_VALUE_ACTIONS,
     DEVICE_HOST_PATTERN,
     DEVICE_KEY_PATTERN,
@@ -103,8 +104,9 @@ Uso:
   idupi-phone devices pin <id> <pin>    Envía el PIN que muestra la TV (Android TV / Google TV)
   idupi-phone devices do <id> <acción> [valor]
                                         Controla un dispositivo: power_off, power_on,
-                                        volume_up, volume_down, volume_set <0-100>,
-                                        mute <on|off>, key <home|back|up|down|left|right|ok|play|pause|menu>,
+                                        volume_get, volume_up [pasos 1-50], volume_down [pasos 1-50],
+                                        volume_set <0-100>, mute <on|off>,
+                                        key <home|back|up|down|left|right|ok|play|pause|menu>,
                                         launch <app>, open_url <url>, input <nombre>, info
   idupi-phone devices set <id> [--room <sala>] [--nickname <nombre>]
                                         Etiqueta un dispositivo con su sala y/o nombre
@@ -505,6 +507,10 @@ function isValidDeviceValue(action, value) {
     switch (action) {
         case "volume_set":
             return /^\d{1,3}$/.test(value) && Number(value) >= 0 && Number(value) <= 100;
+        case "volume_up":
+        case "volume_down":
+            // Optional step count: 1..50 presses.
+            return /^\d{1,2}$/.test(value) && Number(value) >= 1 && Number(value) <= 50;
         case "mute":
             return value === "on" || value === "off";
         case "key":
@@ -662,6 +668,15 @@ function parseDevicesArgs(rest) {
     const valueTokens = tail.slice(2);
     if (DEVICE_DO_VALUE_ACTIONS.includes(doAction)) {
         if (valueTokens.length === 0) return fail();
+        const value = valueTokens.join(" ");
+        if (!isValidDeviceValue(doAction, value)) return fail();
+        return { command: "devices", action: "do", id, do: { action: doAction, value } };
+    }
+    if (DEVICE_DO_OPTIONAL_VALUE_ACTIONS.includes(doAction)) {
+        // `volume_up`/`volume_down` take an optional step count.
+        if (valueTokens.length === 0) {
+            return { command: "devices", action: "do", id, do: { action: doAction } };
+        }
         const value = valueTokens.join(" ");
         if (!isValidDeviceValue(doAction, value)) return fail();
         return { command: "devices", action: "do", id, do: { action: doAction, value } };
