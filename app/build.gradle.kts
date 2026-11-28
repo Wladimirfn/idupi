@@ -158,6 +158,12 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
+    // Device-matrix smoke test (T2): Compose semantics drive the drawer and
+    // UiAutomator gets the device for screenshots; the manifest artifact lets
+    // the test activity share the app process.
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.6.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    debugImplementation("androidx.compose.ui:ui-test-manifest:1.6.1")
 }
 
 /**
