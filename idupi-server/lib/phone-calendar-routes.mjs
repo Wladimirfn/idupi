@@ -130,6 +130,7 @@ function parseProposalStatus(raw) {
  *   store: ReturnType<import("./phone-calendar-store.mjs").createPhoneCalendarStore>,
  *   maxJsonBytes?: number,
  *   now?: () => Date | number | string,
+ *   onAutoAccepted?: ((proposal: object) => void | Promise<void>) | null,
  *   log?: { info?: Function, warn?: Function },
  * }} options
  * @returns {(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse, pathname: string) => Promise<boolean>}
@@ -138,6 +139,7 @@ export function createPhoneCalendarRoutes({
     store,
     maxJsonBytes = DEFAULT_MAX_JSON_BYTES,
     now = () => new Date(),
+    onAutoAccepted = null,
     log = console,
 } = {}) {
     function nowMs() {
@@ -246,11 +248,48 @@ export function createPhoneCalendarRoutes({
             );
             return;
         }
+        // polish-round T4: the store already accepted it; close the source
+        // alert through the existing inbox store. A closed or unknown item is
+        // not an error for the proposal.
+        if (proposal && proposal.autoAcceptedAt && typeof onAutoAccepted === "function") {
+            try {
+                await onAutoAccepted(proposal);
+            } catch (err) {
+                log?.warn?.(`[calendar] source alert handoff failed: ${(err && err.message) || "error"}`);
+            }
+        }
         const snapshot = store.getSnapshot();
         sendJson(res, 201, {
             proposal,
             tzOffsetMinutes: snapshot ? snapshot.tzOffsetMinutes : null,
         });
+    }
+
+    function getSettings(res) {
+        sendJson(res, 200, store.getSettings());
+    }
+
+    async function putSettings(req, res) {
+        let body;
+        try {
+            body = await readJsonBody(req, maxJsonBytes);
+        } catch (err) {
+            bodyError(res, err);
+            return;
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+            sendError(res, 400, "body must be a JSON object", "INVALID_SETTINGS");
+            return;
+        }
+        if (Object.keys(body).some((key) => key !== "autoAccept")) {
+            sendError(res, 400, "unknown settings key", "INVALID_SETTINGS");
+            return;
+        }
+        if (typeof body.autoAccept !== "boolean") {
+            sendError(res, 400, "autoAccept must be a boolean", "INVALID_SETTINGS");
+            return;
+        }
+        sendJson(res, 200, store.updateSettings({ autoAccept: body.autoAccept }));
     }
 
     function listProposals(req, res) {
@@ -327,6 +366,9 @@ export function createPhoneCalendarRoutes({
             case "expired":
                 sendError(res, 409, "proposal expired", "EXPIRED");
                 return;
+            case "undo_expired":
+                sendError(res, 409, "undo window expired", "UNDO_EXPIRED");
+                return;
             default:
                 sendError(res, 409, "proposal already decided", "ALREADY_DECIDED");
         }
@@ -356,6 +398,20 @@ export function createPhoneCalendarRoutes({
                 return true;
             }
             getFree(req, res);
+            return true;
+        }
+
+        // polish-round T4: Agenda auto mode switch.
+        if (parts.length === 1 && parts[0] === "settings") {
+            if (req.method === "GET" || req.method === "HEAD") {
+                getSettings(res);
+                return true;
+            }
+            if (req.method === "PUT") {
+                await putSettings(req, res);
+                return true;
+            }
+            methodNotAllowed(res, "GET, HEAD, PUT");
             return true;
         }
 

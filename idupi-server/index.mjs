@@ -1410,7 +1410,30 @@ const phoneStore = createPhoneStore({
 // steps (phone-bubble, T13); money and destructive ones still wait.
 const phoneTurnGrants = createPhoneTurnGrants();
 const handlePhoneRoute = createPhoneRoutes({ store: phoneStore, turnGrants: phoneTurnGrants });
-const handlePhoneCalendarRoute = createPhoneCalendarRoutes({ store: phoneCalendarStore });
+// polish-round T4: an auto-accepted proposal closes the alert it came from.
+// The inbox store already exists here; an unknown or already-closed item is a
+// no-op for the proposal.
+const handlePhoneCalendarRoute = createPhoneCalendarRoutes({
+    store: phoneCalendarStore,
+    onAutoAccepted: (proposal) => {
+        if (!proposal || typeof proposal !== "object") return;
+        const stamp = new Date().toISOString();
+        if (typeof proposal.inboxItemId === "string" && proposal.inboxItemId.length > 0) {
+            inboxStore.update(proposal.inboxItemId, { state: "handled", updatedAt: stamp });
+            return;
+        }
+        if (typeof proposal.inboxApp === "string" && proposal.inboxApp.length > 0 &&
+            typeof proposal.inboxConversation === "string" &&
+            proposal.inboxConversation.length > 0) {
+            inboxStore.closeConversation(
+                proposal.inboxApp,
+                proposal.inboxConversation,
+                "handled",
+                stamp,
+            );
+        }
+    },
+});
 
 // Phone bubble turns (phone-bubble, T1/T2): the owner request and its answer
 // are persisted; the agent runs with a single-command Bash allowlist for

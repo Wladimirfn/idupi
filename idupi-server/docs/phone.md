@@ -870,10 +870,12 @@ proposal.
 | POST | `/api/v1/phone/calendar/proposals` | PC → server: queue a proposal for the owner to approve on the phone |
 | GET | `/api/v1/phone/calendar/proposals?status=pending&limit=50` | Proposals, newest first (`status`: `pending`, `approved`, `rejected`, `expired` or `all`) |
 | POST | `/api/v1/phone/calendar/proposals/{id}/decision` | Phone → server: `{ decision: "approved"\|"rejected", eventId? }` |
+| GET / PUT | `/api/v1/phone/calendar/settings` | `{ autoAccept }`; Agenda auto mode (off by default) |
 
 The snapshot is persisted in `idupi-server/data/phone-calendar.json`; the
-proposal queue in `phone-calendar-proposals.json` (both gitignored). A pending
-proposal expires after 7 days.
+proposal queue in `phone-calendar-proposals.json`; the setting in
+`phone-calendar-settings.json` (all gitignored). A pending proposal expires
+after 7 days.
 
 ### Snapshot contract
 
@@ -942,6 +944,26 @@ The phone later reports its decision; only the owner can approve. `approved`
 may carry the `eventId` the phone wrote. A second decision answers `409
 ALREADY_DECIDED`; an expired proposal answers `409 EXPIRED`. Proposal text is
 untrusted display data until the owner approves it.
+
+### Auto mode (polish-round T4)
+
+`GET/PUT /api/v1/phone/calendar/settings` exposes `{ "autoAccept": false }`.
+The switch is off by default and persisted with the calendar store.
+
+When it is on, a NEW proposal whose start and end are valid, that does not
+overlap an existing event, and that is not flagged `lowConfidence` is accepted
+through the same decision path (`status: "approved"`, `autoAcceptedAt`, no
+eventId yet). Anything unsafe stays `pending` for the owner. Optional
+`inboxItemId` / `inboxApp` / `inboxConversation` on the proposal identify the
+alert it came from; the server marks that item (or conversation) `handled` via
+the inbox store.
+
+The phone still owns the calendar write: it lists `status=approved`, skips the
+ones with an eventId, inserts with the same builder the manual path uses, and
+settles the proposal by posting `{ decision: "approved", eventId }` again. The
+owner gets one "Agendé: <título> · <fecha hora>" notification; "Deshacer" within
+5 minutes deletes the event and posts `{ decision: "rejected" }`. After the
+window the server answers `409 UNDO_EXPIRED`.
 
 ## CLI
 

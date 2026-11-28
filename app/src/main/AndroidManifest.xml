@@ -322,6 +322,13 @@
             android:name="com.idupi.app.data.inbox.InboxStackActionReceiver"
             android:exported="false" />
 
+        <!-- polish-round T4: "Deshacer" on the "Agendé" notice removes the
+             auto-accepted event and rejects the proposal. Explicit and
+             unexported; only IDUPI's own notification PendingIntent reaches it. -->
+        <receiver
+            android:name="com.idupi.app.data.calendar.CalendarUndoReceiver"
+            android:exported="false" />
+
         <!-- Phone bubble dictation (phone-bubble T5). Fallback only since T11:
              when RECORD_AUDIO is denied or no recognizer exists it opens the
              system recognizer sheet and relays the transcript to the bubble.

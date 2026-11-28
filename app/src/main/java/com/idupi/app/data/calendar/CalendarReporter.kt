@@ -9,6 +9,7 @@ import android.util.Log
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.domain.model.PhoneCalendarProposal
+import com.idupi.app.domain.model.PhoneCalendarProposalStatus
 import com.idupi.app.domain.repository.IduPiClientSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +56,13 @@ class CalendarReporter(
     private val canReport: () -> Boolean,
     private val proposalsProvider: suspend () -> List<PhoneCalendarProposal> = { emptyList() },
     private val onNewProposals: (List<PhoneCalendarProposal>) -> Unit = {},
+    // polish-round T4: auto-accepted proposals still need their phone-side write.
+    private val autoAcceptedProvider: suspend () -> List<PhoneCalendarProposal> = { emptyList() },
+    private val calendarStore: CalendarStore? = null,
+    private val lastUsedCalendarId: suspend () -> String = { "" },
+    private val zoneProvider: () -> java.time.ZoneId = java.time.ZoneId::systemDefault,
+    private val postProposalDecision: suspend (String, String, String?) -> Unit = { _, _, _ -> },
+    private val onAutoAccepted: (PhoneCalendarProposal) -> Unit = {},
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val tickMillis: Long = DEFAULT_TICK_MS,
     private val minIntervalMillis: Long = DEFAULT_MIN_INTERVAL_MS,
@@ -71,6 +79,9 @@ class CalendarReporter(
 
     /** Pending proposal ids seen on the last successful poll; null until then. */
     private var knownProposalIds: Set<String>? = null
+
+    /** Auto-accepted proposals this process already wrote (never write twice). */
+    private val autoAcceptedIds = mutableSetOf<String>()
 
     /** Idempotent: a second call while the loop runs is a no-op. */
     @Synchronized
@@ -126,6 +137,7 @@ class CalendarReporter(
     private suspend fun tick() {
         if (!isEnabled()) return
         pollProposals()
+        acceptAutoProposals()
         val now = nowMillis()
         val lastAttempt = state.value.lastAttemptAtMillis
         if (lastAttempt == null || now - lastAttempt >= minIntervalMillis) {
@@ -174,6 +186,76 @@ class CalendarReporter(
         val fresh = pending.filter { it.id !in previous }
         if (fresh.isNotEmpty()) {
             onNewProposals(fresh.sortedBy { it.createdAt })
+        }
+    }
+
+    /**
+     * polish-round T4: write auto-accepted proposals with the same builder and
+     * insert the manual path uses, settle each one through the existing decision
+     * route, and hand it to the notifier. The id is remembered after the insert
+     * so a failed report can never duplicate the event.
+     */
+    private suspend fun acceptAutoProposals() {
+        val store = calendarStore ?: return
+        val proposals = try {
+            autoAcceptedProvider()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "auto-accept poll failed: ${e.javaClass.simpleName}")
+            return
+        }
+        val pending = proposals.filter {
+            CalendarAutoAccept.isEligible(it) && it.id !in autoAcceptedIds
+        }
+        if (pending.isEmpty() || !store.canWrite()) return
+        val calendars = try {
+            store.writableCalendars()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+        if (calendars.isEmpty()) return
+        val lastUsed = try {
+            lastUsedCalendarId()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ""
+        }
+        val zone = zoneProvider()
+        for (proposal in pending) {
+            val values = CalendarAutoAccept.buildValues(
+                proposal,
+                calendars,
+                lastUsed,
+                zone,
+            ) ?: continue
+            val eventId = try {
+                store.insertEvent(values)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            } ?: continue
+            autoAcceptedIds += proposal.id
+            try {
+                postProposalDecision(
+                    proposal.id,
+                    PhoneCalendarProposalStatus.APPROVED,
+                    eventId,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "auto-accept decision failed: ${e.javaClass.simpleName}")
+            }
+            try {
+                onAutoAccepted(proposal.copy(eventId = eventId))
+            } catch (e: Exception) {
+                Log.w(TAG, "auto-accept notice failed: ${e.javaClass.simpleName}")
+            }
         }
     }
 
@@ -232,6 +314,17 @@ object CalendarReporting {
                 ).proposals
             },
             onNewProposals = { proposals -> proposals.forEach(notifier::showNewProposal) },
+            autoAcceptedProvider = {
+                IduPiClientProvider.client.getPhoneCalendarProposals(
+                    status = PhoneCalendarProposalStatus.APPROVED,
+                ).proposals.filter { CalendarAutoAccept.isEligible(it) }
+            },
+            calendarStore = store,
+            lastUsedCalendarId = { SettingsProvider.repository.calendarLastUsedId.first() },
+            postProposalDecision = { id, decision, eventId ->
+                IduPiClientProvider.client.decidePhoneCalendarProposal(id, decision, eventId)
+            },
+            onAutoAccepted = { proposal -> notifier.showAutoAccepted(proposal) },
             state = state,
         ).also { reporter = it }
         current.start(scope)

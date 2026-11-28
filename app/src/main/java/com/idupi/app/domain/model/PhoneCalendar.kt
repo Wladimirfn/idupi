@@ -79,6 +79,18 @@ data class PhoneCalendarProposal(
     val createdAt: String = "",
     val updatedAt: String = "",
     val expiresAt: String = "",
+    /**
+     * polish-round T4: when present, the PC accepted this proposal by itself
+     * (Agenda auto mode) and the phone still has to write the event. Absent on
+     * manual proposals.
+     */
+    val autoAcceptedAt: String? = null,
+)
+
+/** `GET/PUT /api/v1/phone/calendar/settings` (polish-round T4). */
+@Serializable
+data class PhoneCalendarSettings(
+    val autoAccept: Boolean = false,
 )
 
 /** `GET /api/v1/phone/calendar/proposals?status=pending`. */

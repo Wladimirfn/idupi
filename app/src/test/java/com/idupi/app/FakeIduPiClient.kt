@@ -23,6 +23,7 @@ import com.idupi.app.domain.model.PhoneApprovalsResponse
 import com.idupi.app.domain.model.PhoneCalendarSnapshot
 import com.idupi.app.domain.model.PhoneCalendarProposal
 import com.idupi.app.domain.model.PhoneCalendarProposalsResponse
+import com.idupi.app.domain.model.PhoneCalendarSettings
 import com.idupi.app.domain.model.QuickCommand
 import com.idupi.app.domain.model.ServerStatus
 import com.idupi.app.domain.model.SessionCounts
@@ -812,6 +813,28 @@ class FakeIduPiClient : IduPiClient {
         maybeFail()
         proposalDecisions += ProposalDecisionCall(id, decision, eventId)
         return PhoneCalendarProposal(id = id, status = decision, eventId = eventId)
+    }
+
+    // polish-round T4: Agenda auto mode switch.
+
+    var calendarSettings: PhoneCalendarSettings = PhoneCalendarSettings()
+    val calendarSettingsUpdates = mutableListOf<PhoneCalendarSettings>()
+    var failCalendarSettingsWith: Exception? = null
+
+    override suspend fun getPhoneCalendarSettings(): PhoneCalendarSettings {
+        failCalendarSettingsWith?.let { throw it }
+        maybeFail()
+        return calendarSettings
+    }
+
+    override suspend fun setPhoneCalendarSettings(
+        settings: PhoneCalendarSettings,
+    ): PhoneCalendarSettings {
+        failCalendarSettingsWith?.let { throw it }
+        maybeFail()
+        calendarSettings = settings
+        calendarSettingsUpdates += settings
+        return settings
     }
 
     // --- Phone health (phone-health T2) ---

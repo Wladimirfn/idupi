@@ -61,17 +61,18 @@ function snapshot(overrides = {}) {
     };
 }
 
-async function startHarness(t) {
+async function startHarness(t, { now = () => new Date(NOW), onAutoAccepted = null } = {}) {
     const dir = await mkdtemp(join(tmpdir(), "idupi-calendar-routes-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const store = createPhoneCalendarStore({
         dataDir: dir,
-        now: () => new Date(NOW),
+        now,
         log: silentLog,
     });
     const handle = createPhoneCalendarRoutes({
         store,
-        now: () => new Date(NOW),
+        now,
+        onAutoAccepted,
     });
 
     const server = http.createServer(async (req, res) => {
@@ -303,4 +304,137 @@ test("the calendar subtree answers 405 for wrong methods and is otherwise not cl
     // Unknown subpaths fall through to the rest of the route chain.
     const unknown = await fetch(base + "/api/v1/phone/calendar/unknown");
     assert.equal(unknown.status, 418);
+});
+
+// --- polish-round T4: Agenda auto mode --------------------------------------
+
+test("settings route reads and writes autoAccept", async (t) => {
+    const { base } = await startHarness(t);
+    const settingsUrl = base + "/api/v1/phone/calendar/settings";
+
+    const initial = await fetch(settingsUrl);
+    assert.equal(initial.status, 200);
+    assert.deepEqual(await initial.json(), { autoAccept: false });
+
+    const put = await fetch(settingsUrl, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ autoAccept: true }),
+    });
+    assert.equal(put.status, 200);
+    assert.deepEqual(await put.json(), { autoAccept: true });
+    assert.deepEqual(await (await fetch(settingsUrl)).json(), { autoAccept: true });
+
+    for (const body of [{ autoAccept: "yes" }, { autoAccept: true, extra: 1 }, { nope: true }]) {
+        const bad = await fetch(settingsUrl, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+        });
+        assert.equal(bad.status, 400, JSON.stringify(body));
+        assert.equal((await bad.json()).code, "INVALID_SETTINGS");
+    }
+
+    const wrongMethod = await fetch(settingsUrl, { method: "DELETE" });
+    assert.equal(wrongMethod.status, 405);
+    assert.equal(wrongMethod.headers.get("allow"), "GET, HEAD, PUT");
+});
+
+test("autoAccept accepts a safe proposal, hands off its source and leaves conflicts pending", async (t) => {
+    const handled = [];
+    const { base } = await startHarness(t, {
+        onAutoAccepted: (proposal) => handled.push(proposal),
+    });
+    await fetch(base + "/api/v1/phone/calendar/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ autoAccept: true }),
+    });
+    // The snapshot's 13:00-14:00 and 13:30-14:30 events make 13:30 a conflict.
+    await postJson(base, "/api/v1/phone/calendar", snapshot());
+
+    const safe = await postJson(base, "/api/v1/phone/calendar/proposals", {
+        title: "Cita",
+        start: "2026-11-24T16:00:00.000Z",
+        end: "2026-11-24T17:00:00.000Z",
+        source: "alert",
+        inboxItemId: "inb-1",
+        inboxApp: "whatsapp",
+        inboxConversation: "Gustavo",
+    });
+    const safeBody = await safe.json();
+    assert.equal(safe.status, 201);
+    assert.equal(safeBody.proposal.status, "approved");
+    assert.equal(safeBody.proposal.autoAcceptedAt, NOW);
+    assert.equal(safeBody.proposal.eventId, null);
+    assert.equal(safeBody.proposal.inboxItemId, "inb-1");
+    assert.equal(handled.length, 1);
+    assert.equal(handled[0].id, safeBody.proposal.id);
+    assert.equal(handled[0].inboxConversation, "Gustavo");
+
+    const conflict = await postJson(base, "/api/v1/phone/calendar/proposals", {
+        title: "Choque",
+        start: "2026-11-24T13:30:00.000Z",
+        end: "2026-11-24T14:30:00.000Z",
+        source: "alert",
+    });
+    const conflictBody = await conflict.json();
+    assert.equal(conflictBody.proposal.status, "pending");
+    assert.equal(conflictBody.proposal.autoAcceptedAt ?? null, null);
+    assert.equal(handled.length, 1);
+});
+
+test("an auto-accepted proposal settles its event and can be undone for five minutes", async (t) => {
+    let current = new Date(NOW);
+    const { base } = await startHarness(t, { now: () => current });
+    await fetch(base + "/api/v1/phone/calendar/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ autoAccept: true }),
+    });
+
+    const created = await (await postJson(base, "/api/v1/phone/calendar/proposals", {
+        title: "Cita",
+        start: "2026-11-24T16:00:00.000Z",
+        source: "alert",
+    })).json();
+    const id = created.proposal.id;
+    assert.equal(created.proposal.status, "approved");
+
+    // The phone writes the event and settles it through the same decision route.
+    const settled = await postJson(
+        base,
+        `/api/v1/phone/calendar/proposals/${id}/decision`,
+        { decision: "approved", eventId: "ev-77" },
+    );
+    assert.equal(settled.status, 200);
+    assert.equal((await settled.json()).proposal.eventId, "ev-77");
+
+    // Undo inside the 5-minute window.
+    current = new Date(Date.parse(NOW) + 4 * 60 * 1000);
+    const undone = await postJson(
+        base,
+        `/api/v1/phone/calendar/proposals/${id}/decision`,
+        { decision: "rejected" },
+    );
+    assert.equal(undone.status, 200);
+    const undoneBody = await undone.json();
+    assert.equal(undoneBody.proposal.status, "rejected");
+    assert.equal(undoneBody.proposal.eventId, null);
+
+    // A second auto-accepted proposal cannot be undone after the window.
+    current = new Date(NOW);
+    const second = await (await postJson(base, "/api/v1/phone/calendar/proposals", {
+        title: "Otra",
+        start: "2026-11-24T18:00:00.000Z",
+        source: "alert",
+    })).json();
+    current = new Date(Date.parse(NOW) + 6 * 60 * 1000);
+    const late = await postJson(
+        base,
+        `/api/v1/phone/calendar/proposals/${second.proposal.id}/decision`,
+        { decision: "rejected" },
+    );
+    assert.equal(late.status, 409);
+    assert.equal((await late.json()).code, "UNDO_EXPIRED");
 });

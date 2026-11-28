@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+    AUTO_ACCEPT_UNDO_MS,
     MAX_EVENTS,
     createPhoneCalendarStore,
     findOverlapPairs,
@@ -406,4 +407,120 @@ test("pending proposals expire after seven days and cannot be decided", async (t
 
     const decision = store.decideProposal(proposal.id, { decision: "approved" });
     assert.deepEqual(decision, { ok: false, reason: "expired" });
+});
+
+// --- polish-round T4: Agenda auto mode --------------------------------------
+
+test("autoAccept is off by default and persists with the calendar store", async (t) => {
+    const dir = await makeDir(t);
+    const store = createPhoneCalendarStore({ dataDir: dir, log: silentLog });
+    assert.deepEqual(store.getSettings(), { autoAccept: false });
+
+    assert.deepEqual(store.updateSettings({ autoAccept: true }), { autoAccept: true });
+    assert.throws(() => store.updateSettings({ autoAccept: "yes" }), /boolean/);
+    assert.throws(() => store.updateSettings(null), /JSON object/);
+
+    const reloaded = createPhoneCalendarStore({ dataDir: dir, log: silentLog });
+    assert.deepEqual(reloaded.getSettings(), { autoAccept: true });
+});
+
+test("autoAccept approves a safe new proposal and keeps conflicts and low-confidence pending", async (t) => {
+    const dir = await makeDir(t);
+    const store = createPhoneCalendarStore({
+        dataDir: dir,
+        now: () => new Date("2026-11-24T12:00:00.000Z"),
+        log: silentLog,
+    });
+    store.updateSettings({ autoAccept: true });
+    store.recordSnapshot(snapshot());
+
+    const safe = store.createProposal({
+        title: "Cita",
+        start: "2026-11-24T16:00:00.000Z",
+        end: "2026-11-24T17:00:00.000Z",
+        source: "alert",
+        inboxItemId: "inb-1",
+        inboxApp: "whatsapp",
+        inboxConversation: "Gustavo",
+    });
+    assert.equal(safe.status, "approved");
+    assert.equal(safe.autoAcceptedAt, "2026-11-24T12:00:00.000Z");
+    assert.equal(safe.eventId, null);
+    assert.equal(safe.inboxItemId, "inb-1");
+    assert.equal(safe.inboxConversation, "Gustavo");
+
+    // Overlaps the snapshot's 13:00-14:00 event.
+    const conflict = store.createProposal({
+        title: "Choque",
+        start: "2026-11-24T13:30:00.000Z",
+        end: "2026-11-24T14:30:00.000Z",
+        source: "alert",
+    });
+    assert.equal(conflict.status, "pending");
+    assert.equal(conflict.autoAcceptedAt ?? null, null);
+
+    const low = store.createProposal({
+        title: "Dudosa",
+        start: "2026-11-24T18:00:00.000Z",
+        source: "alert",
+        lowConfidence: true,
+    });
+    assert.equal(low.status, "pending");
+});
+
+test("auto mode off leaves even a safe proposal pending", async (t) => {
+    const dir = await makeDir(t);
+    const store = createPhoneCalendarStore({ dataDir: dir, log: silentLog });
+    const proposal = store.createProposal({
+        title: "Cita",
+        start: "2026-11-24T16:00:00.000Z",
+        source: "alert",
+    });
+    assert.equal(proposal.status, "pending");
+    assert.equal(proposal.autoAcceptedAt ?? null, null);
+});
+
+test("an auto-accepted proposal settles its event and can be undone inside the window", async (t) => {
+    const dir = await makeDir(t);
+    let current = new Date("2026-11-24T12:00:00.000Z");
+    const store = createPhoneCalendarStore({ dataDir: dir, now: () => current, log: silentLog });
+    store.updateSettings({ autoAccept: true });
+
+    const created = store.createProposal({
+        title: "Cita",
+        start: "2026-11-24T16:00:00.000Z",
+        source: "alert",
+    });
+    assert.equal(created.status, "approved");
+
+    const settled = store.decideProposal(created.id, {
+        decision: "approved",
+        eventId: "ev-77",
+    });
+    assert.equal(settled.ok, true);
+    assert.equal(settled.proposal.eventId, "ev-77");
+
+    current = new Date(Date.parse("2026-11-24T12:00:00.000Z") + 4 * 60 * 1000);
+    const undone = store.decideProposal(created.id, { decision: "rejected" });
+    assert.equal(undone.ok, true);
+    assert.equal(undone.proposal.status, "rejected");
+    assert.equal(undone.proposal.eventId, null);
+});
+
+test("undoing an auto-accepted proposal after five minutes answers undo_expired", async (t) => {
+    const dir = await makeDir(t);
+    let current = new Date("2026-11-24T12:00:00.000Z");
+    const store = createPhoneCalendarStore({ dataDir: dir, now: () => current, log: silentLog });
+    store.updateSettings({ autoAccept: true });
+
+    const created = store.createProposal({
+        title: "Cita",
+        start: "2026-11-24T16:00:00.000Z",
+        source: "alert",
+    });
+    current = new Date(Date.parse(created.autoAcceptedAt) + AUTO_ACCEPT_UNDO_MS + 1000);
+    assert.deepEqual(store.decideProposal(created.id, { decision: "rejected" }), {
+        ok: false,
+        reason: "undo_expired",
+    });
 });

@@ -105,6 +105,15 @@ class AndroidCalendarStore(private val context: Context) : CalendarStore {
         }.getOrNull()
     }
 
+    override fun deleteEvent(eventId: String): Boolean {
+        if (!canWrite()) return false
+        val id = eventId.toLongOrNull() ?: return false
+        return runCatching {
+            val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id)
+            context.contentResolver.delete(uri, null, null) > 0
+        }.getOrDefault(false)
+    }
+
     // --- Provider queries ------------------------------------------------
 
     private fun queryCalendars(): List<CalendarRow> {

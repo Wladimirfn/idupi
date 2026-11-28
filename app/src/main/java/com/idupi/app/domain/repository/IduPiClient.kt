@@ -251,6 +251,11 @@ interface IduPiClient {
         eventId: String? = null,
     ): PhoneCalendarProposal
 
+    /** Agenda auto mode switch persisted on the PC (polish-round T4). */
+    suspend fun getPhoneCalendarSettings(): PhoneCalendarSettings
+
+    suspend fun setPhoneCalendarSettings(settings: PhoneCalendarSettings): PhoneCalendarSettings
+
     /**
      * Phone long-poll for the next PC command (phone-agent T3).
      *

@@ -27,6 +27,7 @@ import com.idupi.app.domain.model.PhoneCalendarEvent
 import com.idupi.app.domain.model.PhoneCalendarProposal
 import com.idupi.app.domain.model.PhoneCalendarProposalStatus
 import com.idupi.app.domain.model.PhoneCalendarRef
+import com.idupi.app.domain.model.PhoneCalendarSettings
 import com.idupi.app.domain.repository.IduPiClientSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -58,6 +59,8 @@ data class CalendarAgendaState(
     val weekBlocks: List<CalendarWeekBlock> = emptyList(),
     val eventsByDay: Map<LocalDate, List<PhoneCalendarEvent>> = emptyMap(),
     val calendars: List<PhoneCalendarRef> = emptyList(),
+    /** polish-round T4: Agenda auto mode switch (the PC owns the value). */
+    val autoAccept: Boolean = false,
     val isLoading: Boolean = false,
     val hasCalendarPermission: Boolean = true,
     val decidingProposalIds: Set<String> = emptySet(),
@@ -127,6 +130,13 @@ class CalendarViewModel(
                 loadLocalAgenda()
             }
         }
+        // polish-round T4: the cached switch paints the toggle before the PC
+        // answers; loadSettings() then confirms the server's value.
+        viewModelScope.launch {
+            val stored = runCatching { settingsRepository.calendarAutoAccept.first() }
+                .getOrDefault(false)
+            _agenda.update { it.copy(autoAccept = stored) }
+        }
     }
 
     private fun initialAgendaState(): CalendarAgendaState {
@@ -165,10 +175,12 @@ class CalendarViewModel(
         pollingJob = viewModelScope.launch {
             loadLocalAgenda()
             loadProposals(reportErrors = false)
+            loadSettings(reportErrors = false)
             while (isActive) {
                 delay(PROPOSAL_POLL_MS)
                 loadLocalAgenda()
                 loadProposals(reportErrors = false)
+                loadSettings(reportErrors = false)
             }
         }
     }
@@ -185,8 +197,65 @@ class CalendarViewModel(
             try {
                 loadLocalAgenda()
                 loadProposals(reportErrors = true)
+                loadSettings(reportErrors = true)
             } finally {
                 _agenda.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    /**
+     * polish-round T4: confirms the PC's auto mode value and keeps the local
+     * mirror in sync. A PC that is off leaves the cached switch untouched.
+     */
+    private suspend fun loadSettings(reportErrors: Boolean) {
+        try {
+            val settings = client.getPhoneCalendarSettings()
+            _agenda.update { it.copy(autoAccept = settings.autoAccept) }
+            runCatching { settingsRepository.setCalendarAutoAccept(settings.autoAccept) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "calendar settings load failed: ${e.javaClass.simpleName}")
+            if (reportErrors) {
+                _agenda.update {
+                    it.copy(
+                        errorMessage = "No se pudo leer el modo automático: " +
+                            e.localizedMessage.orEmpty()
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * polish-round T4: flips "Agendar automáticamente". The UI updates at once
+     * and rolls back when the PC rejects the write.
+     */
+    fun setAutoAccept(enabled: Boolean) {
+        val previous = _agenda.value.autoAccept
+        if (previous == enabled) return
+        _agenda.update { it.copy(autoAccept = enabled, errorMessage = null) }
+        viewModelScope.launch {
+            runCatching { settingsRepository.setCalendarAutoAccept(enabled) }
+            try {
+                val saved = client.setPhoneCalendarSettings(
+                    PhoneCalendarSettings(autoAccept = enabled)
+                )
+                _agenda.update { it.copy(autoAccept = saved.autoAccept) }
+                runCatching { settingsRepository.setCalendarAutoAccept(saved.autoAccept) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "calendar settings save failed: ${e.javaClass.simpleName}")
+                _agenda.update {
+                    it.copy(
+                        autoAccept = previous,
+                        errorMessage = "No se pudo guardar el modo automático. " +
+                            "Revisa la conexión con la PC.",
+                    )
+                }
+                runCatching { settingsRepository.setCalendarAutoAccept(previous) }
             }
         }
     }

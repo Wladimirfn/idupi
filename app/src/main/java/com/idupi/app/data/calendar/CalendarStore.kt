@@ -49,4 +49,11 @@ interface CalendarStore {
      *   permission, unknown calendar, provider error).
      */
     fun insertEvent(values: CalendarInsertValues): String?
+
+    /**
+     * Removes one event by provider id (polish-round T4 undo of an
+     * auto-accepted proposal). Default false keeps simple fakes working; the
+     * Android adapter reports whether a row was deleted.
+     */
+    fun deleteEvent(eventId: String): Boolean = false
 }
