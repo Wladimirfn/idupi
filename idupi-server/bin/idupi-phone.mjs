@@ -24,6 +24,7 @@ import {
     GUARDIAN_ACTIONS,
     GUARDIAN_LEVELS,
     MAX_DEVICE_ID_CHARS,
+    MAX_DEVICE_LABEL_CHARS,
     MAX_DEVICE_VALUE_CHARS,
     SETTINGS_SCREENS,
     SHELL_BACKGROUND_MODES,
@@ -98,6 +99,8 @@ Uso:
                                         volume_up, volume_down, volume_set <0-100>,
                                         mute <on|off>, key <home|back|up|down|left|right|ok|play|pause|menu>,
                                         launch <app>, open_url <url>, input <nombre>, info
+  idupi-phone devices set <id> [--room <sala>] [--nickname <nombre>]
+                                        Etiqueta un dispositivo con su sala y/o nombre
   idupi-phone wait <ms>                 Espera en el teléfono (0..10000)
   idupi-phone calendar [agenda] [--days N] [--json]
                                         Agenda de los calendarios del teléfono (7 días por defecto)
@@ -351,7 +354,8 @@ const DEVICES_USAGE =
     "Uso: idupi-phone devices list | idupi-phone devices scan | " +
     "idupi-phone devices pair <id> | " +
     "idupi-phone devices pin <id> <pin> | " +
-    "idupi-phone devices do <id> <" + DEVICE_DO_ACTIONS.join("|") + "> [valor]";
+    "idupi-phone devices do <id> <" + DEVICE_DO_ACTIONS.join("|") + "> [valor] | " +
+    "idupi-phone devices set <id> [--room <sala>] [--nickname <nombre>]";
 
 /**
  * Parses the typed shell surface (phone-shell T4). Only the contract's actions
@@ -513,6 +517,40 @@ function parseDevicesArgs(rest) {
         const id = deviceId(tail[0]);
         if (id === null || !DEVICE_PIN_PATTERN.test(tail[1])) return fail();
         return { command: "devices", action: "pin", id, pin: tail[1] };
+    }
+    if (action === "set") {
+        // set <id> [--room <room>] [--nickname <name>]: at least one label.
+        if (tail.length < 1) return fail();
+        const id = deviceId(tail[0]);
+        if (id === null) return fail();
+        const label = (value) => (
+            typeof value === "string" && !value.startsWith("--") &&
+            value.trim().length > 0 && value.length <= MAX_DEVICE_LABEL_CHARS
+        );
+        let room = null;
+        let nickname = null;
+        for (let index = 1; index < tail.length; index += 1) {
+            const token = tail[index];
+            const value = tail[index + 1];
+            if (token === "--room") {
+                if (room !== null || !label(value)) return fail();
+                room = value;
+                index += 1;
+                continue;
+            }
+            if (token === "--nickname") {
+                if (nickname !== null || !label(value)) return fail();
+                nickname = value;
+                index += 1;
+                continue;
+            }
+            return fail();
+        }
+        if (room === null && nickname === null) return fail();
+        const parsed = { command: "devices", action: "set", id };
+        if (room !== null) parsed.room = room;
+        if (nickname !== null) parsed.nickname = nickname;
+        return parsed;
     }
 
     // do <id> <action> [value...]
@@ -2105,6 +2143,8 @@ export function actionFor(parsed) {
             const args = { action: parsed.action };
             if (parsed.id) args.id = parsed.id;
             if (parsed.pin) args.pin = parsed.pin;
+            if (parsed.room) args.room = parsed.room;
+            if (parsed.nickname) args.nickname = parsed.nickname;
             if (parsed.do) args.do = parsed.do;
             return { type: "devices", args };
         }

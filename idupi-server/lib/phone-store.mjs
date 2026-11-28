@@ -137,7 +137,7 @@ export const GUARDIAN_LEVELS = ["none", "background", "strict", "stop"];
 // LAN devices (lan-devices T4): one closed remote-control surface for TVs,
 // players and speakers announced on the phone's Wi-Fi. `id` is the stable id
 // from `devices list`; the phone may also resolve a name like contacts.
-export const DEVICE_ACTIONS = ["list", "scan", "pair", "pin", "do"];
+export const DEVICE_ACTIONS = ["list", "scan", "pair", "pin", "do", "set"];
 export const DEVICE_DO_ACTIONS = [
     "power_off",
     "power_on",
@@ -178,6 +178,8 @@ export const DEVICE_PIN_PATTERN = /^[0-9a-fA-F]{4,8}$/;
 export const DEVICE_URL_PATTERN = /^https?:\/\/\S+$/i;
 export const MAX_DEVICE_ID_CHARS = 120;
 export const MAX_DEVICE_VALUE_CHARS = 300;
+// `set` labels a device: room and/or nickname, 1..40 chars each.
+export const MAX_DEVICE_LABEL_CHARS = 40;
 // Refused on both sides even though they are valid package ids: stopping,
 // background-limiting or disabling them breaks the phone, IDUPI itself or the
 // channel the command travels through.
@@ -782,11 +784,11 @@ export function normalizeCommandArgs(type, rawArgs) {
             return { action: "add", package: args.package, level: args.level };
         }
         case "devices": {
-            // lan-devices T4: `list`/`scan` read the Wi-Fi; `pair`, `pin` and
-            // `do` act on one device named by id. The surface is closed: each
-            // action accepts exactly its own keys and a wrong/extra key is
-            // refused before anything is queued.
-            rejectUnknownArgs(args, ["action", "id", "pin", "do"]);
+            // lan-devices T4 + home-control T3: `list`/`scan` read the Wi-Fi;
+            // `pair`, `pin` and `do` act on one device named by id; `set` only
+            // labels it (room/nickname) and changes nothing on the device. The
+            // surface is closed: each action accepts exactly its own keys.
+            rejectUnknownArgs(args, ["action", "id", "pin", "do", "room", "nickname"]);
             if (!DEVICE_ACTIONS.includes(args.action)) {
                 throw typedError(
                     "INVALID_COMMAND",
@@ -794,15 +796,41 @@ export function normalizeCommandArgs(type, rawArgs) {
                 );
             }
             if (args.action === "list" || args.action === "scan") {
-                if (args.id !== undefined || args.pin !== undefined || args.do !== undefined) {
+                if (
+                    args.id !== undefined || args.pin !== undefined || args.do !== undefined ||
+                    args.room !== undefined || args.nickname !== undefined
+                ) {
                     throw typedError(
                         "INVALID_COMMAND",
-                        `id, pin and do are not allowed with ${args.action}`,
+                        `only action is allowed with ${args.action}`,
                     );
                 }
                 return { action: args.action };
             }
             const id = requireString(args.id, "id", MAX_DEVICE_ID_CHARS);
+            if (args.action === "set") {
+                if (args.pin !== undefined || args.do !== undefined) {
+                    throw typedError("INVALID_COMMAND", "pin and do are not allowed with set");
+                }
+                if (args.room === undefined && args.nickname === undefined) {
+                    throw typedError("INVALID_COMMAND", "room or nickname is required");
+                }
+                const normalized = { action: "set", id };
+                if (args.room !== undefined) {
+                    normalized.room = requireString(args.room, "room", MAX_DEVICE_LABEL_CHARS);
+                }
+                if (args.nickname !== undefined) {
+                    normalized.nickname = requireString(
+                        args.nickname,
+                        "nickname",
+                        MAX_DEVICE_LABEL_CHARS,
+                    );
+                }
+                return normalized;
+            }
+            if (args.room !== undefined || args.nickname !== undefined) {
+                throw typedError("INVALID_COMMAND", "room and nickname are only allowed with set");
+            }
             if (args.action === "pair") {
                 if (args.pin !== undefined || args.do !== undefined) {
                     throw typedError("INVALID_COMMAND", "pin and do are not allowed with pair");

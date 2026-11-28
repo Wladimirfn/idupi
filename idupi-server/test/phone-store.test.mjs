@@ -1401,6 +1401,25 @@ test("devices validates its closed surface (lan-devices T4)", () => {
         { action: "pin", id: "dev1", pin: "1A2B3C" },
     );
 
+    // home-control T3: `set` labels a device; at least one of room/nickname.
+    assert.deepEqual(
+        normalizeCommandArgs("devices", { action: "set", id: "dev1", room: "Living" }),
+        { action: "set", id: "dev1", room: "Living" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", { action: "set", id: "dev1", nickname: "Tele grande" }),
+        { action: "set", id: "dev1", nickname: "Tele grande" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", {
+            action: "set",
+            id: "dev1",
+            room: "Cuarto",
+            nickname: "Tele chica",
+        }),
+        { action: "set", id: "dev1", room: "Cuarto", nickname: "Tele chica" },
+    );
+
     const doCommand = (action, value) => {
         const args = { action: "do", id: "dev1", do: value === undefined ? { action } : { action, value } };
         return normalizeCommandArgs("devices", args);
@@ -1491,6 +1510,22 @@ test("devices validates its closed surface (lan-devices T4)", () => {
         ["devices", { action: "do", id: "dev1", do: { action: "info", extra: true } }],
         ["devices", { action: "do", id: "dev1", pin: "1234", do: { action: "info" } }],
         ["devices", { action: "do", id: "dev1", do: { action: "launch", value: "x".repeat(301) } }],
+        // home-control T3: set requires id and at least one 1..40 char label.
+        ["devices", { action: "set" }],
+        ["devices", { action: "set", room: "Living" }],
+        ["devices", { action: "set", id: "" }],
+        ["devices", { action: "set", id: "dev1" }],
+        ["devices", { action: "set", id: "dev1", room: "" }],
+        ["devices", { action: "set", id: "dev1", nickname: "   " }],
+        ["devices", { action: "set", id: "dev1", room: "x".repeat(41) }],
+        ["devices", { action: "set", id: "dev1", nickname: "x".repeat(41) }],
+        ["devices", { action: "set", id: "dev1", room: "Living", pin: "1234" }],
+        ["devices", { action: "set", id: "dev1", room: "Living", do: { action: "info" } }],
+        ["devices", { action: "set", id: "dev1", extra: true }],
+        ["devices", { action: "pair", id: "dev1", room: "Living" }],
+        ["devices", { action: "pin", id: "dev1", pin: "1234", nickname: "x" }],
+        ["devices", { action: "do", id: "dev1", room: "Living", do: { action: "info" } }],
+        ["devices", { action: "list", room: "Living" }],
     ];
     for (const [type, args] of invalid) {
         assert.throws(
@@ -1523,10 +1558,16 @@ test("devices pair/pin/do are device-category gates and list/scan are free", asy
     }
     assert.equal(store.takeNext(), null);
 
-    for (const action of ["list", "scan"]) {
-        const created = store.createCommand({ type: "devices", args: { action } });
-        assert.equal(created.state, "pending", action);
-        assert.equal(created.approvalId, undefined, action);
+    // `set` only labels the device: free like list/scan, outside an owner turn.
+    for (const args of [
+        { action: "list" },
+        { action: "scan" },
+        { action: "set", id: "dev1", room: "Living" },
+        { action: "set", id: "dev1", nickname: "Tele grande" },
+    ]) {
+        const created = store.createCommand({ type: "devices", args });
+        assert.equal(created.state, "pending", JSON.stringify(args));
+        assert.equal(created.approvalId, undefined, JSON.stringify(args));
     }
 
     // Inside an owner turn the device actions are auto-approved (not money).

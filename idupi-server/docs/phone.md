@@ -65,7 +65,7 @@ command queue is memory-only; a server restart never replays a stale command.
 | `contacts` | `{query, limit?}` where query is 1..120 chars and limit is 1..10 (default 5) | Read-only contact/chat lookup used only to disambiguate a recipient |
 | `shell` | `{action}` plus that action's exact keys (see [Shell](#shell-phone-shell-t4)) | Run one typed command with the phone's shell identity |
 | `guardian` | `{action}` where action is `list`, `add` (`{package, level}`), `remove` (`{package}`) or `run`; level is `none`, `background`, `strict` or `stop` | Manage the guardian watch list (see [Guardian](#guardian-phone-guardian-t3)) |
-| `devices` | `{action}` where action is `list`, `scan`, `pair` (`{id}`), `pin` (`{id, pin}`) or `do` (`{id, do: {action, value?}}`) | Discover, pair and control TVs, players and speakers on the phone's Wi-Fi (see [LAN devices](#lan-devices-lan-devices-t4)) |
+| `devices` | `{action}` where action is `list`, `scan`, `pair` (`{id}`), `pin` (`{id, pin}`), `do` (`{id, do: {action, value?}}`) or `set` (`{id, room?, nickname?}`) | Discover, pair, label and control TVs, players and speakers on the phone's Wi-Fi (see [LAN devices](#lan-devices-lan-devices-t4)) |
 | `wait` | `{ms}` (0..10000) | Pause inside the phone executor |
 | `status` | `{}` | Ask the phone to report `POST /phone/status` now |
 
@@ -278,6 +278,7 @@ Source: [`lib/phone-store.mjs`](../lib/phone-store.mjs) (validation),
 | `pair` | `{id}` | Start pairing. LG shows a prompt on the TV; Android TV/Google TV shows a PIN |
 | `pin` | `{id, pin}` | Send the PIN the TV shows (4..8 hex digits) to finish pairing |
 | `do` | `{id, do: {action, value?}}` | Send one remote action to a paired device |
+| `set` | `{id, room?, nickname?}` | Label a device: at least one of `room` / `nickname` (1..40 chars each) |
 
 `do.action` is the common vocabulary every driver shares:
 
@@ -294,20 +295,31 @@ Source: [`lib/phone-store.mjs`](../lib/phone-store.mjs) (validation),
 | `info` | none | Read the device state |
 
 `id` is the stable id from `devices list` (1..120 chars); the phone also
-resolves a name like contacts. `pin` is 4..8 hex digits. An unknown action, a
+resolves a name like contacts. `devices list` prints one line per device,
+`id<TAB>name<TAB>kind<TAB>ip<TAB>driver<TAB>paired<TAB>room<TAB>nickname`
+(`-` means empty). `set` stores the room and/or nickname (1..40 chars each) and
+changes nothing on the device. `pin` is 4..8 hex digits. An unknown action, a
 missing or extra key, an invalid id/value, or a `value` on a no-value action is
 `400 INVALID_COMMAND`; nothing is created.
 
-Risk: `list` and `scan` are free. `pair`, `pin` and `do` are the `device`
-category (`reason: "device_control"`), so they are auto-approved inside an
-owner turn like every non-money category and wait for the owner outside one.
+Risk: `list`, `scan` and `set` are free (`set` only labels a device). `pair`,
+`pin` and `do` are the `device` category (`reason: "device_control"`), so they
+are auto-approved inside an owner turn like every non-money category and wait
+for the owner outside one.
 
 The TV/speaker playbook uses this surface: "apaga la tele", "sube el volumen de
 la TV", "pon YouTube en la tele" or "abre Netflix en el televisor" runs
 `devices list` first (`devices scan` only when nothing is listed or the device
-is missing), then ONE `devices do <id> <action> [value]`. A device that is not
-paired runs `devices pair <id>` and the agent tells the owner what to do on the
-TV (accept the prompt, or read the PIN aloud); a PIN the owner says is sent with
+is missing). The target is resolved by nickname, room and kind: "la tele del
+cuarto" is the `tv` whose room is Cuarto/Dormitorio, and "la LG" matches the
+name or nickname. When two devices match, the agent asks once and names them by
+room; it never guesses. A number such as "volumen a 30" becomes
+`devices do <id> volume_set 30`, and the agent always sends ONE `devices do` per
+request. When the owner says where a device is or how it is called ("la LG está
+en el living", "llámala tele grande"), the agent runs `devices set <id> --room`
+or `devices set <id> --nickname`. A device that is not paired runs
+`devices pair <id>` and the agent tells the owner what to do on the TV (accept
+the prompt, or read the PIN aloud); a PIN the owner says is sent with
 `devices pin <id> <pin>`. It never navigates the phone UI to control a TV while
 `devices` works.
 
@@ -325,8 +337,9 @@ Risk and approvals ([`lib/phone-risk.mjs`](../lib/phone-risk.mjs)):
 - `reply` is an outbound message (`category: "message"`, reason `type_submit`),
   the same as `type --submit`. `message` is the same category and reason.
   `open-alert` and `contacts` are free navigation / reads.
-- `devices list` and `devices scan` are free; `devices pair`, `devices pin` and
-  `devices do` are the `device` category (`reason: "device_control"`).
+- `devices list`, `devices scan` and `devices set` are free (`set` only labels);
+  `devices pair`, `devices pin` and `devices do` are the `device` category
+  (`reason: "device_control"`).
 - Owner-turn consent (alert-actions T1): inside an active owner turn every gated
   category is auto-approved EXCEPT money. That covers `message`,
   `optimization`, `plan`, `device`, `destructive` (including tap deletes and data
@@ -662,10 +675,18 @@ It also carries the Wi-Fi devices playbook: a TV, speaker or player request
 ("apaga la tele", "sube el volumen de la TV", "pon YouTube en la tele", "abre
 Netflix en el televisor") runs `devices list` first (`devices scan` only when
 nothing is listed or the device is missing), then ONE `devices do <id> <action>
-[value]`. An unpaired device runs `devices pair <id>` and the agent tells the
-owner what to do on the TV: accept the prompt, or read the PIN aloud so IDUPI can
-send it; a PIN the owner says runs `devices pin <id> <pin>`. It never navigates
-the phone UI to control a TV while `devices` works.
+[value]`. Each list line is
+`id<TAB>name<TAB>kind<TAB>ip<TAB>driver<TAB>paired<TAB>room<TAB>nickname`
+(`-` means empty), and the agent resolves the target by nickname, room and kind
+("la tele del cuarto" = kind tv + room Cuarto/Dormitorio; "la LG" = name or
+nickname); when two devices match it asks once naming them by room. When the
+owner says where a device is or how it is called ("la LG está en el living",
+"llámala tele grande") it runs `devices set <id> --room` or `--nickname`, and
+"volumen a 30" becomes `devices do <id> volume_set 30`. An unpaired device runs
+`devices pair <id>` and the agent tells the owner what to do on the TV: accept
+the prompt, or read the PIN aloud so IDUPI can send it; a PIN the owner says runs
+`devices pin <id> <pin>`. It never navigates the phone UI to control a TV while
+`devices` works.
 
 The prompt includes the owner's last 3 turns from the previous 15 minutes
 (request text and final answer, clipped to the turn-store caps) inside a
@@ -931,6 +952,8 @@ idupi-phone devices do "lg-tv-1a2b3c" power_off
 idupi-phone devices do "lg-tv-1a2b3c" volume_set 30
 idupi-phone devices do "lg-tv-1a2b3c" launch "YouTube"
 idupi-phone devices do "lg-tv-1a2b3c" open_url "https://www.netflix.com"
+idupi-phone devices set "lg-tv-1a2b3c" --room "Living" --nickname "Tele grande"
+idupi-phone devices set "androidtv-4d5e6f" --room "Cuarto"
 idupi-phone wait 1500
 idupi-phone calendar                     # agenda for the next 7 days
 idupi-phone calendar --days 14 --json    # raw agenda payload

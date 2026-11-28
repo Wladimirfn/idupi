@@ -272,10 +272,12 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
     }
 
     if (type === "devices") {
-        // lan-devices T4: listing and scanning the Wi-Fi is a read. Pairing,
-        // sending the TV PIN and any remote action control another physical
-        // device, so they are the `device` category: auto-approved inside an
-        // owner turn (not money) and waiting for the owner outside one.
+        // lan-devices T4 + home-control T3: listing and scanning the Wi-Fi is a
+        // read, and `set` only labels a device (room/nickname), so both are
+        // free. Pairing, sending the TV PIN and any remote action control
+        // another physical device, so they are the `device` category:
+        // auto-approved inside an owner turn (not money) and waiting for the
+        // owner outside one.
         const action = typeof args.action === "string" ? args.action : "";
         if (action === "pair" || action === "pin" || action === "do") {
             return {

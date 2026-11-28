@@ -488,10 +488,16 @@ test("guardian list is free and its changes are optimization (phone-guardian T3)
 });
 
 test("devices list/scan are free and pair/pin/do are the device category (lan-devices T4)", () => {
-    for (const action of ["list", "scan"]) {
-        const verdict = classifyCommand({ type: "devices", args: { action } });
-        assert.equal(verdict.gated, false, action);
-        assert.equal(verdict.reason, "free", action);
+    // `set` only labels a device, so it stays free too (home-control T3).
+    for (const args of [
+        { action: "list" },
+        { action: "scan" },
+        { action: "set", id: "dev1", room: "Living" },
+        { action: "set", id: "dev1", nickname: "Tele grande" },
+    ]) {
+        const verdict = classifyCommand({ type: "devices", args });
+        assert.equal(verdict.gated, false, JSON.stringify(args));
+        assert.equal(verdict.reason, "free", JSON.stringify(args));
     }
 
     for (const args of [

@@ -340,8 +340,27 @@ test("the prompt teaches the Wi-Fi devices playbook (lan-devices T4)", () => {
     assert.match(prompt, /`devices pin <id> <pin>`/);
     assert.match(prompt, /Never navigate the phone UI to control a TV/);
 
-    // The allowlisted surface lists the new command.
-    assert.match(prompt, /devices \[list\|scan\|pair\|pin\|do\]/);
+    // home-control T3: rooms, nicknames and the `set` labels.
+    assert.match(
+        prompt,
+        /id<TAB>name<TAB>kind<TAB>ip<TAB>driver<TAB>paired<TAB>room<TAB>nickname/,
+    );
+    assert.match(prompt, /Resolve the target by nickname, room and kind/);
+    assert.match(prompt, /"la tele del cuarto"/);
+    assert.match(prompt, /room is Cuarto \(or Dormitorio\)/);
+    assert.match(prompt, /"la LG" matches the name or nickname/);
+    assert.match(prompt, /When two devices match, ask the owner ONCE and name them by room/);
+    assert.match(prompt, /Never guess between two matches/);
+    assert.match(prompt, /"volumen a 30" means `devices do <id> volume_set 30`/);
+    assert.match(prompt, /"la LG está en el living", "llámala tele grande"/);
+    assert.match(
+        prompt,
+        /`devices set <id> --room "<room>"` or `devices set <id> --nickname "<name>"`/,
+    );
+    assert.match(prompt, /Always send ONE `devices do` per request/);
+
+    // The allowlisted surface lists the new command and its actions.
+    assert.match(prompt, /devices \[list\|scan\|pair\|pin\|do\|set\]/);
 });
 
 test("recent turns are selected by window, count and current id", () => {

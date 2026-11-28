@@ -519,6 +519,39 @@ test("parseArgs handles the devices surface (lan-devices T4)", () => {
         });
     }
 
+    // home-control T3: `set` labels with a room and/or a nickname.
+    assert.deepEqual(parseArgs(["devices", "set", "dev1", "--room", "Living"]), {
+        command: "devices",
+        action: "set",
+        id: "dev1",
+        room: "Living",
+    });
+    assert.deepEqual(parseArgs(["devices", "set", "dev1", "--nickname", "Tele grande"]), {
+        command: "devices",
+        action: "set",
+        id: "dev1",
+        nickname: "Tele grande",
+    });
+    assert.deepEqual(
+        parseArgs(["devices", "set", "dev1", "--room", "Cuarto", "--nickname", "Tele chica"]),
+        {
+            command: "devices",
+            action: "set",
+            id: "dev1",
+            room: "Cuarto",
+            nickname: "Tele chica",
+        },
+    );
+    assert.deepEqual(
+        actionFor(parseArgs([
+            "devices", "set", "dev1", "--room", "Living", "--nickname", "Tele grande",
+        ])),
+        {
+            type: "devices",
+            args: { action: "set", id: "dev1", room: "Living", nickname: "Tele grande" },
+        },
+    );
+
     for (const argv of [
         ["devices"],
         ["devices", "exec"],
@@ -543,6 +576,18 @@ test("parseArgs handles the devices surface (lan-devices T4)", () => {
         ["devices", "do", "dev1", "key", "power"],
         ["devices", "do", "dev1", "open_url", "file:///etc/passwd"],
         ["devices", "do", "dev1", "launch"],
+        // home-control T3: set needs an id and at least one 1..40 char label.
+        ["devices", "set"],
+        ["devices", "set", "dev1"],
+        ["devices", "set", "", "--room", "Living"],
+        ["devices", "set", "dev1", "--room"],
+        ["devices", "set", "dev1", "--room", ""],
+        ["devices", "set", "dev1", "--room", "x".repeat(41)],
+        ["devices", "set", "dev1", "--nickname", "x".repeat(41)],
+        ["devices", "set", "dev1", "--room", "Living", "--room", "Cuarto"],
+        ["devices", "set", "dev1", "--bogus", "Living"],
+        ["devices", "set", "dev1", "Living"],
+        ["devices", "set", "dev1", "--room", "--nickname", "x"],
     ]) {
         assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
         assert.ok(parseArgs(argv).error, JSON.stringify(argv));
