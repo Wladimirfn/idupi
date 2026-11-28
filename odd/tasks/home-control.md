@@ -59,7 +59,7 @@ community-tools research.
       risks, what each needs from the owner once), the four shared repos
       (what they do, reusable ideas/licenses), and the room/nickname model of
       Google Home / Alexa / SmartThings / Mi Home.
-- [ ] T2 App: "Hogar" section + remote redesign + rooms/nicknames (store,
+- [x] T2 App: "Hogar" section + remote redesign + rooms/nicknames (store,
       UI, matcher, `devices` command fields). Tests.
 - [x] T3 Server: `devices` room/nickname fields + `devices set` (room,
       nickname), prompt rules for room-qualified requests. Tests.
@@ -95,3 +95,4 @@ community-tools research.
 |------|--------|--------|
 | T1 | odd/research/home-control.md | consult-1: per-platform care (Google TV via network adb is the only platform with real local ads/optimize/update control; LG/Samsung/Roku privacy and updates only via on-TV settings), repos (wifi-guardian MIT, Devices_in_Wifi MIT, dispositivos_conectados unlicensed), OUI data licensing unresolved -> runtime IEEE download, room model. |
 | T3 | 4cb6ebc | work-2: `devices set {id, room?, nickname?}` (free), list lines with room + nickname, CLI, prompt (room/nickname/kind resolution, volume_set N, ask once when ambiguous). Touched tests 154 ok. |
+| T2 | 867c5f6 | work-1: Hogar drawer destination after Dashboard (Ajustes keeps a one-line link), rooms grouping (defaults + custom, "Sin habitación" last), device sheet (nickname, room picker, Vincular/PIN, remote); remote redesign (fixed 24 dp status line, circular D-pad with icons + round OK, volume rocker, mute, power, home/back, app chips only with launch, disabled not hidden, haptics, one command in flight, volume repeat, list and sheet state split); LanHome store + matcher (cuarto/dormitorio/LG/living, ambiguity, room default); `devices set`; 8-column list lines. App 1901 ok. 1.96-hogar (versionCode 97) installed by adb; server restarted (4cb6ebc live). |
