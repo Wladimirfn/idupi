@@ -27,7 +27,7 @@ Wi-Fi ones generically, Salud reads any supported Xiaomi scale, without the PC.
 
 ## Tasks
 
-- [ ] T1 App: `data/xiaomi/cloud/`: signed RC4 client (vectors from the
+- [x] T1 App: `data/xiaomi/cloud/`: signed RC4 client (vectors from the
       research), QR login (primary), password login with captcha + email
       ticket (secondary), region scan, homes + shared homes + devices,
       beaconkeys for `blt.` dids; session discarded after import. Ajustes ->
@@ -70,3 +70,4 @@ Wi-Fi ones generically, Salud reads any supported Xiaomi scale, without the PC.
 
 | Task | Commit | Checks |
 |------|--------|--------|
+| T1 | c66c5ce, f49eebe, 571c1c5, ce06b92 | Stores: AES-256-GCM Keystore blobs in `noBackupFilesDir`; device list `(did, name, model, mac, ip, token, home, room=null)`; per-MAC BLE keys; the single S200 bindkey migrates as the default key and the S200 card now reads it. Cloud: signed RC4 client with the research nonce vector, `rc4_hash__`/`signature` order, drop-1024 RC4 and response decryption; gethome, `get_device_cnt` shared homes, `home_device_list`, `blt_get_beaconkey`; all 8 regions with progress. Login: QR primary (in-app image plus browser link, server timeout) and password/captcha/87001/email-ticket secondary; session dropped after the scan, never persisted or logged. Ajustes > Cuenta Xiaomi: checkboxes (name, model, Wi-Fi/Bluetooth, key/token), extractor-text parser, manual key, Quitar; MIT notice at `app/src/main/assets/third_party_notices.txt`. 33 new unit tests (vectors, mocked login, parser, migration, no-secrets log capture). `:app:testDebugUnitTest` 2019 ok, 0 failures; `:app:assembleRelease` ok. |
