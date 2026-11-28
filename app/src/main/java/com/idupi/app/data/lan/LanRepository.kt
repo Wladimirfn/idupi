@@ -3,6 +3,8 @@ package com.idupi.app.data.lan
 import android.content.Context
 import com.idupi.app.data.lan.androidtv.AndroidTvRemoteDriver
 import com.idupi.app.data.lan.lg.LgWebOsDriver
+import com.idupi.app.data.lan.roku.RokuEcpDriver
+import com.idupi.app.data.lan.samsung.SamsungTizenDriver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -23,6 +25,8 @@ class LanRepository private constructor(context: Context) {
         listOf(
             LgWebOsDriver(appContext),
             AndroidTvRemoteDriver(appContext),
+            RokuEcpDriver(),
+            SamsungTizenDriver(appContext),
         )
     )
 

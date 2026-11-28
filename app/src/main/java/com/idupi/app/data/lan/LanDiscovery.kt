@@ -11,6 +11,8 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URI
 import kotlinx.coroutines.CancellationException
@@ -70,12 +72,34 @@ class LanDiscovery(
             val mdnsDevices = mdns.await()
             val ssdpDevices = ssdp.await()
             val merged = LanRegistry.mergeByIp(mdnsDevices + ssdpDevices, nowMillis())
+                .map(::withTizenPort)
             Log.i(
                 TAG,
                 "scan mdns=${mdnsDevices.size} ssdp=${ssdpDevices.size} merged=${merged.size}",
             )
             merged
         }
+    }
+
+    /**
+     * Samsung Tizen listens on 8002. The SSDP description already says
+     * Samsung + TV for most units; this bounded probe covers a TV-ish device
+     * whose description is missing and only the port identifies it.
+     */
+    private fun withTizenPort(device: LanDevice): LanDevice {
+        if (TIZEN_PORT in device.ports) return device
+        val likelyTv = device.kind == LanKind.TV ||
+            device.manufacturer?.contains("samsung", ignoreCase = true) == true ||
+            device.name.contains("samsung", ignoreCase = true) ||
+            device.model?.contains("samsung", ignoreCase = true) == true
+        if (!likelyTv) return device
+        val open = runCatching {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(device.ip, TIZEN_PORT), TIZEN_PROBE_MS)
+                true
+            }
+        }.getOrDefault(false)
+        return if (open) device.copy(ports = device.ports + TIZEN_PORT) else device
     }
 
     // --- mDNS -------------------------------------------------------------
@@ -309,6 +333,8 @@ class LanDiscovery(
         const val MAX_DESCRIPTIONS = 16
         const val MAX_DESCRIPTION_BYTES = 256L * 1024L
         const val DESCRIPTION_TIMEOUT_MS = 2_000L
+        const val TIZEN_PORT = 8002
+        const val TIZEN_PROBE_MS = 400
 
         val SERVICE_TYPES = listOf(
             "_androidtvremote2._tcp",

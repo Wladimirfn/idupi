@@ -41,8 +41,8 @@ android {
         // "which APK am I running" is answerable from the system settings.
         // Same-versionCode installs get silently skipped by some phone
         // installers -- that is how a stale build masqueraded as the new one.
-        versionCode = 94
-        versionName = "1.93-dispositivos"
+        versionCode = 95
+        versionName = "1.94-tv-remotes"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
