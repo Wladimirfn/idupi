@@ -36,18 +36,27 @@ class CalendarUndoReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                if (!eventId.isNullOrBlank()) {
-                    runCatching { AndroidCalendarStore(appContext).deleteEvent(eventId) }
-                }
-                if (IduPiClientProvider.configureFromStorage(appContext)) {
-                    runCatching {
+                val configured = IduPiClientProvider.configureFromStorage(appContext)
+                val reject: (suspend () -> Boolean)? = if (configured) {
+                    {
                         IduPiClientProvider.client.decidePhoneCalendarProposal(
                             proposalId,
                             PhoneCalendarProposalStatus.REJECTED,
                             null,
                         )
+                        true
                     }
+                } else {
+                    null
                 }
+                val calendarStore = AndroidCalendarStore(appContext)
+                CalendarUndo.run(
+                    proposalId = proposalId,
+                    eventId = eventId,
+                    markers = SharedPreferencesCalendarAutoAcceptMarkerStore(appContext),
+                    deleteEvent = { id -> calendarStore.deleteEvent(id) },
+                    reject = reject,
+                )
                 notifier.cancelAutoAccepted(proposalId)
             } finally {
                 pending.finish()
