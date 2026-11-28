@@ -46,7 +46,9 @@ phone with the right app. Cloud (Drive / OneDrive) is a later, optional step.
 - [x] T2 App: DeliveryInfo kind/mimeType, MediaStore save + open + share,
       saved-state store, row actions, notice copy/action. Tests.
 - [ ] T3 Live: push a PDF and a video from the PC at home and through
-      Tailscale away from home; both arrive, save and open.
+      Tailscale away from home; both arrive, save and open. PDF at home ok
+      (owner 00:12: "me llegó el pdf, lo descargué y abrí"); video and
+      off-LAN pending (owner: review in detail tomorrow).
 - [ ] T4 Cloud bridge (later, needs owner decision): Drive / OneDrive upload
       of a delivery from the PC (existing connectors), link in Entregas.
 
