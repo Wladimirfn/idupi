@@ -56,7 +56,7 @@ generic and work for other users with other equipment, not only the owner's.
 
 ## Tasks
 
-- [ ] T1 App: discovery (mDNS + SSDP + UPnP description), registry, driver
+- [x] T1 App: discovery (mDNS + SSDP + UPnP description), registry, driver
       interface, LG webOS driver, `devices` command, Ajustes screen + remote.
       Tests.
 - [ ] T2 Research + App: Android TV Remote v2 protocol spec (sources) and
@@ -77,3 +77,4 @@ generic and work for other users with other equipment, not only the owner's.
 |------|--------|--------|
 | T4 | ca9e436 | work-2: `devices list|scan|pair|pin|do` validation with per-action value rules, risk `device` (list/scan free), CLI, docs, playbook (list -> scan -> one `do`; pair + spoken PIN -> `pin`). Touched tests 154 ok. |
 | T2 research | odd/research/android-tv-remote-v2.md | consult-1: pairing 6467 (polo proto, PIN digest over minimal magnitudes + 2-byte nonce, first byte check), remote 6466 (configure/set_active/ping, key inject codes, app links), framing varint. |
+| T1 | ac0cd08 | work-1: `data/lan/` registry + NsdManager (queued resolves) + SSDP/UPnP XML, KindInference, LanDriver/LanAction (Spanish aliases), LG webOS SSAP driver (wss 3001 trust-all only for private IPv4, ws 3000 fallback, PROMPT pairing, client-key in noBackupFilesDir, WoL), `devices` command, Ajustes card + remote. NEARBY_WIFI_DEVICES neverForLocation. App 1850 ok. 1.93-dispositivos (versionCode 94) via Entregas `dlv-30cc78434452`; server restarted. T2+T3 delegated. |
