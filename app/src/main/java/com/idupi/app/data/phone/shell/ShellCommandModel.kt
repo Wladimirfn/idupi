@@ -1,9 +1,13 @@
 package com.idupi.app.data.phone.shell
 
 /** `background` mode from the T4 contract. */
+/** RUN_ANY_IN_BACKGROUND mode. The public shell path uses allow/ignore only. */
 enum class ShellMode(val wire: String) {
     ALLOW("allow"),
     IGNORE("ignore"),
+    DEFAULT("default"),
+    DENY("deny"),
+    FOREGROUND("foreground"),
     ;
 
     companion object {
@@ -63,6 +67,12 @@ sealed interface ShellOperation {
     /** phone-guardian T2: `am set-standby-bucket`. */
     data class Standby(val packageName: String, val bucket: StandbyBucket) : ShellOperation
 
+    /**
+     * phone-guardian T2 follow-up: current appops mode and standby bucket of one
+     * package, read before the first restriction so restore is exact.
+     */
+    data class AppState(val packageName: String) : ShellOperation
+
     /** Runs in the app: sizes, usage and cleanup candidates (T4b). */
     data object Scan : ShellOperation
 
@@ -112,7 +122,11 @@ object ShellCommandRules {
     fun isProtected(packageName: String): Boolean = packageName in PROTECTED_PACKAGES
 
     fun riskOf(operation: ShellOperation): ShellRisk = when (operation) {
-        is ShellOperation.Info, is ShellOperation.Scan, is ShellOperation.Enable -> ShellRisk.FREE
+        is ShellOperation.Info,
+        is ShellOperation.Scan,
+        is ShellOperation.Enable,
+        is ShellOperation.AppState,
+        -> ShellRisk.FREE
         is ShellOperation.TrimCaches,
         is ShellOperation.ForceStop,
         is ShellOperation.Background,
@@ -139,6 +153,7 @@ fun ShellOperation.wireAction(): String = when (this) {
     is ShellOperation.Info -> "info"
     is ShellOperation.FreeRam -> "free-ram"
     is ShellOperation.Standby -> "standby"
+    is ShellOperation.AppState -> "app-state"
     is ShellOperation.Scan -> "scan"
     is ShellOperation.Batch -> "batch"
 }
@@ -150,6 +165,7 @@ fun ShellOperation.packageName(): String? = when (this) {
     is ShellOperation.Enable -> packageName
     is ShellOperation.Uninstall -> packageName
     is ShellOperation.Standby -> packageName
+    is ShellOperation.AppState -> packageName
     else -> null
 }
 
@@ -177,6 +193,7 @@ fun ShellOperation.summary(): String = when (this) {
     is ShellOperation.Info -> "info ${topic.wire}"
     is ShellOperation.FreeRam -> "free-ram ${packages.size} apps"
     is ShellOperation.Standby -> "standby $packageName ${bucket.wire}"
+    is ShellOperation.AppState -> "app-state $packageName"
     is ShellOperation.Scan -> "scan"
     is ShellOperation.Batch -> "batch ${steps.size} pasos"
 }

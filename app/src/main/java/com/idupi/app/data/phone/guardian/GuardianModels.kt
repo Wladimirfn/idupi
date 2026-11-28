@@ -41,6 +41,15 @@ enum class GuardianSource(val wire: String) {
     }
 }
 
+/** The state a package had before IDUPI restricted it, so restore is exact. */
+@Serializable
+data class GuardianOriginal(
+    /** AppOps RUN_ANY_IN_BACKGROUND mode as read (`allow`, `ignore`, ...). */
+    val runAnyInBackground: String = "",
+    /** Standby bucket as read (`active`, `working_set`, `exempted`, ...). */
+    val standby: String = "",
+)
+
 /** One persisted watch-list row. */
 @Serializable
 data class GuardianEntry(
@@ -48,6 +57,11 @@ data class GuardianEntry(
     val level: GuardianLevel = GuardianLevel.STRICT,
     val addedAtMillis: Long = 0L,
     val source: GuardianSource = GuardianSource.OWNER,
+    /**
+     * Read once, before the first restriction. Null means the original could
+     * not be read and restore falls back to the old allow/active pair.
+     */
+    val original: GuardianOriginal? = null,
 )
 
 /** What the last pass did; shown in Ajustes and returned by the command. */

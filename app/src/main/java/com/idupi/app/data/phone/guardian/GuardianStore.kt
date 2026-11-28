@@ -56,6 +56,23 @@ class GuardianStore(context: Context) {
             )
         }
 
+    /**
+     * Records the pre-restriction state exactly once: a later pass or a manual
+     * run never overwrites what the phone had before IDUPI touched it.
+     */
+    fun setOriginal(packageName: String, original: GuardianOriginal): GuardianState =
+        update { state ->
+            state.copy(
+                entries = state.entries.map {
+                    if (it.packageName == packageName && it.original == null) {
+                        it.copy(original = original)
+                    } else {
+                        it
+                    }
+                }
+            )
+        }
+
     fun remove(packageName: String): GuardianState = update { state ->
         state.copy(entries = state.entries.filterNot { it.packageName == packageName })
     }

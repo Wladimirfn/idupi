@@ -105,6 +105,30 @@
         <package android:name="com.facebook.appmanager" />
         <package android:name="com.facebook.services" />
         <package android:name="com.facebook.system" />
+        <package android:name="com.google.android.apps.wellbeing" />
+        <package android:name="com.samsung.android.rubin.app" />
+        <package android:name="com.samsung.android.app.spage" />
+        <package android:name="com.samsung.android.app.omcagent" />
+        <package android:name="com.samsung.attribution" />
+        <package android:name="com.samsung.android.dqagent" />
+        <package android:name="com.motorola.motocare" />
+        <package android:name="com.motorola.iqimotmetrics" />
+        <package android:name="com.motorola.bug2go" />
+        <package android:name="com.motorola.ccc.notification" />
+        <package android:name="com.motorola.brapps" />
+        <package android:name="com.motorola.smartfeed" />
+        <package android:name="com.miui.msa.global" />
+        <package android:name="com.miui.systemAdSolution" />
+        <package android:name="com.miui.analytics" />
+        <package android:name="com.xiaomi.mipicks" />
+        <package android:name="com.mi.globalminusscreen" />
+        <package android:name="com.miui.bugreport" />
+        <package android:name="com.hihonor.hiboard" />
+        <package android:name="com.hihonor.assistant" />
+        <package android:name="com.hihonor.search" />
+        <package android:name="com.hihonor.appmarket" />
+        <package android:name="com.hihonor.magazine" />
+        <package android:name="com.hihonor.detectrepair" />
         <!-- Phone shell (phone-shell T3b): the app checks the helper's install
              state and version through PackageManager. -->
         <package android:name="com.idupi.shell" />

@@ -27,7 +27,8 @@ class GuardianRunner(
         val before = availableMb()
         var failures = 0
         for (entry in entries) {
-            if (!apply(GuardianPlan.steps(entry, screenOff))) {
+            val prepared = ensureOriginal(entry)
+            if (!apply(GuardianPlan.steps(prepared, screenOff))) {
                 failures++
                 Log.w(TAG, "step failed pkg=${entry.packageName} level=${entry.level.wire}")
             }
@@ -52,15 +53,26 @@ class GuardianRunner(
     /** Applies one entry immediately (add or level change from Ajustes). */
     suspend fun applyEntry(entry: GuardianEntry, screenOff: Boolean = false): Boolean =
         withContext(Dispatchers.IO) {
-            val ok = apply(GuardianPlan.steps(entry, screenOff))
+            val prepared = ensureOriginal(entry)
+            val ok = apply(GuardianPlan.steps(prepared, screenOff))
             Log.i(TAG, "entry pkg=${entry.packageName} level=${entry.level.wire} ok=$ok")
             ok
         }
 
-    /** Restores one package after it leaves the watch list. */
+    /**
+     * Restores one row using its recorded original. Callers that remove the row
+     * pass it here before dropping it from the store.
+     */
+    suspend fun restoreEntry(entry: GuardianEntry): Boolean = withContext(Dispatchers.IO) {
+        val ok = apply(GuardianPlan.restore(entry))
+        Log.i(TAG, "restore pkg=${entry.packageName} exact=true ok=$ok")
+        ok
+    }
+
+    /** Restores a package with the legacy allow/active pair (no recorded row). */
     suspend fun restorePackage(packageName: String): Boolean = withContext(Dispatchers.IO) {
         val ok = apply(GuardianPlan.restore(packageName))
-        Log.i(TAG, "restore pkg=$packageName ok=$ok")
+        Log.i(TAG, "restore pkg=$packageName exact=false ok=$ok")
         ok
     }
 
@@ -70,7 +82,7 @@ class GuardianRunner(
         val before = availableMb()
         var failures = 0
         for (entry in entries) {
-            if (!apply(GuardianPlan.restore(entry.packageName))) failures++
+            if (!apply(GuardianPlan.restore(entry))) failures++
         }
         val after = availableMb()
         val report = GuardianReport(
@@ -83,6 +95,21 @@ class GuardianRunner(
         store.saveReport(report)
         Log.i(TAG, "restore all apps=${entries.size} failures=$failures ram=$before->$after")
         report
+    }
+
+    /**
+     * Reads the package's current AppOps mode and standby bucket once, before
+     * the first restriction, and persists them. A failed read leaves the row
+     * without an original; restore then falls back to allow/active.
+     */
+    private suspend fun ensureOriginal(entry: GuardianEntry): GuardianEntry {
+        if (entry.level == GuardianLevel.NONE || entry.original != null) return entry
+        val result = bridge.execute(ShellOperation.AppState(entry.packageName)).getOrNull()
+        if (result?.ok != true) return entry
+        val original = AppStateReport.parse(result.text).original() ?: return entry
+        store.setOriginal(entry.packageName, original)
+        Log.i(TAG, "original pkg=${entry.packageName}")
+        return entry.copy(original = original)
     }
 
     private suspend fun apply(steps: List<ShellOperation>): Boolean {

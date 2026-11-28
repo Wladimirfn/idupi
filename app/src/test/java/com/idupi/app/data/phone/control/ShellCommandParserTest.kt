@@ -88,6 +88,20 @@ class ShellCommandParserTest {
     }
 
     @Test
+    fun `the public background path refuses the internal appops modes`() {
+        // `default`, `deny` and `foreground` are only for the guardian's exact
+        // restore; the PC contract stays allow|ignore.
+        listOf("default", "deny", "foreground").forEach { mode ->
+            assertEquals(
+                "modo inválido",
+                invalid(
+                    """"action":"background","package":"com.example.app","mode":"$mode""""
+                ).error,
+            )
+        }
+    }
+
+    @Test
     fun `parses the approval hints`() {
         val command = shell(
             """"action":"disable","package":"com.example.app",""" +

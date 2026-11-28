@@ -1,26 +1,174 @@
 {
-  "samsung": [],
-  "motorola": [],
-  "xiaomi": [],
-  "honor": [],
+  "samsung": [
+    {
+      "package": "com.samsung.android.rubin.app",
+      "label": "Servicio de personalización",
+      "reason": "Analítica en segundo plano",
+      "level": "background"
+    },
+    {
+      "package": "com.samsung.android.app.spage",
+      "label": "Samsung News",
+      "reason": "Consumo en segundo plano",
+      "level": "background"
+    },
+    {
+      "package": "com.samsung.android.app.omcagent",
+      "label": "Agente de configuración",
+      "reason": "Recomendaciones y configuración del operador",
+      "level": "background"
+    },
+    {
+      "package": "com.samsung.attribution",
+      "label": "Atribución",
+      "reason": "Analítica de instalaciones",
+      "level": "background"
+    },
+    {
+      "package": "com.samsung.android.dqagent",
+      "label": "Diagnóstico DQA",
+      "reason": "Telemetría en segundo plano",
+      "level": "background"
+    }
+  ],
+  "motorola": [
+    {
+      "package": "com.motorola.motocare",
+      "label": "Diagnóstico Moto Care",
+      "reason": "Telemetría en segundo plano",
+      "level": "background"
+    },
+    {
+      "package": "com.motorola.iqimotmetrics",
+      "label": "Métricas de red",
+      "reason": "Telemetría en segundo plano",
+      "level": "background"
+    },
+    {
+      "package": "com.motorola.bug2go",
+      "label": "Reportes de fallos",
+      "reason": "Telemetría en segundo plano",
+      "level": "background"
+    },
+    {
+      "package": "com.motorola.ccc.notification",
+      "label": "Consejos y encuestas",
+      "reason": "Publicidad en notificaciones",
+      "level": "background"
+    },
+    {
+      "package": "com.motorola.brapps",
+      "label": "Recomendaciones de apps",
+      "reason": "Publicidad de apps",
+      "level": "background"
+    },
+    {
+      "package": "com.motorola.smartfeed",
+      "label": "Noticias del launcher",
+      "reason": "Consumo en segundo plano",
+      "level": "background"
+    }
+  ],
+  "xiaomi": [
+    {
+      "package": "com.miui.msa.global",
+      "label": "Anuncios del sistema MSA",
+      "reason": "Publicidad del sistema",
+      "level": "strict"
+    },
+    {
+      "package": "com.miui.systemAdSolution",
+      "label": "Anuncios del sistema",
+      "reason": "Publicidad del sistema",
+      "level": "strict"
+    },
+    {
+      "package": "com.miui.analytics",
+      "label": "Analítica MIUI",
+      "reason": "Telemetría en segundo plano",
+      "level": "strict"
+    },
+    {
+      "package": "com.xiaomi.mipicks",
+      "label": "GetApps",
+      "reason": "Tienda y recomendaciones",
+      "level": "background"
+    },
+    {
+      "package": "com.mi.globalminusscreen",
+      "label": "App Vault",
+      "reason": "Contenido en segundo plano",
+      "level": "background"
+    },
+    {
+      "package": "com.miui.bugreport",
+      "label": "Reportes de fallos",
+      "reason": "Telemetría en segundo plano",
+      "level": "background"
+    }
+  ],
+  "honor": [
+    {
+      "package": "com.hihonor.hiboard",
+      "label": "HiBoard",
+      "reason": "Recomendaciones en segundo plano",
+      "level": "background"
+    },
+    {
+      "package": "com.hihonor.assistant",
+      "label": "Asistente de sugerencias",
+      "reason": "Sugerencias en segundo plano",
+      "level": "background"
+    },
+    {
+      "package": "com.hihonor.search",
+      "label": "Búsqueda Honor",
+      "reason": "Consumo en segundo plano",
+      "level": "background"
+    },
+    {
+      "package": "com.hihonor.appmarket",
+      "label": "App Market",
+      "reason": "Tienda y recomendaciones",
+      "level": "background"
+    },
+    {
+      "package": "com.hihonor.magazine",
+      "label": "Revista de pantalla bloqueada",
+      "reason": "Contenido en segundo plano",
+      "level": "background"
+    },
+    {
+      "package": "com.hihonor.detectrepair",
+      "label": "Diagnóstico",
+      "reason": "Telemetría en segundo plano",
+      "level": "background"
+    }
+  ],
   "common": [
     {
       "package": "com.facebook.appmanager",
       "label": "Facebook App Manager",
-      "reason": "Actualizaciones y telemetría de Facebook en segundo plano",
-      "level": "strict"
+      "reason": "Actualizaciones y telemetría de Facebook",
+      "level": "background"
     },
     {
       "package": "com.facebook.services",
       "label": "Facebook Services",
-      "reason": "Servicios de Facebook que corren en segundo plano",
-      "level": "strict"
+      "reason": "Servicios de Facebook en segundo plano",
+      "level": "background"
     },
     {
       "package": "com.facebook.system",
       "label": "Facebook System",
-      "reason": "Componente de sistema de Facebook que corre en segundo plano",
-      "level": "strict"
+      "reason": "Componente de sistema de Facebook en segundo plano",
+      "level": "background"
+    },
+    {
+      "package": "com.google.android.apps.wellbeing",
+      "label": "Bienestar digital",
+      "reason": "Estadísticas de uso en segundo plano",
+      "level": "background"
     }
   ]
 }

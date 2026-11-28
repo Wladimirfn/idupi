@@ -498,7 +498,10 @@ object CommandParser {
                     return ShellStepParse.Error("paquete protegido")
                 }
                 if (!isShellPackage(pkg)) return ShellStepParse.Error("paquete inválido")
+                // The public contract stays `allow|ignore`; the extra AppOps
+                // modes only exist for the guardian's exact restore.
                 val requestedMode = ShellMode.fromWire(mode)
+                    ?.takeIf { it == ShellMode.ALLOW || it == ShellMode.IGNORE }
                     ?: return ShellStepParse.Error("modo inválido")
                 ShellStepParse.Ok(ShellOperation.Background(pkg, requestedMode))
             }
@@ -550,6 +553,7 @@ object CommandParser {
         is ShellOperation.Info -> "info|${topic.wire}"
         is ShellOperation.FreeRam -> "free-ram|" + packages.sorted().joinToString(",")
         is ShellOperation.Standby -> "standby|$packageName|${bucket.wire}"
+        is ShellOperation.AppState -> "app-state|$packageName"
         is ShellOperation.Scan -> "scan"
         is ShellOperation.Batch -> "batch"
     }

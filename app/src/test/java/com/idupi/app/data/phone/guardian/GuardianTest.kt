@@ -57,13 +57,92 @@ class GuardianTest {
     }
 
     @Test
-    fun `none restores background and standby`() {
+    fun `none without an original falls back to allow and active`() {
         val restore = listOf(
             ShellOperation.Background("com.example.app", ShellMode.ALLOW),
             ShellOperation.Standby("com.example.app", StandbyBucket.ACTIVE),
         )
         assertEquals(restore, GuardianPlan.steps(entry(GuardianLevel.NONE), screenOff = false))
         assertEquals(restore, GuardianPlan.restore("com.example.app"))
+    }
+
+    @Test
+    fun `none writes the recorded original back`() {
+        val entry = entry(
+            GuardianLevel.NONE,
+            original = GuardianOriginal(
+                runAnyInBackground = "ignore",
+                standby = "frequent",
+            ),
+        )
+        assertEquals(
+            listOf(
+                ShellOperation.Background("com.example.app", ShellMode.IGNORE),
+                ShellOperation.Standby("com.example.app", StandbyBucket.FREQUENT),
+            ),
+            GuardianPlan.steps(entry, screenOff = false),
+        )
+        assertEquals(
+            GuardianPlan.restore(entry),
+            GuardianPlan.steps(entry, screenOff = true),
+        )
+    }
+
+    @Test
+    fun `original default and deny are restored literally`() {
+        listOf("allow", "ignore", "default", "deny", "foreground").forEach { mode ->
+            val entry = entry(
+                GuardianLevel.NONE,
+                original = GuardianOriginal(runAnyInBackground = mode, standby = "active"),
+            )
+            val background = GuardianPlan.restore(entry)
+                .filterIsInstance<ShellOperation.Background>()
+                .single()
+            assertEquals(mode, background.mode.wire)
+        }
+    }
+
+    @Test
+    fun `unsettable standby buckets are left alone`() {
+        listOf("exempted", "never").forEach { bucket ->
+            val entry = entry(
+                GuardianLevel.NONE,
+                original = GuardianOriginal(
+                    runAnyInBackground = "ignore",
+                    standby = bucket,
+                ),
+            )
+            assertEquals(
+                listOf(ShellOperation.Background("com.example.app", ShellMode.IGNORE)),
+                GuardianPlan.restore(entry),
+            )
+        }
+    }
+
+    @Test
+    fun `a partial original restores only the known dimension`() {
+        val onlyMode = entry(
+            GuardianLevel.NONE,
+            original = GuardianOriginal(runAnyInBackground = "deny", standby = ""),
+        )
+        assertEquals(
+            listOf(ShellOperation.Background("com.example.app", ShellMode.DENY)),
+            GuardianPlan.restore(onlyMode),
+        )
+        val onlyBucket = entry(
+            GuardianLevel.NONE,
+            original = GuardianOriginal(runAnyInBackground = "", standby = "rare"),
+        )
+        assertEquals(
+            listOf(ShellOperation.Standby("com.example.app", StandbyBucket.RARE)),
+            GuardianPlan.restore(onlyBucket),
+        )
+    }
+
+    @Test
+    fun `an empty original leaves the package alone`() {
+        val entry = entry(GuardianLevel.NONE, original = GuardianOriginal())
+        assertTrue(GuardianPlan.restore(entry).isEmpty())
     }
 
     @Test
@@ -89,6 +168,10 @@ class GuardianTest {
                     level = GuardianLevel.STOP,
                     addedAtMillis = 12L,
                     source = GuardianSource.SUGGESTED,
+                    original = GuardianOriginal(
+                        runAnyInBackground = "ignore",
+                        standby = "restricted",
+                    ),
                 )
             ),
             lastReport = GuardianReport(
@@ -99,6 +182,10 @@ class GuardianTest {
                 atMillis = 99L,
             ),
             lastScreenOffPassAtMillis = 55L,
+        )
+        assertEquals(
+            GuardianOriginal(runAnyInBackground = "ignore", standby = "restricted"),
+            state.entries.single().original,
         )
         assertEquals(state, GuardianStateCodec.decode(GuardianStateCodec.encode(state)))
     }
@@ -262,8 +349,52 @@ class GuardianTest {
         assertEquals(0, ProcessInfoReport.parse("").processes.size)
     }
 
-    private fun entry(level: GuardianLevel) = GuardianEntry(
+    // --- app-state text ---------------------------------------------------
+
+    @Test
+    fun `parses the helper app-state text`() {
+        val report = AppStateReport.parse("runAnyInBackground\tignore\nstandby\tfrequent\n")
+        assertEquals("ignore", report.runAnyInBackground)
+        assertEquals("frequent", report.standby)
+        assertEquals(
+            GuardianOriginal(runAnyInBackground = "ignore", standby = "frequent"),
+            report.original(),
+        )
+    }
+
+    @Test
+    fun `unknown or missing app-state lines restore only what is known`() {
+        val partial = AppStateReport.parse("runAnyInBackground\tdeny\nstandby\tunknown\n")
+        assertEquals("deny", partial.runAnyInBackground)
+        assertNull(partial.standby)
+        assertEquals(
+            GuardianOriginal(runAnyInBackground = "deny", standby = ""),
+            partial.original(),
+        )
+
+        val onlyBucket = AppStateReport.parse("standby\trestricted")
+        assertNull(onlyBucket.runAnyInBackground)
+        assertEquals("restricted", onlyBucket.standby)
+
+        assertNull(AppStateReport.parse("runAnyInBackground\tunknown\nstandby\tunknown").original())
+        assertNull(AppStateReport.parse("").original())
+    }
+
+    @Test
+    fun `app-state text tolerates CRLF and stray lines`() {
+        val report = AppStateReport.parse(
+            "noise\r\nrunAnyInBackground\tdefault\r\nstandby\texempted\r\n"
+        )
+        assertEquals("default", report.runAnyInBackground)
+        assertEquals("exempted", report.standby)
+    }
+
+    private fun entry(
+        level: GuardianLevel,
+        original: GuardianOriginal? = null,
+    ) = GuardianEntry(
         packageName = "com.example.app",
         level = level,
+        original = original,
     )
 }

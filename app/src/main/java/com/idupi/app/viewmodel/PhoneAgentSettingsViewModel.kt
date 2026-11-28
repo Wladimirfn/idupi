@@ -205,8 +205,14 @@ class PhoneAgentSettingsViewModel(
 
     fun removeGuardianEntry(packageName: String) {
         viewModelScope.launch {
-            guardianStore().remove(packageName)
-            guardianRunner().restorePackage(packageName)
+            val store = guardianStore()
+            val entry = store.load().entries.firstOrNull { it.packageName == packageName }
+            store.remove(packageName)
+            if (entry != null) {
+                guardianRunner().restoreEntry(entry)
+            } else {
+                guardianRunner().restorePackage(packageName)
+            }
             refreshGuardianNow()
         }
     }

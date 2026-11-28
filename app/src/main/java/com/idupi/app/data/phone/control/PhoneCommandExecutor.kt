@@ -1015,8 +1015,13 @@ class PhoneCommandExecutor(
             }
             "remove" -> {
                 val pkg = command.packageName ?: return CommandOutcome.failure("falta el paquete")
+                val entry = store.load().entries.firstOrNull { it.packageName == pkg }
                 store.remove(pkg)
-                GuardianRunner(service).restorePackage(pkg)
+                if (entry != null) {
+                    GuardianRunner(service).restoreEntry(entry)
+                } else {
+                    GuardianRunner(service).restorePackage(pkg)
+                }
                 CommandOutcome.success(buildJsonObject {
                     put("text", "Guardián: $pkg fuera de la lista.")
                 })
