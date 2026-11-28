@@ -79,6 +79,8 @@ export const RISK_REASONS = {
     shellOptimization: "shell_optimization",
     shellDestructive: "shell_destructive",
     shellPlan: "shell_plan",
+    // lan-devices T4: pairing or controlling a device on the owner's Wi-Fi.
+    deviceControl: "device_control",
 };
 
 /**
@@ -264,6 +266,23 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
                 reason: RISK_REASONS.sensitiveApp,
                 target,
                 category: isMoneyPackage(foregroundPackage) ? "money" : "message",
+            };
+        }
+        return { gated: false, reason: "free" };
+    }
+
+    if (type === "devices") {
+        // lan-devices T4: listing and scanning the Wi-Fi is a read. Pairing,
+        // sending the TV PIN and any remote action control another physical
+        // device, so they are the `device` category: auto-approved inside an
+        // owner turn (not money) and waiting for the owner outside one.
+        const action = typeof args.action === "string" ? args.action : "";
+        if (action === "pair" || action === "pin" || action === "do") {
+            return {
+                gated: true,
+                reason: RISK_REASONS.deviceControl,
+                target: typeof args.id === "string" ? args.id : null,
+                category: "device",
             };
         }
         return { gated: false, reason: "free" };

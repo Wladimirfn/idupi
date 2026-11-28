@@ -487,6 +487,32 @@ test("guardian list is free and its changes are optimization (phone-guardian T3)
     );
 });
 
+test("devices list/scan are free and pair/pin/do are the device category (lan-devices T4)", () => {
+    for (const action of ["list", "scan"]) {
+        const verdict = classifyCommand({ type: "devices", args: { action } });
+        assert.equal(verdict.gated, false, action);
+        assert.equal(verdict.reason, "free", action);
+    }
+
+    for (const args of [
+        { action: "pair", id: "dev1" },
+        { action: "pin", id: "dev1", pin: "1A2B3C" },
+        { action: "do", id: "dev1", do: { action: "power_off" } },
+    ]) {
+        const verdict = classifyCommand({ type: "devices", args });
+        assert.equal(verdict.gated, true, JSON.stringify(args));
+        assert.equal(verdict.category, "device", JSON.stringify(args));
+        assert.equal(verdict.reason, RISK_REASONS.deviceControl, JSON.stringify(args));
+        assert.equal(verdict.target, "dev1", JSON.stringify(args));
+    }
+
+    // An unknown action never invents a gate.
+    assert.equal(
+        classifyCommand({ type: "devices", args: { action: "exec" } }).gated,
+        false,
+    );
+});
+
 test("shell disable and uninstall are destructive with their own reason", () => {
     for (const action of ["disable", "uninstall"]) {
         const verdict = classifyCommand({

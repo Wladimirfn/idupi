@@ -15,8 +15,16 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { HOST, resolvePort, resolveToken } from "../lib/term-cli.mjs";
 import { validateHostPort } from "../lib/adb-connection.mjs";
 import {
+    DEVICE_ACTIONS,
+    DEVICE_DO_ACTIONS,
+    DEVICE_DO_VALUE_ACTIONS,
+    DEVICE_KEYS,
+    DEVICE_PIN_PATTERN,
+    DEVICE_URL_PATTERN,
     GUARDIAN_ACTIONS,
     GUARDIAN_LEVELS,
+    MAX_DEVICE_ID_CHARS,
+    MAX_DEVICE_VALUE_CHARS,
     SETTINGS_SCREENS,
     SHELL_BACKGROUND_MODES,
     SHELL_INFO_TOPICS,
@@ -81,6 +89,15 @@ Uso:
   idupi-phone guardian remove <paquete>
                                         Quita una app de la lista de vigiladas
   idupi-phone guardian run              Aplica ahora los niveles de la lista
+  idupi-phone devices list              Dispositivos de tu Wi-Fi (TVs, parlantes, players)
+  idupi-phone devices scan              Busca dispositivos nuevos en la Wi-Fi
+  idupi-phone devices pair <id>         Vincula un dispositivo (acepta el aviso en la TV)
+  idupi-phone devices pin <id> <pin>    Envía el PIN que muestra la TV (Android TV / Google TV)
+  idupi-phone devices do <id> <acción> [valor]
+                                        Controla un dispositivo: power_off, power_on,
+                                        volume_up, volume_down, volume_set <0-100>,
+                                        mute <on|off>, key <home|back|up|down|left|right|ok|play|pause|menu>,
+                                        launch <app>, open_url <url>, input <nombre>, info
   idupi-phone wait <ms>                 Espera en el teléfono (0..10000)
   idupi-phone calendar [agenda] [--days N] [--json]
                                         Agenda de los calendarios del teléfono (7 días por defecto)
@@ -259,6 +276,7 @@ export function parseArgs(argv = []) {
 
     if (head === "shell") return parseShellArgs(rest);
     if (head === "guardian") return parseGuardianArgs(rest);
+    if (head === "devices") return parseDevicesArgs(rest);
     if (head === "reply") return parseReplyArgs(rest);
     if (head === "open-alert") return parseOpenAlertArgs(rest);
     if (head === "message") return parseMessageArgs(rest);
@@ -328,6 +346,12 @@ const GUARDIAN_USAGE =
     "idupi-phone guardian add <paquete> <" + GUARDIAN_LEVELS.join("|") + "> | " +
     "idupi-phone guardian remove <paquete> | " +
     "idupi-phone guardian run";
+
+const DEVICES_USAGE =
+    "Uso: idupi-phone devices list | idupi-phone devices scan | " +
+    "idupi-phone devices pair <id> | " +
+    "idupi-phone devices pin <id> <pin> | " +
+    "idupi-phone devices do <id> <" + DEVICE_DO_ACTIONS.join("|") + "> [valor]";
 
 /**
  * Parses the typed shell surface (phone-shell T4). Only the contract's actions
@@ -435,6 +459,77 @@ function parseGuardianArgs(rest) {
     // remove
     if (tail.length !== 1 || !isValidPackageName(tail[0])) return fail();
     return { command: "guardian", action: "remove", package: tail[0] };
+}
+
+/** One device id/name argument: non-empty and within the contract cap. */
+function deviceId(value) {
+    if (typeof value !== "string") return null;
+    if (value.trim().length === 0 || value.length > MAX_DEVICE_ID_CHARS) return null;
+    return value;
+}
+
+/** Pre-flight check of a `do` value; the server repeats the same rule. */
+function isValidDeviceValue(action, value) {
+    if (typeof value !== "string") return false;
+    if (value.trim().length === 0 || value.length > MAX_DEVICE_VALUE_CHARS) return false;
+    switch (action) {
+        case "volume_set":
+            return /^\d{1,3}$/.test(value) && Number(value) >= 0 && Number(value) <= 100;
+        case "mute":
+            return value === "on" || value === "off";
+        case "key":
+            return DEVICE_KEYS.includes(value);
+        case "open_url":
+            return DEVICE_URL_PATTERN.test(value);
+        default:
+            // launch / input: any bounded label.
+            return true;
+    }
+}
+
+/**
+ * `devices list|scan|pair <id>|pin <id> <pin>|do <id> <action> [value]`: the
+ * closed LAN-device surface. `id` may be a name, so quote it when it has
+ * spaces; the phone resolves it like a contact.
+ */
+function parseDevicesArgs(rest) {
+    const args = Array.isArray(rest) ? rest : [];
+    const fail = () => ({ command: "help", error: DEVICES_USAGE });
+    const [action, ...tail] = args;
+    if (!DEVICE_ACTIONS.includes(action)) return fail();
+
+    if (action === "list" || action === "scan") {
+        if (tail.length !== 0) return fail();
+        return { command: "devices", action };
+    }
+    if (action === "pair") {
+        if (tail.length !== 1) return fail();
+        const id = deviceId(tail[0]);
+        if (id === null) return fail();
+        return { command: "devices", action: "pair", id };
+    }
+    if (action === "pin") {
+        if (tail.length !== 2) return fail();
+        const id = deviceId(tail[0]);
+        if (id === null || !DEVICE_PIN_PATTERN.test(tail[1])) return fail();
+        return { command: "devices", action: "pin", id, pin: tail[1] };
+    }
+
+    // do <id> <action> [value...]
+    if (tail.length < 2) return fail();
+    const id = deviceId(tail[0]);
+    if (id === null) return fail();
+    const doAction = tail[1];
+    if (!DEVICE_DO_ACTIONS.includes(doAction)) return fail();
+    const valueTokens = tail.slice(2);
+    if (DEVICE_DO_VALUE_ACTIONS.includes(doAction)) {
+        if (valueTokens.length === 0) return fail();
+        const value = valueTokens.join(" ");
+        if (!isValidDeviceValue(doAction, value)) return fail();
+        return { command: "devices", action: "do", id, do: { action: doAction, value } };
+    }
+    if (valueTokens.length > 0) return fail();
+    return { command: "devices", action: "do", id, do: { action: doAction } };
 }
 
 /**
@@ -1014,6 +1109,8 @@ const APPROVAL_REASON_LABELS = {
     shell_optimization: "optimización del teléfono",
     shell_destructive: "acción destructiva de la shell",
     shell_plan: "plan de optimización",
+    // lan-devices T4.
+    device_control: "control de un dispositivo de la Wi-Fi",
 };
 
 const DEFAULT_APPROVAL_MINUTES = 10;
@@ -2003,6 +2100,13 @@ export function actionFor(parsed) {
             if (parsed.package) args.package = parsed.package;
             if (parsed.level) args.level = parsed.level;
             return { type: "guardian", args };
+        }
+        case "devices": {
+            const args = { action: parsed.action };
+            if (parsed.id) args.id = parsed.id;
+            if (parsed.pin) args.pin = parsed.pin;
+            if (parsed.do) args.do = parsed.do;
+            return { type: "devices", args };
         }
         case "reply": {
             const args = { conversationKey: parsed.conversationKey, text: parsed.text };

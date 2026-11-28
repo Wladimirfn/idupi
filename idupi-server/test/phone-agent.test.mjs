@@ -324,6 +324,26 @@ test("the prompt teaches the RAM and guardian playbook (phone-guardian T3)", () 
     assert.match(prompt, /guardian \[list\|add\|remove\|run\]/);
 });
 
+test("the prompt teaches the Wi-Fi devices playbook (lan-devices T4)", () => {
+    const prompt = buildPhonePrompt({ text: "apaga la tele", cliPath: CLI });
+
+    assert.match(prompt, /Wi-Fi devices playbook/);
+    assert.match(prompt, /`devices list` first/);
+    assert.match(prompt, /`devices scan` only when nothing is listed or the device is missing/);
+    assert.match(prompt, /ONE `devices do <id> <action> \[value\]`/);
+    assert.match(prompt, /"apaga la tele"/);
+    assert.match(prompt, /"sube el volumen de la TV"/);
+    assert.match(prompt, /"pon YouTube en la tele"/);
+    assert.match(prompt, /"abre Netflix en el televisor"/);
+    assert.match(prompt, /`devices pair <id>`/);
+    assert.match(prompt, /accept the prompt, or read the PIN aloud/);
+    assert.match(prompt, /`devices pin <id> <pin>`/);
+    assert.match(prompt, /Never navigate the phone UI to control a TV/);
+
+    // The allowlisted surface lists the new command.
+    assert.match(prompt, /devices \[list\|scan\|pair\|pin\|do\]/);
+});
+
 test("recent turns are selected by window, count and current id", () => {
     const now = new Date("2026-11-27T15:00:00.000Z");
     const turns = [

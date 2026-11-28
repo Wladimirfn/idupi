@@ -1383,6 +1383,163 @@ test("free-ram, standby and guardian changes are optimization steps", async (t) 
     assert.equal(approvals.getApproval(auto.approvalId).state, "approved");
 });
 
+test("devices validates its closed surface (lan-devices T4)", () => {
+    assert.ok(COMMAND_TYPES.includes("devices"));
+    assert.deepEqual(normalizeCommandArgs("devices", { action: "list" }), { action: "list" });
+    assert.deepEqual(normalizeCommandArgs("devices", { action: "scan" }), { action: "scan" });
+    assert.deepEqual(normalizeCommandArgs("devices", { action: "pair", id: "dev1" }), {
+        action: "pair",
+        id: "dev1",
+    });
+    // A name with spaces is a valid id: the phone resolves it like a contact.
+    assert.deepEqual(
+        normalizeCommandArgs("devices", { action: "pair", id: "LG webOS TV E533" }),
+        { action: "pair", id: "LG webOS TV E533" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", { action: "pin", id: "dev1", pin: "1A2B3C" }),
+        { action: "pin", id: "dev1", pin: "1A2B3C" },
+    );
+
+    const doCommand = (action, value) => {
+        const args = { action: "do", id: "dev1", do: value === undefined ? { action } : { action, value } };
+        return normalizeCommandArgs("devices", args);
+    };
+    for (const apply of ["power_off", "power_on", "volume_up", "volume_down", "info"]) {
+        assert.deepEqual(doCommand(apply), {
+            action: "do",
+            id: "dev1",
+            do: { action: apply },
+        });
+    }
+    for (const volume of ["0", "50", "100"]) {
+        assert.deepEqual(doCommand("volume_set", volume), {
+            action: "do",
+            id: "dev1",
+            do: { action: "volume_set", value: volume },
+        });
+    }
+    for (const mute of ["on", "off"]) {
+        assert.deepEqual(doCommand("mute", mute), {
+            action: "do",
+            id: "dev1",
+            do: { action: "mute", value: mute },
+        });
+    }
+    for (const key of ["home", "back", "up", "down", "left", "right", "ok", "play", "pause", "menu"]) {
+        assert.deepEqual(doCommand("key", key), {
+            action: "do",
+            id: "dev1",
+            do: { action: "key", value: key },
+        });
+    }
+    for (const value of ["YouTube", "com.google.android.youtube"]) {
+        assert.deepEqual(doCommand("launch", value), {
+            action: "do",
+            id: "dev1",
+            do: { action: "launch", value },
+        });
+    }
+    for (const value of ["http://192.168.1.11:9080", "https://example.com/x?q=1"]) {
+        assert.deepEqual(doCommand("open_url", value), {
+            action: "do",
+            id: "dev1",
+            do: { action: "open_url", value },
+        });
+    }
+    assert.deepEqual(doCommand("input", "HDMI1"), {
+        action: "do",
+        id: "dev1",
+        do: { action: "input", value: "HDMI1" },
+    });
+
+    const invalid = [
+        ["devices", {}],
+        ["devices", { action: "exec" }],
+        ["devices", { action: "list", id: "dev1" }],
+        ["devices", { action: "scan", pin: "1234" }],
+        ["devices", { action: "list", extra: true }],
+        ["devices", { action: "pair" }],
+        ["devices", { action: "pair", id: "" }],
+        ["devices", { action: "pair", id: "x".repeat(121) }],
+        ["devices", { action: "pair", id: "dev1", pin: "1234" }],
+        ["devices", { action: "pair", id: "dev1", do: { action: "info" } }],
+        ["devices", { action: "pin", id: "dev1" }],
+        ["devices", { action: "pin", id: "dev1", pin: "123" }],
+        ["devices", { action: "pin", id: "dev1", pin: "123456789" }],
+        ["devices", { action: "pin", id: "dev1", pin: "zzzz" }],
+        ["devices", { action: "pin", id: "dev1", pin: "1234", do: { action: "info" } }],
+        ["devices", { action: "do", id: "dev1" }],
+        ["devices", { action: "do", do: { action: "info" } }],
+        ["devices", { action: "do", id: "dev1", do: "power_off" }],
+        ["devices", { action: "do", id: "dev1", do: { action: "exec" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "power_off", value: "1" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_set" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_set", value: "-1" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_set", value: "101" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_set", value: "50.5" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "mute" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "mute", value: "maybe" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "key" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "key", value: "power" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "launch" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "open_url", value: "file:///etc/passwd" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "open_url", value: "javascript:alert(1)" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "open_url", value: "not a url" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "input" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "info", value: "x" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "info", extra: true } }],
+        ["devices", { action: "do", id: "dev1", pin: "1234", do: { action: "info" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "launch", value: "x".repeat(301) } }],
+    ];
+    for (const [type, args] of invalid) {
+        assert.throws(
+            () => normalizeCommandArgs(type, args),
+            (err) => err.code === "INVALID_COMMAND",
+            `devices ${JSON.stringify(args)} should be rejected`,
+        );
+    }
+});
+
+test("devices pair/pin/do are device-category gates and list/scan are free", async (t) => {
+    const dir = await makeDir(t);
+    const clock = makeClock();
+    const { store, approvals } = approvalHarness(dir, clock);
+
+    const gated = [
+        { type: "devices", args: { action: "pair", id: "dev1" } },
+        { type: "devices", args: { action: "pin", id: "dev1", pin: "1A2B3C" } },
+        {
+            type: "devices",
+            args: { action: "do", id: "dev1", do: { action: "power_off" } },
+        },
+    ];
+    for (const command of gated) {
+        const created = store.createCommand(command);
+        assert.equal(created.state, "awaiting_approval", JSON.stringify(command));
+        assert.equal(created.approvalReason, "device_control", JSON.stringify(command));
+        assert.equal(created.approvalTarget, "dev1", JSON.stringify(command));
+        assert.equal(approvals.getApproval(created.approvalId).state, "pending");
+    }
+    assert.equal(store.takeNext(), null);
+
+    for (const action of ["list", "scan"]) {
+        const created = store.createCommand({ type: "devices", args: { action } });
+        assert.equal(created.state, "pending", action);
+        assert.equal(created.approvalId, undefined, action);
+    }
+
+    // Inside an owner turn the device actions are auto-approved (not money).
+    const auto = store.createCommand({
+        type: "devices",
+        args: { action: "do", id: "dev1", do: { action: "volume_set", value: "30" } },
+        ownerTurnId: OWNER_TURN,
+    });
+    assert.equal(auto.state, "pending");
+    assert.equal(auto.args.approvalCategory, "device");
+    assert.equal(approvals.getApproval(auto.approvalId).state, "approved");
+});
+
 test("shell refuses the protected packages for stop, background, disable and uninstall", () => {
     const protectedPackages = [
         "com.idupi.app",

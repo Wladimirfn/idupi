@@ -430,6 +430,125 @@ test("parseArgs handles the guardian surface (phone-guardian T3)", () => {
     }
 });
 
+test("parseArgs handles the devices surface (lan-devices T4)", () => {
+    assert.deepEqual(parseArgs(["devices", "list"]), { command: "devices", action: "list" });
+    assert.deepEqual(parseArgs(["devices", "scan"]), { command: "devices", action: "scan" });
+    assert.deepEqual(parseArgs(["devices", "pair", "dev1"]), {
+        command: "devices",
+        action: "pair",
+        id: "dev1",
+    });
+    // An id with spaces is one quoted argv element; the phone resolves names.
+    assert.deepEqual(parseArgs(["devices", "pair", "LG webOS TV E533"]), {
+        command: "devices",
+        action: "pair",
+        id: "LG webOS TV E533",
+    });
+    assert.deepEqual(parseArgs(["devices", "pin", "dev1", "1A2B3C"]), {
+        command: "devices",
+        action: "pin",
+        id: "dev1",
+        pin: "1A2B3C",
+    });
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "power_off"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "power_off" },
+    });
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "volume_set", "30"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "volume_set", value: "30" },
+    });
+    // The remaining words become a launch label, so an unquoted name works.
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "launch", "YouTube", "TV"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "launch", value: "YouTube TV" },
+    });
+
+    // Wire shape the agent sends.
+    assert.deepEqual(actionFor(parseArgs(["devices", "list"])), {
+        type: "devices",
+        args: { action: "list" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["devices", "pair", "dev1"])), {
+        type: "devices",
+        args: { action: "pair", id: "dev1" },
+    });
+    assert.deepEqual(
+        actionFor(parseArgs(["devices", "pin", "dev1", "A1B2C3"])),
+        {
+            type: "devices",
+            args: { action: "pin", id: "dev1", pin: "A1B2C3" },
+        },
+    );
+    assert.deepEqual(
+        actionFor(parseArgs(["devices", "do", "dev1", "open_url", "https://example.com"])),
+        {
+            type: "devices",
+            args: {
+                action: "do",
+                id: "dev1",
+                do: { action: "open_url", value: "https://example.com" },
+            },
+        },
+    );
+
+    const validValues = {
+        volume_set: "30",
+        mute: "on",
+        key: "home",
+        launch: "Netflix",
+        open_url: "https://www.netflix.com",
+        input: "HDMI1",
+    };
+    for (const [doAction, value] of Object.entries(validValues)) {
+        assert.equal(
+            parseArgs(["devices", "do", "dev1", doAction, value]).do.action,
+            doAction,
+        );
+    }
+    for (const key of ["home", "back", "up", "down", "left", "right", "ok", "play", "pause", "menu"]) {
+        assert.deepEqual(parseArgs(["devices", "do", "dev1", "key", key]).do, {
+            action: "key",
+            value: key,
+        });
+    }
+
+    for (const argv of [
+        ["devices"],
+        ["devices", "exec"],
+        ["devices", "list", "extra"],
+        ["devices", "scan", "extra"],
+        ["devices", "pair"],
+        ["devices", "pair", ""],
+        ["devices", "pair", "x".repeat(121)],
+        ["devices", "pair", "dev1", "extra"],
+        ["devices", "pin", "dev1"],
+        ["devices", "pin", "dev1", "123"],
+        ["devices", "pin", "dev1", "123456789"],
+        ["devices", "pin", "dev1", "zzzz"],
+        ["devices", "pin", "dev1", "1234", "extra"],
+        ["devices", "do"],
+        ["devices", "do", "dev1"],
+        ["devices", "do", "dev1", "exec"],
+        ["devices", "do", "dev1", "power_off", "extra"],
+        ["devices", "do", "dev1", "volume_set"],
+        ["devices", "do", "dev1", "volume_set", "101"],
+        ["devices", "do", "dev1", "mute", "maybe"],
+        ["devices", "do", "dev1", "key", "power"],
+        ["devices", "do", "dev1", "open_url", "file:///etc/passwd"],
+        ["devices", "do", "dev1", "launch"],
+    ]) {
+        assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
+        assert.ok(parseArgs(argv).error, JSON.stringify(argv));
+    }
+});
+
 test("parseArgs handles reply and open-alert (alert-actions T1)", () => {
     assert.deepEqual(parseArgs(["reply", "whatsapp|Gustavo", "Sí", "se", "puede"]), {
         command: "reply",

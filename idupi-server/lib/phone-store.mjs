@@ -64,6 +64,7 @@ export const COMMAND_TYPES = [
     "message",
     "contacts",
     "guardian",
+    "devices",
     "wait",
     "status",
 ];
@@ -132,6 +133,51 @@ export const SHELL_MAX_FREE_RAM_PACKAGES = 20;
 // Guardian watch list: levels are additive, never disable/uninstall.
 export const GUARDIAN_ACTIONS = ["list", "add", "remove", "run"];
 export const GUARDIAN_LEVELS = ["none", "background", "strict", "stop"];
+
+// LAN devices (lan-devices T4): one closed remote-control surface for TVs,
+// players and speakers announced on the phone's Wi-Fi. `id` is the stable id
+// from `devices list`; the phone may also resolve a name like contacts.
+export const DEVICE_ACTIONS = ["list", "scan", "pair", "pin", "do"];
+export const DEVICE_DO_ACTIONS = [
+    "power_off",
+    "power_on",
+    "volume_up",
+    "volume_down",
+    "volume_set",
+    "mute",
+    "key",
+    "launch",
+    "open_url",
+    "input",
+    "info",
+];
+// `do` actions that require a value; the rest must not carry one.
+export const DEVICE_DO_VALUE_ACTIONS = [
+    "volume_set",
+    "mute",
+    "key",
+    "launch",
+    "open_url",
+    "input",
+];
+export const DEVICE_KEYS = [
+    "home",
+    "back",
+    "up",
+    "down",
+    "left",
+    "right",
+    "ok",
+    "play",
+    "pause",
+    "menu",
+];
+// Android TV / Google TV pairing PIN: 4 to 8 hex digits, as shown on the TV.
+export const DEVICE_PIN_PATTERN = /^[0-9a-fA-F]{4,8}$/;
+// Only a web URL: no file:, no javascript:, no bare host.
+export const DEVICE_URL_PATTERN = /^https?:\/\/\S+$/i;
+export const MAX_DEVICE_ID_CHARS = 120;
+export const MAX_DEVICE_VALUE_CHARS = 300;
 // Refused on both sides even though they are valid package ids: stopping,
 // background-limiting or disabling them breaks the phone, IDUPI itself or the
 // channel the command travels through.
@@ -469,6 +515,73 @@ function normalizeShellArgs(args) {
     return normalizeShellAction(args);
 }
 
+/**
+ * Validates the `value` of one devices `do` action against its own rule
+ * (lan-devices T4). The action decides the shape: volume 0..100, mute on/off,
+ * a fixed key, an http(s) URL, or a free-form label for launch/input.
+ */
+function normalizeDeviceValue(action, value) {
+    if (value === undefined) {
+        throw typedError("INVALID_COMMAND", `value is required for ${action}`);
+    }
+    const text = requireString(value, "value", MAX_DEVICE_VALUE_CHARS);
+    switch (action) {
+        case "volume_set": {
+            if (!/^\d{1,3}$/.test(text)) {
+                throw typedError("INVALID_COMMAND", "value must be an integer between 0 and 100");
+            }
+            const volume = Number(text);
+            if (!Number.isInteger(volume) || volume < 0 || volume > 100) {
+                throw typedError("INVALID_COMMAND", "value must be an integer between 0 and 100");
+            }
+            return text;
+        }
+        case "mute":
+            if (text !== "on" && text !== "off") {
+                throw typedError("INVALID_COMMAND", "value must be one of: on, off");
+            }
+            return text;
+        case "key":
+            if (!DEVICE_KEYS.includes(text)) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    "value must be one of: " + DEVICE_KEYS.join(", "),
+                );
+            }
+            return text;
+        case "open_url":
+            if (!DEVICE_URL_PATTERN.test(text)) {
+                throw typedError("INVALID_COMMAND", "value must be an http or https URL");
+            }
+            return text;
+        default:
+            // launch / input: a bounded label the driver resolves (app name,
+            // app id or an input name).
+            return text;
+    }
+}
+
+/** Validates the nested `do` object of a devices command. */
+function normalizeDeviceDo(raw) {
+    if (!isPlainObject(raw)) {
+        throw typedError("INVALID_COMMAND", "do must be an object");
+    }
+    rejectUnknownArgs(raw, ["action", "value"]);
+    if (!DEVICE_DO_ACTIONS.includes(raw.action)) {
+        throw typedError(
+            "INVALID_COMMAND",
+            "do.action must be one of: " + DEVICE_DO_ACTIONS.join(", "),
+        );
+    }
+    const normalized = { action: raw.action };
+    if (DEVICE_DO_VALUE_ACTIONS.includes(raw.action)) {
+        normalized.value = normalizeDeviceValue(raw.action, raw.value);
+    } else if (raw.value !== undefined) {
+        throw typedError("INVALID_COMMAND", `value is not allowed with ${raw.action}`);
+    }
+    return normalized;
+}
+
 /** Validates one command type and returns the normalized args. */
 export function normalizeCommandArgs(type, rawArgs) {
     if (!COMMAND_TYPES.includes(type)) {
@@ -667,6 +780,49 @@ export function normalizeCommandArgs(type, rawArgs) {
                 );
             }
             return { action: "add", package: args.package, level: args.level };
+        }
+        case "devices": {
+            // lan-devices T4: `list`/`scan` read the Wi-Fi; `pair`, `pin` and
+            // `do` act on one device named by id. The surface is closed: each
+            // action accepts exactly its own keys and a wrong/extra key is
+            // refused before anything is queued.
+            rejectUnknownArgs(args, ["action", "id", "pin", "do"]);
+            if (!DEVICE_ACTIONS.includes(args.action)) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    "action must be one of: " + DEVICE_ACTIONS.join(", "),
+                );
+            }
+            if (args.action === "list" || args.action === "scan") {
+                if (args.id !== undefined || args.pin !== undefined || args.do !== undefined) {
+                    throw typedError(
+                        "INVALID_COMMAND",
+                        `id, pin and do are not allowed with ${args.action}`,
+                    );
+                }
+                return { action: args.action };
+            }
+            const id = requireString(args.id, "id", MAX_DEVICE_ID_CHARS);
+            if (args.action === "pair") {
+                if (args.pin !== undefined || args.do !== undefined) {
+                    throw typedError("INVALID_COMMAND", "pin and do are not allowed with pair");
+                }
+                return { action: "pair", id };
+            }
+            if (args.action === "pin") {
+                if (args.do !== undefined) {
+                    throw typedError("INVALID_COMMAND", "do is not allowed with pin");
+                }
+                if (typeof args.pin !== "string" || !DEVICE_PIN_PATTERN.test(args.pin)) {
+                    throw typedError("INVALID_COMMAND", "pin must be 4 to 8 hex digits");
+                }
+                return { action: "pin", id, pin: args.pin };
+            }
+            // do
+            if (args.pin !== undefined) {
+                throw typedError("INVALID_COMMAND", "pin is not allowed with do");
+            }
+            return { action: "do", id, do: normalizeDeviceDo(args.do) };
         }
         case "wait":
             rejectUnknownArgs(args, ["ms"]);
