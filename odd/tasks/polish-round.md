@@ -20,12 +20,12 @@ Advisor rule applies (recommend options with tradeoffs, execute the pick).
 
 ## Tasks
 
-- [ ] T1 App: silenced chats usable: a way to silence/unsilence a chat from
+- [x] T1 App: silenced chats usable: a way to silence/unsilence a chat from
       Alertas (card menu + the Interactuar sheet) and from the settings list
       (add from recent conversations), the list shows app + chat + since; the
       empty state explains how to add one; verify silenced chats really go
       digest-only. Tests.
-- [ ] T2 App: "Mensaje" on paste: log (no text) hint/showingHint/
+- [x] T2 App: "Mensaje" on paste: log (no text) hint/showingHint/
       contentDescription/className/text length when pasting; treat the field
       as empty when its text equals hintText, contentDescription, paneTitle,
       or a known placeholder list (Mensaje, Message, Escribe un mensaje, Type
@@ -36,7 +36,7 @@ Advisor rule applies (recommend options with tradeoffs, execute the pick).
       Mi Fitness / Zepp Life: Health Connect sync paths, direct BLE reading
       (MiBeacon / bindkey, openScale, Home Assistant xiaomi_ble), what IDUPI
       can do per option.
-- [ ] T4 Agenda auto mode (server + app): setting `autoAccept` (off by
+- [x] T4 Agenda auto mode (server + app): setting `autoAccept` (off by
       default); when on, calendar proposals created from alerts are accepted
       through the existing accept path, the owner gets "Agendé: <título>
       <fecha>" and the source alert is marked handled; a short undo window.
@@ -52,3 +52,7 @@ Advisor rule applies (recommend options with tradeoffs, execute the pick).
 
 | Task | Commit | Checks |
 |------|--------|--------|
+| T1 | 7160653 | work-1: "Silenciar en IDUPI" in the Alertas card menu and Interactuar sheet, settings "Agregar chat" picker (ChatTitleStore + InboxSession), rows with app/chat/since + Quitar, `since` migration, silenced captures digest-only and excluded from the bubble. |
+| T2 | 6a35c4f | work-1: `ComposeFieldText` empty when hint shown or text equals hint/contentDescription/paneTitle/tooltip/known placeholders (ellipsis-insensitive) -> set text, else append with one space; `IdupiBubble` paste log (booleans/lengths/class/package only). |
+| T4 | 1602daf | work-2: `GET/PUT /api/v1/phone/calendar/settings {autoAccept}`, safe proposals auto-accepted with `autoAcceptedAt`, source inbox item handled, app writes the event, notice "Agendé: <título> · <fecha hora>" + Deshacer (5 min, deletes the event, rejects the proposal); Agenda switch "Agendar automáticamente". Server 32 ok, app 1964 ok. |
+| Install | - | 2.00-pulido (versionCode 101) by adb 15:35; server restarted. Owner's scale = Xiaomi Smart Scale S200 MJTZC02YM (Xiaomi Home): follow-up research running. |
