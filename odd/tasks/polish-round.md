@@ -32,7 +32,7 @@ Advisor rule applies (recommend options with tradeoffs, execute the pick).
       a message, Aa, Enviar mensaje..., Mensaje..., Responder...), when
       isShowingHintText, or when the text is what the app shows with no
       typed input; replace instead of append in those cases. Tests.
-- [ ] T3 Research: the owner's Xiaomi scale via Xiaomi Home (Mi Home) or
+- [x] T3 Research (`odd/research/xiaomi-scale.md`; next: owner's model decides the path): the owner's Xiaomi scale via Xiaomi Home (Mi Home) or
       Mi Fitness / Zepp Life: Health Connect sync paths, direct BLE reading
       (MiBeacon / bindkey, openScale, Home Assistant xiaomi_ble), what IDUPI
       can do per option.
