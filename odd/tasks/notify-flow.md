@@ -154,6 +154,15 @@ answers in one tap; the bubble header uses icons (minimize, expand -> Alertas).
   (reinstall + restart), and MY_PACKAGE_REPLACED runs the recovery. 2 tests,
   app 1688 ok. Not installed yet (owner testing a WhatsApp message).
 
+- Live 21:34-22:16 owner: quiet mode works ("todo llega a IDUPI"), but the
+  suggestion bubble showed only for the first message. Logs: the Navi card
+  row "Abrir" (21:39, 21:46) closed the conversation with no offer, and the
+  quiet notice opened the source app directly (no close, no offer).
+  a2b23eb (work-1): `ReadySuggestionPolicy` shared by the bubble row, Alertas
+  and the listener; quiet notice carries app/conversation extras and its
+  REASON_CLICK removal runs the self-open close + offer. App 1696 ok.
+  1.87-sugerencia-siempre (versionCode 88) installed by adb 22:27.
+
 ## T7 research (consult-1, 2026-11-27; AOSP android16 sources in the run log)
 
 - No public listener-only switch hides another app's notification while
