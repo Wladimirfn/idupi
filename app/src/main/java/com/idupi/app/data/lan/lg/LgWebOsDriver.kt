@@ -382,19 +382,34 @@ class LgWebOsDriver(
             listener,
         )
         socket.send(LgProtocol.registerMessage(clientKey))
-        val first = withTimeoutOrNull(timeoutMs) { incoming.receiveCatching().getOrNull() }
-        if (first == null) {
+        // Interim `response` frames (the prompt is on screen) keep waiting
+        // until `registered`, a refusal, or the timeout.
+        var refusedType: String? = null
+        val registered = withTimeoutOrNull(timeoutMs) {
+            var found: JsonObject? = null
+            while (found == null) {
+                val message = incoming.receiveCatching().getOrNull() ?: return@withTimeoutOrNull null
+                when (LgProtocol.registerVerdict(message)) {
+                    LgProtocol.RegisterVerdict.REGISTERED -> found = message
+                    LgProtocol.RegisterVerdict.WAITING -> Log.i(TAG, "register waiting for the TV prompt")
+                    LgProtocol.RegisterVerdict.REFUSED -> {
+                        refusedType = message.string("type")
+                        return@withTimeoutOrNull null
+                    }
+                }
+            }
+            found
+        }
+        if (registered == null) {
             socket.cancel()
             incoming.close()
+            refusedType?.let {
+                Log.w(TAG, "register refused type=$it")
+                return Handshake.Refused
+            }
             return if (failed) Handshake.Unreachable else Handshake.Timeout
         }
-        if (first.string("type") != "registered") {
-            socket.cancel()
-            incoming.close()
-            Log.w(TAG, "register refused type=${first.string("type")}")
-            return Handshake.Refused
-        }
-        return Handshake.Ok(Session(url, socket, incoming, first))
+        return Handshake.Ok(Session(url, socket, incoming, registered))
     }
 
     private suspend fun request(

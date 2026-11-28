@@ -195,4 +195,33 @@ class LgProtocolTest {
 
     private val kotlinx.serialization.json.JsonElement.jsonObject: JsonObject
         get() = this as JsonObject
+
+    @Test
+    fun `the interim prompt response keeps the register waiting`() {
+        val interim = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"type":"response","id":"register_0","payload":{"pairingType":"PROMPT","returnValue":true}}"""
+        ) as kotlinx.serialization.json.JsonObject
+        org.junit.Assert.assertEquals(
+            LgProtocol.RegisterVerdict.WAITING,
+            LgProtocol.registerVerdict(interim),
+        )
+    }
+
+    @Test
+    fun `registered and error frames end the register`() {
+        fun parse(text: String) =
+            kotlinx.serialization.json.Json.parseToJsonElement(text) as kotlinx.serialization.json.JsonObject
+        org.junit.Assert.assertEquals(
+            LgProtocol.RegisterVerdict.REGISTERED,
+            LgProtocol.registerVerdict(parse("""{"type":"registered","payload":{"client-key":"k"}}""")),
+        )
+        org.junit.Assert.assertEquals(
+            LgProtocol.RegisterVerdict.REFUSED,
+            LgProtocol.registerVerdict(parse("""{"type":"error","error":"403 cancelled"}""")),
+        )
+        org.junit.Assert.assertEquals(
+            LgProtocol.RegisterVerdict.REFUSED,
+            LgProtocol.registerVerdict(parse("""{"type":"response","payload":{"returnValue":false}}""")),
+        )
+    }
 }

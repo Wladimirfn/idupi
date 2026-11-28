@@ -32,6 +32,28 @@ object LgProtocol {
     const val REQUEST_TIMEOUT_MS = 5_000L
     const val PAIR_TIMEOUT_MS = 60_000L
 
+    /** What one message received after `register` means for the handshake. */
+    enum class RegisterVerdict { REGISTERED, WAITING, REFUSED }
+
+    /**
+     * The TV answers a first-time `register` with an interim
+     * `{"type":"response","payload":{"pairingType":"PROMPT","returnValue":true}}`
+     * while it shows the allow prompt, and only sends `registered` (with the
+     * client-key) once the owner accepts. Treating that interim response as a
+     * refusal made "Vincular" fail before the owner could accept (live,
+     * 2026-11-28: `register refused type=response` four times).
+     */
+    fun registerVerdict(message: JsonObject): RegisterVerdict {
+        val type = (message["type"] as? JsonPrimitive)?.contentOrNull
+        if (type == "registered") return RegisterVerdict.REGISTERED
+        if (type == "response") {
+            val payload = message["payload"] as? JsonObject
+            val returnValue = (payload?.get("returnValue") as? JsonPrimitive)?.contentOrNull
+            if (returnValue != "false") return RegisterVerdict.WAITING
+        }
+        return RegisterVerdict.REFUSED
+    }
+
     /** Permissions the Design grants to IDUPI on the TV. */
     val PERMISSIONS = listOf(
         "LAUNCH",
