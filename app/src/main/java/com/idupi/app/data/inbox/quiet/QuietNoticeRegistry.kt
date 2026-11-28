@@ -23,6 +23,9 @@ object QuietNoticeRegistry {
         conversations -= conversationKey
     }
 
+    /** Whether IDUPI's own notice still stands for this conversation. */
+    fun contains(conversationKey: String): Boolean = conversations.contains(conversationKey)
+
     /** True only the first time a close signal arrives for a quiet entry. */
     fun take(conversationKey: String): Boolean = conversations.remove(conversationKey)
 

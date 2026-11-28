@@ -231,6 +231,14 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         reason: Int
     ) {
         val key = sbn?.key ?: return
+        // T7b follow-up: our own quiet notice opens the source app through the
+        // original content intent, so it never reaches InboxSession. A tap must
+        // still close the conversation and offer the suggestion. Checked before
+        // the dismissal filter on purpose: this case must not depend on it.
+        quietNoticeTap(sbn, reason)?.let { tap ->
+            handleQuietNoticeTap(tap)
+            return
+        }
         if (!InboxRemovalRules.isUserDismissalReason(reason)) return
         // T9: an app-cancel is the app clearing its own notification (usually
         // because the owner opened the chat). Only count it when that app is
@@ -365,6 +373,51 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             ?: ContentIntentRegistry.get(conversationKey)?.contentIntent
         QuietNoticeRegistry.mark(conversationKey)
         notifier.showQuietCapture(captured, contentIntent)
+    }
+
+    /** The conversation IDUPI's own quiet notice stands for, from its extras. */
+    private data class QuietNoticeTap(val app: String, val conversation: String)
+
+    private fun quietNoticeTap(sbn: StatusBarNotification, reason: Int): QuietNoticeTap? {
+        if (reason != NotificationListenerService.REASON_CLICK) return null
+        if (sbn.packageName != packageName) return null
+        val extras = sbn.notification?.extras ?: return null
+        val app = extras.getString(InboxNotifier.EXTRA_QUIET_APP)?.trim().orEmpty()
+        val conversation = extras.getString(InboxNotifier.EXTRA_QUIET_CONVERSATION)
+            ?.trim()
+            .orEmpty()
+        if (app.isEmpty() || conversation.isEmpty()) return null
+        return QuietNoticeTap(app, conversation)
+    }
+
+    /**
+     * T7b follow-up: the owner tapped IDUPI's quiet notice. Its content intent
+     * opens the source app, so close the whole conversation and offer its
+     * newest ready suggestion exactly like the self-open path does; a
+     * still-analyzing conversation is awaited there.
+     */
+    private fun handleQuietNoticeTap(tap: QuietNoticeTap) {
+        val conversationKey = inboxConversationKey(tap.app, tap.conversation)
+        QuietNoticeRegistry.forget(conversationKey)
+        QuietNoticeDedupe.shared.forget(conversationKey)
+        ReplyActionRegistry.drop(conversationKey)
+        scope.launch {
+            try {
+                if (!ensureClientConfigured()) return@launch
+                val items = IduPiClientProvider.client.getInboxItems(LIST_LIMIT)
+                closeConversationForSelfOpen(
+                    app = tap.app,
+                    conversation = tap.conversation,
+                    items = items,
+                    offerSuggestion = true,
+                    nowMillis = System.currentTimeMillis(),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "quiet notice tap handling failed: ${e.javaClass.simpleName}")
+            }
+        }
     }
 
     /**
@@ -1128,11 +1181,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             Log.w(TAG, "could not close $app conversation: ${e.javaClass.simpleName}")
         }
         if (!offerSuggestion) return
-        val suggestion = sameConversation
-            .sortedByDescending(InboxConversationGroups::newestMillis)
-            .firstOrNull {
-                it.status == InboxItemStatus.READY && it.stackSuggestedReply.isNotBlank()
-            }
+        val suggestion = ReadySuggestionPolicy.newest(sameConversation, app, conversation)
         if (suggestion != null) {
             offerSelfOpenSuggestion(
                 app = app,
@@ -1159,13 +1208,11 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
                 awaitingSuggestions.remove(key, awaiting)
                 continue
             }
-            val suggestion = items
-                .asSequence()
-                .filter { it.app == awaiting.app && it.conversation == awaiting.conversation }
-                .sortedByDescending(InboxConversationGroups::newestMillis)
-                .firstOrNull {
-                    it.status == InboxItemStatus.READY && it.stackSuggestedReply.isNotBlank()
-                }
+            val suggestion = ReadySuggestionPolicy.newest(
+                items,
+                awaiting.app,
+                awaiting.conversation,
+            )
             if (suggestion == null) continue
             offerSelfOpenSuggestion(
                 app = awaiting.app,

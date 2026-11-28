@@ -6,10 +6,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.idupi.app.MainActivity
 import com.idupi.app.data.inbox.quiet.QuietNoticePolicy
+import com.idupi.app.data.inbox.quiet.QuietNoticeRegistry
 import com.idupi.app.data.notification.SupervisorNotificationManager
 import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxItem
@@ -133,6 +135,7 @@ class InboxNotifier(private val context: Context) {
             // updates silently.
             .setOnlyAlertOnce(false)
             .setAutoCancel(true)
+            .addExtras(quietExtras(captured.app, captured.conversation))
             .setContentIntent(contentIntent ?: openAlertsIntent(notice.notificationId))
         // Same rule as the other posts: no POST_NOTIFICATIONS only means the
         // notice is ignored, never that capture stops.
@@ -161,6 +164,13 @@ class InboxNotifier(private val context: Context) {
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(openAlertsIntent(stack.notificationId))
+
+        // T7b follow-up: a processed alert replaces the quiet notice on the
+        // same id; keeping the extras lets a tap on that notification close the
+        // conversation and offer the suggestion too.
+        if (QuietNoticeRegistry.contains(stack.conversationKey)) {
+            builder.addExtras(quietExtras(stack.app, stack.conversation))
+        }
 
         if (stack.suggestedReply.isNotBlank() &&
             runCatching { ReplyActionRegistry.has(stack.conversationKey) }.getOrDefault(false)
@@ -243,6 +253,12 @@ class InboxNotifier(private val context: Context) {
     private fun openAlertsIntent(requestCode: Int): PendingIntent =
         alertsIntent(context, requestCode)
 
+    /** T7b: the tap on IDUPI's own notice must carry the conversation identity. */
+    private fun quietExtras(app: String, conversation: String): Bundle = Bundle().apply {
+        putString(EXTRA_QUIET_APP, app)
+        putString(EXTRA_QUIET_CONVERSATION, conversation)
+    }
+
     private fun createChannels() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager =
@@ -303,6 +319,16 @@ class InboxNotifier(private val context: Context) {
          */
         const val QUIET_CHANNEL_ID = "idupi_inbox_quiet_messages"
         const val QUIET_CHANNEL_NAME = "Mensajes de tus apps"
+
+        /**
+         * T7b follow-up: extras on IDUPI's own quiet notice. The content intent
+         * opens the source app, so the listener reads these in
+         * `onNotificationRemoved` to close the conversation and offer the
+         * suggestion; the processed alert that replaces the notice keeps them.
+         */
+        const val EXTRA_QUIET_APP = "com.idupi.app.extra.QUIET_APP"
+        const val EXTRA_QUIET_CONVERSATION = "com.idupi.app.extra.QUIET_CONVERSATION"
+
         /** Channel id agreed for reminders; "Recordatorios IDUPI" in the system UI. */
         const val REMINDER_CHANNEL_ID = "idupi_inbox_reminders"
         const val REMINDER_CHANNEL_NAME = "Recordatorios IDUPI"

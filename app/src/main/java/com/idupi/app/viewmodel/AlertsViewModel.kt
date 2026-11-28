@@ -15,6 +15,7 @@ import com.idupi.app.data.inbox.InboxClosePolicy
 import com.idupi.app.data.inbox.InboxConversationClosures
 import com.idupi.app.data.inbox.InboxNotificationStack
 import com.idupi.app.data.inbox.InboxReadyReply
+import com.idupi.app.data.inbox.ReadySuggestionPolicy
 import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.inbox.inboxConversationKey
 import com.idupi.app.data.phone.approval.AlertInteractionTurns
@@ -23,7 +24,6 @@ import com.idupi.app.data.phone.approval.ApprovalDecisionFlow
 import com.idupi.app.data.phone.approval.PendingApprovalsStore
 import com.idupi.app.data.phone.approval.PhoneApprovals
 import com.idupi.app.data.phone.bubble.SuggestionBubbleHost
-import com.idupi.app.data.phone.bubble.SuggestionEligibility
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
 import com.idupi.app.domain.model.InboxApp
@@ -373,19 +373,24 @@ class AlertsViewModel(
             }
         }
         val app = InboxApp.fromId(item.app) ?: InboxApp.fromPackageName(item.packageName)
-        val suggestedReply = item.stackSuggestedReply
-        if (SuggestionEligibility.eligible(
-                suggestedReply = suggestedReply,
-                promotion = item.promotion,
-                isMail = app?.isMail == true,
-            )
-        ) {
-            val packageName = item.packageName.ifBlank { app?.packageName.orEmpty() }
+        // T7b follow-up: this card may hold an older member of the stack. When
+        // it has no suggestion of its own, the newest ready item of the same
+        // conversation supplies it (the shared rule the bubble also uses).
+        val suggestionItem = if (item.stackSuggestedReply.isNotBlank()) {
+            item
+        } else {
+            // `previous` is the list before the optimistic close removed the
+            // conversation; the current list no longer holds its items.
+            ReadySuggestionPolicy.newest(previous, item.app, item.conversation) ?: item
+        }
+        if (ReadySuggestionPolicy.isEligible(suggestionItem)) {
+            val packageName = suggestionItem.packageName
+                .ifBlank { app?.packageName.orEmpty() }
             SuggestionBubbleHost.offer(
-                text = suggestedReply,
+                text = suggestionItem.stackSuggestedReply,
                 packageName = packageName,
-                app = item.app,
-                conversation = item.conversation,
+                app = suggestionItem.app,
+                conversation = suggestionItem.conversation,
             )
         }
     }

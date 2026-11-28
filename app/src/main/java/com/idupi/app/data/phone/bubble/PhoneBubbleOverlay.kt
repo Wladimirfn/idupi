@@ -58,6 +58,7 @@ import com.idupi.app.data.inbox.InboxAlertRow
 import com.idupi.app.data.inbox.InboxAlertRowKind
 import com.idupi.app.data.inbox.InboxConversationClosures
 import com.idupi.app.data.inbox.InboxNotifier
+import com.idupi.app.data.inbox.ReadySuggestionPolicy
 import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.inbox.inboxConversationKey
 import com.idupi.app.data.phone.approval.AlertAnswerHost
@@ -75,6 +76,7 @@ import com.idupi.app.data.phone.approval.ShellPlanText
 import com.idupi.app.data.phone.control.AccessibilityControlState
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
+import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxInteraction
 import com.idupi.app.domain.model.InboxItem
 import com.idupi.app.domain.model.InboxItemState
@@ -1290,8 +1292,41 @@ class PhoneBubbleOverlay(
                 Toast.LENGTH_SHORT,
             ).show()
         }
-        scope.launch { withContext(Dispatchers.IO) { markConversationHandled(item) } }
         clearAlertConversation(key)
+        scope.launch {
+            val suggestion = resolveOpenedSuggestion(item)
+            withContext(Dispatchers.IO) { markConversationHandled(item) }
+            if (suggestion != null) offerOpenedSuggestion(suggestion)
+        }
+    }
+
+    /**
+     * T7b follow-up: "Abrir" must arm the bubble like Alertas does. The row
+     * can be an older or superseded member of a burst, so when it carries no
+     * suggestion the newest READY item of the conversation is fetched.
+     */
+    private suspend fun resolveOpenedSuggestion(item: InboxItem): InboxItem? {
+        if (ReadySuggestionPolicy.isEligible(item)) return item
+        if (item.stackSuggestedReply.isNotBlank()) return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                IduPiClientProvider.configureFromStorage(service)
+                IduPiClientProvider.client.getInboxItems(SUGGESTION_LOOKUP_LIMIT)
+            }.getOrNull()?.let {
+                ReadySuggestionPolicy.newest(it, item.app, item.conversation)
+            }
+        }
+    }
+
+    private fun offerOpenedSuggestion(item: InboxItem) {
+        val preset = InboxApp.fromId(item.app) ?: InboxApp.fromPackageName(item.packageName)
+        SuggestionBubbleHost.offer(
+            text = item.stackSuggestedReply,
+            packageName = item.packageName.ifBlank { preset?.packageName.orEmpty() },
+            app = item.app,
+            conversation = item.conversation,
+        )
+        Log.i(SUGGESTION_TAG, "offer after alert open app=${item.app}")
     }
 
     private suspend fun markConversationHandled(item: InboxItem) {
@@ -3852,6 +3887,9 @@ class PhoneBubbleOverlay(
 
         /** T5 follow-up logs: outcomes only, never suggestion text or names. */
         private const val SUGGESTION_TAG = "IdupiBubble"
+
+        /** Same recent-item window Alertas reads when a row has no suggestion. */
+        private const val SUGGESTION_LOOKUP_LIMIT = 50
 
         /** Kept in both modes; the focus flag is the only one we toggle. */
         private const val BASE_FLAGS =
