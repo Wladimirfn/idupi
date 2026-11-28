@@ -41,8 +41,8 @@ android {
         // "which APK am I running" is answerable from the system settings.
         // Same-versionCode installs get silently skipped by some phone
         // installers -- that is how a stale build masqueraded as the new one.
-        versionCode = 97
-        versionName = "1.96-hogar"
+        versionCode = 98
+        versionName = "1.97-menu"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

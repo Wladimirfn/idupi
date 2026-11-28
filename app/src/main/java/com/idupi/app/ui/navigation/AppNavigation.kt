@@ -1,5 +1,9 @@
 package com.idupi.app.ui.navigation
 
+import androidx.compose.foundation.verticalScroll
+
+import androidx.compose.foundation.rememberScrollState
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -172,13 +176,13 @@ fun AppNavigation() {
                                 drawerContentColor = TextPrimary,
                                 modifier = Modifier.width(300.dp)
                             ) {
-                                Spacer(modifier = Modifier.height(20.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(20.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
                                         text = "IDUPI",
@@ -228,6 +232,14 @@ fun AppNavigation() {
                                     Screen.SETTINGS to Icons.Default.Settings
                                 )
 
+                                // The destination list scrolls: with Hogar added, Ajustes
+                                // fell below the screen on a 6.8" phone at the owner's
+                                // font size and the drawer could not reach it.
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
                                 navItems.forEach { (screen, icon) ->
                                     val isSelected = targetScreen == screen
                                     val itemTextClr = if (isSelected) PrimaryIndigo else TextPrimary
@@ -261,14 +273,13 @@ fun AppNavigation() {
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                                     )
                                 }
-
-                                Spacer(modifier = Modifier.weight(1f))
+                                }
 
                                 Text(
                                     text = "IDUPI v${com.idupi.app.BuildConfig.VERSION_NAME}",
                                     color = TextSecondary.copy(alpha = 0.5f),
                                     style = AppTypography.labelSmall,
-                                    modifier = Modifier.padding(20.dp)
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                                 )
                             }
                         }
