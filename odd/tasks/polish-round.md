@@ -47,6 +47,9 @@ Advisor rule applies (recommend options with tradeoffs, execute the pick).
       key, MAC redacted), then decide passive bindkey decode (object 0x4E16,
       weight uint32 LE / 100 kg) vs authenticated GATT; write WeightRecord
       with clientRecordId after the owner confirms against the display.
+- [ ] T7 App: error banners are scoped to the screen that raised them
+      (device matrix screenshots: Proyectos/Terminales 401 banner shown on
+      Hogar and Ajustes); clear or hide on navigation.
 - [ ] T5 Live: each item verified on the owner's phone.
 
 ## Checks
