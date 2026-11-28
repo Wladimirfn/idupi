@@ -371,6 +371,46 @@ test("parseArgs handles reply and open-alert (alert-actions T1)", () => {
     }
 });
 
+test("parseArgs handles message and contacts (agent-direct-actions T4)", () => {
+    assert.deepEqual(parseArgs(["message", "whatsapp", "mi cachonín amada", "hola", "mi", "amor"]), {
+        command: "message",
+        app: "whatsapp",
+        to: "mi cachonín amada",
+        text: "hola mi amor",
+    });
+    assert.deepEqual(actionFor(parseArgs(["message", "whatsapp", "mi cachonín amada", "hola"])), {
+        type: "message",
+        args: { app: "whatsapp", to: "mi cachonín amada", text: "hola" },
+    });
+    for (const app of ["whatsapp", "telegram", "messenger", "instagram", "sms"]) {
+        assert.equal(parseArgs(["message", app, "Ana", "hola"]).app, app);
+    }
+
+    assert.deepEqual(parseArgs(["contacts", "amada"]), { command: "contacts", query: "amada" });
+    assert.deepEqual(parseArgs(["contacts", "mi", "cachonín", "amada"]), {
+        command: "contacts",
+        query: "mi cachonín amada",
+    });
+    assert.deepEqual(actionFor(parseArgs(["contacts", "amada"])), {
+        type: "contacts",
+        args: { query: "amada" },
+    });
+
+    for (const argv of [
+        ["message"],
+        ["message", "whatsapp"],
+        ["message", "whatsapp", "Ana"],
+        ["message", "whatsapp", "", "hola"],
+        ["message", "whatsapp", "Ana", "   "],
+        ["message", "signal", "Ana", "hola"],
+        ["contacts"],
+        ["contacts", "   "],
+    ]) {
+        assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
+        assert.ok(parseArgs(argv).error, JSON.stringify(argv));
+    }
+});
+
 test("parseArgs covers log, help and unknown input", () => {
     assert.deepEqual(parseArgs(["log"]), { command: "log" });
     assert.equal(parseArgs(["log", "extra"]).command, "help");

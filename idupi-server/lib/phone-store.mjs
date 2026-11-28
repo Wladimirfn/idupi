@@ -60,6 +60,8 @@ export const COMMAND_TYPES = [
     "shell",
     "reply",
     "open-alert",
+    "message",
+    "contacts",
     "wait",
     "status",
 ];
@@ -159,6 +161,14 @@ const MAX_APP_CHARS = 200;
 // captured notification key.
 const MAX_REPLY_KEY_CHARS = 400;
 const MAX_REPLY_ALERT_ID_CHARS = 400;
+// agent-direct-actions T4: `message` names the app and the recipient as the
+// owner said it (1..120 chars); `contacts` searches by text (1..120 chars).
+export const MESSAGE_APPS = ["whatsapp", "telegram", "messenger", "instagram", "sms"];
+export const MAX_MESSAGE_TO_CHARS = 120;
+export const MAX_CONTACTS_QUERY_CHARS = 120;
+export const DEFAULT_CONTACTS_LIMIT = 5;
+export const MIN_CONTACTS_LIMIT = 1;
+export const MAX_CONTACTS_LIMIT = 10;
 const MAX_COMMAND_ERROR_CHARS = 300;
 const MAX_COORDINATE = 100_000;
 const MAX_WAIT_MS = 10_000;
@@ -520,6 +530,43 @@ export function normalizeCommandArgs(type, rawArgs) {
             if (conversationKey !== null) normalized.conversationKey = conversationKey;
             if (alertId !== null) normalized.alertId = alertId;
             return normalized;
+        }
+        case "message": {
+            // agent-direct-actions T4: send text to a recipient the phone
+            // resolves with its contact matcher. `to` is the name as the owner
+            // said it, not a conversation key.
+            rejectUnknownArgs(args, ["app", "to", "text"]);
+            if (!MESSAGE_APPS.includes(args.app)) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    "app must be one of: " + MESSAGE_APPS.join(", "),
+                );
+            }
+            return {
+                app: args.app,
+                to: requireString(args.to, "to", MAX_MESSAGE_TO_CHARS),
+                text: requireString(args.text, "text", MAX_TEXT_CHARS),
+            };
+        }
+        case "contacts": {
+            // agent-direct-actions T4: read-only lookup used only to
+            // disambiguate a recipient.
+            rejectUnknownArgs(args, ["query", "limit"]);
+            const query = requireString(args.query, "query", MAX_CONTACTS_QUERY_CHARS);
+            if (args.limit === undefined) {
+                return { query, limit: DEFAULT_CONTACTS_LIMIT };
+            }
+            if (
+                !Number.isInteger(args.limit) ||
+                args.limit < MIN_CONTACTS_LIMIT ||
+                args.limit > MAX_CONTACTS_LIMIT
+            ) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    `limit must be an integer between ${MIN_CONTACTS_LIMIT} and ${MAX_CONTACTS_LIMIT}`,
+                );
+            }
+            return { query, limit: args.limit };
         }
         case "wait":
             rejectUnknownArgs(args, ["ms"]);

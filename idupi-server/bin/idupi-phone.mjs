@@ -18,6 +18,7 @@ import {
     SETTINGS_SCREENS,
     SHELL_BACKGROUND_MODES,
     SHELL_INFO_TOPICS,
+    MESSAGE_APPS,
     isProtectedShellPackage,
     isValidPackageName,
 } from "../lib/phone-store.mjs";
@@ -49,6 +50,10 @@ Uso:
                                         Responde por la acción rápida de esa conversación
   idupi-phone open-alert <conversationKey|alertId>
                                         Abre el mensaje original o su app
+  idupi-phone message <app> <to> <texto...>
+                                        Envía un mensaje a un contacto (la app:
+                                        whatsapp|telegram|messenger|instagram|sms)
+  idupi-phone contacts <query>          Busca contactos y chats por nombre
   idupi-phone shell info <storage|memory|battery|packages>
                                         Lee el estado del dispositivo con la shell del teléfono
   idupi-phone shell scan                Analiza apps, caché, uso y candidatas a limpiar
@@ -241,6 +246,8 @@ export function parseArgs(argv = []) {
     if (head === "shell") return parseShellArgs(rest);
     if (head === "reply") return parseReplyArgs(rest);
     if (head === "open-alert") return parseOpenAlertArgs(rest);
+    if (head === "message") return parseMessageArgs(rest);
+    if (head === "contacts") return parseContactsArgs(rest);
 
     if (head === "wait") {
         if (rest.length !== 1 || !/^\d+$/.test(rest[0])) {
@@ -396,6 +403,39 @@ function parseOpenAlertArgs(rest) {
     return value.includes("|")
         ? { command: "open-alert", conversationKey: value }
         : { command: "open-alert", alertId: value };
+}
+
+const MESSAGE_USAGE =
+    "Uso: idupi-phone message <" + MESSAGE_APPS.join("|") + "> <to> <texto...>";
+
+/**
+ * `message <app> <to> <text...>`: the recipient is one argv element (quote it
+ * when it has spaces), the text is the remaining words joined. `to` is the name
+ * as the owner said it; the phone resolves it with its contact matcher.
+ */
+function parseMessageArgs(rest) {
+    const args = Array.isArray(rest) ? rest : [];
+    if (args.length < 3) return { command: "help", error: MESSAGE_USAGE };
+    const [app, to, ...words] = args;
+    if (!MESSAGE_APPS.includes(app)) return { command: "help", error: MESSAGE_USAGE };
+    if (typeof to !== "string" || to.trim().length === 0) {
+        return { command: "help", error: MESSAGE_USAGE };
+    }
+    const text = words.join(" ");
+    if (text.trim().length === 0) return { command: "help", error: MESSAGE_USAGE };
+    return { command: "message", app, to, text };
+}
+
+/**
+ * `contacts <query>`: the query is the remaining words joined, so an unquoted
+ * name works. The phone answers `name<TAB>score<TAB>sources<TAB>phone`.
+ */
+function parseContactsArgs(rest) {
+    const usage = "Uso: idupi-phone contacts <query>";
+    const args = Array.isArray(rest) ? rest : [];
+    const query = args.join(" ");
+    if (query.trim().length === 0) return { command: "help", error: usage };
+    return { command: "contacts", query };
 }
 
 const CALENDAR_USAGE =
@@ -1901,6 +1941,13 @@ export function actionFor(parsed) {
             if (parsed.alertId) args.alertId = parsed.alertId;
             return { type: "open-alert", args };
         }
+        case "message":
+            return {
+                type: "message",
+                args: { app: parsed.app, to: parsed.to, text: parsed.text },
+            };
+        case "contacts":
+            return { type: "contacts", args: { query: parsed.query } };
         case "wait":
             return { type: "wait", args: { ms: parsed.ms } };
         case "screen":

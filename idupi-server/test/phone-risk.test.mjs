@@ -41,6 +41,8 @@ test("reading, waiting and navigation commands are never gated", () => {
         // alert-actions T1: opening an alert is navigation.
         { type: "open-alert", args: { conversationKey: "whatsapp|Gustavo" } },
         { type: "open-alert", args: { alertId: "inb-1a2b3c4d5e6f" } },
+        // agent-direct-actions T4: a contact lookup is a read.
+        { type: "contacts", args: { query: "amada", limit: 5 } },
     ];
     for (const command of free) {
         const verdict = classifyCommand(command);
@@ -376,6 +378,20 @@ test("reply is an outbound message with the type_submit reason", () => {
     assert.equal(verdict.gated, true);
     assert.equal(verdict.category, "message");
     assert.equal(verdict.reason, "type_submit");
+});
+
+test("message is an outbound message and contacts is a free read (agent-direct-actions T4)", () => {
+    const message = classifyCommand({
+        type: "message",
+        args: { app: "whatsapp", to: "mi cachonín amada", text: "hola" },
+    });
+    assert.equal(message.gated, true);
+    assert.equal(message.category, "message");
+    assert.equal(message.reason, RISK_REASONS.typeSubmit);
+
+    const contacts = classifyCommand({ type: "contacts", args: { query: "amada", limit: 5 } });
+    assert.equal(contacts.gated, false);
+    assert.equal(contacts.reason, "free");
 });
 
 // --- typed shell command (phone-shell, T4) --------------------------------

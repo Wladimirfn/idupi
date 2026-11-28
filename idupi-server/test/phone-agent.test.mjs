@@ -448,6 +448,34 @@ test("the prompt documents reply, open-alert and the resourceful ethos (T1)", ()
     assert.match(prompt, /a number selects that item/i);
 });
 
+test("the prompt documents message and contacts and the direct-send rules (T4)", () => {
+    const prompt = buildPhonePrompt({ text: "envía hola a mi cachonín amada", cliPath: CLI });
+
+    // One command for a send, never UI navigation.
+    assert.match(prompt, /ONE `message` command/);
+    assert.match(prompt, /message <whatsapp\|telegram\|messenger\|instagram\|sms>/);
+    assert.match(prompt, /No opening the app, no searching, no tapping through the UI/);
+    assert.match(prompt, /fails with "no path"/);
+
+    // contacts only to disambiguate.
+    assert.match(prompt, /`contacts <query>` only to disambiguate/);
+    assert.match(prompt, /`ambiguous: A \| B \| C`/);
+    assert.match(prompt, /ask the owner ONCE/);
+    assert.match(prompt, /not found/);
+
+    // No call unless the request clearly asks to call.
+    assert.match(prompt, /Never place a call unless the request clearly asks to call/);
+    assert.match(prompt, /llama, llámala, llámalo, llamar a, haz una llamada/);
+
+    // Pending request wins; a dictation error is part of the name.
+    assert.match(prompt, /pending request in the earlier conversation wins/i);
+    assert.match(prompt, /is part of that name/i);
+    assert.match(prompt, /"llamada" for "Amada"/);
+
+    // The resourceful ethos stays.
+    assert.match(prompt, /Ethos: be resourceful/);
+});
+
 test("the alert prompt carries the owner style block and cannot be forged", () => {
     const prompt = buildPhonePrompt({
         text: "envíale que sí se puede",
