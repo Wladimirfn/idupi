@@ -48,7 +48,7 @@ auto-approved in owner turns).
       marker is settled (re-post the decision) instead of inserting again;
       undo removes the marker. Tests.
 - [x] T3 Docs: record A03 as accepted owner-requested behavior in the PR.
-- [ ] T4 Push the 5 stacked PRs (alerts, notify + direct actions,
+- [x] T4 Push the 5 stacked PRs (alerts, notify + direct actions,
       deliveries + guardian, home, polish + scale).
 
 ## Checks
@@ -63,3 +63,4 @@ auto-approved in owner turns).
 | T1 | 7a9a83c | work-2: money foreground wins for every tap/long_press and `type --submit`; send-money phrases; stale comment fixed; docs/phone.md. `node --test` phone-risk/store/routes/agent 147 ok; parent re-run phone-risk+store 88 ok. Live after the next server restart (a live PTY was open, restart deferred). |
 | T2 | b38d39b | work-1: `CalendarAutoAcceptMarkers` (SharedPreferences in production), re-post instead of re-insert, UNDONE marker for failed reject. RED 4/4 then green; `:app:testDebugUnitTest :app:assembleRelease` 1986 ok. |
 | T3 | - | A03 recorded as accepted owner-requested behavior (table above + PR body). |
+| T4 | - | Pushed to Wladimirfn/idupi; stacked PRs #34 (alerts, base main) -> #35 (notify + direct) -> #36 (deliveries + guardian) -> #37 (home) -> #38 (polish + security). Merge in order; idubox migration still pending with the owner. |
