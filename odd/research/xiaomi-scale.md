@@ -38,3 +38,21 @@ clientRecordId for idempotence; show source and "estimado".
 Label under the scale / Xiaomi Home device details; or an explicit scan
 while the owner steps on it: 0x181D weight-only, 0x181B composition (old),
 0xFE95 + product id S400.
+
+## Owner's scale: Xiaomi Smart Scale S200 (MJTZC02YM), follow-up 2026-11-28
+
+- Weight-only (no impedance/body fat), Xiaomi Home only, no documented
+  Health Connect path (V/A).
+- xiaomi-ble device table: product ids 0x45C9, 0x4C04, 0x4DCB; MiBeacon
+  0xFE95; encrypted object 0x4E16 = profile byte + uint32 LE weight / 100 kg
+  + timestamp; needs the 16-byte bindkey (Xiaomi Cloud Tokens Extractor).
+  ESPHome xiaomi_body_scale and openScale (XiaomiS800Lib, GPL) handle S200.
+- Conflict: a `xiaomi.scales.ms113` / 0x4DCB report saw only idle FE95
+  adverts; an authenticated GATT route exists (Scuner/xiaomiS200_reversing_connection,
+  12-byte login token, not the bindkey). Passive decoding may not work on
+  every revision.
+- Ranked: 1) passive BLE + bindkey (medium); 2) authenticated GATT
+  (experimental, high); 3) Home Assistant; 4) manual entry.
+- First step: consented live capture of FE95 frames while the owner steps on
+  the scale (product id, frame control, counter, raw hex; never log the key
+  or the full MAC), confirm against the display before writing WeightRecord.
