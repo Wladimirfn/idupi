@@ -41,8 +41,8 @@ android {
         // "which APK am I running" is answerable from the system settings.
         // Same-versionCode installs get silently skipped by some phone
         // installers -- that is how a stale build masqueraded as the new one.
-        versionCode = 106
-        versionName = "2.05-xiaomi-pc"
+        versionCode = 107
+        versionName = "2.06"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
