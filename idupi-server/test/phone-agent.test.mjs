@@ -432,6 +432,27 @@ test("the prompt teaches the Xiaomi devices rules (T5)", () => {
     assert.match(prompt, /TV care playbook \(advisor rule, binding\)/);
 });
 
+test("the prompt teaches the PC-assisted account link (T9)", () => {
+    const prompt = buildPhonePrompt({ text: "vincula mi cuenta Xiaomi", cliPath: CLI });
+
+    // The account-link playbook names the exact trigger phrases.
+    assert.match(prompt, /Xiaomi account link playbook/);
+    assert.match(prompt, /"vincula mi cuenta Xiaomi"/);
+    assert.match(prompt, /"conecta Xiaomi"/);
+    // The agent runs the one CLI command, tells the owner to open the link on
+    // the phone, then waits and reports the count.
+    assert.match(prompt, /run `xiaomi link`/);
+    assert.match(prompt, /open the link that arrives on the phone/i);
+    assert.match(prompt, /wait .*ready/i);
+    assert.match(prompt, /report the device count|how many devices/i);
+    // It is owner-only, so it runs in the owner's turn like any non-money step.
+    assert.match(prompt, /owner-only/);
+    // The allowlist lists the new command.
+    assert.match(prompt, /xiaomi \[link\|status\]/);
+    // The link is not printed as a secret and no credentials are ever handled.
+    assert.match(prompt, /never print|does not print|no secrets/i);
+});
+
 test("recent turns are selected by window, count and current id", () => {
     const now = new Date("2026-11-27T15:00:00.000Z");
     const turns = [

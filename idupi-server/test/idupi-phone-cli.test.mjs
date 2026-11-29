@@ -31,6 +31,7 @@ import {
     formatHealthSummary,
     formatPhoneStatus,
     formatProposalCreated,
+    formatXiaomiLink,
     parseArgs,
     turnGrantHeader,
 } from "../bin/idupi-phone.mjs";
@@ -830,6 +831,89 @@ test("parseArgs handles devices get and the Xiaomi do actions (T5)", () => {
         "power", "mode", "fan_level", "brightness", "target_temperature", "action",
     ]) {
         assert.ok(usage.includes(doAction), doAction);
+    }
+});
+
+test("parseArgs handles the Xiaomi account link (T9)", () => {
+    assert.deepEqual(parseArgs(["xiaomi", "link"]), { command: "xiaomi", action: "link" });
+    assert.deepEqual(parseArgs(["xiaomi", "status"]), {
+        command: "xiaomi",
+        action: "status",
+        json: false,
+    });
+    assert.deepEqual(parseArgs(["xiaomi", "status", "--json"]), {
+        command: "xiaomi",
+        action: "status",
+        json: true,
+    });
+    for (const argv of [
+        ["xiaomi"],
+        ["xiaomi", "link", "extra"],
+        ["xiaomi", "connect"],
+        ["xiaomi", "status", "--nope"],
+    ]) {
+        const parsed = parseArgs(argv);
+        assert.equal(parsed.command, "help", argv.join(" "));
+        assert.ok(parsed.error, argv.join(" "));
+    }
+
+    // A subcommand is required; the usage hint names the command it belongs to.
+    assert.match(parseArgs(["xiaomi"]).error, /xiaomi/i);
+});
+
+test("formatXiaomiLink prints states and the device count, never a secret", () => {
+    const waiting = formatXiaomiLink({
+        linkId: "xln-abc123def456",
+        state: "waiting",
+        regionsDone: 0,
+        regionsTotal: 8,
+        deviceCount: 0,
+        expiresAt: "2026-11-29T12:10:00.000Z",
+    });
+    assert.match(waiting, /Esperando/);
+    assert.match(waiting, /0\/8/);
+
+    const scanning = formatXiaomiLink({
+        linkId: "xln-abc123def456",
+        state: "scanning",
+        regionsDone: 3,
+        regionsTotal: 8,
+        deviceCount: 1,
+    });
+    assert.match(scanning, /3\/8/);
+
+    const ready = formatXiaomiLink({
+        linkId: "xln-abc123def456",
+        state: "ready",
+        regionsDone: 8,
+        regionsTotal: 8,
+        deviceCount: 4,
+    });
+    assert.match(ready, /4 dispositivos|4 devices/);
+
+    const failed = formatXiaomiLink({
+        linkId: "xln-abc123def456",
+        state: "failed",
+        regionsDone: 0,
+        regionsTotal: 8,
+        deviceCount: 0,
+        error: "El código QR venció. Genera uno nuevo.",
+    });
+    assert.match(failed, /El código QR venció/);
+
+    const expired = formatXiaomiLink({
+        linkId: "xln-abc123def456",
+        state: "expired",
+        regionsDone: 8,
+        regionsTotal: 8,
+        deviceCount: 0,
+    });
+    assert.match(expired, /venci/i);
+
+    // A device count is all the CLI ever prints about the payload.
+    const readyText = JSON.stringify(ready);
+    for (const secret of ["token", "beaconkey", "ssecurity", "serviceToken"]) {
+        assert.equal(readyText.includes(secret), false, secret);
     }
 });
 

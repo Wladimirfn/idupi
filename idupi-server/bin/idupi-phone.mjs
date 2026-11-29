@@ -154,6 +154,10 @@ Uso:
                                         Estado y emparejamiento de ADB inalámbrico
   idupi-phone log                       Últimos comandos
   idupi-phone approvals [--json]        Aprobaciones pendientes en el teléfono
+  idupi-phone xiaomi link               Vincula tu cuenta Xiaomi con ayuda de la PC
+                                        (abre el enlace en el teléfono; nunca imprime
+                                        tokens ni claves)
+  idupi-phone xiaomi status [--json]    Estado del enlace Xiaomi en curso
   idupi-phone help                      Muestra esta ayuda
 
 El control debe estar activo en la app: permiso de accesibilidad e interruptor
@@ -345,6 +349,7 @@ export function parseArgs(argv = []) {
 
     if (head === "calendar") return parseCalendarArgs(rest);
     if (head === "health") return parseHealthArgs(rest);
+    if (head === "xiaomi") return parseXiaomiArgs(rest);
 
     if (Object.prototype.hasOwnProperty.call(GLOBAL_SHORTCUTS, head)) {
         if (rest.length > 0) {
@@ -1061,6 +1066,30 @@ function parseHealthAdbArgs(tail) {
     return { command: "help", error: HEALTH_USAGE };
 }
 
+const XIAOMI_USAGE = "Uso: idupi-phone xiaomi link | idupi-phone xiaomi status [--json]";
+
+/**
+ * `xiaomi link` starts a PC-assisted account link; `xiaomi status` reports the
+ * one in flight. Neither prints a token or a key: `link` prints the URL the
+ * phone must open and then polls the state until it is ready/failed.
+ */
+function parseXiaomiArgs(rest) {
+    const args = Array.isArray(rest) ? rest : [];
+    const [action, ...tail] = args;
+    if (action === "link") {
+        if (tail.length > 0) return { command: "help", error: XIAOMI_USAGE };
+        return { command: "xiaomi", action: "link" };
+    }
+    if (action === "status") {
+        if (tail.length === 0) return { command: "xiaomi", action: "status", json: false };
+        if (tail.length === 1 && tail[0] === "--json") {
+            return { command: "xiaomi", action: "status", json: true };
+        }
+        return { command: "help", error: XIAOMI_USAGE };
+    }
+    return { command: "help", error: XIAOMI_USAGE };
+}
+
 // --- pure formatting -------------------------------------------------------
 
 /** One decimal, binary units. Invalid input degrades to "?". */
@@ -1406,6 +1435,44 @@ export function formatApprovals(payload, nowMs = Date.now()) {
         );
     }
     return lines.join("\n");
+}
+
+// --- Xiaomi link formatting (T9) -------------------------------------------
+
+const XIAOMI_STATE_LABELS = {
+    waiting: "Esperando que abras el enlace en el teléfono",
+    scanning: "Buscando tus dispositivos en Xiaomi",
+    ready: "Listo",
+    failed: "Falló",
+    expired: "El enlace venció",
+    claimed: "Los dispositivos ya se reclamaron",
+};
+
+/**
+ * One-line status of a Xiaomi link. It reads only the state fields the status
+ * endpoint returns; a token, beaconkey or login URL never reaches this text.
+ */
+export function formatXiaomiLink(link) {
+    const value = link && typeof link === "object" ? link : {};
+    const state = String(value.state ?? "");
+    const label = XIAOMI_STATE_LABELS[state] || state || "Desconocido";
+    const done = Number.isInteger(value.regionsDone) ? value.regionsDone : 0;
+    const total = Number.isInteger(value.regionsTotal) ? value.regionsTotal : 0;
+    const count = Number.isInteger(value.deviceCount) ? value.deviceCount : 0;
+    const table = total > 0 ? `Regiones ${done}/${total}` : "";
+
+    if (state === "ready" || state === "claimed") {
+        const devices = count === 1 ? "1 dispositivo" : `${count} dispositivos`;
+        return `${label}: ${devices}.`;
+    }
+    if (state === "failed") {
+        const detail = typeof value.error === "string" && value.error ? value.error : "sin detalle";
+        return `${label}: ${detail}`;
+    }
+    if (state === "expired") {
+        return `${label}. Inicia la vinculación de nuevo.`;
+    }
+    return table ? `${label} (${table}).` : `${label}.`;
 }
 
 // --- calendar formatting (phone-calendar, T1) ------------------------------
@@ -2278,6 +2345,99 @@ async function runHealth(parsed) {
     fail("Comando de salud no reconocido.");
 }
 
+// --- Xiaomi link API calls (T9) -------------------------------------------
+
+const XIAOMI_POLL_INTERVAL_MS = 1_500;
+// The link TTL is 10 min; the CLI budget is a little longer so the last poll
+// always observes the terminal state instead of cutting off early.
+const XIAOMI_LINK_BUDGET_MS = 11 * 60 * 1000;
+
+/**
+ * Calls one Xiaomi link route. Never prints or logs a body that could carry a
+ * token: `link` and `status` only ever JSON-stringify the parsed status, whose
+ * shape has no secrets.
+ */
+async function xiaomiRequest(method, path, body) {
+    let res;
+    try {
+        res = await apiRequest(method, path, body, HTTP_TIMEOUT_MS);
+    } catch {
+        fail(serverUnreachable());
+    }
+    if (res.status === 401) fail(TOKEN_REJECTED);
+    return res;
+}
+
+async function fetchXiaomiStatus(id) {
+    const res = await xiaomiRequest("GET", `/api/v1/xiaomi/link/${encodeURIComponent(id)}`);
+    if (res.status === 404) fail("El enlace Xiaomi ya no existe en el servidor.");
+    if (res.status !== 200) fail(`IDUPI respondió HTTP ${res.status}.`);
+    if (!res.json || typeof res.json !== "object") {
+        fail("IDUPI devolvió una respuesta inesperada.");
+    }
+    return res.json;
+}
+
+async function runXiaomi(parsed) {
+    if (parsed.action === "status") {
+        const active = await xiaomiRequest("GET", "/api/v1/xiaomi/link/active");
+        if (active.status === 404) {
+            if (parsed.json) {
+                writeOut(JSON.stringify({ state: "none" }, null, 2) + "\n");
+            } else {
+                writeOut("No hay un enlace Xiaomi en curso.\n");
+            }
+            return;
+        }
+        if (active.status !== 200 || !active.json || typeof active.json !== "object") {
+            fail(`IDUPI respondió HTTP ${active.status}.`);
+        }
+        if (parsed.json) {
+            writeOut(JSON.stringify(active.json, null, 2) + "\n");
+            return;
+        }
+        writeOut(formatXiaomiLink(active.json) + "\n");
+        return;
+    }
+
+    if (parsed.action === "link") {
+        const created = await xiaomiRequest("POST", "/api/v1/xiaomi/link");
+        if (created.status !== 201 || !created.json?.linkId) {
+            const detail = created.json && typeof created.json.error === "string"
+                ? `: ${created.json.error}`
+                : "";
+            fail(`No se pudo iniciar la vinculación (HTTP ${created.status})${detail}.`);
+        }
+        // The URL is the only thing the owner must open; it is printed because
+        // it travels to the phone anyway, and it is never a token.
+        writeOut("Abre este enlace en el teléfono para iniciar sesión en Xiaomi:\n");
+        writeOut(`${created.json.loginUrl}\n\n`);
+        writeOut("Esperando el inicio de sesión y la búsqueda de dispositivos...\n");
+
+        const deadline = Date.now() + XIAOMI_LINK_BUDGET_MS;
+        for (;;) {
+            const status = await fetchXiaomiStatus(created.json.linkId);
+            if (status.state === "ready") {
+                writeOut(formatXiaomiLink(status) + "\n");
+                writeOut("En el teléfono, entra en Ajustes > Cuentas > Xiaomi y toca Importar.\n");
+                return;
+            }
+            if (status.state === "failed") {
+                fail(formatXiaomiLink(status));
+            }
+            if (status.state === "expired" || status.state === "claimed") {
+                fail(formatXiaomiLink(status));
+            }
+            if (Date.now() >= deadline) {
+                fail("El enlace Xiaomi no terminó a tiempo. Inténtalo de nuevo.");
+            }
+            await sleep(XIAOMI_POLL_INTERVAL_MS);
+        }
+    }
+
+    fail("Comando de Xiaomi no reconocido.");
+}
+
 /**
  * Maps a parsed CLI command to the queue type and args. Pure so the CLI tests
  * cover the wire shape the agent's `settings` calls produce (T7).
@@ -2417,6 +2577,11 @@ async function main() {
 
     if (parsed.command === "health") {
         await runHealth(parsed);
+        return;
+    }
+
+    if (parsed.command === "xiaomi") {
+        await runXiaomi(parsed);
         return;
     }
 
