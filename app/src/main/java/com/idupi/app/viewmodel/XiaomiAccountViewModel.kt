@@ -3,6 +3,8 @@ package com.idupi.app.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.idupi.app.data.connection.ConnectionStorage
+import com.idupi.app.data.xiaomi.XiaomiImporter
 import com.idupi.app.data.xiaomi.cloud.LoginResult
 import com.idupi.app.data.xiaomi.cloud.OkHttpXiaomiTransport
 import com.idupi.app.data.xiaomi.cloud.PasswordLoginResult
@@ -15,6 +17,15 @@ import com.idupi.app.data.xiaomi.cloud.XiaomiLog
 import com.idupi.app.data.xiaomi.cloud.XiaomiLoginClient
 import com.idupi.app.data.xiaomi.cloud.XiaomiSession
 import com.idupi.app.data.xiaomi.cloud.XiaomiWebChallengeType
+import com.idupi.app.data.xiaomi.pclink.KtorXiaomiPcLinkTransport
+import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkApi
+import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkClient
+import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkErrors
+import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkException
+import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkMachine
+import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkPhase
+import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkStart
+import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkUi
 import com.idupi.app.data.xiaomi.store.XiaomiAccountMetaStore
 import com.idupi.app.data.xiaomi.store.XiaomiBleKeyStore
 import com.idupi.app.data.xiaomi.store.XiaomiBleKeys
@@ -23,10 +34,13 @@ import com.idupi.app.data.xiaomi.store.XiaomiStoredDevice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -71,38 +85,43 @@ data class XiaomiAccountState(
     val webLoginRequest: XiaomiWebLoginRequest? = null,
     val browserLoginUrl: String? = null,
     val lastImportAtMillis: Long? = null,
+    /** The saved PC profile allows the "Vincular con ayuda del PC" route (T9). */
+    val pcLinkAvailable: Boolean = false,
+    /** One PC-assisted link in flight, or its terminal card (T9). */
+    val pcLink: XiaomiPcLinkUi? = null,
     val message: String? = null,
     val error: Boolean = false,
     val busy: Boolean = false,
 )
 
-sealed interface XiaomiImportOutcome {
-    data class Saved(val message: String) : XiaomiImportOutcome
-    data class Failed(val message: String) : XiaomiImportOutcome
-}
-
 /**
- * "Cuentas > Xiaomi": links an account through Xiaomi's own login page in an
- * in-app WebView (T8), with QR and password as secondary routes, imports the
+ * "Cuentas > Xiaomi": links an account through the PC (T9, primary) or Xiaomi's
+ * own login page in an in-app WebView (T8, kept as experimental), imports the
  * selected devices and keeps only the device keys, encrypted on this phone.
- * The login session, the cookies and the QR link are dropped as soon as the
- * device scan finishes.
+ * The login session, the cookies, the QR link and the PC link URL are dropped
+ * as soon as the device scan finishes.
  */
 class XiaomiAccountViewModel(application: Application) : AndroidViewModel(application) {
 
     private val deviceStore = XiaomiDeviceStore(application)
     private val keyStore = XiaomiBleKeyStore(application)
     private val metaStore = XiaomiAccountMetaStore(application)
+    private val connectionStorage = ConnectionStorage(application)
 
     private var loginClient: XiaomiLoginClient? = null
     private var loginJob: Job? = null
     private var scanJob: Job? = null
+    private var pcLinkJob: Job? = null
+
+    /** The link this phone already claimed, so a late READY cannot claim twice. */
+    private var claimedPcLinkId: String? = null
 
     private val _state = MutableStateFlow(XiaomiAccountState())
     val state: StateFlow<XiaomiAccountState> = _state.asStateFlow()
 
     init {
         refreshStored()
+        refreshPcLinkAvailability()
     }
 
     // --- Stored data --------------------------------------------------------
@@ -120,6 +139,258 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
                 )
             }
         }
+    }
+
+    // --- PC-assisted link (T9) ----------------------------------------------
+
+    /** Whether the saved connection profile can offer the PC route at all. */
+    fun refreshPcLinkAvailability() {
+        _state.update { it.copy(pcLinkAvailable = connectionStorage.hasConfiguredServer()) }
+    }
+
+    /**
+     * The Xiaomi screen opened: resume an agent-started link (T9). The link
+     * lives on the PC, so it is discovered with GET /link/active; the contract's
+     * 404 is a quiet "no link", not an error shown to the owner.
+     */
+    fun refreshActiveLink() {
+        refreshPcLinkAvailability()
+        if (!_state.value.pcLinkAvailable) return
+        if (_state.value.pcLink != null) return
+        if (pcLinkJob?.isActive == true) return
+        pcLinkJob = viewModelScope.launch {
+            val client = pcLinkClient() ?: return@launch
+            val active = try {
+                withContext(Dispatchers.IO) { client.activeLink() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (active == null) return@launch
+            adoptPcLink(active, resumed = true)
+            pollPcLink(client)
+        }
+    }
+
+    /**
+     * "Conectar"/"Volver a importar" from the Cuentas hub: resume an active link
+     * or start a new one. The contract says a new link cancels the old one.
+     */
+    fun startOrResumePcLink() {
+        refreshPcLinkAvailability()
+        val current = _state.value.pcLink
+        if (current != null && current.active) return
+        if (!_state.value.pcLinkAvailable) {
+            _state.update { it.copy(message = PC_NEEDS_CONNECTION, error = true) }
+            return
+        }
+        pcLinkJob?.cancel()
+        pcLinkJob = viewModelScope.launch {
+            val client = pcLinkClient() ?: return@launch
+            val active = try {
+                withContext(Dispatchers.IO) { client.activeLink() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (active != null) {
+                adoptPcLink(active, resumed = true)
+                pollPcLink(client)
+            } else {
+                startPcLinkWith(client)
+            }
+        }
+    }
+
+    /** "Vincular con ayuda del PC" (T9, recommended). */
+    fun startPcLink() {
+        refreshPcLinkAvailability()
+        if (!_state.value.pcLinkAvailable) {
+            _state.update { it.copy(message = PC_NEEDS_CONNECTION, error = true) }
+            return
+        }
+        pcLinkJob?.cancel()
+        pcLinkJob = viewModelScope.launch {
+            val client = pcLinkClient() ?: return@launch
+            startPcLinkWith(client)
+        }
+    }
+
+    private suspend fun startPcLinkWith(client: XiaomiPcLinkApi) {
+        _state.update {
+            it.copy(
+                pcLink = null,
+                candidates = emptyList(),
+                selectedDids = emptySet(),
+                message = null,
+                error = false,
+                busy = true,
+            )
+        }
+        val link = try {
+            withContext(Dispatchers.IO) { client.startLink() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(busy = false, message = XiaomiPcLinkErrors.message(e), error = true)
+            }
+            return
+        }
+        adoptPcLink(link, resumed = false)
+        pollPcLink(client)
+    }
+
+    /** The phone opened the login page once; the card can open it again. */
+    fun pcLinkLoginOpened() {
+        _state.update { state ->
+            val link = state.pcLink ?: return@update state
+            state.copy(pcLink = link.copy(openLoginRequested = false))
+        }
+    }
+
+    /** "Cancelar" from the card: DELETE the link on the PC and forget it here. */
+    fun cancelPcLink() {
+        val link = _state.value.pcLink ?: return
+        pcLinkJob?.cancel()
+        pcLinkJob = null
+        _state.update { it.copy(pcLink = null, busy = false) }
+        if (link.phase == XiaomiPcLinkPhase.CLAIMED || link.phase == XiaomiPcLinkPhase.EXPIRED) {
+            return
+        }
+        viewModelScope.launch {
+            val client = pcLinkClient() ?: return@launch
+            runCatching { withContext(Dispatchers.IO) { client.cancel(link.linkId) } }
+            XiaomiDiag.pcLinkCancelled()
+        }
+    }
+
+    /** Close a failed/expired card without touching the PC. */
+    fun dismissPcLink() {
+        pcLinkJob?.cancel()
+        pcLinkJob = null
+        _state.update { it.copy(pcLink = null, busy = false) }
+    }
+
+    private fun adoptPcLink(link: XiaomiPcLinkStart, resumed: Boolean) {
+        claimedPcLinkId = null
+        _state.update {
+            it.copy(
+                pcLink = XiaomiPcLinkMachine.started(link, resumed),
+                pcLinkAvailable = true,
+                busy = false,
+                message = null,
+                error = false,
+            )
+        }
+        XiaomiDiag.pcLinkStarted(resumed)
+    }
+
+    /**
+     * Polls GET /link/:id while the PC scans, then claims once. The link is one
+     * shot: [claimedPcLinkId] and the machine's sticky CLAIMED phase both stop a
+     * second claim even if a stale READY arrives while the claim is in flight.
+     */
+    private suspend fun pollPcLink(client: XiaomiPcLinkApi) {
+        val deadline = System.currentTimeMillis() + PC_LINK_TTL_MS
+        var failures = 0
+        var lastPhase: XiaomiPcLinkPhase? = null
+        while (currentCoroutineContext().isActive) {
+            val session = _state.value.pcLink ?: return
+            if (session.terminal) return
+            if (System.currentTimeMillis() > deadline) {
+                updatePcLink(XiaomiPcLinkMachine.failed(session, PC_LINK_EXPIRED))
+                return
+            }
+            delay(PC_LINK_POLL_MILLIS)
+            val status = try {
+                withContext(Dispatchers.IO) { client.status(session.linkId) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: XiaomiPcLinkException.NotFound) {
+                updatePcLink(XiaomiPcLinkMachine.gone(session))
+                return
+            } catch (e: XiaomiPcLinkException.Gone) {
+                updatePcLink(XiaomiPcLinkMachine.gone(session))
+                return
+            } catch (e: Exception) {
+                failures += 1
+                if (failures >= PC_LINK_MAX_FAILURES) {
+                    updatePcLink(XiaomiPcLinkMachine.failed(session, XiaomiPcLinkErrors.message(e)))
+                    return
+                }
+                continue
+            }
+            failures = 0
+            val updated = XiaomiPcLinkMachine.applyStatus(session, status)
+            updatePcLink(updated)
+            if (updated.phase != lastPhase) {
+                XiaomiDiag.pcLinkState(
+                    state = status.state,
+                    regionsDone = updated.regionsDone,
+                    regionsTotal = updated.regionsTotal,
+                    deviceCount = updated.deviceCount,
+                )
+                lastPhase = updated.phase
+            }
+            if (updated.isClaimable) {
+                claimPcLink(client, updated)
+                return
+            }
+            if (!updated.active) return
+        }
+    }
+
+    private suspend fun claimPcLink(client: XiaomiPcLinkApi, session: XiaomiPcLinkUi) {
+        if (claimedPcLinkId == session.linkId) return
+        claimedPcLinkId = session.linkId
+        val claim = try {
+            withContext(Dispatchers.IO) { client.claim(session.linkId) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: XiaomiPcLinkException.NotFound) {
+            updatePcLink(XiaomiPcLinkMachine.gone(session))
+            return
+        } catch (e: XiaomiPcLinkException.Gone) {
+            updatePcLink(XiaomiPcLinkMachine.gone(session))
+            return
+        } catch (e: Exception) {
+            updatePcLink(XiaomiPcLinkMachine.failed(session, XiaomiPcLinkErrors.message(e)))
+            return
+        }
+        val candidates = claim.devices.map { it.toCandidate() }
+        XiaomiDiag.pcLinkClaimed(candidates.size)
+        _state.update {
+            it.copy(
+                pcLink = XiaomiPcLinkMachine.claimed(session, claim),
+                stage = if (candidates.isEmpty()) {
+                    XiaomiAccountStage.IDLE
+                } else {
+                    XiaomiAccountStage.CANDIDATES
+                },
+                candidates = candidates,
+                selectedDids = candidates.map { candidate -> candidate.did }.toSet(),
+                busy = false,
+                message = when {
+                    candidates.isNotEmpty() -> "Se encontraron ${candidates.size} dispositivos."
+                    else -> "La cuenta no tiene dispositivos Xiaomi."
+                },
+                error = false,
+            )
+        }
+    }
+
+    private fun updatePcLink(link: XiaomiPcLinkUi) {
+        _state.update { it.copy(pcLink = link, busy = false) }
+    }
+
+    private suspend fun pcLinkClient(): XiaomiPcLinkApi? = withContext(Dispatchers.IO) {
+        // Reading the profile decrypts the bearer token; keep it off the main thread.
+        val profile = connectionStorage.getProfile() ?: return@withContext null
+        if (profile.host.isBlank()) return@withContext null
+        XiaomiPcLinkClient(KtorXiaomiPcLinkTransport(profile))
     }
 
     // --- WebView login (primary) --------------------------------------------
@@ -433,9 +704,9 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
         }
         _state.update { it.copy(busy = true, message = null, error = false) }
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                importCandidates(chosen).also { result ->
-                    if (result is XiaomiImportOutcome.Saved) {
+            val imported = withContext(Dispatchers.IO) {
+                XiaomiImporter.import(deviceStore, keyStore, chosen).also { result ->
+                    if (result != null) {
                         metaStore.recordImport(System.currentTimeMillis())
                     }
                 }
@@ -443,6 +714,7 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
             val devices = withContext(Dispatchers.IO) { deviceStore.load() }
             val keys = withContext(Dispatchers.IO) { keyStore.loadAll() }
             val lastImport = withContext(Dispatchers.IO) { metaStore.lastImportAtMillis() }
+            claimedPcLinkId = null
             _state.update {
                 it.copy(
                     stage = XiaomiAccountStage.IDLE,
@@ -451,47 +723,17 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
                     importedDevices = devices,
                     storedKeys = keys,
                     lastImportAtMillis = lastImport,
+                    // The PC link was claimed and imported: its card is gone.
+                    pcLink = null,
                     busy = false,
-                    message = when (outcome) {
-                        is XiaomiImportOutcome.Saved -> outcome.message
-                        is XiaomiImportOutcome.Failed -> outcome.message
+                    message = when (imported) {
+                        null -> "No se pudieron guardar los dispositivos en este teléfono."
+                        else -> XiaomiImporter.message(imported)
                     },
-                    error = outcome is XiaomiImportOutcome.Failed,
+                    error = imported == null,
                 )
             }
         }
-    }
-
-    private fun importCandidates(chosen: List<XiaomiDeviceCandidate>): XiaomiImportOutcome {
-        val devicesSaved = deviceStore.upsert(chosen.map { it.toStored() })
-        if (!devicesSaved) {
-            return XiaomiImportOutcome.Failed("No se pudieron guardar los dispositivos en este teléfono.")
-        }
-        var savedKeys = 0
-        var skippedKeys = 0
-        for (candidate in chosen) {
-            val keyHex = candidate.beaconKey
-            if (!candidate.isBluetooth || keyHex.isNullOrBlank()) continue
-            val key = XiaomiBleKeyStore.parseKeyHex(keyHex)
-            if (key == null || candidate.mac.isBlank()) {
-                skippedKeys += 1
-                continue
-            }
-            if (keyStore.saveForMac(candidate.mac, key)) {
-                savedKeys += 1
-            } else {
-                skippedKeys += 1
-            }
-        }
-        val message = buildString {
-            append("Se importaron ${chosen.size} dispositivos")
-            if (savedKeys > 0) append(" y $savedKeys llaves")
-            append(".")
-            if (skippedKeys > 0) {
-                append(" $skippedKeys llaves no se guardaron porque el dispositivo no trae MAC válida.")
-            }
-        }
-        return XiaomiImportOutcome.Saved(message)
     }
 
     // --- Extractor text and manual keys ------------------------------------
@@ -597,13 +839,24 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
 
     /** "Quitar" from Ajustes > Cuentas: drop every imported device and key. */
     fun removeAllXiaomi() {
+        val link = _state.value.pcLink
         cancelJobs()
+        pcLinkJob?.cancel()
+        pcLinkJob = null
         loginClient = null
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 deviceStore.clear()
                 keyStore.clear()
                 metaStore.clear()
+                if (link != null &&
+                    link.phase != XiaomiPcLinkPhase.CLAIMED &&
+                    link.phase != XiaomiPcLinkPhase.EXPIRED
+                ) {
+                    pcLinkClient()?.let { client ->
+                        runCatching { client.cancel(link.linkId) }
+                    }
+                }
             }
             val devices = withContext(Dispatchers.IO) { deviceStore.load() }
             val keys = withContext(Dispatchers.IO) { keyStore.loadAll() }
@@ -622,6 +875,7 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
                     scanProgress = null,
                     webLoginRequest = null,
                     browserLoginUrl = null,
+                    pcLink = null,
                     busy = false,
                     message = "Cuenta quitada. Se borraron los dispositivos y las llaves importadas.",
                     error = false,
@@ -670,6 +924,8 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
 
     override fun onCleared() {
         cancelJobs()
+        pcLinkJob?.cancel()
+        pcLinkJob = null
         loginClient = null
         super.onCleared()
     }
@@ -679,5 +935,11 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
         const val QR_UNAVAILABLE = "No se pudo conectar con Xiaomi. Revisa la conexión."
         const val PASSWORD_UNAVAILABLE = "No se pudo iniciar sesión. Revisa la conexión."
         const val SCAN_FAILED = "No se pudieron leer los dispositivos de la cuenta."
+        const val PC_NEEDS_CONNECTION =
+            "Conecta la PC en Conexión para vincular con su ayuda."
+        const val PC_LINK_EXPIRED = "El enlace venció. Empieza de nuevo."
+        const val PC_LINK_POLL_MILLIS = 2_000L
+        const val PC_LINK_MAX_FAILURES = 5
+        const val PC_LINK_TTL_MS = 11 * 60 * 1000L
     }
 }

@@ -44,6 +44,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.idupi.app.data.xiaomi.cloud.XiaomiDeviceCandidate
 import com.idupi.app.data.xiaomi.cloud.XiaomiWebNavigationPolicy
+import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkPhase
 import com.idupi.app.data.xiaomi.store.XiaomiStoredDevice
 import com.idupi.app.ui.screens.settings.SettingsCard
 import com.idupi.app.ui.theme.AppShapes
@@ -61,10 +62,12 @@ import com.idupi.app.viewmodel.XiaomiAccountViewModel
 /**
  * Ajustes > Cuentas > Xiaomi.
  *
- * The primary route signs in through Xiaomi's own page in an in-app WebView
- * (T8): Xiaomi asks for whatever it needs, and IDUPI only harvests the
- * passToken/userId cookies to read the devices. QR, password, the extractor
- * text and a manual key stay available under "Otras formas de vincular".
+ * The primary route is the PC-assisted link (T9): the PC runs the extractor's
+ * QR flow, the phone opens its `loginUrl` in the browser (Google and Xiaomi
+ * Home work there) and claims the prepared device list once. Xiaomi's own login
+ * page in an in-app WebView (T8) moved under "Otras formas de vincular" as
+ * experimental: on some phones it renders black and needs a real device to
+ * verify a fix. QR, password, extractor text and a manual key stay available.
  *
  * Imported keys are encrypted on this phone; "Quitar" deletes them.
  */
@@ -90,11 +93,24 @@ fun XiaomiAccountSection(
         webLoginOpen = true
     }
 
+    // "Conectar" from the hub starts or resumes the PC route; opening the
+    // screen normally only resumes an agent-started link (T9).
     LaunchedEffect(autoStartSignIn) {
         if (autoStartSignIn) {
-            openWebLogin(XiaomiWebNavigationPolicy.LOGIN_URL)
+            viewModel.startOrResumePcLink()
             onAutoStartConsumed()
+        } else {
+            viewModel.refreshActiveLink()
         }
+    }
+
+    // The link was started from this phone: open its login page once. A
+    // resumed, agent-started link waits for the card's button instead.
+    LaunchedEffect(state.pcLink?.openLoginRequested) {
+        val link = state.pcLink ?: return@LaunchedEffect
+        if (!link.openLoginRequested) return@LaunchedEffect
+        openXiaomiLogin(context, link.loginUrl)
+        viewModel.pcLinkLoginOpened()
     }
 
     LaunchedEffect(state.webLoginRequest) {
@@ -112,38 +128,124 @@ fun XiaomiAccountSection(
         viewModel.browserLoginOpened()
     }
 
-    SettingsSection("INICIAR SESIÓN") {
-        SettingsCard {
-            Text(
-                text = "Iniciar sesión en Xiaomi",
-                style = AppTypography.bodyLarge,
-                color = TextPrimary,
-            )
-            Text(
-                text = "Se abre la página de Xiaomi: completa lo que te pida (contraseña, " +
-                    "Google, código o captcha) y IDUPI importa tus dispositivos sola. " +
-                    "IDUPI guarda solo las llaves de tus dispositivos, cifradas en este " +
-                    "teléfono; nunca tu contraseña.",
-                style = AppTypography.bodySmall,
-                color = TextSecondary,
-            )
-            Button(
-                onClick = { openWebLogin(XiaomiWebNavigationPolicy.LOGIN_URL) },
-                enabled = !state.busy,
-                shape = AppShapes.button,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = PrimaryIndigo,
-                    contentColor = Color.White,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Iniciar sesión en Xiaomi", style = AppTypography.bodySmall)
+    if (state.pcLinkAvailable) {
+        SettingsSection("VINCULAR CON AYUDA DE LA PC") {
+            SettingsCard {
+                Text(
+                    text = "Vincular con ayuda del PC",
+                    style = AppTypography.bodyLarge,
+                    color = TextPrimary,
+                )
+                Text(
+                    text = "La PC abre el inicio de sesión de Xiaomi y hace el trabajo. " +
+                        "Aquí abres ese enlace en el teléfono y eliges tus equipos; las " +
+                        "cuentas de Google funcionan en el navegador.",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary,
+                )
+                if (state.pcLink == null) {
+                    Button(
+                        onClick = viewModel::startPcLink,
+                        enabled = !state.busy,
+                        shape = AppShapes.button,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PrimaryIndigo,
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Vincular con ayuda del PC", style = AppTypography.bodySmall)
+                    }
+                }
             }
-            Text(
-                text = "Basado en Xiaomi Cloud Tokens Extractor (MIT).",
-                style = AppTypography.labelSmall,
-                color = TextSecondary,
-            )
+
+            state.pcLink?.let { link ->
+                SettingsCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (link.resumed && link.canOpenLogin) {
+                                "Enlace iniciado en la PC"
+                            } else {
+                                "Vinculación con la PC"
+                            },
+                            style = AppTypography.bodyLarge,
+                            color = TextPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = link.statusLabel(),
+                            style = AppTypography.labelSmall,
+                            color = if (link.phase == XiaomiPcLinkPhase.FAILED ||
+                                link.phase == XiaomiPcLinkPhase.EXPIRED
+                            ) {
+                                StatusError
+                            } else {
+                                StatusConnected
+                            },
+                        )
+                    }
+                    Text(
+                        text = link.statusLine(),
+                        style = AppTypography.bodySmall,
+                        color = if (link.phase == XiaomiPcLinkPhase.FAILED) {
+                            StatusError
+                        } else {
+                            TextSecondary
+                        },
+                    )
+                    if (!link.terminal) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = PrimaryIndigo,
+                            trackColor = SlateBorder,
+                        )
+                    }
+                    if (link.canOpenLogin) {
+                        Text(
+                            text = "Completa el inicio de sesión en el navegador; IDUPI " +
+                                "sigue esperando para traer tus equipos.",
+                            style = AppTypography.labelSmall,
+                            color = TextSecondary,
+                        )
+                        OutlinedButton(
+                            onClick = { openXiaomiLogin(context, link.loginUrl) },
+                            shape = AppShapes.button,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Abrir inicio de sesión", style = AppTypography.bodySmall)
+                        }
+                    }
+                    when {
+                        link.phase == XiaomiPcLinkPhase.CLAIMED -> Text(
+                            text = "Elige abajo los equipos que quieras importar.",
+                            style = AppTypography.labelSmall,
+                            color = TextSecondary,
+                        )
+                        link.terminal -> Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                            Button(
+                                onClick = viewModel::startPcLink,
+                                enabled = !state.busy,
+                                shape = AppShapes.button,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PrimaryIndigo,
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text("Empezar de nuevo", style = AppTypography.bodySmall)
+                            }
+                            TextButton(onClick = viewModel::dismissPcLink) {
+                                Text("Cerrar", style = AppTypography.labelSmall, color = PrimaryIndigo)
+                            }
+                        }
+                        else -> TextButton(onClick = viewModel::cancelPcLink) {
+                            Text("Cancelar", style = AppTypography.labelSmall, color = PrimaryIndigo)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -218,6 +320,37 @@ fun XiaomiAccountSection(
     }
 
     SettingsSection("OTRAS FORMAS DE VINCULAR") {
+        SettingsCard {
+            Text(
+                text = "Iniciar sesión en Xiaomi (dentro de IDUPI)",
+                style = AppTypography.bodyLarge,
+                color = TextPrimary,
+            )
+            Text(
+                text = "Experimental: en algunos teléfonos la página de Xiaomi se ve en " +
+                    "negro. Si te pasa, usa la vinculación con la PC o el código QR.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary,
+            )
+            Button(
+                onClick = { openWebLogin(XiaomiWebNavigationPolicy.LOGIN_URL) },
+                enabled = !state.busy,
+                shape = AppShapes.button,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PrimaryIndigo,
+                    contentColor = Color.White,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Iniciar sesión en Xiaomi", style = AppTypography.bodySmall)
+            }
+            Text(
+                text = "Basado en Xiaomi Cloud Tokens Extractor (MIT).",
+                style = AppTypography.labelSmall,
+                color = TextSecondary,
+            )
+        }
+
         SettingsCard {
             Text(
                 text = "Conectar con QR",
@@ -642,4 +775,18 @@ private fun openBrowser(context: Context, url: String) {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }
     }
+}
+
+/**
+ * Opens the PC link's `loginUrl` on the phone (T9). ACTION_VIEW first: Google's
+ * sign-in works in a real browser, and Xiaomi Home can handle the link when it
+ * is installed. A Custom Tab is the fallback. The URL's query string is the
+ * long-poll credential and is never logged.
+ */
+private fun openXiaomiLogin(context: Context, url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
+        .onFailure { openBrowser(context, url) }
 }

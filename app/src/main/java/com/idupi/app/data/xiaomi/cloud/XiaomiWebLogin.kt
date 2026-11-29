@@ -123,6 +123,21 @@ internal object XiaomiDiag {
 
     fun challenge(type: XiaomiWebChallengeType) = log("challenge=${type.diagnostic}")
 
+    // PC-assisted link (T9): states and counts only. The login URL, the link id
+    // and every device token/key must never reach the log.
+
+    fun pcLinkStarted(resumed: Boolean) = log("pc_link_start resumed=${yesNo(resumed)}")
+
+    fun pcLinkState(state: String, regionsDone: Int, regionsTotal: Int, deviceCount: Int) =
+        log(
+            "pc_link_state=${state.ifBlank { "unknown" }} " +
+                "regions=$regionsDone/$regionsTotal devices=$deviceCount",
+        )
+
+    fun pcLinkClaimed(devices: Int) = log("pc_link_claimed devices=$devices")
+
+    fun pcLinkCancelled() = log("pc_link_cancelled")
+
     /** Host and path only: query strings can carry challenge contexts and tokens. */
     internal fun sanitizeUrl(url: String): String {
         val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return "<invalid>"

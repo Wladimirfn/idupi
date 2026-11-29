@@ -1,0 +1,229 @@
+package com.idupi.app.data.xiaomi.pclink
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * PC-assisted link state machine (T9): start -> waiting -> scanning progress ->
+ * ready -> claim, plus failed, expired and the 410-after-claim path. Pure JVM
+ * so every transition the ViewModel drives is pinned without Android.
+ */
+class XiaomiPcLinkMachineTest {
+
+    private val link = XiaomiPcLinkStart(
+        linkId = "link-1",
+        loginUrl = "https://account.xiaomi.com/longPolling/loginUrl?lp=secret",
+        expiresAt = "2026-11-28T22:00:00.000Z",
+    )
+
+    private fun status(
+        state: String,
+        regionsDone: Int = 0,
+        regionsTotal: Int = 8,
+        deviceCount: Int = 0,
+        error: String? = null,
+    ) = XiaomiPcLinkStatus(
+        linkId = "link-1",
+        state = state,
+        regionsDone = regionsDone,
+        regionsTotal = regionsTotal,
+        deviceCount = deviceCount,
+        error = error,
+    )
+
+    @Test
+    fun `start waits for the login and asks to open it`() {
+        val session = XiaomiPcLinkMachine.started(link, resumed = false)
+
+        assertEquals(XiaomiPcLinkPhase.WAITING, session.phase)
+        assertTrue(session.openLoginRequested)
+        assertTrue(session.active)
+        assertFalse(session.terminal)
+        assertEquals("Esperando el inicio de sesión…", session.statusLine())
+    }
+
+    @Test
+    fun `a resumed agent link waits without opening the browser by itself`() {
+        val session = XiaomiPcLinkMachine.started(link, resumed = true)
+
+        assertFalse(session.openLoginRequested)
+        assertTrue(session.canOpenLogin)
+        assertEquals(XiaomiPcLinkPhase.WAITING, session.phase)
+    }
+
+    @Test
+    fun `scanning reports region progress`() {
+        val waiting = XiaomiPcLinkMachine.started(link, resumed = true)
+        val scanning = XiaomiPcLinkMachine.applyStatus(waiting, status("scanning", regionsDone = 3))
+
+        assertEquals(XiaomiPcLinkPhase.SCANNING, scanning.phase)
+        assertEquals(3, scanning.regionsDone)
+        assertEquals(8, scanning.regionsTotal)
+        assertEquals("Buscando equipos en 3/8 regiones…", scanning.statusLine())
+        assertTrue(scanning.active)
+        assertTrue(scanning.canOpenLogin)
+    }
+
+    @Test
+    fun `a missing total falls back to the eight known regions`() {
+        val waiting = XiaomiPcLinkMachine.started(link, resumed = true)
+        val scanning = XiaomiPcLinkMachine.applyStatus(
+            waiting,
+            status("scanning", regionsDone = 2, regionsTotal = 0),
+        )
+
+        assertEquals(8, scanning.regionsTotal)
+        assertEquals("Buscando equipos en 2/8 regiones…", scanning.statusLine())
+    }
+
+    @Test
+    fun `ready reports the device count and needs one claim`() {
+        val waiting = XiaomiPcLinkMachine.started(link, resumed = true)
+        val scanning = XiaomiPcLinkMachine.applyStatus(waiting, status("scanning", regionsDone = 8))
+        val ready = XiaomiPcLinkMachine.applyStatus(
+            scanning,
+            status("ready", regionsDone = 8, deviceCount = 7),
+        )
+
+        assertEquals(XiaomiPcLinkPhase.READY, ready.phase)
+        assertEquals(7, ready.deviceCount)
+        assertEquals("Listo: 7 equipos.", ready.statusLine())
+        assertTrue(ready.isClaimable)
+        assertFalse(ready.canOpenLogin)
+    }
+
+    @Test
+    fun `one device is spoken in singular`() {
+        val ready = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("ready", deviceCount = 1),
+        )
+
+        assertEquals("Listo: 1 equipo.", ready.statusLine())
+    }
+
+    @Test
+    fun `claiming shows the final count and stops polling`() {
+        val ready = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("ready", deviceCount = 7),
+        )
+        val claim = XiaomiPcLinkClaim(
+            devices = listOf(XiaomiPcLinkClaimDevice(did = "123"), XiaomiPcLinkClaimDevice(did = "456")),
+        )
+
+        val claimed = XiaomiPcLinkMachine.claimed(ready, claim)
+
+        assertEquals(XiaomiPcLinkPhase.CLAIMED, claimed.phase)
+        assertEquals(2, claimed.deviceCount)
+        assertTrue(claimed.terminal)
+        assertFalse(claimed.isClaimable)
+        assertFalse(claimed.canOpenLogin)
+        assertEquals("Listo: 2 equipos.", claimed.statusLine())
+    }
+
+    @Test
+    fun `a stale ready after the claim never asks for a second claim`() {
+        val ready = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("ready", deviceCount = 2),
+        )
+        val claimed = XiaomiPcLinkMachine.claimed(ready, XiaomiPcLinkClaim(emptyList()))
+
+        val again = XiaomiPcLinkMachine.applyStatus(claimed, status("ready", deviceCount = 2))
+
+        assertEquals(XiaomiPcLinkPhase.CLAIMED, again.phase)
+        assertFalse(again.isClaimable)
+    }
+
+    @Test
+    fun `a 410 after ready means the link is gone`() {
+        val ready = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("ready", deviceCount = 3),
+        )
+
+        val gone = XiaomiPcLinkMachine.gone(ready)
+
+        assertEquals(XiaomiPcLinkPhase.EXPIRED, gone.phase)
+        assertTrue(gone.terminal)
+        assertFalse(gone.isClaimable)
+        assertEquals("Ese enlace ya se usó o venció. Empieza de nuevo.", gone.statusLine())
+    }
+
+    @Test
+    fun `a failed status keeps the server message`() {
+        val session = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("failed", error = "Xiaomi rechazó la sesión."),
+        )
+
+        assertEquals(XiaomiPcLinkPhase.FAILED, session.phase)
+        assertTrue(session.terminal)
+        assertEquals("Xiaomi rechazó la sesión.", session.statusLine())
+    }
+
+    @Test
+    fun `a failed status without a message still explains itself`() {
+        val session = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("failed"),
+        )
+
+        assertEquals("No se pudo completar la vinculación.", session.statusLine())
+    }
+
+    @Test
+    fun `expired is terminal`() {
+        val session = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("expired"),
+        )
+
+        assertEquals(XiaomiPcLinkPhase.EXPIRED, session.phase)
+        assertTrue(session.terminal)
+        assertEquals("El enlace venció. Empieza de nuevo.", session.statusLine())
+    }
+
+    @Test
+    fun `an already claimed link explains where it went`() {
+        val session = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("claimed", deviceCount = 4),
+        )
+
+        assertEquals(XiaomiPcLinkPhase.CLAIMED, session.phase)
+        assertEquals(4, session.deviceCount)
+        assertTrue(session.terminal)
+        assertEquals("Ese enlace ya se usó en otro teléfono.", session.statusLine())
+    }
+
+    @Test
+    fun `an unknown state fails safely instead of polling forever`() {
+        val session = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("teleporting"),
+        )
+
+        assertEquals(XiaomiPcLinkPhase.FAILED, session.phase)
+        assertEquals("La PC devolvió un estado desconocido.", session.statusLine())
+    }
+
+    @Test
+    fun `region counts are clamped to the total`() {
+        val session = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("scanning", regionsDone = 12, regionsTotal = 8),
+        )
+
+        assertEquals(8, session.regionsDone)
+    }
+
+    @Test
+    fun `closing the card has no link to return to`() {
+        assertNull(XiaomiPcLinkMachine.closed())
+    }
+}

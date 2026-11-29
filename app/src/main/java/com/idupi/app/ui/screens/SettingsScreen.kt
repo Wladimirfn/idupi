@@ -191,6 +191,9 @@ fun SettingsScreen(
             HealthSection(healthViewModel)
         }
         SettingsRoute.Accounts -> SettingsSubScreen("Cuentas", onBack = goBack) {
+            // Agent-started PC links (T9) are discovered when Cuentas opens, so
+            // the owner sees the state and the "Abrir inicio de sesión" button.
+            LaunchedEffect(Unit) { xiaomiViewModel.refreshActiveLink() }
             AccountsSection(
                 rows = accountsHubRows(
                     importedDevices = xiaomiState.importedDevices.size,
