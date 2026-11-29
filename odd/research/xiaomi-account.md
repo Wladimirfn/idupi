@@ -65,7 +65,10 @@ For `odd/tasks/xiaomi-home.md`. V = verified in source/primary doc; A = unverifi
 - Vector (V, computed): token `00112233445566778899aabbccddeeff`, did
   0x12345678, stamp 0x6553f100, JSON `{"id":1,"method":"miIO.info","params":[]}`
   + 0x00 -> key `6e8311168ee16d6aa1aa48c64145003c`, iv
-  `6f434fa9acd75da73e5fb999f641cda2`, packet
+  `6f434fa9acd75da73e5fb999f641cda2`. CORRECTION (work-1 T2, parent
+  re-checked with Node): the packet below was computed with PKCS#7 applied
+  twice (96 bytes); a real single-pass packet is 80 bytes, pinned in
+  `MiioCodecTest`. Do not use this hex as a wire vector:
   `2131006000000000123456786553f100df680d8158c34b035a6aadbb6491e2d3a5516ec6151955dc2bb2d43e7c84c18352a39a7f22fd2903d282a5783c6d56acd8b5de0116c0ebf35983dd023f849c9798a6f05032338a3d1dd81a460d937cca`.
 - Local vs cloud-only: no hello reply in ~2 s, all-zero token, or BLE/gateway
   subdevice -> cloud route. Yeelight bulbs may speak Yeelight LAN (TCP 55443).
