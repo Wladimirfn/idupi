@@ -87,6 +87,15 @@ function sha(base, algorithm) {
     return createHash(algorithm).update(base).digest();
 }
 
+/**
+ * The password field of `serviceLoginAuth2` is the upper-case hex MD5 of the
+ * password, exactly as the extractor sends it. It is computed in memory and
+ * never stored or logged.
+ */
+export function md5Upper(value) {
+    return createHash("md5").update(String(value), "utf8").digest("hex").toUpperCase();
+}
+
 /** signed_nonce = base64(SHA-256(b64d(ssecurity) || b64d(nonce))). */
 export function signNonce(ssecurity, nonce) {
     const left = Buffer.from(String(ssecurity), "base64");
@@ -555,7 +564,374 @@ export function createXiaomiCloud({
         }
     }
 
-    return { startQrLogin, awaitQrLogin, fetchAllDevices };
+    // --- password login (engine B) ---------------------------------------
+
+    /**
+     * A name -> value jar for the login hops. Node's fetch keeps no cookies,
+     * and the login chain needs exactly three: `ick` (seeded by the identity
+     * page), `serviceToken` and `userId`. Values never leave this closure.
+     */
+    function createJar() {
+        const values = new Map();
+        return {
+            set(name, value) {
+                if (value) values.set(name, String(value));
+            },
+            get(name) {
+                return values.get(name) ?? null;
+            },
+            absorb(response) {
+                for (const name of ["ick", "serviceToken", "userId", "passToken", "cUserId"]) {
+                    const seen = cookieValues(response.headers, name);
+                    if (seen.length > 0) values.set(name, seen[seen.length - 1]);
+                }
+            },
+            header(extra = "") {
+                const parts = [];
+                for (const [name, value] of values) parts.push(`${name}=${value}`);
+                if (extra) parts.push(extra);
+                return parts.join("; ");
+            },
+        };
+    }
+
+    async function loginFetch(url, init, label) {
+        let response;
+        try {
+            response = await withTimeout(
+                fetch(url, { ...init, redirect: init.redirect ?? "follow" }),
+                requestTimeoutMs,
+            );
+        } catch {
+            throw cloudError(`Xiaomi no respondió (${label}).`);
+        }
+        if (!response) throw cloudError(`Xiaomi no respondió (${label}).`);
+        return response;
+    }
+
+    /** Reading a captcha only to hand it to the owner; it is never logged. */
+    async function fetchCaptchaImage(url) {
+        if (typeof url !== "string" || url.length === 0) return null;
+        const full = url.startsWith("/") ? ACCOUNT_BASE + url : url;
+        let response;
+        try {
+            response = await withTimeout(fetch(full, { method: "GET", headers: loginHeaders() }), requestTimeoutMs);
+        } catch {
+            return null;
+        }
+        if (!response || response.status !== 200) return null;
+        let bytes;
+        try {
+            bytes = Buffer.from(await response.arrayBuffer());
+        } catch {
+            return null;
+        }
+        return bytes.length > 0 ? bytes.toString("base64") : null;
+    }
+
+    /**
+     * The extractor's password route, ported step for step:
+     *   serviceLogin (with the `userId` cookie) -> `_sign`;
+     *   serviceLoginAuth2 with the upper-case MD5 `hash` (+ `captCode` on a
+     *   captcha retry) -> `ssecurity` + `location`, or `notificationUrl` for
+     *   the email-ticket 2FA, or `captchaUrl`;
+     *   follow `location` for the serviceToken cookie.
+     *
+     * `onCaptcha(captchaUrl)` answers `{image, type}` for the owner or null to
+     * give up; `onCode()` answers the email code or null. Both are required to
+     * complete those challenges and neither answer is ever logged.
+     */
+    async function passwordLogin({ username, password, onCaptcha, onCode } = {}) {
+        if (typeof username !== "string" || username.trim().length === 0) {
+            throw cloudError("Falta el usuario de Xiaomi.");
+        }
+        if (typeof password !== "string" || password.length === 0) {
+            throw cloudError("Falta la clave de Xiaomi.");
+        }
+
+        const jar = createJar();
+        jar.set("userId", username.trim());
+        jar.set("deviceId", random(6).toString("hex"));
+        const baseHeader = { ...loginHeaders(), Cookie: jar.header() };
+
+        // Step 1: the sign key (or an already-authorized session).
+        const signUrl = `${ACCOUNT_BASE}/pass/serviceLogin?${new URLSearchParams({
+            sid: "xiaomiio",
+            _json: "true",
+        }).toString()}`;
+        const signResponse = await loginFetch(signUrl, { method: "GET", headers: baseHeader }, "serviceLogin");
+        jar.absorb(signResponse);
+        if (signResponse.status !== 200) throw cloudError("Xiaomi no respondió al inicio de sesión.");
+        const signJson = parseAccountJson(await signResponse.text());
+        if (!signJson) throw cloudError("Xiaomi devolvió una respuesta inesperada.");
+
+        if (typeof signJson.ssecurity === "string" && typeof signJson.location === "string") {
+            return finishPasswordResult(signJson, jar);
+        }
+        const sign = typeof signJson._sign === "string" ? signJson._sign : "";
+        if (!sign) throw cloudError("No se pudo reconocer la cuenta. Revisa el correo o teléfono.");
+
+        // Step 2: submit the hashed password.
+        const fields = {
+            sid: "xiaomiio",
+            hash: md5Upper(password),
+            callback: STS_CALLBACK,
+            qs: "%3Fsid%3Dxiaomiio%26_json%3Dtrue",
+            user: username.trim(),
+            _sign: sign,
+            _json: "true",
+        };
+        let authResponse = await postAuth2(fields, jar);
+
+        if (!authResponse.json) throw cloudError("Xiaomi devolvió una respuesta inesperada.");
+        let authJson = authResponse.json;
+
+        if (typeof authJson.captchaUrl === "string" && authJson.captchaUrl.length > 0) {
+            const code = typeof onCaptcha === "function" ? await onCaptcha(authJson.captchaUrl) : null;
+            if (typeof code !== "string" || code.trim().length === 0) {
+                throw cloudError("Xiaomi pidió un captcha y no se pudo resolver.");
+            }
+            authResponse = await postAuth2({ ...fields, captCode: code.trim() }, jar);
+            authJson = authResponse.json;
+            if (!authJson) throw cloudError("Xiaomi devolvió una respuesta inesperada.");
+            if (Number(authJson.code) === 87001) {
+                throw cloudError("El captcha no es correcto. Vuelve a intentarlo.");
+            }
+        }
+
+        if (typeof authJson.ssecurity === "string" && authJson.ssecurity.length > 4) {
+            return finishPasswordResult(authJson, jar);
+        }
+
+        if (typeof authJson.notificationUrl === "string" && authJson.notificationUrl.length > 0) {
+            if (typeof onCode !== "function") {
+                throw cloudError("Xiaomi pidió un código de verificación y no se pudo pedir.");
+            }
+            return emailTicketLogin(authJson.notificationUrl, jar, onCode);
+        }
+
+        throw cloudError("Xiaomi rechazó el inicio de sesión. Revisa el usuario y la clave.");
+    }
+
+    async function postAuth2(fields, jar) {
+        const query = new URLSearchParams(fields);
+        const response = await loginFetch(
+            `${ACCOUNT_BASE}/pass/serviceLoginAuth2?${query.toString()}`,
+            {
+                method: "POST",
+                headers: {
+                    ...loginHeaders(),
+                    Cookie: jar.header(),
+                },
+                redirect: "manual",
+            },
+            "serviceLoginAuth2",
+        );
+        jar.absorb(response);
+        if (response.status !== 200) throw cloudError("Xiaomi no respondió al inicio de sesión.");
+        return { json: parseAccountJson(await response.text()) };
+    }
+
+    async function finishPasswordResult(json, jar) {
+        const ssecurity = String(json.ssecurity || "");
+        if (ssecurity.length <= 4) throw cloudError("No se pudo obtener la sesión de Xiaomi.");
+        const location = typeof json.location === "string" ? json.location : "";
+        const serviceToken = await followLocationForLogin(location, jar);
+        if (!serviceToken) throw cloudError("No se pudo obtener el token de la sesión.");
+        return {
+            userId: json.userId != null ? String(json.userId) : jar.get("userId") || "",
+            ssecurity,
+            serviceToken,
+        };
+    }
+
+    /** Follows the login location hop by hop and keeps the jar up to date. */
+    async function followLocationForLogin(location, jar) {
+        if (typeof location !== "string" || location.length === 0) return null;
+        let target = location;
+        let serviceToken = jar.get("serviceToken");
+        for (let hop = 0; hop < 8 && target; hop += 1) {
+            const response = await loginFetch(
+                target,
+                { method: "GET", headers: { ...loginHeaders(), Cookie: jar.header() }, redirect: "manual" },
+                "login redirect",
+            );
+            jar.absorb(response);
+            const fromCookies = cookieValues(response.headers, "serviceToken");
+            if (fromCookies.length > 0) serviceToken = fromCookies[fromCookies.length - 1];
+            if (response.status >= 300 && response.status < 400) {
+                const next = response.headers.get("location");
+                target = next ? new URL(next, target).toString() : null;
+                continue;
+            }
+            return serviceToken;
+        }
+        return serviceToken;
+    }
+
+    /**
+     * The extractor's email-ticket 2FA: open `notificationUrl`, ask the identity
+     * list, request the ticket, verify the code, then read `ssecurity` from
+     * the `extension-pragma` header at the end of the chain and the
+     * serviceToken from the STS redirect.
+     */
+    async function emailTicketLogin(notificationUrl, jar, onCode) {
+        let context = "";
+        try {
+            context = new URL(notificationUrl).searchParams.get("context") || "";
+        } catch {
+            throw cloudError("Xiaomi pidió una verificación que no se pudo abrir.");
+        }
+        const headers = { ...loginHeaders(), Cookie: jar.header() };
+
+        await loginFetch(notificationUrl, { method: "GET", headers }, "2FA start").then((r) => jar.absorb(r));
+        await loginFetch(
+            `${ACCOUNT_BASE}/identity/list?${new URLSearchParams({ sid: "xiaomiio", context, _locale: "en_US" }).toString()}`,
+            { method: "GET", headers: { ...loginHeaders(), Cookie: jar.header() } },
+            "identity list",
+        ).then((r) => jar.absorb(r));
+
+        const sendQuery = new URLSearchParams({
+            _dc: String(now()),
+            sid: "xiaomiio",
+            context,
+            mask: "0",
+            _locale: "en_US",
+        });
+        const sendBody = new URLSearchParams({
+            retry: "0",
+            icode: "",
+            _json: "true",
+            ick: jar.get("ick") || "",
+        });
+        await loginFetch(
+            `${ACCOUNT_BASE}/identity/auth/sendEmailTicket?${sendQuery.toString()}`,
+            {
+                method: "POST",
+                headers: {
+                    ...loginHeaders(),
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    Cookie: jar.header(),
+                },
+                body: sendBody.toString(),
+            },
+            "sendEmailTicket",
+        ).then((r) => jar.absorb(r));
+
+        const code = await onCode();
+        if (typeof code !== "string" || code.trim().length === 0) {
+            throw cloudError("Falta el código de verificación de Xiaomi.");
+        }
+
+        const verifyQuery = new URLSearchParams({
+            _flag: "8",
+            _json: "true",
+            sid: "xiaomiio",
+            context,
+            mask: "0",
+            _locale: "en_US",
+        });
+        const verifyBody = new URLSearchParams({
+            _flag: "8",
+            ticket: code.trim(),
+            trust: "false",
+            _json: "true",
+            ick: jar.get("ick") || "",
+        });
+        const verified = await loginFetch(
+            `${ACCOUNT_BASE}/identity/auth/verifyEmail?${verifyQuery.toString()}`,
+            {
+                method: "POST",
+                headers: {
+                    ...loginHeaders(),
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    Cookie: jar.header(),
+                },
+                body: verifyBody.toString(),
+            },
+            "verifyEmail",
+        );
+        jar.absorb(verified);
+        if (verified.status !== 200) throw cloudError("No se pudo verificar el código de Xiaomi.");
+
+        let finish = null;
+        try {
+            const json = JSON.parse(String(await verified.clone().text()).replace("&&&START&&&", "").trim());
+            if (json && typeof json.location === "string") finish = json.location;
+        } catch {
+            finish = null;
+        }
+        if (!finish) {
+            const fromHeader = verified.headers.get("location");
+            if (fromHeader) finish = new URL(fromHeader, ACCOUNT_BASE).toString();
+        }
+
+        let endUrl = finish;
+        if (finish && finish.includes("identity/result/check")) {
+            const hop = await loginFetch(
+                finish,
+                { method: "GET", headers: { ...loginHeaders(), Cookie: jar.header() }, redirect: "manual" },
+                "result check",
+            );
+            jar.absorb(hop);
+            const next = hop.headers.get("location");
+            endUrl = next ? new URL(next, finish).toString() : finish;
+        }
+        if (!endUrl) {
+            throw cloudError("No se pudo completar la verificación de Xiaomi.");
+        }
+
+        const end = await loginFetch(
+            endUrl,
+            { method: "GET", headers: { ...loginHeaders(), Cookie: jar.header() }, redirect: "manual" },
+            "auth end",
+        );
+        jar.absorb(end);
+        const pragma = end.headers.get("extension-pragma");
+        let ssecurity = "";
+        if (pragma) {
+            try {
+                const parsed = JSON.parse(pragma);
+                if (parsed && typeof parsed.ssecurity === "string") ssecurity = parsed.ssecurity;
+            } catch {
+                ssecurity = "";
+            }
+        }
+        if (!ssecurity) throw cloudError("La verificación de Xiaomi no devolvió la sesión.");
+
+        let stsUrl = end.headers.get("location");
+        if (!stsUrl) {
+            const body = String(await end.text());
+            const index = body.indexOf(STS_CALLBACK);
+            if (index >= 0) {
+                const close = body.indexOf('"', index);
+                stsUrl = body.slice(index, close === -1 ? index + 300 : close);
+            }
+        }
+        if (!stsUrl) throw cloudError("No se pudo completar la sesión de Xiaomi.");
+
+        const sts = await loginFetch(
+            stsUrl,
+            { method: "GET", headers: { ...loginHeaders(), Cookie: jar.header() }, redirect: "follow" },
+            "sts",
+        );
+        jar.absorb(sts);
+        const serviceToken = jar.get("serviceToken");
+        if (!serviceToken) throw cloudError("No se pudo obtener el token de la sesión.");
+        return {
+            userId: jar.get("userId") || "",
+            ssecurity,
+            serviceToken,
+        };
+    }
+
+    return {
+        startQrLogin,
+        awaitQrLogin,
+        fetchAllDevices,
+        fetchCaptchaImage,
+        passwordLogin,
+    };
 }
 
 /** A cloud failure that never carries a credential in its message. */
