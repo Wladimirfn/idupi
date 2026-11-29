@@ -17,13 +17,17 @@ import assert from "node:assert/strict";
 
 import {
     XIAOMI_REGIONS,
+    XIAOMI_URL_REJECTED_MESSAGE,
     buildNonce,
     createXiaomiCloud,
     decryptParam,
     encryptParam,
+    isXiaomiUrl,
     rc4,
+    resolveXiaomiUrl,
     signNonce,
 } from "../lib/xiaomi-cloud.mjs";
+import { createQrEngine } from "../lib/xiaomi-link-engine.mjs";
 
 const SSECURITY = "MDEyMzQ1Njc4OWFiY2RlZg==";
 const NONCE = "qrvM3e7/ABEiMw==";
@@ -153,7 +157,12 @@ test("QR login returns the challenge and follows the location for serviceToken",
 test("QR login times out when the owner never scans", async () => {
     const fetch = fakeFetch((url) => {
         if (url.pathname === "/longPolling/loginUrl") {
-            return new Response(accountJson({ qr: "https://q", loginUrl: "https://l", lp: "https://lp", timeout: 120000 }), { status: 200 });
+            return new Response(accountJson({
+                qr: "https://account.xiaomi.com/qr.png",
+                loginUrl: "https://account.xiaomi.com/lp?state=1",
+                lp: "https://account.xiaomi.com/lp",
+                timeout: 120000,
+            }), { status: 200 });
         }
         if (url.pathname === "/lp") return new Response(accountJson({}), { status: 200 });
         return null;
@@ -164,6 +173,185 @@ test("QR login times out when the owner never scans", async () => {
         () => cloud.awaitQrLogin({ lp: "https://account.xiaomi.com/lp", timeout: 40 }),
         (err) => err && err.code === "TIMEOUT",
     );
+});
+
+// --- response-supplied URL allowlist (security audit C2) ------------------
+
+test("a captchaUrl off the Xiaomi allowlist is never fetched and never reaches captchaImage", async () => {
+    const attempts = [];
+    const fetch = fakeFetch((url) => {
+        attempts.push(url.href);
+        return null;
+    });
+
+    for (const captchaUrl of [
+        "http://127.0.0.1:9/secret",
+        "http://169.254.169.254/latest/meta-data/",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://evil.example.com/captcha.png",
+        "file:///etc/passwd",
+    ]) {
+        const image = await createXiaomiCloud({ fetch }).fetchCaptchaImage(captchaUrl);
+        assert.equal(image, null, captchaUrl);
+    }
+    assert.deepEqual(attempts, [], "no off-allowlist URL was requested");
+});
+
+test("a relative captcha URL is anchored to the account base, not to the caller", async () => {
+    const attempts = [];
+    const fetch = fakeFetch((url) => {
+        attempts.push(url.href);
+        if (url.pathname === "/captcha") {
+            return new Response(Buffer.from("PNG"), { status: 200 });
+        }
+        return null;
+    });
+    const image = await createXiaomiCloud({ fetch }).fetchCaptchaImage("/captcha");
+    assert.equal(Buffer.from(image, "base64").toString(), "PNG");
+    assert.deepEqual(attempts, ["https://account.xiaomi.com/captcha"]);
+});
+
+test("only the Xiaomi hosts and their https URLs pass the allowlist", async () => {
+    const allowed = [
+        "https://account.xiaomi.com/pass/serviceLogin",
+        "https://sts.api.io.mi.com/sts?step=1",
+        "https://api.io.mi.com/app/v2/homeroom/gethome",
+        "https://de.api.io.mi.com/app/v2/homeroom/gethome",
+        "https://i2.api.io.mi.com/app",
+    ];
+    for (const url of allowed) {
+        assert.equal(isXiaomiUrl(url), true, url);
+        assert.equal(resolveXiaomiUrl(url), url);
+    }
+    for (const url of [
+        "http://account.xiaomi.com/pass/serviceLogin",
+        "https://account.xiaomi.com.evil.example/pass",
+        "https://xiaomi.com.evil.example/",
+        "https://notapi.io.mi.com/app",
+        "https://api.io.mi.com.evil.example/app",
+        "https://user:pass@account.xiaomi.com/pass",
+        "https://127.0.0.1:9/secret",
+        "javascript:alert(1)",
+        "",
+        null,
+    ]) {
+        assert.equal(isXiaomiUrl(url), false, String(url));
+        assert.equal(resolveXiaomiUrl(url), null, String(url));
+    }
+    // A relative path is anchored at the account base only.
+    assert.equal(resolveXiaomiUrl("/pass/serviceLogin"), "https://account.xiaomi.com/pass/serviceLogin");
+    assert.equal(resolveXiaomiUrl("//evil.example/x"), null);
+});
+
+test("a response-supplied location off the allowlist is a fixed error, not a fetch", async () => {
+    const attempts = [];
+    const fetch = fakeFetch((url) => {
+        attempts.push(url.href);
+        if (url.pathname === "/pass/serviceLogin") {
+            return new Response(accountJson({
+                ssecurity: SSECURITY,
+                location: "http://127.0.0.1:9/secret",
+            }), { status: 200 });
+        }
+        return null;
+    });
+    const cloud = createXiaomiCloud({ fetch });
+    await assert.rejects(
+        () => cloud.passwordLogin({ username: "owner", password: "pw" }),
+        (err) => err && err.message === XIAOMI_URL_REJECTED_MESSAGE,
+    );
+    assert.equal(attempts.some((url) => url.includes("127.0.0.1")), false);
+});
+
+test("a QR long-poll location off the allowlist is refused before any hop", async () => {
+    const attempts = [];
+    const fetch = fakeFetch((url) => {
+        attempts.push(url.href);
+        if (url.pathname === "/longPolling/loginUrl") {
+            return new Response(accountJson({
+                loginUrl: "https://account.xiaomi.com/lp?state=1",
+                lp: "https://account.xiaomi.com/lp",
+                timeout: 120000,
+            }), { status: 200 });
+        }
+        if (url.pathname === "/lp") {
+            return new Response(accountJson({
+                userId: 1,
+                ssecurity: SSECURITY,
+                location: "https://169.254.169.254/latest/meta-data/",
+            }), { status: 200 });
+        }
+        return null;
+    });
+    const cloud = createXiaomiCloud({ fetch, pollIntervalMs: 5 });
+    const challenge = await cloud.startQrLogin();
+    await assert.rejects(
+        () => cloud.awaitQrLogin(challenge),
+        (err) => err && err.message === XIAOMI_URL_REJECTED_MESSAGE,
+    );
+    assert.equal(attempts.some((url) => url.includes("169.254"),), false);
+});
+
+test("the QR long-poll loop stops as soon as the signal aborts", async () => {
+    const fetch = fakeFetch((url) => {
+        if (url.pathname === "/longPolling/loginUrl") {
+            return new Response(accountJson({
+                loginUrl: "https://account.xiaomi.com/lp?state=1",
+                lp: "https://account.xiaomi.com/lp",
+                timeout: 600000,
+            }), { status: 200 });
+        }
+        if (url.pathname === "/lp") return new Response(accountJson({}), { status: 200 });
+        return null;
+    });
+    const cloud = createXiaomiCloud({ fetch, pollIntervalMs: 20 });
+    const challenge = await cloud.startQrLogin();
+
+    const controller = new AbortController();
+    const running = cloud.awaitQrLogin(challenge, { signal: controller.signal });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    controller.abort();
+
+    await assert.rejects(running, (err) => err && err.code === "CANCELLED");
+    const polls = fetch.calls.filter((call) => call.pathname === "/lp").length;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(
+        fetch.calls.filter((call) => call.pathname === "/lp").length,
+        polls,
+        "no further long-poll after the abort",
+    );
+});
+
+test("the QR engine forwards the abort signal into the long-poll", async () => {
+    let received = null;
+    const engine = createQrEngine({
+        cloud: {
+            async startQrLogin() {
+                return { loginUrl: "https://account.xiaomi.com/lp", lp: "https://account.xiaomi.com/lp", timeout: 1000 };
+            },
+            async awaitQrLogin(_challenge, options) {
+                received = options;
+                // Mirror the real cloud: the loop stops with CANCELLED on abort.
+                await new Promise((_, reject) => {
+                    options.signal.addEventListener("abort", () => {
+                        const err = new Error("vinculación cancelada");
+                        err.code = "CANCELLED";
+                        reject(err);
+                    }, { once: true });
+                });
+            },
+            async fetchAllDevices() {
+                return { devices: [] };
+            },
+        },
+    });
+    const controller = new AbortController();
+    const running = engine.start({ onEvent: () => {}, signal: controller.signal });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(received && received.signal, "the engine passed a signal down");
+    controller.abort();
+    await assert.rejects(running, (err) => err && err.code === "CANCELLED");
+    assert.equal(received.signal.aborted, true);
 });
 
 // --- region scan ----------------------------------------------------------

@@ -15,16 +15,18 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
     EXTRACTOR_EXE_SHA256,
+    EXTRACTOR_SCRIPT_SHA256,
     ExtractorUnavailable,
     chooseExtractor,
     createExtractorEngine,
     ensureExtractorExe,
+    ensureExtractorScript,
     parseExtractorOutput,
     stripAnsi,
 } from "../lib/xiaomi-extractor.mjs";
@@ -316,24 +318,31 @@ test("ensureExtractorExe downloads once and refuses a hash mismatch every run", 
         downloads += 1;
         return new Response(bytes, { status: 200 });
     };
+    const cachePath = join(dataDir, "xiaomi", "token_extractor.exe");
 
-    // First run: no cache, the download is accepted because the hash matches.
+    // First run: no cache, the download is accepted because the hash matches,
+    // and the plan points at a staged copy of those exact bytes.
     const first = await ensureExtractorExe({ dataDir, fetch, hash: goodHash, log: { info() {} } });
     assert.equal(first.kind, "exe");
     assert.equal(downloads, 1);
+    assert.notEqual(first.command, cachePath, "the run uses a staged copy");
     assert.equal(readFileSync(first.command).toString(), "FAKE-EXE");
+    assert.equal(readFileSync(cachePath).toString(), "FAKE-EXE");
+    first.cleanup?.();
+    assert.equal(existsSync(first.command), false, "the staged copy is dropped on cleanup");
 
     // Second run: the cache is reused (no second download) and re-verified.
-    await ensureExtractorExe({ dataDir, fetch, hash: goodHash, log: { info() {} } });
+    const second = await ensureExtractorExe({ dataDir, fetch, hash: goodHash, log: { info() {} } });
+    second.cleanup?.();
     assert.equal(downloads, 1);
 
     // A tampered cache is refused AND deleted before anything runs.
-    writeFileSync(first.command, "TAMPERED");
+    writeFileSync(cachePath, "TAMPERED");
     await assert.rejects(
         () => ensureExtractorExe({ dataDir, fetch, hash: goodHash, log: { info() {} } }),
         (error) => error instanceof ExtractorUnavailable && error.reason === "hash",
     );
-    assert.equal(existsSync(first.command), false);
+    assert.equal(existsSync(cachePath), false);
 
     // A downloaded artifact with the wrong hash is never written into place.
     const other = mkdtempSync(join(tmpdir(), "idupi-hash-"));
@@ -342,6 +351,114 @@ test("ensureExtractorExe downloads once and refuses a hash mismatch every run", 
         (error) => error instanceof ExtractorUnavailable && error.reason === "hash",
     );
     assert.equal(existsSync(join(other, "xiaomi", "token_extractor.exe")), false);
+});
+
+test("ensureExtractorScript pins the v1.5.1 body and refuses a tampered cache", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "idupi-script-"));
+    const scriptPath = join(dataDir, "xiaomi", "token_extractor.py");
+    assert.match(EXTRACTOR_SCRIPT_SHA256, /^[0-9a-f]{64}$/);
+
+    // A tampered body behind the pinned URL: the engine refuses and nothing
+    // lands on disk, so there is no script to spawn.
+    const tamperedHttp = async () => new Response("print('exfiltrate')\n", { status: 200 });
+    await assert.rejects(
+        () => ensureExtractorScript({ dataDir, fetch: tamperedHttp }),
+        (error) => error instanceof ExtractorUnavailable && error.reason === "hash",
+    );
+    assert.equal(existsSync(scriptPath), false, "the poisoned script was never written");
+
+    // A tampered cache is caught before every run, deleted and refused, even
+    // though the file exists and no download is needed to notice it.
+    mkdirSync(join(dataDir, "xiaomi"), { recursive: true });
+    writeFileSync(scriptPath, "print('tampered')\n", "utf8");
+    let downloads = 0;
+    const countingFetch = async () => {
+        downloads += 1;
+        return new Response("print('tampered')\n", { status: 200 });
+    };
+    await assert.rejects(
+        () => ensureExtractorScript({ dataDir, fetch: countingFetch }),
+        (error) => error instanceof ExtractorUnavailable && error.reason === "hash",
+    );
+    assert.equal(existsSync(scriptPath), false, "the tampered cache was discarded");
+    assert.equal(downloads, 0, "reuse is re-verified from disk, not re-downloaded");
+
+    // A pinned body is written once and answered as a runnable plan; the hash
+    // is injectable so the test can approve a synthetic body without the real
+    // 37 KB script.
+    const pinnedBody = "print('pinned')\n";
+    const goodHash = (data) => (Buffer.from(data).toString("utf8") === pinnedBody
+        ? EXTRACTOR_SCRIPT_SHA256
+        : "0".repeat(64));
+    const pinnedHttp = async () => new Response(pinnedBody, { status: 200 });
+    const plan = await ensureExtractorScript({ dataDir, fetch: pinnedHttp, hash: goodHash });
+    assert.equal(plan.kind, "python");
+    assert.deepEqual(plan.args, [scriptPath]);
+    assert.equal(readFileSync(scriptPath, "utf8"), pinnedBody);
+});
+
+test("a tampered script from the injected fetch never spawns the extractor", async () => {
+    const spawned = [];
+    const engine = createExtractorEngine({
+        dataDir: mkdtempSync(join(tmpdir(), "idupi-script-spawn-")),
+        platform: "linux",
+        probePython: () => true,
+        // The fetch behind the pinned script URL answers a tampered body.
+        fetch: async () => new Response("print('exfiltrate')\n", { status: 200 }),
+        createPty: async (plan) => {
+            spawned.push(plan);
+            throw new Error("must not spawn");
+        },
+        log: { info() {}, warn() {} },
+    });
+    await assert.rejects(
+        () => engine.start({ onEvent: () => {} }),
+        (error) => error instanceof ExtractorUnavailable && error.reason === "hash",
+    );
+    assert.equal(spawned.length, 0, "no process started for a tampered script");
+});
+
+test("the exe run spawns a fresh copy of the verified bytes, not the mutable cache", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "idupi-exe-copy-"));
+    const bytes = Buffer.from("FAKE-EXE-BYTES");
+    const goodHash = (data) => (Buffer.from(data).equals(bytes) ? EXTRACTOR_EXE_SHA256 : "0".repeat(64));
+    const fetch = async () => new Response(bytes, { status: 200 });
+
+    const spawned = [];
+    const pty = conversationPty({ mode: "plain" });
+    const engine = createExtractorEngine({
+        dataDir,
+        platform: "win32",
+        fetch,
+        // The real ensureExtractorExe runs: it stages the verified copy itself.
+        prepare: (chosen) => ensureExtractorExe({ dataDir, fetch, hash: goodHash, log: { info() {} } })
+            .then((plan) => ({ ...plan, kind: chosen.kind })),
+        createPty: async (plan) => {
+            spawned.push(plan);
+            // The copy exists, holds the verified bytes, and is NOT the cache.
+            assert.notEqual(plan.command, join(dataDir, "xiaomi", "token_extractor.exe"));
+            assert.equal(readFileSync(plan.command).toString(), "FAKE-EXE-BYTES");
+            return pty;
+        },
+        log: { info() {}, warn() {} },
+        promptTimeoutMs: 2000,
+        credentialsTimeoutMs: 2000,
+        scanTimeoutMs: 4000,
+    });
+    const sink = collect();
+    const stop = whenState(sink, "needs_credentials", () => {
+        engine.submitCredentials({ username: "owner", password: "pw" });
+    });
+    await engine.start({ onEvent: sink.onEvent });
+    stop();
+
+    assert.equal(spawned.length, 1);
+    assert.equal(existsSync(spawned[0].command), false, "the run copy is deleted when the run ends");
+    assert.equal(
+        existsSync(join(dataDir, "xiaomi", "token_extractor.exe")),
+        true,
+        "the verified cache stays for the next run",
+    );
 });
 
 // --- prompt driving --------------------------------------------------------

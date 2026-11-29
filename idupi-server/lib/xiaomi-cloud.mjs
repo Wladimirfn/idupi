@@ -61,6 +61,66 @@ export const STS_CALLBACK = "https://sts.api.io.mi.com/sts";
 export const RC4_DROP_BYTES = 1024;
 export const QR_DEFAULT_TIMEOUT_MS = 120_000;
 export const QR_POLL_INTERVAL_MS = 2_000;
+// Every URL this module follows comes from a Xiaomi response body or header, so
+// it is untrusted input: an account response could point anywhere (a loopback
+// service, a cloud metadata endpoint). Only these hosts are ever fetched, and
+// only over https.
+export const XIAOMI_ALLOWED_HOSTS = [
+    "account.xiaomi.com",
+    "sts.api.io.mi.com",
+    "api.io.mi.com",
+];
+export const XIAOMI_URL_REJECTED_MESSAGE =
+    "Xiaomi devolvió un enlace no permitido.";
+const XIAOMI_WILDCARD_SUFFIX = ".api.io.mi.com";
+
+/** True when `url` is https and its host is one of the Xiaomi allowlist hosts. */
+export function isXiaomiUrl(url) {
+    if (typeof url !== "string" || url.length === 0) return false;
+    let parsed;
+    try {
+        parsed = new URL(url);
+    } catch {
+        return false;
+    }
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (XIAOMI_ALLOWED_HOSTS.includes(host)) return true;
+    // `*.api.io.mi.com`: a single label only, so a suffix trick such as
+    // `evil.api.io.mi.com.attacker.example` never passes.
+    return host.endsWith(XIAOMI_WILDCARD_SUFFIX) &&
+        host.length > XIAOMI_WILDCARD_SUFFIX.length &&
+        !host.slice(0, -XIAOMI_WILDCARD_SUFFIX.length).includes(".");
+}
+
+/**
+ * Resolves an untrusted response-derived URL against the allowlist. A relative
+ * path is anchored to `base` (the account base by default); an absolute URL is
+ * kept only when it passes. Anything else answers `null`, and callers turn that
+ * into the fixed `XIAOMI_URL_REJECTED_MESSAGE` instead of a request.
+ */
+export function resolveXiaomiUrl(url, base = ACCOUNT_BASE) {
+    if (typeof url !== "string" || url.length === 0) return null;
+    // A path-absolute reference is anchored to the trusted base, never passed
+    // through `new URL(url)` (which is what let `/x` or `//host` escape).
+    if (url.startsWith("/") && !url.startsWith("//")) {
+        try {
+            const anchored = new URL(url, base).toString();
+            return isXiaomiUrl(anchored) ? anchored : null;
+        } catch {
+            return null;
+        }
+    }
+    return isXiaomiUrl(url) ? url : null;
+}
+
+/** The resolved URL or the fixed refusal; never echoes what was rejected. */
+function requireXiaomiUrl(url, base) {
+    const resolved = resolveXiaomiUrl(url, base);
+    if (!resolved) throw cloudError(XIAOMI_URL_REJECTED_MESSAGE);
+    return resolved;
+}
 // The QR image can be a data: URL (no fetch) or an https URL (fetched); both
 // are read only to validate the challenge, the bytes are never logged.
 const USER_AGENT = "idupi-android APP/com.xiaomi.mihome APPV/10.5.201";
@@ -281,27 +341,34 @@ export function createXiaomiCloud({
         if (typeof json.loginUrl !== "string" || typeof json.lp !== "string") {
             throw cloudError("Xiaomi no devolvió la sesión del código QR.");
         }
+        // Both URLs are response-supplied: the owner is told to open `loginUrl`
+        // and `lp` is long-polled, so both must be an allowlisted https URL.
+        const loginUrl = requireXiaomiUrl(json.loginUrl);
+        requireXiaomiUrl(json.lp);
         const timeout = Number.isFinite(Number(json.timeout)) ? Number(json.timeout) : QR_DEFAULT_TIMEOUT_MS;
         log?.info?.("[xiaomi] qr challenge_ready");
-        return { loginUrl: json.loginUrl, lp: json.lp, timeout };
+        return { loginUrl, lp: json.lp, timeout };
     }
 
     /**
      * Polls `lp` until the owner approves on the phone, the window expires or
      * Xiaomi rejects the session. Answers `{userId, ssecurity, serviceToken}`.
      */
-    async function awaitQrLogin(challenge) {
+    async function awaitQrLogin(challenge, { signal } = {}) {
         const lp = challenge && typeof challenge.lp === "string" ? challenge.lp : "";
         if (!lp) throw cloudError("Xiaomi no devolvió la sesión del código QR.");
+        // `lp` comes from the loginUrl response: refuse it before the first hop.
+        const lpUrl = requireXiaomiUrl(lp);
         const timeout = Number.isFinite(Number(challenge.timeout)) ? Number(challenge.timeout) : QR_DEFAULT_TIMEOUT_MS;
         const deadline = now() + timeout;
         log?.info?.("[xiaomi] qr waiting");
 
         while (now() < deadline) {
+            if (signal?.aborted) throw cancelledError();
             let response = null;
             try {
                 response = await withTimeout(
-                    fetch(lp, { method: "GET", headers: loginHeaders(), redirect: "follow" }),
+                    fetch(lpUrl, { method: "GET", headers: loginHeaders(), redirect: "follow" }),
                     Math.max(1_000, Math.min(requestTimeoutMs, deadline - now() || 1_000)),
                 );
             } catch (err) {
@@ -309,8 +376,10 @@ export function createXiaomiCloud({
                 // ends; any other error is also retried, never surfaced raw.
                 response = null;
             }
+            if (signal?.aborted) throw cancelledError();
             if (response && response.status === 200) {
                 const json = parseAccountJson(await response.text());
+                if (signal?.aborted) throw cancelledError();
                 if (json && typeof json.location === "string") {
                     const ssecurity = typeof json.ssecurity === "string" ? json.ssecurity : "";
                     if (!ssecurity) {
@@ -318,7 +387,7 @@ export function createXiaomiCloud({
                         err.code = "TIMEOUT";
                         throw err;
                     }
-                    const serviceToken = await followLocation(json.location);
+                    const serviceToken = await followLocation(json.location, { signal });
                     if (!serviceToken) {
                         throw cloudError("No se pudo obtener el token de la sesión.");
                     }
@@ -344,12 +413,14 @@ export function createXiaomiCloud({
      * Follows the login `location` hop by hop so the Set-Cookie of every
      * redirect is seen: Node's fetch drops headers of intermediate hops, and
      * the serviceToken can be set on any of them. Answers the last value seen.
+     * Every hop is checked against the allowlist, including redirect targets.
      */
-    async function followLocation(location) {
+    async function followLocation(location, { signal } = {}) {
         if (typeof location !== "string" || location.length === 0) return null;
-        let target = location;
+        let target = requireXiaomiUrl(location);
         let serviceToken = null;
         for (let hop = 0; hop < 8 && target; hop += 1) {
+            if (signal?.aborted) throw cancelledError();
             let response;
             try {
                 response = await withTimeout(
@@ -365,7 +436,7 @@ export function createXiaomiCloud({
 
             if (response.status >= 300 && response.status < 400) {
                 const next = response.headers.get("location");
-                target = next ? new URL(next, target).toString() : null;
+                target = next ? requireXiaomiUrl(next, target) : null;
                 continue;
             }
             if (response.status >= 200 && response.status < 300) return serviceToken;
@@ -611,8 +682,10 @@ export function createXiaomiCloud({
 
     /** Reading a captcha only to hand it to the owner; it is never logged. */
     async function fetchCaptchaImage(url) {
-        if (typeof url !== "string" || url.length === 0) return null;
-        const full = url.startsWith("/") ? ACCOUNT_BASE + url : url;
+        // `captchaUrl` is response-supplied: a relative path is anchored to the
+        // account base and anything off the allowlist is never requested.
+        const full = resolveXiaomiUrl(url);
+        if (!full) return null;
         let response;
         try {
             response = await withTimeout(fetch(full, { method: "GET", headers: loginHeaders() }), requestTimeoutMs);
@@ -748,7 +821,9 @@ export function createXiaomiCloud({
     /** Follows the login location hop by hop and keeps the jar up to date. */
     async function followLocationForLogin(location, jar) {
         if (typeof location !== "string" || location.length === 0) return null;
-        let target = location;
+        // `location` is response-supplied: refuse it before the first hop, and
+        // check every redirect target against the allowlist too.
+        let target = requireXiaomiUrl(location);
         let serviceToken = jar.get("serviceToken");
         for (let hop = 0; hop < 8 && target; hop += 1) {
             const response = await loginFetch(
@@ -761,7 +836,7 @@ export function createXiaomiCloud({
             if (fromCookies.length > 0) serviceToken = fromCookies[fromCookies.length - 1];
             if (response.status >= 300 && response.status < 400) {
                 const next = response.headers.get("location");
-                target = next ? new URL(next, target).toString() : null;
+                target = next ? requireXiaomiUrl(next, target) : null;
                 continue;
             }
             return serviceToken;
@@ -776,15 +851,19 @@ export function createXiaomiCloud({
      * serviceToken from the STS redirect.
      */
     async function emailTicketLogin(notificationUrl, jar, onCode) {
-        let context = "";
+        // `notificationUrl` is response-supplied: only its `context` is read, and
+        // the URL itself is never fetched unless it passes the allowlist.
+        let parsedNotification;
         try {
-            context = new URL(notificationUrl).searchParams.get("context") || "";
+            parsedNotification = new URL(notificationUrl);
         } catch {
             throw cloudError("Xiaomi pidió una verificación que no se pudo abrir.");
         }
+        const context = parsedNotification.searchParams.get("context") || "";
+        const notificationTarget = requireXiaomiUrl(notificationUrl);
         const headers = { ...loginHeaders(), Cookie: jar.header() };
 
-        await loginFetch(notificationUrl, { method: "GET", headers }, "2FA start").then((r) => jar.absorb(r));
+        await loginFetch(notificationTarget, { method: "GET", headers }, "2FA start").then((r) => jar.absorb(r));
         await loginFetch(
             `${ACCOUNT_BASE}/identity/list?${new URLSearchParams({ sid: "xiaomiio", context, _locale: "en_US" }).toString()}`,
             { method: "GET", headers: { ...loginHeaders(), Cookie: jar.header() } },
@@ -857,13 +936,21 @@ export function createXiaomiCloud({
         let finish = null;
         try {
             const json = JSON.parse(String(await verified.clone().text()).replace("&&&START&&&", "").trim());
-            if (json && typeof json.location === "string") finish = json.location;
-        } catch {
+            if (json && typeof json.location === "string") {
+                finish = resolveXiaomiUrl(json.location, ACCOUNT_BASE);
+                if (!finish) throw cloudError(XIAOMI_URL_REJECTED_MESSAGE);
+            }
+        } catch (error) {
+            if (error instanceof XiaomiCloudError) throw error;
             finish = null;
         }
         if (!finish) {
             const fromHeader = verified.headers.get("location");
-            if (fromHeader) finish = new URL(fromHeader, ACCOUNT_BASE).toString();
+            if (fromHeader) {
+                const anchored = resolveXiaomiUrl(fromHeader, ACCOUNT_BASE);
+                if (!anchored) throw cloudError(XIAOMI_URL_REJECTED_MESSAGE);
+                finish = anchored;
+            }
         }
 
         let endUrl = finish;
@@ -875,14 +962,14 @@ export function createXiaomiCloud({
             );
             jar.absorb(hop);
             const next = hop.headers.get("location");
-            endUrl = next ? new URL(next, finish).toString() : finish;
+            endUrl = next ? requireXiaomiUrl(next, finish) : finish;
         }
         if (!endUrl) {
             throw cloudError("No se pudo completar la verificación de Xiaomi.");
         }
 
         const end = await loginFetch(
-            endUrl,
+            requireXiaomiUrl(endUrl),
             { method: "GET", headers: { ...loginHeaders(), Cookie: jar.header() }, redirect: "manual" },
             "auth end",
         );
@@ -909,6 +996,9 @@ export function createXiaomiCloud({
             }
         }
         if (!stsUrl) throw cloudError("No se pudo completar la sesión de Xiaomi.");
+        // `stsUrl` comes from a header or body slice: refuse an off-allowlist
+        // target before the STS request rather than following it.
+        stsUrl = requireXiaomiUrl(stsUrl);
 
         const sts = await loginFetch(
             stsUrl,
@@ -945,6 +1035,13 @@ export class XiaomiCloudError extends Error {
 
 function cloudError(message) {
     return new XiaomiCloudError(message);
+}
+
+/** A run whose signal aborted: typed so the routes report a cancel, not a fault. */
+function cancelledError() {
+    const err = new XiaomiCloudError("vinculación cancelada");
+    err.code = "CANCELLED";
+    return err;
 }
 
 function loginHeaders() {

@@ -34,6 +34,7 @@ import {
     formatXiaomiLink,
     parseArgs,
     turnGrantHeader,
+    xiaomiLinkInstructions,
 } from "../bin/idupi-phone.mjs";
 
 test("parseArgs handles status, screen and their --json flag", () => {
@@ -915,6 +916,30 @@ test("formatXiaomiLink prints states and the device count, never a secret", () =
     for (const secret of ["token", "beaconkey", "ssecurity", "serviceToken"]) {
         assert.equal(readyText.includes(secret), false, secret);
     }
+});
+
+test("xiaomi link starts a password link and sends the owner to the phone", () => {
+    // The CLI POSTs no body, so the routes start the password method: there is
+    // no QR loginUrl to print, and the owner must finish on the phone.
+    const instructions = xiaomiLinkInstructions();
+    assert.match(instructions, /teléfono/);
+    assert.match(instructions, /usuario y clave/);
+    assert.match(instructions, /Esta PC no recibe la clave/);
+    assert.equal(instructions.includes("http"), false, "no URL is printed");
+
+    // needs_credentials is a live state the poll must wait through, with its own
+    // Spanish line instead of the raw state key or an undefined label.
+    const waiting = formatXiaomiLink({
+        linkId: "xln-abc123def456",
+        method: "password",
+        state: "needs_credentials",
+        regionsDone: 0,
+        regionsTotal: 8,
+        deviceCount: 0,
+    });
+    assert.match(waiting, /teléfono/);
+    assert.equal(waiting.includes("needs_credentials"), false);
+    assert.equal(waiting.includes("undefined"), false);
 });
 
 test("formatDeviceList keeps the 10 columns and tolerates older 8-column phones (T5)", () => {

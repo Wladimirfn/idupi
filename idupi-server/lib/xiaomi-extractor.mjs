@@ -23,7 +23,7 @@
 // and device counts only -- never a credential, a token, a beaconkey or a MAC.
 
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
     existsSync,
     mkdirSync,
@@ -46,6 +46,10 @@ export const EXTRACTOR_EXE_SHA256 =
     "43079f88f7a7ad4937ae52b8bd234c93bfb256e4a777208f92df6c9048e7547b";
 export const EXTRACTOR_SCRIPT_URL =
     "https://raw.githubusercontent.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor/v1.5.1/token_extractor.py";
+// sha256 of the v1.5.1 token_extractor.py fetched once from EXTRACTOR_SCRIPT_URL.
+// A script from anywhere else is refused exactly like a wrong exe.
+export const EXTRACTOR_SCRIPT_SHA256 =
+    "e4eb8220df0f68c945c21cde5dbc5a0a276e7a035857b568d9423788ef192a30";
 export const EXTRACTOR_DIR = "xiaomi";
 export const EXTRACTOR_EXE_NAME = "token_extractor.exe";
 export const EXTRACTOR_SCRIPT_NAME = "token_extractor.py";
@@ -159,6 +163,50 @@ function sha256Hex(bytes) {
 }
 
 /**
+ * Writes `bytes` to a brand-new file inside `dir` and answers its path. The
+ * name is random and the open is exclusive (`wx`), so nothing pre-created in
+ * the data dir can be the target: the bytes written are exactly the bytes the
+ * hash approved, and no other process shares the handle. Mode 0600 makes the
+ * copy owner-only on POSIX; on Windows the flag alone is the exclusivity.
+ */
+function writeFreshCopy(dir, prefix, bytes, suffix = "") {
+    mkdirSync(dir, { recursive: true });
+    const copyPath = join(dir, `${prefix}-${randomBytes(8).toString("hex")}${suffix}`);
+    // wx: fail if it already exists; the random name makes a collision mean an
+    // attacker racing us, and the run simply refuses rather than reuse a file.
+    writeFileSync(copyPath, bytes, { flag: "wx", mode: 0o600 });
+    return copyPath;
+}
+
+/**
+ * Copies the verified exe bytes to a fresh owner-only file inside the data dir
+ * and answers `{path, remove}`. The copy closes the verify->spawn window: what
+ * the child runs is the exact byte string the hash approved, and a rewrite of
+ * the cache afterwards cannot change it.
+ *
+ * The copy keeps the `.exe` suffix: Windows `CreateProcess` appends `.exe` to
+ * a name without an extension, so an extensionless copy would not launch.
+ */
+export function stageVerifiedExe({ dataDir, exePath, hash = sha256Hex } = {}) {
+    const bytes = readFileSync(exePath);
+    if (hash(bytes) !== EXTRACTOR_EXE_SHA256) {
+        throw new ExtractorUnavailable("hash", "El extractor no coincide con la huella esperada; se descartó.");
+    }
+    const dir = join(dataDir, EXTRACTOR_DIR);
+    const path = writeFreshCopy(dir, "run", bytes, ".exe");
+    return {
+        path,
+        remove() {
+            try {
+                unlinkSync(path);
+            } catch {
+                /* already gone: the run is over either way */
+            }
+        },
+    };
+}
+
+/**
  * Downloads the pinned Windows binary once into `<dataDir>/xiaomi/` and
  * verifies its sha256 before EVERY run; a mismatch deletes it and refuses.
  * Injectable `fetch`/`sha256` keep the tests off the network.
@@ -205,14 +253,37 @@ export async function ensureExtractorExe({
         }
         throw new ExtractorUnavailable("hash", "El extractor no coincide con la huella esperada; se descartó.");
     }
-    return { kind: "exe", command: exePath, args: [], cwd: dir };
+    // The returned plan is what actually runs: never the mutable cache path.
+    const staged = stageVerifiedExe({ dataDir, exePath, hash });
+    return { kind: "exe", command: staged.path, args: [], cwd: dir, cleanup: staged.remove };
 }
 
-/** Downloads and caches the v1.5.1 script; Python must already have its deps. */
-export async function ensureExtractorScript({ dataDir, fetch = globalThis.fetch } = {}) {
+/**
+ * Downloads and caches the v1.5.1 script; Python must already have its deps.
+ * The pinned sha256 is verified before every run and a mismatch deletes the
+ * file and refuses, exactly like the exe path: a script is executable code too.
+ */
+export async function ensureExtractorScript({
+    dataDir,
+    fetch = globalThis.fetch,
+    hash = sha256Hex,
+} = {}) {
     const dir = join(dataDir, EXTRACTOR_DIR);
     const scriptPath = join(dir, EXTRACTOR_SCRIPT_NAME);
     mkdirSync(dir, { recursive: true });
+
+    const refuse = () => {
+        try {
+            unlinkSync(scriptPath);
+        } catch {
+            /* locked: the refusal already stands */
+        }
+        return new ExtractorUnavailable(
+            "hash",
+            "El extractor no coincide con la huella esperada; se descartó.",
+        );
+    };
+
     if (!existsSync(scriptPath)) {
         if (typeof fetch !== "function") {
             throw new ExtractorUnavailable("python", "No se puede descargar el extractor.");
@@ -225,7 +296,17 @@ export async function ensureExtractorScript({ dataDir, fetch = globalThis.fetch 
         } catch {
             throw new ExtractorUnavailable("python", "No se pudo descargar el extractor.");
         }
-        writeFileSync(scriptPath, text, "utf8");
+        if (hash(Buffer.from(text, "utf8")) !== EXTRACTOR_SCRIPT_SHA256) {
+            throw new ExtractorUnavailable("hash", "El extractor descargado no coincide con la huella esperada.");
+        }
+        const temp = scriptPath + ".part";
+        writeFileSync(temp, text, "utf8");
+        renameSync(temp, scriptPath);
+    }
+
+    // Verify what will be handed to Python, every time, before it runs.
+    if (hash(readFileSync(scriptPath)) !== EXTRACTOR_SCRIPT_SHA256) {
+        throw refuse();
     }
     return { kind: "python", command: "python3", args: [scriptPath], cwd: dir };
 }
@@ -507,6 +588,8 @@ export function createExtractorEngine({
     let driver = null;
     let cancelled = false;
     let emitRegionProgress = () => {};
+    // The staged run copy of the verified exe (C3): deleted when the run ends.
+    let runCleanup = null;
 
     const getCaptchaBytes = fetchCaptchaImage || (async (url) => {
         try {
@@ -544,6 +627,15 @@ export function createExtractorEngine({
             /* nothing buffered */
         }
         driver = null;
+        const dropCopy = runCleanup;
+        runCleanup = null;
+        if (typeof dropCopy === "function") {
+            try {
+                dropCopy();
+            } catch {
+                /* the run is over: a locked copy is discarded next time */
+            }
+        }
         return current ? current.kill().catch(() => {}) : Promise.resolve();
     }
 
@@ -570,6 +662,9 @@ export function createExtractorEngine({
         try {
             const executor = await resolveExecutor();
             if (cancelled) throw cancelledError();
+            // `ensureExtractorExe` already answers a staged run copy; a prepared
+            // plan is used as handed over, and its `cleanup` runs with the run.
+            if (typeof executor.cleanup === "function") runCleanup = executor.cleanup;
             const pty = await createPty({ command: executor.command, args: executor.args, cwd: executor.cwd });
             session = pty;
             if (cancelled) {

@@ -1440,6 +1440,11 @@ export function formatApprovals(payload, nowMs = Date.now()) {
 // --- Xiaomi link formatting (T9) -------------------------------------------
 
 const XIAOMI_STATE_LABELS = {
+    // A password link asks the phone to sign in; there is no URL to open on
+    // the PC side, so the CLI tells the owner to finish on the phone.
+    needs_credentials: "Esperando que escribas tu cuenta Xiaomi en el teléfono",
+    needs_code: "Esperando el código de verificación en el teléfono",
+    needs_captcha: "Esperando que resuelvas el captcha en el teléfono",
     waiting: "Esperando que abras el enlace en el teléfono",
     scanning: "Buscando tus dispositivos en Xiaomi",
     ready: "Listo",
@@ -1447,6 +1452,15 @@ const XIAOMI_STATE_LABELS = {
     expired: "El enlace venció",
     claimed: "Los dispositivos ya se reclamaron",
 };
+
+/** The two lines `xiaomi link` prints before it starts polling. */
+export function xiaomiLinkInstructions() {
+    return (
+        "Vinculación de tu cuenta Xiaomi iniciada.\n" +
+        "Complétala en el teléfono: abre Ajustes > Cuentas > Xiaomi (o el aviso de IDUPI) " +
+        "y escribe tu usuario y clave ahí. Esta PC no recibe la clave.\n"
+    );
+}
 
 /**
  * One-line status of a Xiaomi link. It reads only the state fields the status
@@ -2401,6 +2415,10 @@ async function runXiaomi(parsed) {
     }
 
     if (parsed.action === "link") {
+        // `xiaomi link` starts a PASSWORD link: the phone signs in Xiaomi Home
+        // on the phone and posts the credentials to /credentials. There is no
+        // QR URL to print, so the CLI never reads `loginUrl` here (it POSTs no
+        // body, and the routes default to the password method).
         const created = await xiaomiRequest("POST", "/api/v1/xiaomi/link");
         if (created.status !== 201 || !created.json?.linkId) {
             const detail = created.json && typeof created.json.error === "string"
@@ -2408,10 +2426,7 @@ async function runXiaomi(parsed) {
                 : "";
             fail(`No se pudo iniciar la vinculación (HTTP ${created.status})${detail}.`);
         }
-        // The URL is the only thing the owner must open; it is printed because
-        // it travels to the phone anyway, and it is never a token.
-        writeOut("Abre este enlace en el teléfono para iniciar sesión en Xiaomi:\n");
-        writeOut(`${created.json.loginUrl}\n\n`);
+        writeOut(xiaomiLinkInstructions());
         writeOut("Esperando el inicio de sesión y la búsqueda de dispositivos...\n");
 
         const deadline = Date.now() + XIAOMI_LINK_BUDGET_MS;

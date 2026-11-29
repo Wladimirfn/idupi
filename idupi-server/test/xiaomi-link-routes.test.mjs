@@ -28,7 +28,7 @@ import { createXiaomiLinkRoutes } from "../lib/xiaomi-link-routes.mjs";
 const TOKEN = "test-token";
 const CAPTCHA_BASE64 = "iVBORw0KGgoAAAANSUhEUg==";
 
-function makeClock(start = "2026-11-29T12:00:00.000Z") {
+function makeClock(start = new Date().toISOString()) {
     let current = new Date(start);
     return {
         now: () => current,

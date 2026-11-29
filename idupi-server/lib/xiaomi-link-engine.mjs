@@ -307,7 +307,9 @@ export function createQrEngine({ cloud } = {}) {
             try {
                 if (!challenge) challenge = await cloud.startQrLogin();
                 onEvent({ type: "state", state: "waiting" });
-                const session = await cloud.awaitQrLogin(challenge);
+                // The long-poll loop owns the 120 s window; the signal lets a
+                // cancel or a TTL expiry stop it instead of polling to the end.
+                const session = await cloud.awaitQrLogin(challenge, { signal });
                 if (cancelled) throw cancelledError();
                 onEvent({ type: "state", state: "scanning" });
                 const outcome = await cloud.fetchAllDevices(session, {
