@@ -313,6 +313,19 @@ class XiaomiPcLinkMachineTest {
     }
 
     @Test
+    fun `a legacy qr server falls back to the browser`() {
+        val started = XiaomiPcLinkMachine.started(link, resumed = false)
+        assertFalse(started.canOpenLogin)
+
+        val fallback = XiaomiPcLinkMachine.browserFallback(started)
+
+        assertEquals(XiaomiPcLinkPhase.WAITING, fallback.phase)
+        assertTrue(fallback.browserLogin)
+        assertTrue(fallback.openLoginRequested)
+        assertTrue(fallback.canOpenLogin)
+    }
+
+    @Test
     fun `closing the card has no link to return to`() {
         assertNull(XiaomiPcLinkMachine.closed())
     }

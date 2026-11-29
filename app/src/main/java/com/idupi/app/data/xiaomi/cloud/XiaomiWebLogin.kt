@@ -138,6 +138,9 @@ internal object XiaomiDiag {
 
     fun pcLinkCancelled() = log("pc_link_cancelled")
 
+    /** The PC answered a QR-only build; the app opened its login page. */
+    fun pcLinkLegacyQr() = log("pc_link_legacy_qr")
+
     /** Host and path only: query strings can carry challenge contexts and tokens. */
     internal fun sanitizeUrl(url: String): String {
         val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return "<invalid>"

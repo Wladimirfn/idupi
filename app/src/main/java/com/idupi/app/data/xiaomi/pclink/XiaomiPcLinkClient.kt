@@ -37,6 +37,18 @@ sealed class XiaomiPcLinkException(message: String) : Exception(message) {
 /** User-facing copy for every way the PC link can fail; never includes a URL. */
 object XiaomiPcLinkErrors {
 
+    /**
+     * The landed server may still be the QR-only build (no `/credentials`,
+     * `/code` or `/captcha`). A 404/405 there means "this PC doesn't take the
+     * account form yet", not that the link is gone, so the app can fall back to
+     * the QR/browser route instead of failing the owner.
+     */
+    fun meansServerHasNoPasswordRoute(error: Throwable): Boolean = when (error) {
+        is XiaomiPcLinkException.NotFound -> true
+        is XiaomiPcLinkException.Rejected -> error.status == 404 || error.status == 405
+        else -> false
+    }
+
     fun message(error: Throwable): String = when (error) {
         is XiaomiPcLinkException.NotFound ->
             "La PC no tiene ese enlace activo. Empieza de nuevo."

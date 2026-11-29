@@ -357,4 +357,26 @@ class XiaomiPcLinkClientTest {
             XiaomiPcLinkErrors.message(java.io.IOException("socket closed")),
         )
     }
+
+    @Test
+    fun `a missing password route is told apart from a real failure`() {
+        assertTrue(
+            XiaomiPcLinkErrors.meansServerHasNoPasswordRoute(XiaomiPcLinkException.NotFound()),
+        )
+        assertTrue(
+            XiaomiPcLinkErrors.meansServerHasNoPasswordRoute(XiaomiPcLinkException.Rejected(405)),
+        )
+        assertTrue(
+            XiaomiPcLinkErrors.meansServerHasNoPasswordRoute(XiaomiPcLinkException.Rejected(404)),
+        )
+        assertFalse(
+            XiaomiPcLinkErrors.meansServerHasNoPasswordRoute(XiaomiPcLinkException.Rejected(500)),
+        )
+        assertFalse(
+            XiaomiPcLinkErrors.meansServerHasNoPasswordRoute(XiaomiPcLinkException.Gone()),
+        )
+        assertFalse(
+            XiaomiPcLinkErrors.meansServerHasNoPasswordRoute(java.io.IOException("socket closed")),
+        )
+    }
 }

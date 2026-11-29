@@ -267,6 +267,17 @@ object XiaomiPcLinkMachine {
         captchaImage = null,
     )
 
+    /**
+     * The PC answers a legacy QR-only build: finish the sign-in in the phone's
+     * browser instead of failing. This keeps the app usable while the server
+     * half adopts the password contract from the task file.
+     */
+    fun browserFallback(current: XiaomiPcLinkUi): XiaomiPcLinkUi = current.copy(
+        browserLogin = true,
+        openLoginRequested = true,
+        message = null,
+    )
+
     /** "Cerrar" drops the card; there is no link to keep. */
     fun closed(): XiaomiPcLinkUi? = null
 }

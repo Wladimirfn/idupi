@@ -236,15 +236,20 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: XiaomiPcLinkException.NotFound) {
-            updatePcLink(XiaomiPcLinkMachine.gone(_state.value.pcLink ?: return))
-            return
         } catch (e: XiaomiPcLinkException.Gone) {
             updatePcLink(XiaomiPcLinkMachine.gone(_state.value.pcLink ?: return))
             return
         } catch (e: Exception) {
             val current = _state.value.pcLink ?: return
-            updatePcLink(XiaomiPcLinkMachine.failed(current, XiaomiPcLinkErrors.message(e)))
+            if (XiaomiPcLinkErrors.meansServerHasNoPasswordRoute(e)) {
+                // Legacy QR-only server (the landed build): open its login page
+                // and keep the same link, instead of failing the owner.
+                XiaomiDiag.pcLinkLegacyQr()
+                updatePcLink(XiaomiPcLinkMachine.browserFallback(current))
+                pollPcLink(client)
+            } else {
+                updatePcLink(XiaomiPcLinkMachine.failed(current, XiaomiPcLinkErrors.message(e)))
+            }
             return
         }
         pollPcLink(client)
