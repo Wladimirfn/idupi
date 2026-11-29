@@ -42,6 +42,7 @@ import com.idupi.app.data.phone.guardian.guardianListText
 import com.idupi.app.data.lan.LanAction
 import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanDriverResult
+import com.idupi.app.data.lan.LanKind
 import com.idupi.app.data.lan.LanRepository
 import com.idupi.app.data.lan.care.CareCatalog
 import com.idupi.app.data.lan.care.CareResult
@@ -58,6 +59,8 @@ import com.idupi.app.data.phone.shell.ShellBridgeRecoveryPolicy
 import com.idupi.app.data.phone.shell.ShellCommandRules
 import com.idupi.app.data.phone.shell.ShellOperation
 import com.idupi.app.data.phone.shell.ShellRisk
+import com.idupi.app.data.xiaomi.miio.XiaomiDeviceCommands
+import com.idupi.app.data.xiaomi.miio.XiaomiPhoneBridge
 import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxItem
 import java.net.URLEncoder
@@ -85,6 +88,9 @@ class PhoneCommandExecutor(
     private val shellBridge: ShellBridgeClient = ShellBridgeClient.get(service),
     private val scanCollector: PhoneScanCollector = PhoneScanCollector(service),
 ) {
+
+    /** Xiaomi devices (T2), built on first use so LAN commands stay untouched. */
+    private val xiaomi: XiaomiDeviceCommands by lazy { XiaomiPhoneBridge.create(service) }
 
     suspend fun execute(command: PhoneCommand): CommandOutcome = try {
         when (command) {
@@ -1060,11 +1066,37 @@ class PhoneCommandExecutor(
     private suspend fun devices(command: PhoneCommand.Devices): CommandOutcome {
         val repository = LanRepository.get(service)
         return when (command.action) {
-            "list" -> lanList(repository, repository.devices())
+            "list" -> {
+                val devices = repository.devices()
+                lanList(repository, devices, xiaomiControls(devices))
+            }
             "scan" -> {
                 val devices = repository.scan()
                 Log.i(LAN_TAG, "scan devices=${devices.size}")
-                lanList(repository, devices)
+                lanList(repository, devices, xiaomiControls(devices))
+            }
+            "get" -> {
+                // Xiaomi sensors (T2): one device and an optional sensor key.
+                val query = command.deviceId ?: return CommandOutcome.failure("falta el id")
+                val match = repository.resolve(query)
+                val device = match.device ?: return CommandOutcome.failure(
+                    if (match.ambiguous) {
+                        "Hay más de un dispositivo: " +
+                            match.candidates.joinToString(" | ") { it.displayName }
+                    } else {
+                        "No conozco «$query». Ejecuta devices scan primero."
+                    }
+                )
+                if (device.kind != LanKind.XIAOMI) {
+                    return CommandOutcome.failure("«${device.name}» no reporta sensores.")
+                }
+                val result = xiaomi.sensors(device.id, command.sensor)
+                Log.i(LAN_TAG, "get device=${device.id} ok=${result.ok}")
+                if (result.ok) {
+                    CommandOutcome.success(buildJsonObject { put("text", result.text) })
+                } else {
+                    CommandOutcome.failure(result.text)
+                }
             }
             "set" -> {
                 // Home-control T2: labelling changes nothing on the device, so
@@ -1194,6 +1226,16 @@ class PhoneCommandExecutor(
                         "No conozco «$query». Ejecuta devices scan primero."
                     }
                 )
+                if (device.kind == LanKind.XIAOMI) {
+                    val action = command.doAction ?: return CommandOutcome.failure("falta la acción")
+                    val result = xiaomi.doAction(device.id, action, command.doValue)
+                    Log.i(LAN_TAG, "do device=${device.id} action=$action ok=${result.ok}")
+                    return if (result.ok) {
+                        CommandOutcome.success(buildJsonObject { put("text", result.text) })
+                    } else {
+                        CommandOutcome.failure(result.text)
+                    }
+                }
                 if (repository.driverFor(device) == null) {
                     return CommandOutcome.failure("No tengo control para «${device.name}».")
                 }
@@ -1218,10 +1260,21 @@ class PhoneCommandExecutor(
     private fun lanList(
         repository: LanRepository,
         devices: List<LanDevice>,
+        controlsById: Map<String, String> = emptyMap(),
     ): CommandOutcome = CommandOutcome.success(buildJsonObject {
-        put("text", repository.wireLines(devices))
+        put("text", repository.wireLines(devices, controlsById))
         put("devices", devices.size)
     })
+
+    /**
+     * Control vocabulary for the Xiaomi rows. A spec failure never breaks the
+     * LAN list: the rows stay, `controls` falls back to `-`.
+     */
+    private suspend fun xiaomiControls(devices: List<LanDevice>): Map<String, String> {
+        if (devices.none { it.kind == LanKind.XIAOMI }) return emptyMap()
+        return runCatching { xiaomi.rows().associate { it.lanId to it.controls } }
+            .getOrDefault(emptyMap())
+    }
 
     private fun careOutcome(result: CareResult): CommandOutcome =
         if (result.ok) {
