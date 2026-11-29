@@ -82,6 +82,34 @@ Wi-Fi ones generically, Salud reads any supported Xiaomi scale, without the PC.
       status, Xiaomi `code`, challenge type) in logcat tag `IdupiXiaomi` so
       the next failure is visible. Tests: cookie extraction, passToken ->
       ssecurity flow with mocked responses, challenge routing, hub UI state.
+- [ ] T9 Server + app, PC-assisted link (owner 2026-11-28 21:50, live 2.04:
+      the in-app Xiaomi page loaded `account.xiaomi.com/fe/service/login`
+      but rendered black; owner: "la idea era que el agente haga el trabajo
+      acá en la PC ... cuando salga el link ese link llegue al teléfono para
+      que se abra ahí ... y lo capture la terminal del PC y el agente las tome
+      y las guarde"). The PC runs the extractor's QR flow natively (Node port,
+      MIT notice; same flow that worked for the owner on the PC): start the
+      QR session, send `loginUrl` to the phone, the owner opens it on the
+      phone (browser / Xiaomi Home, Google works there), the server long-polls
+      `lp`, scans regions, fetches devices + tokens + beaconkeys, keeps them
+      only in memory (TTL 10 min), and the phone claims them once over the
+      authenticated API and imports them into its encrypted stores; then the
+      server wipes them. Started from Cuentas ("Vincular con ayuda del PC",
+      recommended) or by the agent ("vincula mi cuenta Xiaomi").
+      Contract:
+      `POST /api/v1/xiaomi/link` -> `{linkId, loginUrl, expiresAt}` (one
+      active link; a new one cancels the old);
+      `GET /api/v1/xiaomi/link/active` -> the active link or 404;
+      `GET /api/v1/xiaomi/link/:id` -> `{linkId, state:
+      waiting|scanning|ready|failed|expired|claimed, regionsDone, regionsTotal,
+      deviceCount, error?}`;
+      `POST /api/v1/xiaomi/link/:id/claim` -> `{devices:[{did, name, model,
+      mac, ip, token, beaconkey, home, region}]}` once, then wiped (second
+      claim 410);
+      `DELETE /api/v1/xiaomi/link/:id` cancels. All behind the bearer auth.
+      Never write tokens/keys/ssecurity/serviceToken to disk or logs on the PC.
+      Also fix the black in-app page if cheap (or hide that button and keep
+      the browser + PC routes).
 - [ ] T6 Live: owner links the account from the phone, purifier controlled
       from Hogar and by voice, scale read from Salud; device matrix run.
 - [ ] T7 (optional, owner decision later) Cloud control for cloud-only and
