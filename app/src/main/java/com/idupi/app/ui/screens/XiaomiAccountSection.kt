@@ -86,6 +86,18 @@ fun XiaomiAccountSection(
     var webLoginOpen by rememberSaveable { mutableStateOf(false) }
     var webLoginUrl by rememberSaveable { mutableStateOf(XiaomiWebNavigationPolicy.LOGIN_URL) }
     var webLoginSeedCookies by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // PC link credentials and codes: `remember`, never `rememberSaveable`, so
+    // they cannot survive process death or a backup.
+    var pcFormOpen by rememberSaveable { mutableStateOf(false) }
+    var pcUsername by remember { mutableStateOf("") }
+    var pcPassword by remember { mutableStateOf("") }
+    var pcCode by remember { mutableStateOf("") }
+
+    // A new PC step asks for a fresh secret; never carry the previous one.
+    LaunchedEffect(state.pcLink?.phase) {
+        pcPassword = ""
+        pcCode = ""
+    }
 
     fun openWebLogin(url: String, seed: Map<String, String> = emptyMap()) {
         webLoginUrl = url
@@ -137,24 +149,67 @@ fun XiaomiAccountSection(
                     color = TextPrimary,
                 )
                 Text(
-                    text = "La PC abre el inicio de sesión de Xiaomi y hace el trabajo. " +
-                        "Aquí abres ese enlace en el teléfono y eliges tus equipos; las " +
-                        "cuentas de Google funcionan en el navegador.",
+                    text = "La PC inicia sesión y busca tus equipos. Te pedirá tu usuario " +
+                        "y clave aquí mismo; la clave va solo a la PC para ese inicio de " +
+                        "sesión. Las cuentas de Google funcionan igual.",
                     style = AppTypography.bodySmall,
                     color = TextSecondary,
                 )
                 if (state.pcLink == null) {
-                    Button(
-                        onClick = viewModel::startPcLink,
-                        enabled = !state.busy,
-                        shape = AppShapes.button,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = PrimaryIndigo,
-                            contentColor = Color.White,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Vincular con ayuda del PC", style = AppTypography.bodySmall)
+                    if (!pcFormOpen) {
+                        Button(
+                            onClick = { pcFormOpen = true },
+                            enabled = !state.busy,
+                            shape = AppShapes.button,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = PrimaryIndigo,
+                                contentColor = Color.White,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Vincular con ayuda del PC", style = AppTypography.bodySmall)
+                        }
+                    } else {
+                        PcAccountForm(
+                            username = pcUsername,
+                            password = pcPassword,
+                            busy = state.busy,
+                            onUsernameChange = { pcUsername = it },
+                            onPasswordChange = { pcPassword = it },
+                        )
+                        Text(
+                            text = "Tu clave no se guarda en el teléfono ni se escribe en " +
+                                "los registros.",
+                            style = AppTypography.labelSmall,
+                            color = TextSecondary,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                            Button(
+                                onClick = {
+                                    viewModel.startPcLink(pcUsername, pcPassword)
+                                    pcPassword = ""
+                                    pcFormOpen = false
+                                },
+                                enabled = pcUsername.isNotBlank() &&
+                                    pcPassword.isNotBlank() &&
+                                    !state.busy,
+                                shape = AppShapes.button,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PrimaryIndigo,
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text("Vincular", style = AppTypography.bodySmall)
+                            }
+                            TextButton(
+                                onClick = {
+                                    pcFormOpen = false
+                                    pcPassword = ""
+                                },
+                            ) {
+                                Text("Cancelar", style = AppTypography.labelSmall, color = PrimaryIndigo)
+                            }
+                        }
                     }
                 }
             }
@@ -166,7 +221,7 @@ fun XiaomiAccountSection(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = if (link.resumed && link.canOpenLogin) {
+                            text = if (link.resumed) {
                                 "Enlace iniciado en la PC"
                             } else {
                                 "Vinculación con la PC"
@@ -196,7 +251,10 @@ fun XiaomiAccountSection(
                             TextSecondary
                         },
                     )
-                    if (!link.terminal) {
+                    if (link.phase == XiaomiPcLinkPhase.WAITING ||
+                        link.phase == XiaomiPcLinkPhase.SCANNING ||
+                        link.phase == XiaomiPcLinkPhase.READY
+                    ) {
                         LinearProgressIndicator(
                             modifier = Modifier.fillMaxWidth(),
                             color = PrimaryIndigo,
@@ -219,6 +277,104 @@ fun XiaomiAccountSection(
                         }
                     }
                     when {
+                        link.needsCredentials -> {
+                            PcAccountForm(
+                                username = pcUsername,
+                                password = pcPassword,
+                                busy = state.busy,
+                                onUsernameChange = { pcUsername = it },
+                                onPasswordChange = { pcPassword = it },
+                            )
+                            Text(
+                                text = "Es la cuenta que la PC va a usar; el agente no ve " +
+                                    "estos datos.",
+                                style = AppTypography.labelSmall,
+                                color = TextSecondary,
+                            )
+                            Button(
+                                onClick = {
+                                    viewModel.submitPcCredentials(pcUsername, pcPassword)
+                                    pcPassword = ""
+                                },
+                                enabled = pcUsername.isNotBlank() &&
+                                    pcPassword.isNotBlank() &&
+                                    !state.busy,
+                                shape = AppShapes.button,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PrimaryIndigo,
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text("Enviar a la PC", style = AppTypography.bodySmall)
+                            }
+                        }
+                        link.needsCode -> {
+                            OutlinedTextField(
+                                value = pcCode,
+                                onValueChange = { pcCode = it },
+                                label = {
+                                    Text(
+                                        "Código que envió Xiaomi",
+                                        style = AppTypography.bodySmall,
+                                    )
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = {
+                                    viewModel.submitPcCode(pcCode)
+                                    pcCode = ""
+                                },
+                                enabled = pcCode.isNotBlank() && !state.busy,
+                                shape = AppShapes.button,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PrimaryIndigo,
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text("Enviar código", style = AppTypography.bodySmall)
+                            }
+                        }
+                        link.needsCaptcha -> {
+                            link.captchaBytes()?.let { bytes ->
+                                XiaomiImage(
+                                    bytes = bytes,
+                                    description = "Captcha de Xiaomi",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(80.dp),
+                                )
+                            }
+                            OutlinedTextField(
+                                value = pcCode,
+                                onValueChange = { pcCode = it },
+                                label = {
+                                    Text(
+                                        "Código de la imagen",
+                                        style = AppTypography.bodySmall,
+                                    )
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = {
+                                    viewModel.submitPcCaptcha(pcCode)
+                                    pcCode = ""
+                                },
+                                enabled = pcCode.isNotBlank() && !state.busy,
+                                shape = AppShapes.button,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PrimaryIndigo,
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text("Enviar captcha", style = AppTypography.bodySmall)
+                            }
+                        }
                         link.phase == XiaomiPcLinkPhase.CLAIMED -> Text(
                             text = "Elige abajo los equipos que quieras importar.",
                             style = AppTypography.labelSmall,
@@ -226,7 +382,10 @@ fun XiaomiAccountSection(
                         )
                         link.terminal -> Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
                             Button(
-                                onClick = viewModel::startPcLink,
+                                onClick = {
+                                    viewModel.dismissPcLink()
+                                    pcFormOpen = true
+                                },
                                 enabled = !state.busy,
                                 shape = AppShapes.button,
                                 colors = ButtonDefaults.buttonColors(
@@ -241,6 +400,11 @@ fun XiaomiAccountSection(
                             }
                         }
                         else -> TextButton(onClick = viewModel::cancelPcLink) {
+                            Text("Cancelar", style = AppTypography.labelSmall, color = PrimaryIndigo)
+                        }
+                    }
+                    if (link.needsCredentials || link.needsCode || link.needsCaptcha) {
+                        TextButton(onClick = viewModel::cancelPcLink) {
                             Text("Cancelar", style = AppTypography.labelSmall, color = PrimaryIndigo)
                         }
                     }
@@ -566,6 +730,40 @@ fun XiaomiAccountSection(
             onDismiss = { webLoginOpen = false },
         )
     }
+}
+
+@Composable
+private fun PcAccountForm(
+    username: String,
+    password: String,
+    busy: Boolean,
+    onUsernameChange: (String) -> Unit,
+    onPasswordChange: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = username,
+        onValueChange = onUsernameChange,
+        label = {
+            Text(
+                "Usuario de Xiaomi (correo, teléfono o ID)",
+                style = AppTypography.bodySmall,
+            )
+        },
+        singleLine = true,
+        enabled = !busy,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = password,
+        onValueChange = onPasswordChange,
+        label = { Text("Clave de Xiaomi", style = AppTypography.bodySmall) },
+        singleLine = true,
+        enabled = !busy,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable

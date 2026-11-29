@@ -1,6 +1,9 @@
 package com.idupi.app.data.xiaomi.pclink
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -15,19 +18,22 @@ import org.junit.Test
 class XiaomiPcLinkClientTest {
 
     private class FakeTransport(
-        private val responder: (String, String) -> XiaomiPcLinkResponse,
+        private val responder: (String, String, String?) -> XiaomiPcLinkResponse,
     ) : XiaomiPcLinkTransport {
         val calls = mutableListOf<String>()
 
-        override suspend fun call(method: String, path: String): XiaomiPcLinkResponse {
+        val bodies = mutableListOf<String?>()
+
+        override suspend fun call(method: String, path: String, body: String?): XiaomiPcLinkResponse {
             calls += "$method $path"
-            return responder(method, path)
+            bodies += body
+            return responder(method, path, body)
         }
     }
 
     @Test
     fun `start posts the contract path and parses the link`() = runTest {
-        val transport = FakeTransport { method, path ->
+        val transport = FakeTransport { method, path, body ->
             assertEquals("POST", method)
             assertEquals("/api/v1/xiaomi/link", path)
             XiaomiPcLinkResponse(
@@ -44,11 +50,81 @@ class XiaomiPcLinkClientTest {
         assertEquals("https://account.xiaomi.com/longPolling/loginUrl?lp=secret", link.loginUrl)
         assertEquals("2026-11-28T22:00:00.000Z", link.expiresAt)
         assertEquals(listOf("POST /api/v1/xiaomi/link"), transport.calls)
+        // The revision makes the password route the primary one.
+        assertEquals("""{"method":"password"}""", transport.bodies.single())
+    }
+
+    @Test
+    fun `start can ask the server for the qr engine`() = runTest {
+        val transport = FakeTransport { _, _, body ->
+            assertEquals("""{"method":"qr"}""", body)
+            XiaomiPcLinkResponse(200, """{"linkId":"link-2","loginUrl":"https://account.xiaomi.com/x"}""")
+        }
+
+        val link = XiaomiPcLinkClient(transport).startLink(XiaomiPcLinkMethod.QR)
+
+        assertEquals("link-2", link.linkId)
+    }
+
+    @Test
+    fun `credentials are posted once to the link`() = runTest {
+        val transport = FakeTransport { method, path, body ->
+            assertEquals("POST", method)
+            assertEquals("/api/v1/xiaomi/link/link-1/credentials", path)
+            val payload = Json.parseToJsonElement(body!!).jsonObject
+            assertEquals("owner@example.com", payload["username"]!!.jsonPrimitive.content)
+            assertEquals("PASSWORD-SECRET", payload["password"]!!.jsonPrimitive.content)
+            XiaomiPcLinkResponse(200, """{"ok":true}""")
+        }
+
+        XiaomiPcLinkClient(transport).submitCredentials("link-1", "owner@example.com", "PASSWORD-SECRET")
+
+        assertEquals(listOf("POST /api/v1/xiaomi/link/link-1/credentials"), transport.calls)
+    }
+
+    @Test
+    fun `the email code is posted to the link`() = runTest {
+        val transport = FakeTransport { method, path, body ->
+            assertEquals("POST", method)
+            assertEquals("/api/v1/xiaomi/link/link-1/code", path)
+            assertEquals("123456", Json.parseToJsonElement(body!!).jsonObject["code"]!!.jsonPrimitive.content)
+            XiaomiPcLinkResponse(200, """{"ok":true}""")
+        }
+
+        XiaomiPcLinkClient(transport).submitCode("link-1", "123456")
+
+        assertEquals(listOf("POST /api/v1/xiaomi/link/link-1/code"), transport.calls)
+    }
+
+    @Test
+    fun `the captcha answer is posted to the link`() = runTest {
+        val transport = FakeTransport { method, path, body ->
+            assertEquals("POST", method)
+            assertEquals("/api/v1/xiaomi/link/link-1/captcha", path)
+            assertEquals("AB12", Json.parseToJsonElement(body!!).jsonObject["code"]!!.jsonPrimitive.content)
+            XiaomiPcLinkResponse(200, """{"ok":true}""")
+        }
+
+        XiaomiPcLinkClient(transport).submitCaptcha("link-1", "AB12")
+
+        assertEquals(listOf("POST /api/v1/xiaomi/link/link-1/captcha"), transport.calls)
+    }
+
+    @Test
+    fun `submitting to a gone link raises Gone`() = runTest {
+        val transport = FakeTransport { _, _, _ -> XiaomiPcLinkResponse(410, """{"code":"GONE"}""") }
+
+        try {
+            XiaomiPcLinkClient(transport).submitCredentials("link-1", "owner", "secret")
+            throw AssertionError("expected Gone")
+        } catch (e: XiaomiPcLinkException.Gone) {
+            assertEquals("Ese enlace ya se usó o venció.", e.message)
+        }
     }
 
     @Test
     fun `active link is null on the contract 404`() = runTest {
-        val transport = FakeTransport { _, _ -> XiaomiPcLinkResponse(404, """{"code":"NOT_FOUND"}""") }
+        val transport = FakeTransport { _, _, _ -> XiaomiPcLinkResponse(404, """{"code":"NOT_FOUND"}""") }
 
         assertNull(XiaomiPcLinkClient(transport).activeLink())
 
@@ -57,7 +133,7 @@ class XiaomiPcLinkClientTest {
 
     @Test
     fun `active link parses when the agent started one`() = runTest {
-        val transport = FakeTransport { _, _ ->
+        val transport = FakeTransport { _, _, _ ->
             XiaomiPcLinkResponse(200, """{"linkId":"agent-1","loginUrl":"https://account.xiaomi.com/x"}""")
         }
 
@@ -69,7 +145,7 @@ class XiaomiPcLinkClientTest {
 
     @Test
     fun `status parses the progress contract`() = runTest {
-        val transport = FakeTransport { method, path ->
+        val transport = FakeTransport { method, path, body ->
             assertEquals("GET", method)
             assertEquals("/api/v1/xiaomi/link/link-1", path)
             XiaomiPcLinkResponse(
@@ -91,7 +167,7 @@ class XiaomiPcLinkClientTest {
 
     @Test
     fun `failed status carries the server error`() = runTest {
-        val transport = FakeTransport { _, _ ->
+        val transport = FakeTransport { _, _, _ ->
             XiaomiPcLinkResponse(
                 200,
                 """{"linkId":"link-1","state":"failed","regionsDone":0,""" +
@@ -106,8 +182,24 @@ class XiaomiPcLinkClientTest {
     }
 
     @Test
+    fun `needs captcha carries the base64 image`() = runTest {
+        val transport = FakeTransport { _, _, _ ->
+            XiaomiPcLinkResponse(
+                200,
+                """{"linkId":"link-1","state":"needs_captcha","regionsDone":0,""" +
+                    """"regionsTotal":8,"deviceCount":0,"captchaImage":"aGVsbG8="}""",
+            )
+        }
+
+        val status = XiaomiPcLinkClient(transport).status("link-1")
+
+        assertEquals("needs_captcha", status.state)
+        assertEquals("aGVsbG8=", status.captchaImage)
+    }
+
+    @Test
     fun `claim parses devices and maps them to candidates`() = runTest {
-        val transport = FakeTransport { method, path ->
+        val transport = FakeTransport { method, path, body ->
             assertEquals("POST", method)
             assertEquals("/api/v1/xiaomi/link/link-1/claim", path)
             XiaomiPcLinkResponse(
@@ -148,7 +240,7 @@ class XiaomiPcLinkClientTest {
 
     @Test
     fun `claim ignores devices without a did`() = runTest {
-        val transport = FakeTransport { _, _ ->
+        val transport = FakeTransport { _, _, _ ->
             XiaomiPcLinkResponse(200, """{"devices":[{"did":"","name":"Broken"},{"did":"1"}]}""")
         }
 
@@ -159,7 +251,7 @@ class XiaomiPcLinkClientTest {
 
     @Test
     fun `a claimed link answers 410 with Gone`() = runTest {
-        val transport = FakeTransport { _, _ -> XiaomiPcLinkResponse(410, """{"code":"GONE"}""") }
+        val transport = FakeTransport { _, _, _ -> XiaomiPcLinkResponse(410, """{"code":"GONE"}""") }
 
         val error = try {
             XiaomiPcLinkClient(transport).claim("link-1")
@@ -173,7 +265,7 @@ class XiaomiPcLinkClientTest {
 
     @Test
     fun `a missing link answers 404 with NotFound`() = runTest {
-        val transport = FakeTransport { _, _ -> XiaomiPcLinkResponse(404, """{"code":"NOT_FOUND"}""") }
+        val transport = FakeTransport { _, _, _ -> XiaomiPcLinkResponse(404, """{"code":"NOT_FOUND"}""") }
 
         try {
             XiaomiPcLinkClient(transport).status("link-1")
@@ -185,7 +277,7 @@ class XiaomiPcLinkClientTest {
 
     @Test
     fun `other server errors are typed with their status`() = runTest {
-        val transport = FakeTransport { _, _ -> XiaomiPcLinkResponse(500, "boom") }
+        val transport = FakeTransport { _, _, _ -> XiaomiPcLinkResponse(500, "boom") }
 
         try {
             XiaomiPcLinkClient(transport).startLink()
@@ -197,7 +289,7 @@ class XiaomiPcLinkClientTest {
 
     @Test
     fun `malformed bodies are rejected`() = runTest {
-        val transport = FakeTransport { _, _ -> XiaomiPcLinkResponse(200, "not json") }
+        val transport = FakeTransport { _, _, _ -> XiaomiPcLinkResponse(200, "not json") }
 
         try {
             XiaomiPcLinkClient(transport).startLink()
@@ -209,7 +301,7 @@ class XiaomiPcLinkClientTest {
 
     @Test
     fun `a start without a login url is rejected`() = runTest {
-        val transport = FakeTransport { _, _ -> XiaomiPcLinkResponse(200, """{"linkId":"link-1"}""") }
+        val transport = FakeTransport { _, _, _ -> XiaomiPcLinkResponse(200, """{"linkId":"link-1"}""") }
 
         try {
             XiaomiPcLinkClient(transport).startLink()
@@ -229,7 +321,7 @@ class XiaomiPcLinkClientTest {
                 XiaomiPcLinkResponse(500, "boom"),
             ),
         )
-        val transport = FakeTransport { method, path ->
+        val transport = FakeTransport { method, path, body ->
             assertEquals("DELETE", method)
             assertTrue(path.startsWith("/api/v1/xiaomi/link/"))
             responses.removeFirst()

@@ -7,12 +7,17 @@ import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.header
 import io.ktor.client.request.request
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
+import io.ktor.http.contentType
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.net.URLEncoder
 
 /**
@@ -55,24 +60,32 @@ data class XiaomiPcLinkResponse(val status: Int, val body: String)
 /**
  * Minimal HTTP seam for the link client. Production uses
  * [KtorXiaomiPcLinkTransport]; tests use a fake, exactly like the Xiaomi cloud
- * tests do, so the contract is pinned without a network.
+ * tests do, so the contract is pinned without a network. [body] is already
+ * JSON and may carry credentials: never log it.
  */
 fun interface XiaomiPcLinkTransport {
-    suspend fun call(method: String, path: String): XiaomiPcLinkResponse
+    suspend fun call(method: String, path: String, body: String?): XiaomiPcLinkResponse
 }
 
 /**
- * `POST /api/v1/xiaomi/link`, `GET /api/v1/xiaomi/link/active`,
- * `GET /api/v1/xiaomi/link/:id`, `POST .../claim` and `DELETE .../:id`.
+ * The PC-assisted link contract (T9), including the owner's revision that makes
+ * the password route primary:
+ * `POST /api/v1/xiaomi/link {method}`, `GET .../active`, `GET .../:id`,
+ * `POST .../:id/credentials`, `POST .../:id/code`, `POST .../:id/captcha`,
+ * `POST .../:id/claim` and `DELETE .../:id`.
  *
- * The phone never starts the extractor flow itself: it only asks the PC and
- * reads progress. [activeLink] returns null on the contract's 404 so opening
- * Cuentas is quiet when no link exists.
+ * The phone never starts the extractor flow itself: it asks the PC, supplies
+ * the account credentials once for that login, and reads progress.
+ * [activeLink] returns null on the contract's 404 so opening Cuentas is quiet
+ * when no link exists.
  */
 interface XiaomiPcLinkApi {
-    suspend fun startLink(): XiaomiPcLinkStart
+    suspend fun startLink(method: XiaomiPcLinkMethod = XiaomiPcLinkMethod.PASSWORD): XiaomiPcLinkStart
     suspend fun activeLink(): XiaomiPcLinkStart?
     suspend fun status(linkId: String): XiaomiPcLinkStatus
+    suspend fun submitCredentials(linkId: String, username: String, password: String)
+    suspend fun submitCode(linkId: String, code: String)
+    suspend fun submitCaptcha(linkId: String, code: String)
     suspend fun claim(linkId: String): XiaomiPcLinkClaim
     suspend fun cancel(linkId: String): Boolean
 }
@@ -86,15 +99,15 @@ class XiaomiPcLinkClient(
         isLenient = true
     }
 
-    override suspend fun startLink(): XiaomiPcLinkStart {
-        val response = transport.call("POST", LINK_PATH)
+    override suspend fun startLink(method: XiaomiPcLinkMethod): XiaomiPcLinkStart {
+        val response = transport.call("POST", LINK_PATH, methodBody(method))
         requireSuccess(response)
-        log("pc_link start status=${response.status}")
+        log("pc_link start method=${method.wire} status=${response.status}")
         return parseStart(response.body)
     }
 
     override suspend fun activeLink(): XiaomiPcLinkStart? {
-        val response = transport.call("GET", "$LINK_PATH/active")
+        val response = transport.call("GET", "$LINK_PATH/active", null)
         if (response.status == 404) {
             log("pc_link active found=no")
             return null
@@ -105,7 +118,7 @@ class XiaomiPcLinkClient(
     }
 
     override suspend fun status(linkId: String): XiaomiPcLinkStatus {
-        val response = transport.call("GET", linkPath(linkId))
+        val response = transport.call("GET", linkPath(linkId), null)
         requireSuccess(response)
         val status = decode<XiaomiPcLinkStatus>(response.body)
         log(
@@ -116,8 +129,24 @@ class XiaomiPcLinkClient(
         return status
     }
 
+    override suspend fun submitCredentials(linkId: String, username: String, password: String) {
+        val body = buildJsonObject {
+            put("username", username)
+            put("password", password)
+        }.toString()
+        submit(linkId, "credentials", body, "credentials")
+    }
+
+    override suspend fun submitCode(linkId: String, code: String) {
+        submit(linkId, "code", codeBody(code), "code")
+    }
+
+    override suspend fun submitCaptcha(linkId: String, code: String) {
+        submit(linkId, "captcha", codeBody(code), "captcha")
+    }
+
     override suspend fun claim(linkId: String): XiaomiPcLinkClaim {
-        val response = transport.call("POST", "${linkPath(linkId)}/claim")
+        val response = transport.call("POST", "${linkPath(linkId)}/claim", null)
         requireSuccess(response)
         val claim = decode<XiaomiPcLinkClaim>(response.body)
             .let { parsed -> parsed.copy(devices = parsed.devices.filter { it.did.isNotBlank() }) }
@@ -126,13 +155,26 @@ class XiaomiPcLinkClient(
     }
 
     override suspend fun cancel(linkId: String): Boolean {
-        val response = transport.call("DELETE", linkPath(linkId))
+        val response = transport.call("DELETE", linkPath(linkId), null)
         log("pc_link cancel status=${response.status}")
         // A link that is already gone needs no cancellation.
         return response.status in 200..299 || response.status == 404 || response.status == 410
     }
 
-    // --- Parsing ------------------------------------------------------------
+    // --- Requests and parsing ----------------------------------------------
+
+    /** One secret-bearing POST; the body never reaches a log. */
+    private suspend fun submit(linkId: String, action: String, body: String, label: String) {
+        val response = transport.call("POST", "${linkPath(linkId)}/$action", body)
+        requireSuccess(response)
+        log("pc_link $label submitted status=${response.status}")
+    }
+
+    private fun methodBody(method: XiaomiPcLinkMethod): String =
+        buildJsonObject { put("method", method.wire) }.toString()
+
+    private fun codeBody(code: String): String =
+        buildJsonObject { put("code", code) }.toString()
 
     private fun parseStart(body: String): XiaomiPcLinkStart {
         val link = decode<XiaomiPcLinkStart>(body)
@@ -195,10 +237,14 @@ class KtorXiaomiPcLinkTransport(
     }
     private val token = profile.token
 
-    override suspend fun call(method: String, path: String): XiaomiPcLinkResponse {
+    override suspend fun call(method: String, path: String, body: String?): XiaomiPcLinkResponse {
         val response = client.request("$baseUrl$path") {
             this.method = HttpMethod.parse(method)
             header("Authorization", "Bearer $token")
+            if (body != null) {
+                contentType(ContentType.Application.Json)
+                setBody(body)
+            }
         }
         return XiaomiPcLinkResponse(response.status.value, response.bodyAsText())
     }

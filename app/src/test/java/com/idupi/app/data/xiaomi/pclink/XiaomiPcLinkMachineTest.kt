@@ -1,5 +1,6 @@
 package com.idupi.app.data.xiaomi.pclink
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -35,14 +36,103 @@ class XiaomiPcLinkMachineTest {
     )
 
     @Test
-    fun `start waits for the login and asks to open it`() {
-        val session = XiaomiPcLinkMachine.started(link, resumed = false)
+    fun `a qr start waits for the login and asks to open it`() {
+        val session = XiaomiPcLinkMachine.started(link, resumed = false, openLogin = true)
 
         assertEquals(XiaomiPcLinkPhase.WAITING, session.phase)
         assertTrue(session.openLoginRequested)
         assertTrue(session.active)
         assertFalse(session.terminal)
+        assertTrue(session.canOpenLogin)
         assertEquals("Esperando el inicio de sesión…", session.statusLine())
+    }
+
+    @Test
+    fun `a password start stays in the app`() {
+        val session = XiaomiPcLinkMachine.started(link, resumed = false)
+
+        assertFalse(session.openLoginRequested)
+        assertFalse(session.canOpenLogin)
+        assertEquals(XiaomiPcLinkPhase.WAITING, session.phase)
+    }
+
+    @Test
+    fun `needs credentials asks for the account in the app`() {
+        val session = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("needs_credentials"),
+        )
+
+        assertEquals(XiaomiPcLinkPhase.NEEDS_CREDENTIALS, session.phase)
+        assertTrue(session.needsCredentials)
+        assertTrue(session.active)
+        assertFalse(session.canOpenLogin)
+        assertEquals(
+            "Escribe tu usuario y clave de Xiaomi para que la PC inicie sesión.",
+            session.statusLine(),
+        )
+    }
+
+    @Test
+    fun `needs code asks for the email code`() {
+        val session = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("needs_code"),
+        )
+
+        assertEquals(XiaomiPcLinkPhase.NEEDS_CODE, session.phase)
+        assertTrue(session.needsCode)
+        assertEquals("Escribe el código que Xiaomi envió a tu correo.", session.statusLine())
+    }
+
+    @Test
+    fun `needs captcha carries a decodable image`() {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        val base64 = java.util.Base64.getEncoder().encodeToString(png)
+        val session = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("needs_captcha").copy(captchaImage = base64),
+        )
+
+        assertEquals(XiaomiPcLinkPhase.NEEDS_CAPTCHA, session.phase)
+        assertTrue(session.needsCaptcha)
+        assertArrayEquals(png, session.captchaBytes())
+        assertEquals("Escribe el código de la imagen del captcha.", session.statusLine())
+    }
+
+    @Test
+    fun `a data url captcha decodes too`() {
+        val png = byteArrayOf(1, 2, 3, 4)
+        val base64 = java.util.Base64.getEncoder().encodeToString(png)
+        val session = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("needs_captcha").copy(captchaImage = "data:image/png;base64,$base64"),
+        )
+
+        assertArrayEquals(png, session.captchaBytes())
+    }
+
+    @Test
+    fun `an invalid captcha is ignored`() {
+        val session = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("needs_captcha").copy(captchaImage = "not-base64!!"),
+        )
+
+        assertNull(session.captchaBytes())
+    }
+
+    @Test
+    fun `the captcha clears when the scan starts`() {
+        val captcha = XiaomiPcLinkMachine.applyStatus(
+            XiaomiPcLinkMachine.started(link, resumed = true),
+            status("needs_captcha").copy(captchaImage = "aGVsbG8="),
+        )
+
+        val scanning = XiaomiPcLinkMachine.applyStatus(captcha, status("scanning", regionsDone = 1))
+
+        assertNull(scanning.captchaImage)
+        assertNull(scanning.captchaBytes())
     }
 
     @Test

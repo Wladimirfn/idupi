@@ -5,6 +5,9 @@ import java.util.Locale
 /** Server state of a PC-assisted link, as far as the phone acts on it. */
 enum class XiaomiPcLinkPhase {
     WAITING,
+    NEEDS_CREDENTIALS,
+    NEEDS_CODE,
+    NEEDS_CAPTCHA,
     SCANNING,
     READY,
     CLAIMED,
@@ -15,6 +18,9 @@ enum class XiaomiPcLinkPhase {
     companion object {
         fun fromWire(state: String): XiaomiPcLinkPhase? = when (state.trim().lowercase(Locale.ROOT)) {
             "waiting" -> WAITING
+            "needs_credentials" -> NEEDS_CREDENTIALS
+            "needs_code" -> NEEDS_CODE
+            "needs_captcha" -> NEEDS_CAPTCHA
             "scanning" -> SCANNING
             "ready" -> READY
             "claimed" -> CLAIMED
@@ -30,8 +36,9 @@ enum class XiaomiPcLinkPhase {
  *
  * [loginUrl] is kept in memory only and is never logged: its query string is
  * the long-poll credential the PC is waiting on. [openLoginRequested] is set
- * once when the owner starts the link, so the screen opens the phone's browser
- * exactly once; a link the agent started is only resumed, never auto-opened.
+ * only for a QR start, so the screen opens the phone's browser exactly once; a
+ * password start (the primary route) asks for credentials here instead. A link
+ * the agent started is only resumed, never auto-opened.
  */
 data class XiaomiPcLinkUi(
     val linkId: String,
@@ -43,6 +50,10 @@ data class XiaomiPcLinkUi(
     val message: String? = null,
     val resumed: Boolean = false,
     val openLoginRequested: Boolean = false,
+    /** QR starts can finish in a browser; the password route cannot. */
+    val browserLogin: Boolean = true,
+    /** Base64 captcha for [XiaomiPcLinkPhase.NEEDS_CAPTCHA]; never persisted. */
+    val captchaImage: String? = null,
 ) {
 
     val terminal: Boolean
@@ -54,14 +65,24 @@ data class XiaomiPcLinkUi(
 
     /** The link is still waiting for the owner, so its browser page can help. */
     val canOpenLogin: Boolean
-        get() = phase == XiaomiPcLinkPhase.WAITING || phase == XiaomiPcLinkPhase.SCANNING
+        get() = browserLogin &&
+            (phase == XiaomiPcLinkPhase.WAITING || phase == XiaomiPcLinkPhase.SCANNING)
 
     /** Ready means the PC finished the scan and the one-shot claim is due. */
     val isClaimable: Boolean get() = phase == XiaomiPcLinkPhase.READY
 
+    val needsCredentials: Boolean get() = phase == XiaomiPcLinkPhase.NEEDS_CREDENTIALS
+    val needsCode: Boolean get() = phase == XiaomiPcLinkPhase.NEEDS_CODE
+    val needsCaptcha: Boolean get() = phase == XiaomiPcLinkPhase.NEEDS_CAPTCHA
+
+    fun captchaBytes(): ByteArray? = XiaomiPcLinkCaptcha.decode(captchaImage)
+
     /** Short state badge in Spanish; the long sentence is [statusLine]. */
     fun statusLabel(): String = when (phase) {
         XiaomiPcLinkPhase.WAITING -> "Esperando"
+        XiaomiPcLinkPhase.NEEDS_CREDENTIALS -> "Tu cuenta"
+        XiaomiPcLinkPhase.NEEDS_CODE -> "Código"
+        XiaomiPcLinkPhase.NEEDS_CAPTCHA -> "Captcha"
         XiaomiPcLinkPhase.SCANNING -> "Buscando"
         XiaomiPcLinkPhase.READY -> "Listo"
         XiaomiPcLinkPhase.CLAIMED -> "Listo"
@@ -72,6 +93,9 @@ data class XiaomiPcLinkUi(
     /** The one line under the card title: state plus counts, never a URL. */
     fun statusLine(): String = when (phase) {
         XiaomiPcLinkPhase.WAITING -> XiaomiPcLinkMachine.WAITING_TEXT
+        XiaomiPcLinkPhase.NEEDS_CREDENTIALS -> XiaomiPcLinkMachine.CREDENTIALS_TEXT
+        XiaomiPcLinkPhase.NEEDS_CODE -> XiaomiPcLinkMachine.CODE_TEXT
+        XiaomiPcLinkPhase.NEEDS_CAPTCHA -> XiaomiPcLinkMachine.CAPTCHA_TEXT
         XiaomiPcLinkPhase.SCANNING -> {
             val total = regionsTotal.takeIf { it > 0 } ?: XiaomiPcLinkMachine.SCAN_REGIONS
             val done = regionsDone.coerceIn(0, total)
@@ -108,21 +132,31 @@ object XiaomiPcLinkMachine {
 
     const val SCAN_REGIONS = 8
     const val WAITING_TEXT = "Esperando el inicio de sesión…"
+    const val CREDENTIALS_TEXT =
+        "Escribe tu usuario y clave de Xiaomi para que la PC inicie sesión."
+    const val CODE_TEXT = "Escribe el código que Xiaomi envió a tu correo."
+    const val CAPTCHA_TEXT = "Escribe el código de la imagen del captcha."
     const val EXPIRED_TEXT = "El enlace venció. Empieza de nuevo."
     const val GONE_TEXT = "Ese enlace ya se usó o venció. Empieza de nuevo."
     const val ALREADY_CLAIMED_TEXT = "Ese enlace ya se usó en otro teléfono."
     const val FAILED_TEXT = "No se pudo completar la vinculación."
     const val UNKNOWN_STATE_TEXT = "La PC devolvió un estado desconocido."
 
-    fun started(link: XiaomiPcLinkStart, resumed: Boolean): XiaomiPcLinkUi = XiaomiPcLinkUi(
+    fun started(
+        link: XiaomiPcLinkStart,
+        resumed: Boolean,
+        openLogin: Boolean = false,
+    ): XiaomiPcLinkUi = XiaomiPcLinkUi(
         linkId = link.linkId,
         loginUrl = link.loginUrl,
         phase = XiaomiPcLinkPhase.WAITING,
         regionsTotal = SCAN_REGIONS,
         resumed = resumed,
-        // The browser opens once for a link this phone started. A resumed,
-        // agent-started link waits for the "Abrir inicio de sesión" button.
-        openLoginRequested = !resumed,
+        // A QR start opens the phone's browser once; the password route (the
+        // primary one) asks for credentials in the app instead. A resumed link
+        // keeps the button as the way to finish a QR session it did not start.
+        openLoginRequested = openLogin,
+        browserLogin = openLogin || resumed,
     )
 
     fun applyStatus(current: XiaomiPcLinkUi, status: XiaomiPcLinkStatus): XiaomiPcLinkUi {
@@ -132,11 +166,31 @@ object XiaomiPcLinkMachine {
                 phase = XiaomiPcLinkPhase.FAILED,
                 message = UNKNOWN_STATE_TEXT,
                 openLoginRequested = false,
+                captchaImage = null,
             )
         return when (phase) {
             XiaomiPcLinkPhase.WAITING -> current.copy(
                 phase = XiaomiPcLinkPhase.WAITING,
                 openLoginRequested = false,
+                captchaImage = null,
+            )
+            XiaomiPcLinkPhase.NEEDS_CREDENTIALS -> current.copy(
+                phase = XiaomiPcLinkPhase.NEEDS_CREDENTIALS,
+                message = null,
+                openLoginRequested = false,
+                captchaImage = null,
+            )
+            XiaomiPcLinkPhase.NEEDS_CODE -> current.copy(
+                phase = XiaomiPcLinkPhase.NEEDS_CODE,
+                message = null,
+                openLoginRequested = false,
+                captchaImage = null,
+            )
+            XiaomiPcLinkPhase.NEEDS_CAPTCHA -> current.copy(
+                phase = XiaomiPcLinkPhase.NEEDS_CAPTCHA,
+                message = null,
+                openLoginRequested = false,
+                captchaImage = status.captchaImage?.takeIf { it.isNotBlank() },
             )
             XiaomiPcLinkPhase.SCANNING -> {
                 val total = status.regionsTotal.takeIf { it > 0 }
@@ -149,6 +203,7 @@ object XiaomiPcLinkMachine {
                     deviceCount = status.deviceCount.coerceAtLeast(0),
                     message = null,
                     openLoginRequested = false,
+                    captchaImage = null,
                 )
             }
             XiaomiPcLinkPhase.READY -> {
@@ -162,6 +217,7 @@ object XiaomiPcLinkMachine {
                     deviceCount = status.deviceCount.coerceAtLeast(0),
                     message = null,
                     openLoginRequested = false,
+                    captchaImage = null,
                 )
             }
             XiaomiPcLinkPhase.CLAIMED -> current.copy(
@@ -169,16 +225,19 @@ object XiaomiPcLinkMachine {
                 deviceCount = status.deviceCount.coerceAtLeast(0),
                 message = ALREADY_CLAIMED_TEXT,
                 openLoginRequested = false,
+                captchaImage = null,
             )
             XiaomiPcLinkPhase.FAILED -> current.copy(
                 phase = XiaomiPcLinkPhase.FAILED,
                 message = status.error?.takeIf { it.isNotBlank() } ?: FAILED_TEXT,
                 openLoginRequested = false,
+                captchaImage = null,
             )
             XiaomiPcLinkPhase.EXPIRED -> current.copy(
                 phase = XiaomiPcLinkPhase.EXPIRED,
                 message = EXPIRED_TEXT,
                 openLoginRequested = false,
+                captchaImage = null,
             )
         }
     }
@@ -190,6 +249,7 @@ object XiaomiPcLinkMachine {
             deviceCount = claim.devices.size,
             message = null,
             openLoginRequested = false,
+            captchaImage = null,
         )
 
     /** A 404/410 while polling or claiming: the link no longer exists. */
@@ -197,12 +257,14 @@ object XiaomiPcLinkMachine {
         phase = XiaomiPcLinkPhase.EXPIRED,
         message = GONE_TEXT,
         openLoginRequested = false,
+        captchaImage = null,
     )
 
     fun failed(current: XiaomiPcLinkUi, message: String? = null): XiaomiPcLinkUi = current.copy(
         phase = XiaomiPcLinkPhase.FAILED,
         message = message?.takeIf { it.isNotBlank() } ?: FAILED_TEXT,
         openLoginRequested = false,
+        captchaImage = null,
     )
 
     /** "Cerrar" drops the card; there is no link to keep. */

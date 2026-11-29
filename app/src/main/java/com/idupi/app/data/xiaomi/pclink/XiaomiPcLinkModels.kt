@@ -34,7 +34,34 @@ data class XiaomiPcLinkStatus(
     val regionsTotal: Int = 0,
     val deviceCount: Int = 0,
     val error: String? = null,
+    /** Base64 image for the `needs_captcha` state; never persisted. */
+    val captchaImage: String? = null,
 )
+
+/** Engine the PC should drive. The owner's verified run used the password one. */
+enum class XiaomiPcLinkMethod(val wire: String) {
+    PASSWORD("password"),
+    QR("qr"),
+}
+
+/**
+ * Decodes the captcha image the server sends for `needs_captcha`. Accepts a
+ * bare base64 payload or a `data:image/...;base64,` URL; anything malformed is
+ * null so the card can stay usable without an image.
+ */
+object XiaomiPcLinkCaptcha {
+
+    fun decode(value: String?): ByteArray? {
+        val raw = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val payload = if (raw.startsWith("data:", ignoreCase = true)) {
+            raw.substringAfter("base64,", missingDelimiterValue = "").trim()
+        } else {
+            raw
+        }
+        if (payload.isEmpty()) return null
+        return runCatching { java.util.Base64.getDecoder().decode(payload) }.getOrNull()
+    }
+}
 
 /** The one-shot claim payload; the server wipes it after this call. */
 @Serializable

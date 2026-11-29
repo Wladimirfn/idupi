@@ -23,6 +23,7 @@ import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkClient
 import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkErrors
 import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkException
 import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkMachine
+import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkMethod
 import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkPhase
 import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkStart
 import com.idupi.app.data.xiaomi.pclink.XiaomiPcLinkUi
@@ -174,51 +175,40 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
     }
 
     /**
-     * "Conectar"/"Volver a importar" from the Cuentas hub: resume an active link
-     * or start a new one. The contract says a new link cancels the old one.
+     * "Conectar"/"Volver a importar" from the Cuentas hub lands here: only an
+     * existing link is resumed. A link this phone starts needs the account
+     * credentials, so the owner gets the form instead of a silent start.
      */
-    fun startOrResumePcLink() {
-        refreshPcLinkAvailability()
-        val current = _state.value.pcLink
-        if (current != null && current.active) return
-        if (!_state.value.pcLinkAvailable) {
-            _state.update { it.copy(message = PC_NEEDS_CONNECTION, error = true) }
-            return
-        }
-        pcLinkJob?.cancel()
-        pcLinkJob = viewModelScope.launch {
-            val client = pcLinkClient() ?: return@launch
-            val active = try {
-                withContext(Dispatchers.IO) { client.activeLink() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
-            }
-            if (active != null) {
-                adoptPcLink(active, resumed = true)
-                pollPcLink(client)
-            } else {
-                startPcLinkWith(client)
-            }
-        }
-    }
+    fun startOrResumePcLink() = refreshActiveLink()
 
-    /** "Vincular con ayuda del PC" (T9, recommended). */
-    fun startPcLink() {
+    /**
+     * "Vincular con ayuda del PC" (T9, recommended): start a password-driven
+     * link and hand the credentials to the PC once. The values live only in
+     * this call's stack: they are never copied into [XiaomiAccountState],
+     * persisted or logged.
+     */
+    fun startPcLink(username: String, password: String) {
         refreshPcLinkAvailability()
         if (!_state.value.pcLinkAvailable) {
             _state.update { it.copy(message = PC_NEEDS_CONNECTION, error = true) }
             return
         }
+        if (username.isBlank() || password.isBlank()) {
+            _state.update { it.copy(message = PC_NEEDS_USERNAME_PASSWORD, error = true) }
+            return
+        }
         pcLinkJob?.cancel()
         pcLinkJob = viewModelScope.launch {
             val client = pcLinkClient() ?: return@launch
-            startPcLinkWith(client)
+            startPcLinkWith(client, username, password)
         }
     }
 
-    private suspend fun startPcLinkWith(client: XiaomiPcLinkApi) {
+    private suspend fun startPcLinkWith(
+        client: XiaomiPcLinkApi,
+        username: String,
+        password: String,
+    ) {
         _state.update {
             it.copy(
                 pcLink = null,
@@ -230,7 +220,7 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
             )
         }
         val link = try {
-            withContext(Dispatchers.IO) { client.startLink() }
+            withContext(Dispatchers.IO) { client.startLink(XiaomiPcLinkMethod.PASSWORD) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -240,7 +230,93 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
             return
         }
         adoptPcLink(link, resumed = false)
+        try {
+            withContext(Dispatchers.IO) {
+                client.submitCredentials(link.linkId, username, password)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: XiaomiPcLinkException.NotFound) {
+            updatePcLink(XiaomiPcLinkMachine.gone(_state.value.pcLink ?: return))
+            return
+        } catch (e: XiaomiPcLinkException.Gone) {
+            updatePcLink(XiaomiPcLinkMachine.gone(_state.value.pcLink ?: return))
+            return
+        } catch (e: Exception) {
+            val current = _state.value.pcLink ?: return
+            updatePcLink(XiaomiPcLinkMachine.failed(current, XiaomiPcLinkErrors.message(e)))
+            return
+        }
         pollPcLink(client)
+    }
+
+    /** The account form of a link the agent started (or a retry). */
+    fun submitPcCredentials(username: String, password: String) {
+        if (username.isBlank() || password.isBlank()) {
+            _state.update { it.copy(message = PC_NEEDS_USERNAME_PASSWORD, error = true) }
+            return
+        }
+        val link = _state.value.pcLink ?: return
+        submitPcInput(link) { client -> client.submitCredentials(link.linkId, username, password) }
+    }
+
+    /** The email 2FA code the PC asked for. */
+    fun submitPcCode(code: String) {
+        if (code.isBlank()) {
+            _state.update { it.copy(message = PC_NEEDS_CODE, error = true) }
+            return
+        }
+        val link = _state.value.pcLink ?: return
+        submitPcInput(link) { client -> client.submitCode(link.linkId, code) }
+    }
+
+    /** The captcha answer the PC asked for. */
+    fun submitPcCaptcha(code: String) {
+        if (code.isBlank()) {
+            _state.update { it.copy(message = PC_NEEDS_CAPTCHA, error = true) }
+            return
+        }
+        val link = _state.value.pcLink ?: return
+        submitPcInput(link) { client -> client.submitCaptcha(link.linkId, code) }
+    }
+
+    /**
+     * Sends one secret-bearing answer to the PC. The value is captured by the
+     * lambda and never copied into the state, a preference or a log.
+     */
+    private fun submitPcInput(
+        link: XiaomiPcLinkUi,
+        call: suspend (XiaomiPcLinkApi) -> Unit,
+    ) {
+        _state.update { it.copy(busy = true, message = null, error = false) }
+        viewModelScope.launch {
+            val client = pcLinkClient() ?: return@launch
+            try {
+                withContext(Dispatchers.IO) { call(client) }
+                _state.update { it.copy(busy = false) }
+                resumePcPollingIfNeeded(client)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: XiaomiPcLinkException.NotFound) {
+                updatePcLink(XiaomiPcLinkMachine.gone(_state.value.pcLink ?: link))
+            } catch (e: XiaomiPcLinkException.Gone) {
+                updatePcLink(XiaomiPcLinkMachine.gone(_state.value.pcLink ?: link))
+            } catch (e: Exception) {
+                updatePcLink(
+                    XiaomiPcLinkMachine.failed(
+                        _state.value.pcLink ?: link,
+                        XiaomiPcLinkErrors.message(e),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun resumePcPollingIfNeeded(client: XiaomiPcLinkApi) {
+        val link = _state.value.pcLink ?: return
+        if (!link.active) return
+        if (pcLinkJob?.isActive == true) return
+        pcLinkJob = viewModelScope.launch { pollPcLink(client) }
     }
 
     /** The phone opened the login page once; the card can open it again. */
@@ -937,6 +1013,10 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
         const val SCAN_FAILED = "No se pudieron leer los dispositivos de la cuenta."
         const val PC_NEEDS_CONNECTION =
             "Conecta la PC en Conexión para vincular con su ayuda."
+        const val PC_NEEDS_USERNAME_PASSWORD =
+            "Escribe tu usuario y clave de Xiaomi para que la PC inicie sesión."
+        const val PC_NEEDS_CODE = "Escribe el código que Xiaomi envió a tu correo."
+        const val PC_NEEDS_CAPTCHA = "Escribe el código de la imagen del captcha."
         const val PC_LINK_EXPIRED = "El enlace venció. Empieza de nuevo."
         const val PC_LINK_POLL_MILLIS = 2_000L
         const val PC_LINK_MAX_FAILURES = 5
