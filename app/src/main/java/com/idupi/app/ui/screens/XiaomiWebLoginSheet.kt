@@ -3,6 +3,9 @@ package com.idupi.app.ui.screens
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Build
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -48,13 +51,19 @@ import com.idupi.app.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 
 /**
- * In-app WebView for Xiaomi's own login page (T8).
+ * In-app WebView for Xiaomi's own login page (T8), kept as the experimental
+ * route after T9 made the PC-assisted link primary.
  *
  * Xiaomi's page handles whatever verification it wants (password, Google, SMS
  * or email code, captcha). When it finishes it leaves `passToken` and `userId`
  * cookies on `account.xiaomi.com`; those are polled here and the sheet closes.
  * The WebView never gets file or content access, and every cookie and storage
  * entry is cleared when the sheet goes away.
+ *
+ * The page loaded but rendered black on 2.04. The cheap rendering fixes below
+ * (opaque background, hardware layer, DOM storage, no forced dark and no mixed
+ * content) cannot be verified without the owner's device, which is why this
+ * route is labeled experimental and the PC link is the recommended one.
  *
  * Google refuses OAuth inside WebViews, so a navigation to its login hosts is
  * intercepted: the owner can finish in the browser (the QR session keeps the
@@ -259,8 +268,19 @@ internal fun XiaomiWebLoginSheet(
 
 @SuppressLint("SetJavaScriptEnabled")
 private fun WebView.configureXiaomiWebView() {
+    // The black page (2.04) is a rendering symptom: an opaque surface and an
+    // explicit hardware layer rule out a transparent/software-composited view.
+    setBackgroundColor(Color.WHITE)
+    setLayerType(View.LAYER_TYPE_HARDWARE, null)
     settings.javaScriptEnabled = true
     settings.domStorageEnabled = true
+    // Xiaomi's page is light; forced dark turned it black-on-black on 2.04.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        settings.setAlgorithmicDarkeningAllowed(false)
+    } else {
+        @Suppress("DEPRECATION")
+        settings.forceDark = WebSettings.FORCE_DARK_OFF
+    }
     settings.allowFileAccess = false
     settings.allowContentAccess = false
     @Suppress("DEPRECATION")
