@@ -30,6 +30,7 @@ import {
     extractJsonObject,
     sanitizeUntrusted,
 } from "./inbox-agent.mjs";
+import { renameWithRetry } from "./atomic-rename.mjs";
 
 export const HEALTH_DIGESTS_FILE = "health-digests.json";
 export const DIGEST_RETENTION_DAYS = 30;
@@ -520,7 +521,7 @@ export function createHealthDigestStore({ dataDir, now = () => new Date(), log }
         const tempPath = `${filePath}.${process.pid}-${tempCounter}.tmp`;
         writeFileSync(tempPath, payload, "utf8");
         try {
-            renameSync(tempPath, filePath);
+            renameWithRetry(tempPath, filePath);
         } catch (err) {
             try {
                 unlinkSync(tempPath);

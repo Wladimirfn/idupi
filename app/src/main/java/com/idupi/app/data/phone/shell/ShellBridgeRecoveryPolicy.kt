@@ -57,17 +57,21 @@ object ShellBridgeRecoveryPolicy {
      * Decides whether a recovery may run.
      *
      * An active bridge wins over every other check: the goal is already met,
-     * even when the owner revoked a permission or left Wi-Fi. After that the
-     * design's preconditions apply in order: pairing, the secure-settings
-     * grant and Wi-Fi.
+     * even when the owner revoked a permission or left Wi-Fi. The exception is
+     * an active bridge running an older helper than the one IDUPI embeds: an
+     * app update does not stop the helper's instrumentation, so without this
+     * the new helper actions would answer "acción inválida" until a reboot
+     * (seen live on 1.86, 2026-11-27). After that the design's preconditions
+     * apply in order: pairing, the secure-settings grant and Wi-Fi.
      */
     fun preflight(
         paired: Boolean,
         bridgeActive: Boolean,
         writeSecureSettings: Boolean,
         onWifi: Boolean,
+        helperOutdated: Boolean = false,
     ): Preflight = when {
-        bridgeActive -> Preflight.AlreadyActive
+        bridgeActive && !helperOutdated -> Preflight.AlreadyActive
         !paired -> Preflight.Skip(ShellBridgeRecoverySkip.NOT_PAIRED)
         !writeSecureSettings -> Preflight.Skip(ShellBridgeRecoverySkip.NO_WRITE_SECURE_SETTINGS)
         !onWifi -> Preflight.Skip(ShellBridgeRecoverySkip.NOT_ON_WIFI)

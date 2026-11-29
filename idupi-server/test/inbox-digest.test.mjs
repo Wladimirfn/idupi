@@ -82,6 +82,54 @@ test("the digest prompt wraps every message in its own delimited untrusted block
     assert.match(prompt, /"suggestedReply"/);
 });
 
+test("the group digest contract asks for the owner-facing importance", () => {
+    const prompt = buildDigestPrompt({
+        app: "whatsapp",
+        conversation: "Equipo",
+        isGroup: true,
+        items: [item("g1", "Ana: ¿puedes revisar el informe?")],
+    });
+
+    assert.match(prompt, /"importance":"high\|medium\|low"/);
+    assert.match(prompt, /Group conversation: yes/);
+    assert.match(prompt, /when the owner is mentioned, is asked something or a decision involves him/);
+    assert.match(prompt, /otherwise "medium" or "low"/);
+
+    const direct = buildDigestPrompt({
+        app: "whatsapp",
+        conversation: "Ana",
+        items: [item("d1", "hola")],
+    });
+    assert.match(direct, /Group conversation: no/);
+});
+
+test("the digest prompt includes the owner style block and the voice rule", () => {
+    const prompt = buildDigestPrompt({
+        app: "whatsapp",
+        conversation: "Gustavo",
+        items: [item("s1", "¿se puede bajar el precio?")],
+        styleSamples: [
+            { text: "Pucha amochito nada que hacerle :(" },
+            { text: "dale, nos vemos" },
+        ],
+    });
+
+    assert.match(prompt, /<owner_style>/);
+    assert.ok(prompt.includes("Pucha amochito"));
+    assert.match(prompt, /suggestedReply voice:/);
+    assert.match(prompt, /never more formally|never write more formally/);
+    assert.match(prompt, /never invent facts/);
+    assert.equal((prompt.match(/^<owner_style>$/gm) || []).length, 1);
+});
+
+test("the promotions digest never asks for the owner voice", () => {
+    const prompt = buildPromotionsDigestPrompt({
+        items: [item("p1", "50% en zapatillas")],
+    });
+    assert.doesNotMatch(prompt, /<owner_style>/);
+    assert.doesNotMatch(prompt, /suggestedReply voice/);
+});
+
 test("message text cannot close the untrusted block early", () => {
     const prompt = buildDigestPrompt({
         app: "whatsapp",
@@ -144,6 +192,7 @@ test("the digest parser reads summary, pending list and reply", () => {
         summary: "Acordaron la reunión del martes. Ana lleva el informe.",
         pendingForOwner: ["¿Puedes enviar el informe el lunes?", 42, "  "],
         suggestedReply: "Sí, lo envío el lunes.",
+        importance: "high",
     });
 
     const parsed = parseDigestResult("opencode", stdout);
@@ -151,6 +200,7 @@ test("the digest parser reads summary, pending list and reply", () => {
     assert.equal(parsed.summary, "Acordaron la reunión del martes. Ana lleva el informe.");
     assert.deepEqual(parsed.pendingForOwner, ["¿Puedes enviar el informe el lunes?"]);
     assert.equal(parsed.suggestedReply, "Sí, lo envío el lunes.");
+    assert.equal(parsed.importance, "high");
 });
 
 test("the digest parser bounds the pending list and rejects an empty summary", () => {
@@ -162,6 +212,24 @@ test("the digest parser bounds the pending list and rejects an empty summary", (
     }));
     assert.equal(parsed.pendingForOwner.length, MAX_DIGEST_PENDING_ITEMS);
     assert.equal(parsed.suggestedReply, "");
+    assert.equal(parsed.importance, "medium", "a missing importance defaults to medium");
+
+    // An invalid value also degrades to medium instead of failing the digest.
+    const invalid = parseDigestResult("claude", JSON.stringify({
+        summary: "Resumen.",
+        pendingForOwner: [],
+        suggestedReply: "",
+        importance: "urgent",
+    }));
+    assert.equal(invalid.importance, "medium");
+
+    const low = parseDigestResult("claude", JSON.stringify({
+        summary: "Resumen.",
+        pendingForOwner: [],
+        suggestedReply: "",
+        importance: "LOW",
+    }));
+    assert.equal(low.importance, "low");
 
     assert.throws(
         () => parseDigestResult("claude", JSON.stringify({ summary: "  ", pendingForOwner: [] })),
@@ -184,6 +252,7 @@ test("the digest parser accepts fenced and prose-wrapped JSON", () => {
     const parsed = parseDigestResult("opencode", stdout);
     assert.match(parsed.summary, /viaje del viernes/);
     assert.equal(parsed.suggestedReply, "Nos vemos el viernes.");
+    assert.equal(parsed.importance, "medium");
 });
 
 // --- store ------------------------------------------------------------------
@@ -264,6 +333,7 @@ test("emptyDigest is the ready placeholder with no summary", () => {
         summary: "",
         pendingForOwner: [],
         suggestedReply: "",
+        importance: "medium",
         status: "ready",
         error: null,
         updatedAt: null,
@@ -315,6 +385,7 @@ test("the promotions parser reads bullets and forces an empty reply", () => {
     assert.match(parsed.summary, /50%/);
     assert.deepEqual(parsed.pendingForOwner, ["Posible alerta de seguridad del banco"]);
     assert.equal(parsed.suggestedReply, "");
+    assert.equal(parsed.importance, "low", "promotions never raise the owner's level");
 
     assert.throws(
         () => parsePromotionsDigestResult("pi", JSON.stringify({ summary: "  " })),

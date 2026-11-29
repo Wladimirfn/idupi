@@ -348,6 +348,45 @@ class ApprovalGateTest {
     }
 
     @Test
+    fun `a phone-detected send approves in an owner turn whatever app was reported`() = runTest {
+        // apr-2fe2e9cd54ff: target "Enviar" with ownerTurnId set while the
+        // status said com.twitter.android. The gate never reads a reported
+        // foreground app: the local turn and the non-money category decide.
+        OwnerTurnRegistry.register(OWNER_TURN)
+
+        assertEquals(
+            ApprovalGateResult.Allowed,
+            checkNode(
+                ownerApproval(
+                    id = "apr-2fe2e9cd54ff",
+                    reason = "phone_detected_risky_target",
+                    target = "Enviar",
+                    category = "message",
+                ),
+                "Enviar",
+            ),
+        )
+    }
+
+    @Test
+    fun `a phone-detected money step still asks in an owner turn`() = runTest {
+        OwnerTurnRegistry.register(OWNER_TURN)
+
+        assertEquals(
+            ApprovalGateResult.Refused(ApprovalGate.NOT_GRANTED_ON_PHONE),
+            checkNode(
+                ownerApproval(
+                    id = "apr-money-detected",
+                    reason = "phone_detected_risky_target",
+                    target = "Pagar",
+                    category = "money",
+                ),
+                "Pagar",
+            ),
+        )
+    }
+
+    @Test
     fun `an owner-turn approval only needs a non-blank reason`() = runTest {
         OwnerTurnRegistry.register(OWNER_TURN)
 

@@ -12,10 +12,12 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.content.ContextCompat
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.calendar.CalendarReporting
 import com.idupi.app.data.health.HealthReporting
+import com.idupi.app.data.phone.ActiveWindowPackage
 import com.idupi.app.data.phone.PhoneStatusReporting
 import com.idupi.app.data.phone.approval.PhoneApprovalReporting
 import com.idupi.app.data.phone.approval.PhoneApprovals
@@ -24,6 +26,9 @@ import com.idupi.app.data.phone.bubble.BubbleGate
 import com.idupi.app.data.phone.bubble.BubbleRequestHost
 import com.idupi.app.data.phone.bubble.PhoneBubbleOverlay
 import com.idupi.app.data.phone.bubble.SuggestionBubbleHost
+import com.idupi.app.data.phone.guardian.GuardianScheduler
+import com.idupi.app.data.inbox.ForegroundAppTracker
+import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.phone.tailscale.TailscaleLink
 import com.idupi.app.data.phone.tailscale.TailscaleTimeouts
 import com.idupi.app.data.settings.SettingsProvider
@@ -58,6 +63,7 @@ class IdupiAccessibilityService : AccessibilityService() {
 
     private var controlJob: Job? = null
     private var settingsJob: Job? = null
+    private var inboxSettingsJob: Job? = null
     private var bubbleJob: Job? = null
 
     private val executor by lazy { PhoneCommandExecutor(this, PhoneApprovals.ledger(this)) }
@@ -70,6 +76,14 @@ class IdupiAccessibilityService : AccessibilityService() {
             endTemporarySession = ::endSuggestionSession,
         )
     }
+
+    /** T10b/T9: compose text samples and the chat header for self-opened chats. */
+    private val composeCapture by lazy {
+        ComposeCapture(this) { followedInboxApps }
+    }
+
+    @Volatile
+    private var followedInboxApps: Set<String> = emptySet()
 
     /**
      * True while a launch from the system assistant keeps the bubble showing
@@ -113,9 +127,16 @@ class IdupiAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         AccessibilityControlState.update(true)
+        // agent direct actions T1: the status report prefers this over the
+        // stale UsageStats foreground.
+        refreshActiveWindowPackage()
         PhoneStatusReporting.start(this)
         CalendarReporting.start(this)
         HealthReporting.start(this)
+
+        // phone-guardian T2: the service is the long-lived host that registers
+        // the screen-off pass and keeps the 6 h schedule alive.
+        GuardianScheduler.attach(this)
 
         // phone-shell T9: the accessibility service starts at boot and hosts
         // the pollers, so this is the earliest reliable link check. It runs
@@ -166,6 +187,14 @@ class IdupiAccessibilityService : AccessibilityService() {
             }
         }
 
+        // T10b: compose capture only for messaging apps the owner follows.
+        inboxSettingsJob?.cancel()
+        inboxSettingsJob = scope.launch {
+            SettingsProvider.repository.inboxSettings.collect { settings ->
+                followedInboxApps = settings.followedApps
+            }
+        }
+
         // The bubble needs the owner's setting AND phone control; the service
         // being bound IS the accessibility grant (phone-bubble T4). A launch
         // from the system assistant overrides those settings for its session
@@ -196,6 +225,7 @@ class IdupiAccessibilityService : AccessibilityService() {
         // reconnect needs the listener again. Attaching also drains a pending
         // offer stored while accessibility was off.
         SuggestionBubbleHost.attach { bubbleOverlay.onSuggestionAvailable() }
+        InboxAlertHost.attach { bubbleOverlay.onAlertsAvailable() }
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -204,16 +234,36 @@ class IdupiAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Commands read the tree on demand; the only live event T5 needs is
-        // the opened app reaching the foreground so the pending suggestion can
-        // move from "waiting" to "shown" without polling the window list.
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            // The screen/unlock broadcasts can be missed (2026-11-27: after an
-            // update installed on a locked phone the unlock never arrived and
-            // the bubble stayed hidden for every later use). An app reaching
-            // the foreground is a cheap, reliable moment to re-read the lock.
-            refreshKeyguardLocked()
-            event.packageName?.toString()?.let(bubbleOverlay::onForegroundPackageChanged)
+        val e = event ?: return
+        val packageName = e.packageName?.toString()
+        // Commands read the tree on demand; T5/T9/T10 need window changes and
+        // the compose field events.
+        when (e.eventType) {
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                refreshActiveWindowPackage()
+                composeCapture.onEvent(e)
+            }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                // The screen/unlock broadcasts can be missed (2026-11-27: after
+                // an update installed on a locked phone the unlock never arrived
+                // and the bubble stayed hidden for every later use). An app
+                // reaching the foreground is a cheap, reliable moment to re-read
+                // the lock.
+                refreshKeyguardLocked()
+                refreshActiveWindowPackage()
+                ForegroundAppTracker.onForeground(packageName)
+                packageName?.let(bubbleOverlay::onForegroundPackageChanged)
+                composeCapture.onEvent(e)
+            }
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                refreshActiveWindowPackage()
+                ForegroundAppTracker.onForeground(packageName)
+                composeCapture.onEvent(e)
+            }
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            -> composeCapture.onEvent(e)
+            else -> Unit
         }
     }
 
@@ -233,6 +283,7 @@ class IdupiAccessibilityService : AccessibilityService() {
         // alert-actions T5: no wake may reach the overlay while the service is
         // unbound; a pending offer is kept for a reconnect or expires.
         SuggestionBubbleHost.detach()
+        InboxAlertHost.detach()
         unregisterKeyguardReceiver()
         unregisterNetworkRecovery()
         assistSessionActive.value = false
@@ -242,6 +293,11 @@ class IdupiAccessibilityService : AccessibilityService() {
         bubbleJob = null
         settingsJob?.cancel()
         settingsJob = null
+        inboxSettingsJob?.cancel()
+        inboxSettingsJob = null
+        composeCapture.reset()
+        ForegroundAppTracker.onForeground(null)
+        ActiveWindowPackage.update(null)
         return super.onUnbind(intent)
     }
 
@@ -251,6 +307,7 @@ class IdupiAccessibilityService : AccessibilityService() {
         PhoneApprovalReporting.stop()
         AssistDictationHost.detach()
         SuggestionBubbleHost.detach()
+        InboxAlertHost.detach()
         unregisterKeyguardReceiver()
         unregisterNetworkRecovery()
         assistSessionActive.value = false
@@ -260,6 +317,11 @@ class IdupiAccessibilityService : AccessibilityService() {
         bubbleJob = null
         settingsJob?.cancel()
         settingsJob = null
+        inboxSettingsJob?.cancel()
+        inboxSettingsJob = null
+        composeCapture.reset()
+        ForegroundAppTracker.onForeground(null)
+        ActiveWindowPackage.update(null)
         scope.cancel()
         super.onDestroy()
     }
@@ -308,6 +370,34 @@ class IdupiAccessibilityService : AccessibilityService() {
     private fun stopControlLoop() {
         controlJob?.cancel()
         controlJob = null
+    }
+
+    /**
+     * agent direct actions T1: the package actually in front, read from the
+     * accessibility tree rather than UsageStats. `rootInActiveWindow` is the
+     * first truth; when the bubble itself owns it (or the root is missing),
+     * the focused application window answers. IDUPI's own package is never
+     * reported.
+     */
+    private fun refreshActiveWindowPackage() {
+        val own = packageName
+        val fromRoot = runCatching {
+            rootInActiveWindow?.packageName?.toString()?.takeIf { it.isNotBlank() && it != own }
+        }.getOrNull()
+        val fromWindow = if (fromRoot != null) {
+            null
+        } else {
+            runCatching {
+                windows
+                    .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                    .firstOrNull { it.isFocused || it.isActive }
+                    ?.root
+                    ?.packageName
+                    ?.toString()
+                    ?.takeIf { it.isNotBlank() && it != own }
+            }.getOrNull()
+        }
+        ActiveWindowPackage.update(fromRoot ?: fromWindow)
     }
 
     /**

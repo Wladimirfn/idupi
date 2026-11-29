@@ -15,6 +15,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
+import com.idupi.app.data.inbox.ForegroundAppTracker
 import java.time.Instant
 
 /**
@@ -26,7 +27,11 @@ import java.time.Instant
  * mapping, battery math) live in the pure files next to this one, because this
  * project has no Robolectric.
  */
-class PhoneStatusCollectors(private val context: Context) {
+class PhoneStatusCollectors(
+    private val context: Context,
+    /** Accessibility active window first; injectable for a JVM test seam. */
+    private val activeWindowPackage: () -> String? = ActiveWindowPackage::current,
+) {
 
     /**
      * Reads every section and stamps the snapshot at [nowMillis].
@@ -38,13 +43,26 @@ class PhoneStatusCollectors(private val context: Context) {
         val collectedAt = Instant.ofEpochMilli(nowMillis).toString()
         return try {
             val usage = collectUsage(nowMillis)
+            val foregroundPackage = ForegroundPackagePolicy.choose(
+                activeWindow = activeWindowPackage(),
+                tracker = ForegroundAppTracker.current(),
+                usage = usage?.foregroundApp?.packageName,
+                ownPackage = context.packageName,
+            )
             PhoneStatus(
                 battery = collectBattery(),
                 signal = collectSignal(),
                 network = collectNetwork(),
                 memory = collectMemory(),
                 storage = collectStorage(),
-                foregroundApp = usage?.foregroundApp,
+                foregroundApp = foregroundPackage?.let { packageName ->
+                    usage?.foregroundApp?.takeIf { it.packageName == packageName }
+                        ?: PhoneAppRef(
+                            label = appLabel(packageName)?.takeIf { it.isNotBlank() }
+                                ?: packageName,
+                            packageName = packageName,
+                        )
+                },
                 topAppsToday = usage?.topApps,
                 collectedAt = collectedAt,
                 appVersion = appVersion,

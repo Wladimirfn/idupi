@@ -26,6 +26,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "
 import { join } from "node:path";
 
 import { RISK_KINDS, RISK_REASONS, classifyCommand, isDataWipeText } from "./phone-risk.mjs";
+import { renameWithRetry } from "./atomic-rename.mjs";
 
 // Status body: one snapshot is a few hundred bytes; 64 KiB covers every field
 // without letting a client buffer an arbitrary payload.
@@ -60,6 +61,9 @@ export const COMMAND_TYPES = [
     "shell",
     "reply",
     "open-alert",
+    "message",
+    "contacts",
+    "guardian",
     "wait",
     "status",
 ];
@@ -87,6 +91,8 @@ export const SHELL_ACTIONS = [
     "info",
     "scan",
     "trim-caches",
+    "free-ram",
+    "standby",
     "force-stop",
     "background",
     "disable",
@@ -106,10 +112,26 @@ export const SHELL_BATCH_STEP_ACTIONS = [
 ];
 export const SHELL_BATCH_MAX_STEPS = 30;
 // `info` takes exactly a topic; every other action takes exactly its own keys.
-export const SHELL_INFO_TOPICS = ["storage", "memory", "battery", "packages"];
+// `processes` is the per-process RAM view the RAM playbook reads before freeing.
+export const SHELL_INFO_TOPICS = ["storage", "memory", "battery", "packages", "processes"];
 // `background <pkg> allow|ignore` maps to appops RUN_IN_BACKGROUND (ignore) and
 // RUN_ANY_IN_BACKGROUND (allow).
 export const SHELL_BACKGROUND_MODES = ["allow", "ignore"];
+// `standby <pkg> <bucket>` maps to `am set-standby-bucket`.
+export const SHELL_STANDBY_BUCKETS = [
+    "active",
+    "working_set",
+    "frequent",
+    "rare",
+    "restricted",
+];
+// `free-ram` optionally force-stops a list of heavy background packages after
+// `am kill-all`; the list is bounded so one command stays small.
+export const SHELL_MAX_FREE_RAM_PACKAGES = 20;
+
+// Guardian watch list: levels are additive, never disable/uninstall.
+export const GUARDIAN_ACTIONS = ["list", "add", "remove", "run"];
+export const GUARDIAN_LEVELS = ["none", "background", "strict", "stop"];
 // Refused on both sides even though they are valid package ids: stopping,
 // background-limiting or disabling them breaks the phone, IDUPI itself or the
 // channel the command travels through.
@@ -127,7 +149,13 @@ export const SHELL_PROTECTED_PACKAGES = [
 ];
 
 /** Actions that name a package, and therefore honour the protected list. */
-export const SHELL_PACKAGE_ACTIONS = ["force-stop", "background", "disable", "uninstall"];
+export const SHELL_PACKAGE_ACTIONS = [
+    "force-stop",
+    "background",
+    "standby",
+    "disable",
+    "uninstall",
+];
 
 /** True when a shell action would refuse this package as protected. */
 export function isProtectedShellPackage(action, packageName) {
@@ -159,6 +187,14 @@ const MAX_APP_CHARS = 200;
 // captured notification key.
 const MAX_REPLY_KEY_CHARS = 400;
 const MAX_REPLY_ALERT_ID_CHARS = 400;
+// agent-direct-actions T4: `message` names the app and the recipient as the
+// owner said it (1..120 chars); `contacts` searches by text (1..120 chars).
+export const MESSAGE_APPS = ["whatsapp", "telegram", "messenger", "instagram", "sms"];
+export const MAX_MESSAGE_TO_CHARS = 120;
+export const MAX_CONTACTS_QUERY_CHARS = 120;
+export const DEFAULT_CONTACTS_LIMIT = 5;
+export const MIN_CONTACTS_LIMIT = 1;
+export const MAX_CONTACTS_LIMIT = 10;
 const MAX_COMMAND_ERROR_CHARS = 300;
 const MAX_COORDINATE = 100_000;
 const MAX_WAIT_MS = 10_000;
@@ -320,6 +356,40 @@ function normalizeShellAction(args) {
         case "trim-caches":
             rejectUnknownArgs(args, ["action"]);
             return { action: "trim-caches" };
+        case "free-ram": {
+            // RAM pressure: `am kill-all` plus an optional list of heavy
+            // background packages to force-stop. Each package is validated like
+            // a force-stop, so the protected list applies to this kill list.
+            rejectUnknownArgs(args, ["action", "packages"]);
+            if (args.packages === undefined) return { action: "free-ram" };
+            if (!Array.isArray(args.packages)) {
+                throw typedError("INVALID_COMMAND", "packages must be an array");
+            }
+            if (args.packages.length > SHELL_MAX_FREE_RAM_PACKAGES) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    `packages must contain 0 to ${SHELL_MAX_FREE_RAM_PACKAGES} items`,
+                );
+            }
+            return {
+                action: "free-ram",
+                packages: args.packages.map((pkg) => normalizeShellPackage("force-stop", pkg)),
+            };
+        }
+        case "standby":
+            // `am set-standby-bucket <pkg> <bucket>`: a restrict-only level.
+            rejectUnknownArgs(args, ["action", "package", "bucket"]);
+            if (!SHELL_STANDBY_BUCKETS.includes(args.bucket)) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    "bucket must be one of: " + SHELL_STANDBY_BUCKETS.join(", "),
+                );
+            }
+            return {
+                action: "standby",
+                package: normalizeShellPackage("standby", args.package),
+                bucket: args.bucket,
+            };
         case "force-stop":
             rejectUnknownArgs(args, ["action", "package"]);
             return {
@@ -392,7 +462,7 @@ function normalizeShellAction(args) {
 }
 
 function normalizeShellArgs(args) {
-    rejectUnknownArgs(args, ["action", "topic", "package", "mode", "steps"]);
+    rejectUnknownArgs(args, ["action", "topic", "package", "mode", "bucket", "packages", "steps"]);
     if (!SHELL_ACTIONS.includes(args.action)) {
         throw typedError("INVALID_COMMAND", "action must be one of: " + SHELL_ACTIONS.join(", "));
     }
@@ -521,6 +591,83 @@ export function normalizeCommandArgs(type, rawArgs) {
             if (alertId !== null) normalized.alertId = alertId;
             return normalized;
         }
+        case "message": {
+            // agent-direct-actions T4: send text to a recipient the phone
+            // resolves with its contact matcher. `to` is the name as the owner
+            // said it, not a conversation key.
+            rejectUnknownArgs(args, ["app", "to", "text"]);
+            if (!MESSAGE_APPS.includes(args.app)) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    "app must be one of: " + MESSAGE_APPS.join(", "),
+                );
+            }
+            return {
+                app: args.app,
+                to: requireString(args.to, "to", MAX_MESSAGE_TO_CHARS),
+                text: requireString(args.text, "text", MAX_TEXT_CHARS),
+            };
+        }
+        case "contacts": {
+            // agent-direct-actions T4: read-only lookup used only to
+            // disambiguate a recipient.
+            rejectUnknownArgs(args, ["query", "limit"]);
+            const query = requireString(args.query, "query", MAX_CONTACTS_QUERY_CHARS);
+            if (args.limit === undefined) {
+                return { query, limit: DEFAULT_CONTACTS_LIMIT };
+            }
+            if (
+                !Number.isInteger(args.limit) ||
+                args.limit < MIN_CONTACTS_LIMIT ||
+                args.limit > MAX_CONTACTS_LIMIT
+            ) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    `limit must be an integer between ${MIN_CONTACTS_LIMIT} and ${MAX_CONTACTS_LIMIT}`,
+                );
+            }
+            return { query, limit: args.limit };
+        }
+        case "guardian": {
+            // Guardian: the phone keeps a persisted watch list and re-applies
+            // levels. `list` and `run` are plain; `add` needs a package and a
+            // level, `remove` needs only the package.
+            rejectUnknownArgs(args, ["action", "package", "level"]);
+            if (!GUARDIAN_ACTIONS.includes(args.action)) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    "action must be one of: " + GUARDIAN_ACTIONS.join(", "),
+                );
+            }
+            if (args.action === "list" || args.action === "run") {
+                if (args.package !== undefined || args.level !== undefined) {
+                    throw typedError(
+                        "INVALID_COMMAND",
+                        `package and level are not allowed with ${args.action}`,
+                    );
+                }
+                return { action: args.action };
+            }
+            if (!isValidPackageName(args.package)) {
+                throw typedError("INVALID_COMMAND", "package must be a valid package name");
+            }
+            if (args.package.length > MAX_APP_CHARS) {
+                throw typedError("INVALID_COMMAND", `package exceeds ${MAX_APP_CHARS} characters`);
+            }
+            if (args.action === "remove") {
+                if (args.level !== undefined) {
+                    throw typedError("INVALID_COMMAND", "level is not allowed with remove");
+                }
+                return { action: "remove", package: args.package };
+            }
+            if (!GUARDIAN_LEVELS.includes(args.level)) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    "level must be one of: " + GUARDIAN_LEVELS.join(", "),
+                );
+            }
+            return { action: "add", package: args.package, level: args.level };
+        }
         case "wait":
             rejectUnknownArgs(args, ["ms"]);
             if (!Number.isInteger(args.ms) || args.ms < 0 || args.ms > MAX_WAIT_MS) {
@@ -628,7 +775,7 @@ export function createPhoneStore({
         const tempPath = `${filePath}.${process.pid}-${tempCounter}.tmp`;
         writeFileSync(tempPath, payload, "utf8");
         try {
-            renameSync(tempPath, filePath);
+            renameWithRetry(tempPath, filePath);
         } catch (err) {
             try {
                 unlinkSync(tempPath);

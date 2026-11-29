@@ -35,7 +35,20 @@ data class InboxSettings(
      * offline phone keeps it visible. Default ON: IDUPI's single silent
      * summary replaces the pile.
      */
-    val clearCapturedFromShade: Boolean = true
+    val clearCapturedFromShade: Boolean = true,
+    /**
+     * notification-flow T5: how loud the bubble is. [BubbleAlertLevel.HIGH]
+     * only pings high alerts; [BubbleAlertLevel.MEDIUM_HIGH_MESSAGES] adds
+     * medium alerts and chat messages with a ready suggested reply.
+     */
+    val bubbleAlertLevel: String = BubbleAlertLevel.MEDIUM_HIGH_MESSAGES,
+    /**
+     * notification-flow T7b "Avisos solo de IDUPI": the source apps' channels
+     * are lowered to LOW through the shell helper and IDUPI posts its own
+     * audible notice. OFF by default: it changes another app's settings and
+     * needs the advanced phone access, so the owner opts in explicitly.
+     */
+    val quietAlertsEnabled: Boolean = false
 ) {
 
     companion object {
@@ -55,4 +68,22 @@ data class InboxSettings(
         fun normalizeImportance(raw: String?): String =
             if (raw in REMIND_MIN_IMPORTANCES) raw!! else InboxImportance.HIGH
     }
+}
+
+/**
+ * notification-flow T5 "Avisos en la burbuja": how much the Navi bubble pings.
+ * The default is the second, the owner's requested behaviour.
+ */
+object BubbleAlertLevel {
+    /** Only high-importance alerts. */
+    const val HIGH = "high"
+
+    /** Medium and high alerts, plus chat messages with a ready suggested reply. */
+    const val MEDIUM_HIGH_MESSAGES = "medium_high"
+
+    val ALL = listOf(HIGH, MEDIUM_HIGH_MESSAGES)
+
+    /** Unknown stored values fall back to the agreed default, never to "off". */
+    fun normalize(raw: String?): String =
+        if (raw in ALL) raw!! else MEDIUM_HIGH_MESSAGES
 }

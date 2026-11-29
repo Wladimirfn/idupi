@@ -218,17 +218,18 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
         return { gated: false, reason: "free" };
     }
 
-    if (type === "settings" || type === "open-alert") {
-        // phone-dashboard T7 / alert-actions T1: a fixed settings screen and
-        // opening an alert are navigation, like `open`. Nothing is sent or
-        // changed by the intent itself.
+    if (type === "settings" || type === "open-alert" || type === "contacts") {
+        // phone-dashboard T7 / alert-actions T1 / agent-direct-actions T4: a
+        // fixed settings screen, opening an alert and looking up a contact
+        // (read-only) are navigation. Nothing is sent or changed by them.
         return { gated: false, reason: "free" };
     }
 
-    if (type === "reply") {
-        // alert-actions T1: sending a reply to a captured conversation is an
-        // outbound message, the same category as `type --submit`. An owner turn
-        // is its consent; outside one it waits for the owner.
+    if (type === "reply" || type === "message") {
+        // alert-actions T1 / agent-direct-actions T4: sending a message to a
+        // conversation or to a resolved contact is outbound text, the same
+        // category as `type --submit`. An owner turn is its consent; outside
+        // one it waits for the owner.
         return { gated: true, reason: RISK_REASONS.typeSubmit, category: "message" };
     }
 
@@ -268,6 +269,24 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
         return { gated: false, reason: "free" };
     }
 
+    if (type === "guardian") {
+        // Guardian keeps a watch list and re-applies levels. `list` reads it
+        // (free). `add`, `remove` and `run` change how apps run (background
+        // limit, standby bucket, stop at screen off) but are reversible, so
+        // they are an optimization step like trim-caches/background: auto in
+        // an owner turn, parked outside one.
+        const action = typeof args.action === "string" ? args.action : "";
+        if (action === "add" || action === "remove" || action === "run") {
+            return {
+                gated: true,
+                reason: RISK_REASONS.shellOptimization,
+                target: typeof args.package === "string" ? args.package : null,
+                category: "optimization",
+            };
+        }
+        return { gated: false, reason: "free" };
+    }
+
     if (type === "shell") {
         // phone-shell T4 + T4b: the typed shell surface. Reading device state
         // (`info`, `scan`) and undoing a disable (`enable`) change nothing the
@@ -288,7 +307,10 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
                 category: "destructive",
             };
         }
-        if (action === "trim-caches" || action === "force-stop" || action === "background") {
+        if (
+            action === "trim-caches" || action === "force-stop" ||
+            action === "background" || action === "free-ram" || action === "standby"
+        ) {
             return {
                 gated: true,
                 reason: RISK_REASONS.shellOptimization,

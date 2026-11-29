@@ -5,14 +5,24 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idupi.app.IduPiApp
 import com.idupi.app.data.IduPiClientProvider
+import com.idupi.app.data.install.AndroidDeliveryFileOpener
 import com.idupi.app.data.install.ApkInstaller
+import com.idupi.app.data.install.DeliveryActionOutcome
+import com.idupi.app.data.install.DeliveryFileOpener
+import com.idupi.app.data.install.DeliveryFileSaver
+import com.idupi.app.data.install.DeliverySavedState
+import com.idupi.app.data.install.DeliverySavedStore
 import com.idupi.app.data.install.InstallOutcome
 import com.idupi.app.data.install.InstallResultStore
+import com.idupi.app.data.install.MediaStoreDeliveryFileSaver
 import com.idupi.app.data.install.PackageInstallerApkInstaller
 import com.idupi.app.domain.model.DeliveryInfo
 import com.idupi.app.domain.repository.IduPiClientSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +42,19 @@ sealed interface DeliveryInstallState {
     data object Installed : DeliveryInstallState
 
     data class Failed(val message: String) : DeliveryInstallState
+}
+
+/** Per-row save state for a non-APK delivery (deliveries-everything T2). */
+sealed interface DeliveryFileState {
+    data object Idle : DeliveryFileState
+
+    /** [progress] is 0..1, or `null` when the delivery did not report a size. */
+    data class Saving(val progress: Float?) : DeliveryFileState
+
+    /** [uri] is the content URI in Downloads/IDUPI. */
+    data class Saved(val uri: String) : DeliveryFileState
+
+    data class Failed(val message: String) : DeliveryFileState
 }
 
 /**
@@ -56,6 +79,22 @@ class DeliveriesViewModel(
      * whole ViewModel.
      */
     installScope: CoroutineScope? = null,
+    /** deliveries-everything T2: file saver; lazy so JVM tests inject a fake. */
+    private val fileSaverProvider: () -> DeliveryFileSaver = {
+        MediaStoreDeliveryFileSaver(
+            IduPiApp.instance.applicationContext,
+            download = { id -> clientSource.client.downloadDelivery(id) },
+        )
+    },
+    /** Persisted deliveryId -> content URI, re-checked before "Abrir". */
+    private val savedStateProvider: () -> DeliverySavedState = {
+        DeliverySavedStore(IduPiApp.instance.applicationContext)
+    },
+    private val openerProvider: () -> DeliveryFileOpener = {
+        AndroidDeliveryFileOpener(IduPiApp.instance.applicationContext)
+    },
+    /** The saved-URI check queries a ContentResolver, so it runs off main. */
+    private val restoreDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     private val client get() = clientSource.client
@@ -64,6 +103,12 @@ class DeliveriesViewModel(
 
     // Lazy so JVM tests can inject a fake provider without touching IduPiApp.
     private val installer: ApkInstaller by lazy { installerProvider() }
+
+    private val fileSaver: DeliveryFileSaver by lazy { fileSaverProvider() }
+
+    private val savedState: DeliverySavedState by lazy { savedStateProvider() }
+
+    private val opener: DeliveryFileOpener by lazy { openerProvider() }
 
     private val _deliveries = MutableStateFlow<List<DeliveryInfo>>(emptyList())
     val deliveries: StateFlow<List<DeliveryInfo>> = _deliveries.asStateFlow()
@@ -74,6 +119,14 @@ class DeliveriesViewModel(
     private val _installStates =
         MutableStateFlow<Map<String, DeliveryInstallState>>(emptyMap())
     val installStates: StateFlow<Map<String, DeliveryInstallState>> = _installStates.asStateFlow()
+
+    private val _fileStates =
+        MutableStateFlow<Map<String, DeliveryFileState>>(emptyMap())
+    val fileStates: StateFlow<Map<String, DeliveryFileState>> = _fileStates.asStateFlow()
+
+    /** Short owner-facing feedback (toast) for file actions. */
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
 
     private val _permissionGranted = MutableStateFlow(true)
     val permissionGranted: StateFlow<Boolean> = _permissionGranted.asStateFlow()
@@ -117,7 +170,16 @@ class DeliveriesViewModel(
         viewModelScope.launch {
             _isLoading.value = true
             try {
-                _deliveries.value = client.listDeliveries()
+                val loaded = client.listDeliveries()
+                _deliveries.value = loaded
+                // The saved-URI check queries the ContentResolver; keep it off
+                // the main thread the ViewModel scope starts on. An APK-only
+                // list has nothing to restore.
+                if (loaded.any { !it.isApk }) {
+                    withContext(restoreDispatcher) { restoreFileStates(loaded) }
+                } else {
+                    restoreFileStates(loaded)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -130,6 +192,7 @@ class DeliveriesViewModel(
     }
 
     fun install(delivery: DeliveryInfo) {
+        if (!delivery.isApk) return
         if (activeInstallId != null) return
         if (_installStates.value[delivery.id].isInFlight()) return
         if (!installer.canInstallPackages()) {
@@ -174,6 +237,108 @@ class DeliveriesViewModel(
         }
     }
 
+    // --- file deliveries (deliveries-everything T2) -------------------------
+
+    /**
+     * Downloads a non-APK delivery into Downloads/IDUPI and remembers the
+     * content URI. The row goes Idle -> Saving(progress) -> Saved | Failed.
+     */
+    fun save(delivery: DeliveryInfo) {
+        if (delivery.isApk) return
+        when (_fileStates.value[delivery.id]) {
+            is DeliveryFileState.Saving, is DeliveryFileState.Saved -> return
+            else -> Unit
+        }
+        setFileState(delivery.id, DeliveryFileState.Saving(initialProgress(delivery)))
+        viewModelScope.launch {
+            try {
+                val uri = fileSaver.save(delivery) { written ->
+                    setFileState(
+                        delivery.id,
+                        DeliveryFileState.Saving(progressOf(delivery, written)),
+                    )
+                }
+                savedState.save(delivery.id, uri)
+                setFileState(delivery.id, DeliveryFileState.Saved(uri))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to save ${delivery.id}", e)
+                setFileState(
+                    delivery.id,
+                    DeliveryFileState.Failed(
+                        e.localizedMessage ?: "No se pudo guardar el archivo"
+                    ),
+                )
+            }
+        }
+    }
+
+    fun open(delivery: DeliveryInfo) {
+        if (delivery.isApk) return
+        val uri = currentSavedFile(delivery) ?: return
+        if (opener.open(uri, delivery.mimeType) == DeliveryActionOutcome.NO_APP) {
+            _message.value = "No hay una app para abrir este archivo"
+        }
+    }
+
+    fun share(delivery: DeliveryInfo) {
+        if (delivery.isApk) return
+        val uri = currentSavedFile(delivery) ?: return
+        if (opener.share(uri, delivery.mimeType, delivery.name) ==
+            DeliveryActionOutcome.NO_APP
+        ) {
+            _message.value = "No hay una app para compartir este archivo"
+        }
+    }
+
+    fun clearMessage() {
+        _message.value = null
+    }
+
+    /** The saved file, only while its content URI still resolves. */
+    private fun currentSavedFile(delivery: DeliveryInfo): String? {
+        val saved = _fileStates.value[delivery.id] as? DeliveryFileState.Saved ?: return null
+        if (savedState.isOpenable(delivery.id)) return saved.uri
+        savedState.forget(delivery.id)
+        setFileState(delivery.id, DeliveryFileState.Idle)
+        _message.value = "El archivo guardado ya no está en el teléfono."
+        return null
+    }
+
+    /**
+     * Restores `Saved` rows from the persisted store, keeping any state this
+     * ViewModel already owns (an in-flight save is not overwritten by refresh).
+     */
+    private fun restoreFileStates(deliveries: List<DeliveryInfo>) {
+        val files = deliveries.filter { !it.isApk }
+        if (files.isEmpty()) {
+            if (_fileStates.value.isNotEmpty()) _fileStates.value = emptyMap()
+            return
+        }
+        val current = _fileStates.value
+        val restored = LinkedHashMap<String, DeliveryFileState>()
+        files.forEach { delivery ->
+            val existing = current[delivery.id]
+            if (existing != null) {
+                restored[delivery.id] = existing
+                return@forEach
+            }
+            val savedUri = savedState.savedUri(delivery.id)
+            when {
+                savedUri == null -> Unit
+                savedState.isOpenable(delivery.id) ->
+                    restored[delivery.id] = DeliveryFileState.Saved(savedUri)
+                else -> savedState.forget(delivery.id)
+            }
+        }
+        _fileStates.value = restored
+    }
+
+    private fun setFileState(deliveryId: String, state: DeliveryFileState) {
+        _fileStates.update { states -> states + (deliveryId to state) }
+    }
+
     fun delete(delivery: DeliveryInfo) {
         if (activeInstallId == delivery.id) return
         viewModelScope.launch {
@@ -181,6 +346,8 @@ class DeliveriesViewModel(
                 client.deleteDelivery(delivery.id)
                 _deliveries.update { list -> list.filterNot { it.id == delivery.id } }
                 _installStates.update { states -> states - delivery.id }
+                _fileStates.update { states -> states - delivery.id }
+                if (!delivery.isApk) runCatching { savedState.forget(delivery.id) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

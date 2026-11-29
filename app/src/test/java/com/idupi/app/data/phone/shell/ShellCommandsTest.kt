@@ -14,7 +14,8 @@ class ShellCommandsTest {
     @Test
     fun `instrumentBridge starts the helper instrumentation`() {
         assertEquals(
-            "am instrument -w -r com.idupi.shell/.ShellBridgeInstrumentation",
+            "am instrument -w -r --no-hidden-api-checks " +
+                "com.idupi.shell/.ShellBridgeInstrumentation",
             ShellCommands.instrumentBridge(),
         )
     }
@@ -83,8 +84,9 @@ class ShellCommandsTest {
     @Test
     fun `startBridgeDetached runs the instrumentation in its own session`() {
         assertEquals(
-            "setsid sh -c 'am instrument -w -r com.idupi.shell/.ShellBridgeInstrumentation " +
-                "> /dev/null 2>&1' < /dev/null > /dev/null 2>&1 & sleep 3",
+            "setsid sh -c 'am instrument -w -r --no-hidden-api-checks " +
+                "com.idupi.shell/.ShellBridgeInstrumentation > /dev/null 2>&1' " +
+                "< /dev/null > /dev/null 2>&1 & sleep 3",
             ShellCommands.startBridgeDetached(),
         )
     }

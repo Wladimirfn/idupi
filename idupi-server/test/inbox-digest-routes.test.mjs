@@ -63,7 +63,12 @@ const FIXED_NOW = () => new Date("2026-11-24T12:00:00.000Z");
 
 async function startHarness(t, { runner = null } = {}) {
     const dir = await mkdtemp(join(tmpdir(), "idupi-inbox-digest-routes-"));
-    t.after(() => rm(dir, { recursive: true, force: true }));
+    t.after(() => rm(dir, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 50,
+    }));
     const store = createInboxStore({ dataDir: dir, log: silentLog, now: FIXED_NOW });
     const digestStore = createInboxDigestStore({
         dataDir: dir,
@@ -79,6 +84,11 @@ async function startHarness(t, { runner = null } = {}) {
         digestStore,
         runner: fakeRunner,
         now: FIXED_NOW,
+        stackDebounceMs: 5,
+    });
+    t.after(async () => {
+        handle.stop?.();
+        await handle.drain?.();
     });
 
     const server = http.createServer(async (req, res) => {

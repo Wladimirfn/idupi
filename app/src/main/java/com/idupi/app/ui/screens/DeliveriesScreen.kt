@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -14,19 +15,26 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -39,11 +47,14 @@ import com.idupi.app.data.notification.DeliveryNotifications
 import com.idupi.app.data.notification.NotificationPermissionState
 import com.idupi.app.data.notification.POST_NOTIFICATIONS_API
 import com.idupi.app.data.notification.hasPostNotificationsPermission
+import com.idupi.app.domain.model.DeliveryFileCategory
+import com.idupi.app.domain.model.DeliveryFileTypes
 import com.idupi.app.domain.model.DeliveryInfo
 import com.idupi.app.domain.model.formatDeliverySize
 import com.idupi.app.domain.model.relativeDeliveryTime
 import com.idupi.app.ui.theme.*
 import com.idupi.app.viewmodel.DeliveriesViewModel
+import com.idupi.app.viewmodel.DeliveryFileState
 import com.idupi.app.viewmodel.DeliveryInstallState
 
 /**
@@ -61,10 +72,18 @@ fun DeliveriesScreen(
     val deliveries by viewModel.deliveries.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val installStates by viewModel.installStates.collectAsState()
+    val fileStates by viewModel.fileStates.collectAsState()
     val permissionGranted by viewModel.permissionGranted.collectAsState()
+    val message by viewModel.message.collectAsState()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(message) {
+        val text = message ?: return@LaunchedEffect
+        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+        viewModel.clearMessage()
+    }
 
     // The ping can be blocked by the API 33 runtime permission OR by a muted
     // channel; both leave deliveries listed here, so the banner explains why
@@ -129,10 +148,10 @@ fun DeliveriesScreen(
                             color = TextPrimary
                         )
                         Text(
-                            if (deliveries.isEmpty()) {
-                                "APKs desde la PC"
-                            } else {
-                                "${deliveries.size} APK(s) desde la PC"
+                            when {
+                                deliveries.isEmpty() -> "Archivos desde la PC"
+                                deliveries.size == 1 -> "1 entrega desde la PC"
+                                else -> "${deliveries.size} entregas desde la PC"
                             },
                             style = AppTypography.labelSmall,
                             color = TextSecondary
@@ -165,7 +184,7 @@ fun DeliveriesScreen(
                 .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
         ) {
-            if (!permissionGranted) {
+            if (!permissionGranted && deliveries.any { it.isApk }) {
                 InstallPermissionCard(onOpenSettings = openInstallSettings)
             }
 
@@ -188,13 +207,26 @@ fun DeliveriesScreen(
                         verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
                     ) {
                         items(deliveries, key = { it.id }) { delivery ->
-                            DeliveryRow(
-                                delivery = delivery,
-                                state = installStates[delivery.id] ?: DeliveryInstallState.Idle,
-                                onInstall = { viewModel.install(delivery) },
-                                onDelete = { viewModel.delete(delivery) },
-                                canInstall = permissionGranted
-                            )
+                            if (delivery.isApk) {
+                                DeliveryRow(
+                                    delivery = delivery,
+                                    state = installStates[delivery.id]
+                                        ?: DeliveryInstallState.Idle,
+                                    onInstall = { viewModel.install(delivery) },
+                                    onDelete = { viewModel.delete(delivery) },
+                                    canInstall = permissionGranted
+                                )
+                            } else {
+                                FileDeliveryRow(
+                                    delivery = delivery,
+                                    state = fileStates[delivery.id]
+                                        ?: DeliveryFileState.Idle,
+                                    onSave = { viewModel.save(delivery) },
+                                    onOpen = { viewModel.open(delivery) },
+                                    onShare = { viewModel.share(delivery) },
+                                    onDelete = { viewModel.delete(delivery) },
+                                )
+                            }
                         }
                     }
                 }
@@ -247,7 +279,8 @@ private fun NotificationPermissionCard(onEnable: () -> Unit) {
                 )
             }
             Text(
-                text = "Las APKs que lleguen desde la PC no van a avisarte. Igual vas a verlas en esta pantalla.",
+                text = "Las entregas que lleguen desde la PC no van a avisarte. " +
+                    "Igual vas a verlas en esta pantalla.",
                 style = AppTypography.labelSmall,
                 color = TextSecondary
             )
@@ -345,7 +378,7 @@ private fun EmptyDeliveries() {
                 modifier = Modifier.size(40.dp)
             )
             Text(
-                "No hay APKs enviadas. En la PC: idupi-push <archivo.apk>",
+                "No hay entregas. En la PC: idupi-push <archivo>",
                 style = AppTypography.labelSmall,
                 color = TextSecondary,
                 modifier = Modifier.padding(horizontal = AppSpacing.lg)
@@ -533,4 +566,218 @@ private fun DeliveryRow(
             }
         }
     }
+}
+
+/**
+ * One non-APK delivery (deliveries-everything T2): type from the mime, size,
+ * and Guardar -> Abrir/Compartir. "Abrir" only exists while the saved content
+ * URI still resolves; the ViewModel re-checks it before the intent.
+ */
+@Composable
+private fun FileDeliveryRow(
+    delivery: DeliveryInfo,
+    state: DeliveryFileState,
+    onSave: () -> Unit,
+    onOpen: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val category = DeliveryFileTypes.category(delivery.mimeType, delivery.name)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = AppShapes.card,
+        color = SlateCard,
+        border = BorderStroke(1.dp, SlateBorder)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(AppSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(PrimaryIndigo.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = fileIcon(category),
+                        contentDescription = null,
+                        tint = PrimaryIndigo,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = delivery.name,
+                        style = AppTypography.bodySmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        ),
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${category.label} · ${formatDeliverySize(delivery.size)} · " +
+                            relativeDeliveryTime(delivery.createdAt),
+                        style = AppTypography.labelSmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = delivery.sourcePath,
+                        style = AppTypography.labelSmall.copy(fontSize = 10.sp),
+                        color = TextSecondary.copy(alpha = 0.7f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(32.dp),
+                    enabled = state !is DeliveryFileState.Saving
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "Borrar",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            when (state) {
+                DeliveryFileState.Idle -> SaveFileButton(onSave)
+
+                is DeliveryFileState.Saving -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+                    ) {
+                        Text(
+                            "Guardando…",
+                            style = AppTypography.labelSmall,
+                            color = PrimaryIndigo
+                        )
+                        val progress = state.progress
+                        if (progress != null) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(4.dp),
+                                color = PrimaryIndigo,
+                                trackColor = SlateBorder
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(4.dp),
+                                color = PrimaryIndigo,
+                                trackColor = SlateBorder
+                            )
+                        }
+                    }
+                }
+
+                is DeliveryFileState.Saved -> {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = onOpen,
+                            shape = AppShapes.button,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = PrimaryIndigo,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                "Abrir",
+                                style = AppTypography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onShare,
+                            shape = AppShapes.button,
+                            border = BorderStroke(1.dp, SlateBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = TextPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                "Compartir",
+                                style = AppTypography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                    }
+                }
+
+                is DeliveryFileState.Failed -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+                        ) {
+                            Icon(
+                                Icons.Default.ErrorOutline,
+                                contentDescription = null,
+                                tint = StatusError,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                state.message,
+                                style = AppTypography.labelSmall,
+                                color = StatusError
+                            )
+                        }
+                        SaveFileButton(onSave)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SaveFileButton(onSave: () -> Unit) {
+    Button(
+        onClick = onSave,
+        shape = AppShapes.button,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = PrimaryIndigo,
+            contentColor = Color.White
+        ),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        Text(
+            "Guardar",
+            style = AppTypography.labelSmall.copy(fontWeight = FontWeight.Bold)
+        )
+    }
+}
+
+private fun fileIcon(category: DeliveryFileCategory): ImageVector = when (category) {
+    DeliveryFileCategory.DOCUMENT -> Icons.Default.Description
+    DeliveryFileCategory.IMAGE -> Icons.Default.Image
+    DeliveryFileCategory.VIDEO -> Icons.Default.VideoFile
+    DeliveryFileCategory.AUDIO -> Icons.Default.Audiotrack
+    DeliveryFileCategory.ARCHIVE -> Icons.Default.FolderZip
+    DeliveryFileCategory.FILE -> Icons.Default.InsertDriveFile
 }

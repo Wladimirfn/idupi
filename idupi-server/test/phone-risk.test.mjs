@@ -41,6 +41,8 @@ test("reading, waiting and navigation commands are never gated", () => {
         // alert-actions T1: opening an alert is navigation.
         { type: "open-alert", args: { conversationKey: "whatsapp|Gustavo" } },
         { type: "open-alert", args: { alertId: "inb-1a2b3c4d5e6f" } },
+        // agent-direct-actions T4: a contact lookup is a read.
+        { type: "contacts", args: { query: "amada", limit: 5 } },
     ];
     for (const command of free) {
         const verdict = classifyCommand(command);
@@ -378,6 +380,20 @@ test("reply is an outbound message with the type_submit reason", () => {
     assert.equal(verdict.reason, "type_submit");
 });
 
+test("message is an outbound message and contacts is a free read (agent-direct-actions T4)", () => {
+    const message = classifyCommand({
+        type: "message",
+        args: { app: "whatsapp", to: "mi cachonín amada", text: "hola" },
+    });
+    assert.equal(message.gated, true);
+    assert.equal(message.category, "message");
+    assert.equal(message.reason, RISK_REASONS.typeSubmit);
+
+    const contacts = classifyCommand({ type: "contacts", args: { query: "amada", limit: 5 } });
+    assert.equal(contacts.gated, false);
+    assert.equal(contacts.reason, "free");
+});
+
 // --- typed shell command (phone-shell, T4) --------------------------------
 
 test("shell info, scan and enable are free: reading and undoing change nothing", () => {
@@ -420,6 +436,55 @@ test("shell optimization steps are gated as an optimization, not as a message", 
     assert.equal(background.category, "optimization");
     assert.equal(background.reason, "shell_optimization");
     assert.equal(background.target, "com.whatsapp");
+});
+
+test("shell info processes is free and free-ram/standby are optimization (phone-guardian T3)", () => {
+    const info = classifyCommand({
+        type: "shell",
+        args: { action: "info", topic: "processes" },
+    });
+    assert.equal(info.gated, false);
+    assert.equal(info.reason, "free");
+
+    const freeRam = classifyCommand({
+        type: "shell",
+        args: { action: "free-ram", packages: ["com.facebook.katana"] },
+    });
+    assert.equal(freeRam.gated, true);
+    assert.equal(freeRam.category, "optimization");
+    assert.equal(freeRam.reason, RISK_REASONS.shellOptimization);
+
+    const standby = classifyCommand({
+        type: "shell",
+        args: { action: "standby", package: "com.facebook.katana", bucket: "restricted" },
+    });
+    assert.equal(standby.gated, true);
+    assert.equal(standby.category, "optimization");
+    assert.equal(standby.reason, RISK_REASONS.shellOptimization);
+    assert.equal(standby.target, "com.facebook.katana");
+});
+
+test("guardian list is free and its changes are optimization (phone-guardian T3)", () => {
+    const list = classifyCommand({ type: "guardian", args: { action: "list" } });
+    assert.equal(list.gated, false);
+    assert.equal(list.reason, "free");
+
+    for (const args of [
+        { action: "add", package: "com.facebook.katana", level: "strict" },
+        { action: "remove", package: "com.facebook.katana" },
+        { action: "run" },
+    ]) {
+        const verdict = classifyCommand({ type: "guardian", args });
+        assert.equal(verdict.gated, true, JSON.stringify(args));
+        assert.equal(verdict.category, "optimization", JSON.stringify(args));
+        assert.equal(verdict.reason, RISK_REASONS.shellOptimization, JSON.stringify(args));
+    }
+
+    // An unknown action never invents a gate.
+    assert.equal(
+        classifyCommand({ type: "guardian", args: { action: "exec" } }).gated,
+        false,
+    );
 });
 
 test("shell disable and uninstall are destructive with their own reason", () => {

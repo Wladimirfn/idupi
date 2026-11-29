@@ -61,11 +61,14 @@ object PhoneCommandSummaries {
         is PhoneCommand.LongPress -> "long_press"
         is PhoneCommand.TypeText -> "type"
         is PhoneCommand.Reply -> "reply"
+        is PhoneCommand.Message -> "message"
+        is PhoneCommand.Contacts -> "contacts"
         is PhoneCommand.OpenAlert -> "open-alert"
         is PhoneCommand.Scroll -> "scroll"
         is PhoneCommand.Global -> "global"
         is PhoneCommand.OpenApp -> "open"
         is PhoneCommand.Settings -> "settings"
+        is PhoneCommand.Guardian -> "guardian"
         is PhoneCommand.Shell -> "shell"
         is PhoneCommand.Wait -> "wait"
         is PhoneCommand.ReportStatus -> "status"
@@ -78,12 +81,17 @@ object PhoneCommandSummaries {
         // Length only: the typed text is the owner's content.
         is PhoneCommand.TypeText -> "${command.text.length} caracteres"
         is PhoneCommand.Reply -> "${command.text.length} caracteres"
+        // Length only: the recipient and the message are the owner's content.
+        is PhoneCommand.Message -> "${command.text.length} caracteres"
+        is PhoneCommand.Contacts -> "${command.query.length} caracteres"
         is PhoneCommand.OpenAlert -> command.alertId?.take(MAX_TEXT_CHARS) ?: "aviso"
         is PhoneCommand.Scroll -> command.direction.name.lowercase()
         is PhoneCommand.Global -> command.action.name.lowercase()
         is PhoneCommand.OpenApp -> command.app.take(MAX_TEXT_CHARS)
         is PhoneCommand.Settings -> command.packageName?.take(MAX_TEXT_CHARS)
             ?: command.screen.wire
+        is PhoneCommand.Guardian -> command.packageName?.take(MAX_TEXT_CHARS)
+            ?: command.action
         is PhoneCommand.Shell -> command.operation.summary().take(MAX_TEXT_CHARS)
         is PhoneCommand.Wait -> "${command.millis} ms"
         is PhoneCommand.ReportStatus -> "estado"

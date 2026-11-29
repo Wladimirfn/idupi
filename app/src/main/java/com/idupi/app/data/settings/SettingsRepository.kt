@@ -1,6 +1,7 @@
 package com.idupi.app.data.settings
 
 import com.idupi.app.data.calendar.CalendarViewMode
+import com.idupi.app.domain.model.BubbleAlertLevel
 import com.idupi.app.domain.model.InboxSettings
 import com.idupi.app.domain.model.ThemeColors
 import com.idupi.app.domain.model.ThemeMode
@@ -97,6 +98,12 @@ interface SettingsRepository {
      */
     suspend fun setInboxClearCapturedFromShade(enabled: Boolean)
 
+    /** notification-flow T5: [BubbleAlertLevel] wire value. */
+    suspend fun setInboxBubbleAlertLevel(level: String)
+
+    /** notification-flow T7b: "Avisos solo de IDUPI"; missing value means OFF. */
+    suspend fun setInboxQuietAlertsEnabled(enabled: Boolean)
+
     suspend fun setPhoneStatusEnabled(enabled: Boolean)
 
     suspend fun setPhoneControlEnabled(enabled: Boolean)
@@ -191,6 +198,14 @@ class InMemorySettingsRepository(
 
     override suspend fun setInboxClearCapturedFromShade(enabled: Boolean) {
         _inboxSettings.update { it.copy(clearCapturedFromShade = enabled) }
+    }
+
+    override suspend fun setInboxBubbleAlertLevel(level: String) {
+        _inboxSettings.update { it.copy(bubbleAlertLevel = BubbleAlertLevel.normalize(level)) }
+    }
+
+    override suspend fun setInboxQuietAlertsEnabled(enabled: Boolean) {
+        _inboxSettings.update { it.copy(quietAlertsEnabled = enabled) }
     }
 
     override suspend fun setPhoneStatusEnabled(enabled: Boolean) {

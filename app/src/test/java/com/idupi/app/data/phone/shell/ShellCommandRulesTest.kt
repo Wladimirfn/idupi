@@ -74,6 +74,8 @@ class ShellCommandRulesTest {
             "com.google.android.gms",
             "com.sec.android.app.launcher",
             "com.samsung.android.honeyboard",
+            "com.samsung.android.dialer",
+            "com.google.android.dialer",
         )
         assertEquals(expected, ShellCommandRules.PROTECTED_PACKAGES)
         expected.forEach { assertTrue(ShellCommandRules.isProtected(it)) }

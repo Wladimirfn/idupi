@@ -66,9 +66,11 @@ import com.idupi.app.data.inbox.InboxCaptureState
 import com.idupi.app.data.inbox.InstalledApp
 import com.idupi.app.data.inbox.isInboxListenerEnabled
 import com.idupi.app.data.inbox.notificationListenerSettingsIntent
+import com.idupi.app.data.inbox.quiet.QuietChannelState
 import com.idupi.app.data.inbox.requestInboxListenerRebind
 import com.idupi.app.domain.model.InboxImportance
 import com.idupi.app.domain.model.InboxSettings
+import com.idupi.app.domain.model.BubbleAlertLevel
 import com.idupi.app.ui.screens.settings.SettingsCategoryRow
 import com.idupi.app.ui.screens.settings.SettingsRoute
 import com.idupi.app.ui.screens.settings.SettingsSubScreen
@@ -112,6 +114,7 @@ fun InboxAlertsSection(
     val settings by viewModel.inboxSettings.collectAsState()
     val config by viewModel.agentConfig.collectAsState()
     val captureStatus by viewModel.captureStatus.collectAsState()
+    val quietState by viewModel.quietState.collectAsState()
     val context = LocalContext.current
     val listenerEnabled = rememberListenerAccess()
 
@@ -150,6 +153,12 @@ fun InboxAlertsSection(
             onClick = { onOpenRoute(SettingsRoute.FollowedApps) },
         )
 
+        QuietAlertsCard(
+            enabled = settings.quietAlertsEnabled,
+            state = quietState,
+            onToggle = viewModel::setQuietAlertsEnabled,
+        )
+
         SettingsCategoryRow(
             icon = Icons.Default.NotificationsOff,
             title = "Chats silenciados por IDUPI",
@@ -161,6 +170,16 @@ fun InboxAlertsSection(
             settings = settings,
             onIntervalSelect = viewModel::setReminderInterval,
             onMinImportanceSelect = viewModel::setRemindMinImportance
+        )
+
+        BubbleAlertsCard(
+            level = settings.bubbleAlertLevel,
+            onSelect = viewModel::setBubbleAlertLevel
+        )
+
+        GroupDigestCard(
+            config = config,
+            onSelect = viewModel::setGroupDigestMinutes
         )
 
         AutoReplyCard(
@@ -343,6 +362,82 @@ private fun CaptureStatusCard(
             action.scanMessage?.let { message ->
                 Text(
                     text = message,
+                    style = AppTypography.labelSmall,
+                    color = StatusWorking
+                )
+            }
+        }
+    }
+}
+
+/**
+ * notification-flow T7b "Avisos solo de IDUPI": the source apps' channels are
+ * lowered through the shell helper, IDUPI posts the audible notice and calls
+ * keep ringing. Off by default; without the advanced phone access the card
+ * says so and the coordinator retries when the bridge becomes ready.
+ */
+@Composable
+private fun QuietAlertsCard(
+    enabled: Boolean,
+    state: QuietChannelState,
+    onToggle: (Boolean) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+            ) {
+                Text(
+                    text = "Avisos solo de IDUPI",
+                    style = AppTypography.bodyLarge,
+                    color = TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onToggle,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = PrimaryIndigo,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = SlateBg,
+                        uncheckedBorderColor = SlateBorder
+                    )
+                )
+            }
+            Text(
+                text = "Las apps que IDUPI sigue llegan en silencio y te avisa IDUPI. " +
+                    "Las llamadas siguen sonando.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary
+            )
+            if (enabled && !state.bridgeReady) {
+                Text(
+                    text = "Necesita el acceso avanzado del teléfono",
+                    style = AppTypography.bodySmall,
+                    color = StatusError
+                )
+                Text(
+                    text = "Actívalo en Ajustes > Acceso avanzado del teléfono; " +
+                        "IDUPI lo reintenta cuando el puente está listo.",
+                    style = AppTypography.labelSmall,
+                    color = TextSecondary
+                )
+            }
+            if (enabled && state.isWorking) {
+                Text(
+                    text = "Preparando las apps que sigues…",
                     style = AppTypography.labelSmall,
                     color = StatusWorking
                 )
@@ -791,6 +886,95 @@ private fun RemindersCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun BubbleAlertsCard(
+    level: String,
+    onSelect: (String) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        ) {
+            Text("Avisos en la burbuja", style = AppTypography.bodyLarge, color = TextPrimary)
+            Text(
+                text = "La burbuja se mueve y muestra un chip cuando llega una alerta. " +
+                    "Con la segunda opción también avisa por mensajes que ya tienen respuesta lista.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+            ) {
+                InboxChoiceChip(
+                    label = "Solo importantes",
+                    selected = level == BubbleAlertLevel.HIGH,
+                    onClick = { onSelect(BubbleAlertLevel.HIGH) }
+                )
+                InboxChoiceChip(
+                    label = "Medios e importantes + mensajes",
+                    selected = level == BubbleAlertLevel.MEDIUM_HIGH_MESSAGES,
+                    onClick = { onSelect(BubbleAlertLevel.MEDIUM_HIGH_MESSAGES) }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GroupDigestCard(
+    config: InboxAgentConfigState,
+    onSelect: (Int) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        ) {
+            Text("Resumen de grupos", style = AppTypography.bodyLarge, color = TextPrimary)
+            Text(
+                text = "Cada cuánto la PC resume los grupos abiertos. Los chats de una sola " +
+                    "persona se resumen al responder.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary
+            )
+            if (config.isLoading) {
+                Text("Cargando configuración…", style = AppTypography.bodySmall, color = TextSecondary)
+            } else {
+                MinutesChips(
+                    options = GROUP_DIGEST_INTERVAL_OPTIONS,
+                    selected = config.groupDigestMinutes,
+                    onSelect = onSelect
+                )
+            }
+            if (config.isSaving) {
+                Text("Guardando…", style = AppTypography.labelSmall, color = StatusWorking)
+            }
+            config.errorMessage?.let { message ->
+                Text(message, style = AppTypography.bodySmall, color = StatusError)
+            }
+            config.successMessage?.let { message ->
+                Text(message, style = AppTypography.bodySmall, color = StatusConnected)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun AutoReplyCard(
     settings: InboxSettings,
     onEnabledChange: (Boolean) -> Unit,
@@ -1119,3 +1303,4 @@ private fun inboxFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colo
 
 private val REMINDER_INTERVAL_OPTIONS = listOf(5, 10, 15, 30, 60)
 private val AUTO_REPLY_DELAY_OPTIONS = listOf(15, 30, 60, 120)
+private val GROUP_DIGEST_INTERVAL_OPTIONS = listOf(15, 30, 60, 120)

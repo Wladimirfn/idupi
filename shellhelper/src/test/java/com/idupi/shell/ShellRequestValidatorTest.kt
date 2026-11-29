@@ -16,8 +16,21 @@ class ShellRequestValidatorTest {
         packageName: String? = null,
         mode: String? = null,
         topic: String? = null,
+        channelId: String? = null,
+        importance: Int? = null,
+        packages: List<String>? = null,
+        bucket: String? = null,
     ): ShellRequest {
-        val result = ShellRequestValidator.validate(action, packageName, mode, topic)
+        val result = ShellRequestValidator.validate(
+            action,
+            packageName,
+            mode,
+            topic,
+            channelId,
+            importance,
+            packages,
+            bucket,
+        )
         assertTrue("expected valid for $action, got $result", result is ShellValidation.Valid)
         return (result as ShellValidation.Valid).request
     }
@@ -27,8 +40,21 @@ class ShellRequestValidatorTest {
         packageName: String? = null,
         mode: String? = null,
         topic: String? = null,
+        channelId: String? = null,
+        importance: Int? = null,
+        packages: List<String>? = null,
+        bucket: String? = null,
     ): String {
-        val result = ShellRequestValidator.validate(action, packageName, mode, topic)
+        val result = ShellRequestValidator.validate(
+            action,
+            packageName,
+            mode,
+            topic,
+            channelId,
+            importance,
+            packages,
+            bucket,
+        )
         assertTrue("expected invalid for $action, got $result", result is ShellValidation.Invalid)
         return (result as ShellValidation.Invalid).message
     }
@@ -106,9 +132,12 @@ class ShellRequestValidatorTest {
     }
 
     @Test
-    fun `background requires allow or ignore`() {
+    fun `background accepts every appops mode`() {
         assertEquals("modo inválido", invalid("background", "com.example.app"))
-        assertEquals("modo inválido", invalid("background", "com.example.app", mode = "deny"))
+        assertEquals("modo inválido", invalid("background", "com.example.app", mode = "sometimes"))
+        listOf("allow", "ignore", "default", "deny", "foreground").forEach { mode ->
+            assertEquals(mode, valid("background", "com.example.app", mode = mode).mode?.wire)
+        }
         assertEquals(
             ShellRequest(
                 ShellAction.BACKGROUND,
@@ -144,5 +173,219 @@ class ShellRequestValidatorTest {
         val exactly = "com." + "a".repeat(196)
         assertEquals(200, exactly.length)
         assertEquals(exactly, valid("force-stop", exactly).packageName)
+    }
+
+    @Test
+    fun `channels lists exactly one package`() {
+        assertEquals(
+            ShellRequest(ShellAction.CHANNELS, packageName = "com.whatsapp"),
+            valid("channels", "com.whatsapp"),
+        )
+        assertEquals("falta el paquete", invalid("channels"))
+        assertEquals("paquete inválido", invalid("channels", "whatsapp"))
+        assertEquals("paquete inválido", invalid("channels", "com.app\n"))
+        assertEquals("argumento no permitido", invalid("channels", "com.whatsapp", mode = "allow"))
+        assertEquals("argumento no permitido", invalid("channels", "com.whatsapp", topic = "memory"))
+        assertEquals(
+            "argumento no permitido",
+            invalid("channels", "com.whatsapp", channelId = "messages"),
+        )
+        assertEquals("argumento no permitido", invalid("channels", "com.whatsapp", importance = 2))
+        // Reading is harmless: protected packages are allowed.
+        assertEquals("com.android.systemui", valid("channels", "com.android.systemui").packageName)
+    }
+
+    @Test
+    fun `channel-importance takes package channel and importance`() {
+        assertEquals(
+            ShellRequest(
+                ShellAction.CHANNEL_IMPORTANCE,
+                packageName = "com.whatsapp",
+                channelId = "messages",
+                importance = ShellRequestValidator.MIN_IMPORTANCE,
+            ),
+            valid("channel-importance", "com.whatsapp", channelId = "messages", importance = 1),
+        )
+        assertEquals(
+            ShellRequest(
+                ShellAction.CHANNEL_IMPORTANCE,
+                packageName = "com.whatsapp",
+                channelId = "messages",
+                importance = ShellRequestValidator.MAX_IMPORTANCE,
+            ),
+            valid("channel-importance", "com.whatsapp", channelId = "messages", importance = 5),
+        )
+        assertEquals(
+            "falta el paquete",
+            invalid("channel-importance", channelId = "messages", importance = 2),
+        )
+        assertEquals(
+            "falta el canal",
+            invalid("channel-importance", "com.whatsapp", importance = 2),
+        )
+        assertEquals(
+            "falta la importancia",
+            invalid("channel-importance", "com.whatsapp", channelId = "messages"),
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid("channel-importance", "com.whatsapp", mode = "allow", channelId = "messages", importance = 2),
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid("channel-importance", "com.whatsapp", topic = "storage", channelId = "messages", importance = 2),
+        )
+    }
+
+    @Test
+    fun `channel-importance refuses NONE and values outside one to five`() {
+        listOf(0, -1, 6, Int.MAX_VALUE, Int.MIN_VALUE).forEach { value ->
+            assertEquals(
+                "importancia inválida",
+                invalid("channel-importance", "com.whatsapp", channelId = "messages", importance = value),
+            )
+        }
+    }
+
+    @Test
+    fun `channel ids are 1 to 200 characters without control characters`() {
+        assertEquals(
+            "falta el canal",
+            invalid("channel-importance", "com.whatsapp", channelId = "", importance = 2),
+        )
+        listOf("a\nb", "a\rb", "a\tb", "a\u0000b").forEach { id ->
+            assertEquals(
+                "canal inválido",
+                invalid("channel-importance", "com.whatsapp", channelId = id, importance = 2),
+            )
+        }
+        assertEquals(
+            "canal inválido",
+            invalid(
+                "channel-importance",
+                "com.whatsapp",
+                channelId = "a".repeat(ShellRequestValidator.MAX_CHANNEL_ID_CHARS + 1),
+                importance = 2,
+            ),
+        )
+        val exactly = "a".repeat(ShellRequestValidator.MAX_CHANNEL_ID_CHARS)
+        assertEquals(
+            exactly,
+            valid("channel-importance", "com.whatsapp", channelId = exactly, importance = 2).channelId,
+        )
+    }
+
+    @Test
+    fun `channel-importance refuses protected packages`() {
+        ShellRequestValidator.PROTECTED_PACKAGES.forEach { pkg ->
+            assertEquals(
+                "paquete protegido",
+                invalid("channel-importance", pkg, channelId = "messages", importance = 2),
+            )
+        }
+    }
+
+    // --- phone guardian (phone-guardian T2) ------------------------------
+
+    @Test
+    fun `info processes is a valid topic`() {
+        assertEquals(
+            ShellRequest(ShellAction.INFO, topic = ShellTopic.PROCESSES),
+            valid("info", topic = "processes"),
+        )
+    }
+
+    @Test
+    fun `free-ram accepts an optional package list`() {
+        assertEquals(ShellRequest(ShellAction.FREE_RAM), valid("free-ram"))
+        assertEquals(
+            ShellRequest(
+                ShellAction.FREE_RAM,
+                packages = listOf("com.example.one", "com.example.two"),
+            ),
+            valid("free-ram", packages = listOf("com.example.one", "com.example.two")),
+        )
+    }
+
+    @Test
+    fun `free-ram refuses protected invalid and oversized lists`() {
+        assertEquals(
+            "paquete protegido",
+            invalid("free-ram", packages = listOf("com.android.systemui")),
+        )
+        assertEquals(
+            "paquete inválido",
+            invalid("free-ram", packages = listOf("not-a-package")),
+        )
+        val many = (1..ShellRequestValidator.MAX_FREE_RAM_PACKAGES + 1)
+            .map { "com.example.app$it" }
+        assertEquals("demasiados paquetes", invalid("free-ram", packages = many))
+        assertEquals(
+            "argumento no permitido",
+            invalid("free-ram", packageName = "com.example.app"),
+        )
+        assertEquals("argumento no permitido", invalid("free-ram", topic = "memory"))
+    }
+
+    @Test
+    fun `standby accepts every contract bucket`() {
+        listOf("active", "working_set", "frequent", "rare", "restricted").forEach { bucket ->
+            assertEquals(
+                bucket,
+                valid("standby", "com.example.app", bucket = bucket).bucket?.wire,
+            )
+        }
+    }
+
+    @Test
+    fun `standby refuses protected targets and invalid buckets`() {
+        assertEquals(
+            "paquete protegido",
+            invalid("standby", "com.android.phone", bucket = "active"),
+        )
+        assertEquals("falta el paquete", invalid("standby", bucket = "active"))
+        assertEquals("bucket inválido", invalid("standby", "com.example.app"))
+        assertEquals(
+            "bucket inválido",
+            invalid("standby", "com.example.app", bucket = "never"),
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid("standby", "com.example.app", mode = "allow", bucket = "active"),
+        )
+    }
+
+    @Test
+    fun `app-state reads one package`() {
+        assertEquals(
+            ShellRequest(ShellAction.APP_STATE, packageName = "com.example.app"),
+            valid("app-state", "com.example.app"),
+        )
+        assertEquals("falta el paquete", invalid("app-state"))
+        assertEquals("paquete inválido", invalid("app-state", "not-a-package"))
+        assertEquals(
+            "argumento no permitido",
+            invalid("app-state", "com.example.app", mode = "allow"),
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid("app-state", "com.example.app", bucket = "active"),
+        )
+    }
+
+    @Test
+    fun `old actions reject the guardian extras`() {
+        assertEquals(
+            "argumento no permitido",
+            invalid("force-stop", "com.example.app", bucket = "active"),
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid("trim-caches", packages = listOf("com.example.app")),
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid("info", topic = "memory", bucket = "active"),
+        )
     }
 }

@@ -11,6 +11,11 @@ import com.idupi.app.data.inbox.InboxCaptureState
 import com.idupi.app.data.inbox.InboxScanResult
 import com.idupi.app.data.inbox.InstalledAppInventory
 import com.idupi.app.data.inbox.InstalledAppsSource
+import com.idupi.app.data.inbox.quiet.QuietChannelController
+import com.idupi.app.data.inbox.quiet.QuietChannelManager
+import com.idupi.app.data.inbox.quiet.QuietChannelState
+import com.idupi.app.data.phone.shell.PhoneShellStage
+import com.idupi.app.data.phone.shell.PhoneShellStatus
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
 import com.idupi.app.domain.model.InboxSettings
@@ -20,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -39,6 +45,11 @@ data class InboxAgentConfigState(
      * match the server's `DEFAULT_PROACTIVE`.
      */
     val proactive: Boolean = true,
+    /**
+     * notification-flow T5: how often the PC digests open groups. Mirrors the
+     * server's `groupDigestMinutes` (default 30; 15/30/60/120 in the UI).
+     */
+    val groupDigestMinutes: Int = 30,
     val agents: List<String> = DEFAULT_AGENTS,
     val efforts: List<String> = DEFAULT_EFFORTS,
     /** Model ids cached from the server; only meaningful for opencode. */
@@ -107,12 +118,28 @@ class InboxSettingsViewModel(
     private val settingsRepository: SettingsRepository = SettingsProvider.repository,
     private val captureGateway: InboxCaptureGateway = InboxCaptureController,
     private val installedAppsSource: InstalledAppsSource = AndroidInstalledApps,
+    private val quietController: QuietChannelController = QuietChannelManager,
 ) : ViewModel() {
 
     private val client get() = clientSource.client
 
     val inboxSettings: StateFlow<InboxSettings> = settingsRepository.inboxSettings
         .stateIn(viewModelScope, SharingStarted.Eagerly, InboxSettings())
+
+    /** T7b: whether the shell bridge can silence the source apps right now. */
+    val quietState: StateFlow<QuietChannelState> = quietController.state
+
+    init {
+        // T7b: when the advanced phone access finishes starting, retry whatever
+        // the quiet mode could not do while the bridge was down.
+        viewModelScope.launch {
+            PhoneShellStatus.state.collect { state ->
+                if (state.stage == PhoneShellStage.BRIDGE_ACTIVE) {
+                    quietController.onBridgeReady()
+                }
+            }
+        }
+    }
 
     /** Live listener/upload/retry state owned by the capture layer. */
     val captureStatus: StateFlow<InboxCaptureState> = captureGateway.status
@@ -151,6 +178,7 @@ class InboxSettingsViewModel(
                         model = config.model,
                         effort = config.effort.ifBlank { state.effort },
                         proactive = config.proactive,
+                        groupDigestMinutes = config.groupDigestMinutes,
                         agents = config.agents.ifEmpty { InboxAgentConfigState.DEFAULT_AGENTS },
                         efforts = config.efforts.ifEmpty { InboxAgentConfigState.DEFAULT_EFFORTS },
                         isLoading = false
@@ -195,6 +223,53 @@ class InboxSettingsViewModel(
      */
     fun setProactive(enabled: Boolean) {
         _agentConfig.update { it.copy(proactive = enabled) }
+    }
+
+    /**
+     * notification-flow T5: the group digest cadence is a server config, so it
+     * saves on selection through the existing config route. The rest of the
+     * analyst config is sent unchanged so the server's validation passes.
+     */
+    fun setGroupDigestMinutes(minutes: Int) {
+        if (_agentConfig.value.isSaving) return
+        val state = _agentConfig.value
+        if (state.model.isBlank()) {
+            _agentConfig.update {
+                it.copy(errorMessage = "Carga la configuración del analista primero")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _agentConfig.update {
+                it.copy(isSaving = true, errorMessage = null, successMessage = null)
+            }
+            try {
+                val config = client.updateInboxConfig(
+                    state.agent,
+                    state.model,
+                    state.effort,
+                    state.proactive,
+                    minutes
+                )
+                _agentConfig.update {
+                    it.copy(
+                        groupDigestMinutes = config.groupDigestMinutes,
+                        isSaving = false,
+                        successMessage = "Frecuencia de resumen guardada"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to save the group digest interval", e)
+                _agentConfig.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = "No se pudo guardar la frecuencia: ${e.localizedMessage}"
+                    )
+                }
+            }
+        }
     }
 
     fun clearFeedback() {
@@ -264,13 +339,20 @@ class InboxSettingsViewModel(
                 it.copy(isSaving = true, errorMessage = null, successMessage = null)
             }
             try {
-                val config = client.updateInboxConfig(agent, model, effort, state.proactive)
+                val config = client.updateInboxConfig(
+                    agent,
+                    model,
+                    effort,
+                    state.proactive,
+                    state.groupDigestMinutes
+                )
                 _agentConfig.update {
                     it.copy(
                         agent = config.agent.ifBlank { agent },
                         model = config.model.ifBlank { model },
                         effort = config.effort.ifBlank { effort },
                         proactive = config.proactive,
+                        groupDigestMinutes = config.groupDigestMinutes,
                         agents = config.agents.ifEmpty { it.agents },
                         efforts = config.efforts.ifEmpty { it.efforts },
                         isSaving = false,
@@ -328,6 +410,8 @@ class InboxSettingsViewModel(
             val current = settingsRepository.inboxSettings.first().followedApps
             val updated = if (followed) current + appId else current - appId
             settingsRepository.setInboxFollowedApps(updated)
+            // T7b: an app that stops being followed must get its channels back.
+            quietController.onFollowedAppsChanged()
         }
     }
 
@@ -361,6 +445,25 @@ class InboxSettingsViewModel(
     fun setRemindMinImportance(importance: String) {
         viewModelScope.launch {
             settingsRepository.setInboxRemindMinImportance(importance)
+        }
+    }
+
+    /** notification-flow T5: "Avisos en la burbuja" choice, persisted locally. */
+    fun setBubbleAlertLevel(level: String) {
+        viewModelScope.launch {
+            settingsRepository.setInboxBubbleAlertLevel(level)
+        }
+    }
+
+    /**
+     * notification-flow T7b: "Avisos solo de IDUPI". Persist first (the
+     * coordinator re-reads the setting), then let the bridge lower or restore
+     * the followed apps' channels.
+     */
+    fun setQuietAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setInboxQuietAlertsEnabled(enabled)
+            if (enabled) quietController.onEnabled() else quietController.onDisabled()
         }
     }
 

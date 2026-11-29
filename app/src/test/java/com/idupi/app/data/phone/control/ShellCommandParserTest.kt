@@ -3,6 +3,7 @@ package com.idupi.app.data.phone.control
 import com.idupi.app.data.phone.shell.ShellMode
 import com.idupi.app.data.phone.shell.ShellOperation
 import com.idupi.app.data.phone.shell.ShellTopic
+import com.idupi.app.data.phone.shell.StandbyBucket
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -84,6 +85,20 @@ class ShellCommandParserTest {
             ShellOperation.Background("com.example.app", ShellMode.IGNORE),
             shell(""""action":"background","package":"com.example.app","mode":"ignore"""").operation,
         )
+    }
+
+    @Test
+    fun `the public background path refuses the internal appops modes`() {
+        // `default`, `deny` and `foreground` are only for the guardian's exact
+        // restore; the PC contract stays allow|ignore.
+        listOf("default", "deny", "foreground").forEach { mode ->
+            assertEquals(
+                "modo inválido",
+                invalid(
+                    """"action":"background","package":"com.example.app","mode":"$mode""""
+                ).error,
+            )
+        }
     }
 
     @Test
@@ -413,6 +428,108 @@ class ShellCommandParserTest {
         assertEquals(
             "paso 1: falta el paquete",
             invalid(""""action":"batch","steps":[{"action":"uninstall"}]""").error,
+        )
+    }
+
+    // --- phone guardian (phone-guardian T2) --------------------------------
+
+    @Test
+    fun `parses free-ram with an optional package list`() {
+        assertEquals(ShellOperation.FreeRam(), shell(""""action":"free-ram"""").operation)
+        assertEquals(
+            ShellOperation.FreeRam(listOf("com.example.one", "com.example.two")),
+            shell(
+                """"action":"free-ram","packages":["com.example.one","com.example.two"]"""
+            ).operation,
+        )
+    }
+
+    @Test
+    fun `free-ram rejects protected, invalid, oversized and foreign arguments`() {
+        assertEquals(
+            "paquete protegido",
+            invalid(""""action":"free-ram","packages":["com.android.systemui"]""").error,
+        )
+        assertEquals(
+            "paquete inválido",
+            invalid(""""action":"free-ram","packages":["not-a-package"]""").error,
+        )
+        assertEquals(
+            "packages inválidos",
+            invalid(""""action":"free-ram","packages":["com.example.app",2]""").error,
+        )
+        assertEquals(
+            "packages inválidos",
+            invalid(""""action":"free-ram","packages":"com.example.app"""").error,
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid(""""action":"free-ram","package":"com.example.app"""").error,
+        )
+        val many = (1..21).joinToString(",") { "\"com.example.app$it\"" }
+        assertEquals(
+            "demasiados paquetes",
+            invalid(""""action":"free-ram","packages":[$many]""").error,
+        )
+    }
+
+    @Test
+    fun `parses every standby bucket`() {
+        listOf("active", "working_set", "frequent", "rare", "restricted").forEach { bucket ->
+            assertEquals(
+                ShellOperation.Standby("com.example.app", StandbyBucket.fromWire(bucket)!!),
+                shell(""""action":"standby","package":"com.example.app","bucket":"$bucket"""")
+                    .operation,
+            )
+        }
+    }
+
+    @Test
+    fun `standby rejects protected targets and invalid buckets`() {
+        assertEquals(
+            "paquete protegido",
+            invalid(""""action":"standby","package":"com.android.phone","bucket":"active"""")
+                .error,
+        )
+        assertEquals(
+            "falta el paquete",
+            invalid(""""action":"standby","bucket":"active"""").error,
+        )
+        assertEquals(
+            "bucket inválido",
+            invalid(""""action":"standby","package":"com.example.app"""").error,
+        )
+        assertEquals(
+            "bucket inválido",
+            invalid(""""action":"standby","package":"com.example.app","bucket":"never"""")
+                .error,
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid(""""action":"standby","package":"com.example.app","mode":"active"""")
+                .error,
+        )
+    }
+
+    @Test
+    fun `a batch accepts the guardian steps`() {
+        val command = shell(
+            """"action":"batch","steps":[""" +
+                """{"action":"free-ram","packages":["com.example.one"]},""" +
+                """{"action":"standby","package":"com.example.two","bucket":"restricted"}""" +
+                """]"""
+        )
+        assertEquals(
+            ShellOperation.Batch(
+                listOf(
+                    ShellOperation.FreeRam(listOf("com.example.one")),
+                    ShellOperation.Standby(
+                        "com.example.two",
+                        StandbyBucket.RESTRICTED,
+                    ),
+                )
+            ),
+            command.operation,
         )
     }
 }

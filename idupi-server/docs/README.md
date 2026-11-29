@@ -1,7 +1,7 @@
 # IDUPI server — documentation index
 
 The IDUPI server is a zero-dependency Node.js HTTP server that runs on the user's
-Windows PC. It owns the interactive PTY terminals, the PC-to-phone APK deliveries,
+Windows PC. It owns the interactive PTY terminals, the PC-to-phone file deliveries,
 the system metrics and process list, the remote screen stream and the legacy agent
 chat endpoints. The Android app and the PC CLIs talk to it over LAN or Tailscale.
 
@@ -60,7 +60,7 @@ there). Source: [`lib/pty-context.mjs`](../lib/pty-context.mjs); it is sampled
 at most every 3 s, only while terminals exist, and any failure degrades to
 `null` fields instead of failing the list.
 
-### APK deliveries
+### File deliveries
 
 Source: [`lib/delivery-routes.mjs`](../lib/delivery-routes.mjs), registry in
 [`lib/delivery-registry.mjs`](../lib/delivery-registry.mjs).
@@ -68,13 +68,22 @@ Source: [`lib/delivery-routes.mjs`](../lib/delivery-routes.mjs), registry in
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
 | GET | `/api/v1/deliveries` | Bearer | List published deliveries |
-| POST | `/api/v1/deliveries` | Bearer | Register an existing `.apk`; body `{path}` (absolute, regular file, max 300 MB); snapshots it and returns `{id, name, size, sha256, createdAt}` |
-| GET / HEAD | `/api/v1/deliveries/{id}/download` | Bearer | Stream the APK snapshot with `Content-Length`; HEAD returns headers only |
+| POST | `/api/v1/deliveries` | Bearer | Register an existing file; body `{path, name?}` (absolute, regular file, max 4 GiB); snapshots it and returns `{id, name, kind, mimeType, file, size, sha256, sourcePath, createdAt}` |
+| GET / HEAD | `/api/v1/deliveries/{id}/download` | Bearer | Stream the snapshot with its `Content-Type` and `Content-Length`; HEAD returns headers only |
 | DELETE | `/api/v1/deliveries/{id}` | Bearer | Remove a delivery |
 
-Snapshots live in `idupi-server/deliveries/` (index plus `dlv-*.apk`); the newest
-10 entries are kept. The hash is computed while copying, so later rebuilds do not
-change the bytes of an already-published delivery.
+Any regular file is accepted: the extension decides `kind` (`apk` for `.apk`,
+`file` otherwise) and `mimeType` (a small built-in map, `application/octet-stream`
+when unknown). The snapshot is stored as `<id>.<ext>` with the extension
+sanitized to `[a-z0-9]{1,10}`, or as the bare `<id>` when there is none. Entries
+written before files were supported have no `kind`: they are read as `apk` and
+keep their `<id>.apk` path.
+
+Snapshots live in `idupi-server/deliveries/` (`index.json` plus the stored
+files); the newest 10 entries are kept. The hash is computed while copying, so
+later rebuilds do not change the bytes of an already-published delivery. The
+download always names the file after the delivery: an ASCII-safe `filename` plus
+the exact name in RFC 5987 `filename*` when it has accents.
 
 ### PC observability
 
@@ -130,26 +139,55 @@ Source: [`lib/inbox-routes.mjs`](../lib/inbox-routes.mjs), store in
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| POST | `/api/v1/inbox/messages` | Bearer | Accept a captured notification (`app`, `appLabel`, `packageName`, `sender`, `conversation`, `text`, `postedAt`, `notificationKey`, optional `digestOnly`); `app` is any followed app (preset id or a package name matching `^[A-Za-z0-9_.]{1,120}$`); `appLabel` is the optional PackageManager display name (trimmed, clipped to 60 chars); `digestOnly: true` stores the item as `ready` / `low` / category `Silenciado` without running the per-message agent; `202` with the stored item, `200` when the same `notificationKey` + `text` already exists |
-| GET | `/api/v1/inbox?limit=50` | Bearer | Newest-first items; `limit` is 1..200 |
-| POST | `/api/v1/inbox/{id}/state` | Bearer | Set `state` to `open`, `handled`, `replied`, `auto_replied` or `dismissed` |
-| POST | `/api/v1/inbox/{id}/retry` | Bearer | Re-queue the analysis; `202` with the item as `analyzing` |
-| POST | `/api/v1/inbox/digest` | Bearer | Summarize a conversation's open items (newest 60, ~12k chars of text) through the configured agent; `202` while `analyzing`, `200` with the cached digest when the included ids + texts did not change |
-| GET | `/api/v1/inbox/digest?app=&conversation=` | Bearer | Current digest state `{app, conversation, itemCount, summary, pendingForOwner, suggestedReply, status, error, updatedAt}` |
+| POST | `/api/v1/inbox/messages` | Bearer | Accept a captured notification (`app`, `appLabel`, `packageName`, `sender`, `conversation`, `text`, `postedAt`, `notificationKey`, optional `digestOnly`, optional `isGroup`, optional `fromOwner`); `app` is any followed app (preset id or a package name matching `^[A-Za-z0-9_.]{1,120}$`); `appLabel` is the optional PackageManager display name (trimmed, clipped to 60 chars); `digestOnly: true` stores the item as `ready` / `low` / category `Silenciado` without running the per-message agent; `isGroup: true` does the same with category `Grupo` and keeps the item open for the group digest timer; `fromOwner: true` stores the line as an owner style sample (source `notification`) and creates no item, answering `200 {styleSample: true}`; `202` with the stored item, `200` when the same `notificationKey` + `text` already exists |
+| GET | `/api/v1/inbox?limit=50` | Bearer | Newest-first items; `limit` is 1..200. Each item carries `isGroup`, `stackCount` (open items of the same `app` + `conversation`) and, when the conversation has a ready digest, `digestSummary`, `digestSuggestedReply` and `digestImportance` |
+| POST | `/api/v1/inbox/{id}/state` | Bearer | Set `state` to `open`, `handled`, `replied`, `auto_replied` or `dismissed`. `handled`/`replied` also close every other open item of that `app` + `conversation` (superseded stack entries included) and drop its cached digest; the answer is `{item, closed}` |
+| POST | `/api/v1/inbox/style-samples` | Bearer | `{app, conversation, text, sentAt?, source?}` stores one owner style sample. `text` <= 1000 chars; `source` is `notification`, `compose` or `reply` (default `notification`); identical text for the same chat within 10 minutes answers the existing sample (`duplicate: true`) |
+| GET | `/api/v1/inbox/style-samples?app=&conversation=` | Bearer | Debug view `{app, conversation, counts: {conversation, global}, samples: <last 5>}` |
+| POST | `/api/v1/inbox/{id}/retry` | Bearer | Re-queue the analysis; `202` with the item as `analyzing`. A group item never runs per message: it refreshes the conversation digest instead |
+| POST | `/api/v1/inbox/digest` | Bearer | Summarize a conversation's open items (newest 60, ~12k chars of text) through the configured agent; `202` while `analyzing`, `200` with the cached digest when the included ids + texts did not change. Group digests also return `importance` |
+| GET | `/api/v1/inbox/digest?app=&conversation=` | Bearer | Current digest state `{app, conversation, itemCount, summary, pendingForOwner, suggestedReply, importance, status, error, updatedAt}` |
 | POST | `/api/v1/inbox/conversation/state` | Bearer | Close every open item of one `{app, conversation}` as `handled` or `dismissed` in one call |
-| GET | `/api/v1/inbox/config` | Bearer | `{agent, model, effort, agents, efforts}` |
-| PUT | `/api/v1/inbox/config` | Bearer | Validate and persist `{agent, model, effort}` |
+| GET | `/api/v1/inbox/config` | Bearer | `{agent, model, effort, proactive, groupDigestMinutes, agents, efforts}` |
+| PUT | `/api/v1/inbox/config` | Bearer | Validate and persist `{agent, model, effort, proactive?, groupDigestMinutes?}` |
 | GET | `/api/v1/inbox/models?agent=opencode` | Bearer | Cached OpenCode `provider/model` list; other agents return `[]` |
 
 Items and the agent config are persisted in `idupi-server/data/` (gitignored):
 `inbox.json` keeps the newest 500 items, `inbox-config.json` keeps
-`{agent, model, effort}` and `inbox-digests.json` keeps one digest per
-conversation (pruned when the conversation has no open items). Analysis runs one
-agent process at a time, with the message treated as untrusted data and every
-agent invoked without a shell from an empty temp directory; the digest reuses
-the same runner, queue, no-tools hardening and per-message delimited blocks, and
-is keyed by a hash of the included item ids + texts. Auto-reply is a phone-side
-policy; this server only stores state.
+`{agent, model, effort, proactive, groupDigestMinutes}`, `inbox-digests.json`
+keeps one digest per conversation (pruned when the conversation has no open
+items) and `inbox-style-samples.json` keeps the last 40 owner lines per
+`app`+`conversation` and the last 150 globally (identical text within 10 minutes
+is one sample). Analysis runs one agent process at a time, with
+the message treated as untrusted data and every agent invoked without a shell
+from an empty temp directory; the digest reuses the same runner, queue, no-tools
+hardening and per-message delimited blocks, and is keyed by a hash of the
+included item ids + texts. Auto-reply is a phone-side policy; this server only
+stores state.
+
+**Stacking (notify-flow T1).** For a non-group conversation, a new message waits
+for ~15 s of quiet and then the newest open item is classified with the whole
+open stack of that conversation as context (up to 20 messages, oldest dropped,
+newest always kept). Its `summary` and `suggestedReply` cover every unanswered
+message. The older open items of the stack are settled without another agent run
+(`ready` with `supersededBy` pointing at the newest) and keep their text. Groups
+(`isGroup: true`) skip the per-message run entirely: a server timer digests every
+open group conversation whose cached digest is stale every
+`groupDigestMinutes` (default 30, 1..1440), and `POST /inbox/digest` still runs
+it on demand for "resumir ahora". A group digest returns `importance` (`high`
+when the owner is mentioned, asked something or a decision involves him;
+otherwise `medium`/`low`), which the app reads as `digestImportance` on the
+item.
+
+**Owner voice (notify-flow T10).** The owner's own lines (MessagingStyle "Tú"
+messages uploaded with `fromOwner: true`, compose text and sent replies through
+`POST /inbox/style-samples`) never become alerts. The stack analysis prompt, the
+(non-promotions) digest prompt and the alert phone-turn context receive an
+`<owner_style>` block with up to 12 recent samples for that contact, or up to 8
+global samples when the contact has fewer than 3. Samples are sanitized untrusted
+data; the prompt asks `suggestedReply` to match the owner's vocabulary, slang,
+swearing level, length, punctuation, emojis/emoticons and affection, never more
+formally or longer than the owner writes, and never to invent facts.
 
 ### Phone agent
 
@@ -280,8 +318,8 @@ not use them.
 | Tool | Usage |
 |------|-------|
 | [`bin/idupi-term.mjs`](../bin/idupi-term.mjs) (`idupi-term.cmd`) | `idupi-term` lists/attaches (creates if none), `ls`, `new [--cwd DIR]`, `attach <ref>`, `web`; `Ctrl+]` detaches without killing |
-| [`bin/idupi-push.mjs`](../bin/idupi-push.mjs) (`idupi-push.cmd`) | `idupi-push <archivo.apk>` publishes an APK, `idupi-push ls` lists deliveries |
-| [`bin/idupi-phone.mjs`](../bin/idupi-phone.mjs) (`idupi-phone.cmd`) | `idupi-phone status`, `screen`, `tap`, `long-press`, `type`, `scroll`, `back`/`home`/`recents`/`notifications`, `open`, `wait`, `calendar [agenda\|free\|propose\|proposals]`, `log`; see [`phone.md`](phone.md) |
+| [`bin/idupi-push.mjs`](../bin/idupi-push.mjs) (`idupi-push.cmd`) | `idupi-push <archivo> [--name <nombre>]` publishes any file (APK or not), `idupi-push ls` lists deliveries with their kind |
+| [`bin/idupi-phone.mjs`](../bin/idupi-phone.mjs) (`idupi-phone.cmd`) | `idupi-phone status`, `screen`, `tap`, `long-press`, `type`, `scroll`, `back`/`home`/`recents`/`notifications`, `open`, `reply`, `open-alert`, `message <app> <to> <texto>`, `contacts <query>`, `wait`, `calendar [agenda\|free\|propose\|proposals]`, `shell [info\|scan\|trim-caches\|free-ram\|standby\|force-stop\|background\|disable\|enable\|uninstall\|batch]`, `guardian [list\|add\|remove\|run]`, `log`; see [`phone.md`](phone.md) |
 
 Both CLIs read the token from `.idupi-token` or `IDUPI_TOKEN`, use `IDUPI_PORT`
 (default `8788`) and print a hint pointing to `start-server.ps1` when the server
@@ -305,8 +343,8 @@ is unreachable.
 |------|----------|
 | `.idupi-token` | Access token (repo root) |
 | `idupi-server/projects.json` | Registered projects and active project |
-| `idupi-server/deliveries/` | Delivery index and APK snapshots (newest 10) |
-| `idupi-server/data/` | Phone inbox items/config, conversation digests, `phone-status.json`, `phone-calendar.json`, `phone-calendar-proposals.json`, `health.json` and `adb-targets.json` (gitignored) |
+| `idupi-server/deliveries/` | Delivery index and file snapshots (newest 10) |
+| `idupi-server/data/` | Phone inbox items/config, conversation digests, owner style samples, `phone-status.json`, `phone-calendar.json`, `phone-calendar-proposals.json`, `health.json` and `adb-targets.json` (gitignored) |
 | `idupi-server/logs/` | Server stdout/stderr from `start-server.ps1` |
 | `%ProgramData%\IDUPI\` | Sensor helper, LibreHardwareMonitor DLLs and `sensors.json` |
 

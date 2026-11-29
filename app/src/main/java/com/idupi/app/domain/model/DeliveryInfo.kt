@@ -20,8 +20,27 @@ data class DeliveryInfo(
     val size: Long = 0L,
     val sha256: String = "",
     val sourcePath: String = "",
-    val createdAt: String? = null
-)
+    val createdAt: String? = null,
+    /**
+     * deliveries-everything T2: `apk` or `file`. Missing on old entries, which
+     * are APKs.
+     */
+    val kind: String = KIND_APK,
+    /** Mime served by the PC; empty on old entries. */
+    val mimeType: String = "",
+) {
+    /**
+     * APK rows keep the install flow. The extension check also covers an old
+     * server that labels a `.apk` as a plain file.
+     */
+    val isApk: Boolean
+        get() = kind == KIND_APK || name.endsWith(".apk", ignoreCase = true)
+
+    companion object {
+        const val KIND_APK = "apk"
+        const val KIND_FILE = "file"
+    }
+}
 
 /**
  * Human size for the deliveries list. Deterministic `Locale.US` formatting so

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.Settings
 import android.util.Log
+import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -56,11 +57,14 @@ object ShellBridgeRecovery {
         val app = context.applicationContext
         val outcome = mutex.withLock {
             val bridgeActive = ShellBridgeClient.get(app).status().getOrNull()?.active == true
+            val helperOutdated = bridgeActive && isHelperOutdated(app)
+            if (helperOutdated) Log.i(TAG, "recovery[$trigger]: helper outdated, reinstalling")
             val preflight = ShellBridgeRecoveryPolicy.preflight(
                 paired = PhoneShellStore(app).paired,
                 bridgeActive = bridgeActive,
                 writeSecureSettings = hasWriteSecureSettings(app),
                 onWifi = ShellRecoveryNetwork.isOnWifi(app),
+                helperOutdated = helperOutdated,
             )
             when (preflight) {
                 ShellBridgeRecoveryPolicy.Preflight.AlreadyActive ->
@@ -194,4 +198,23 @@ object ShellBridgeRecovery {
         }
         Log.i(TAG, "recovery($trigger): $detail")
     }
+
+    /**
+     * True when the installed helper is older than the embedded one. The
+     * bootstrap then installs the new helper (which stops the old
+     * instrumentation) and starts the bridge again with the current command.
+     */
+    private suspend fun isHelperOutdated(app: Context): Boolean {
+        val installed = runCatching {
+            PackageInfoCompat.getLongVersionCode(
+                app.packageManager.getPackageInfo(HELPER_PACKAGE, 0)
+            ).toInt()
+        }.getOrNull() ?: return false
+        val embedded = withContext(Dispatchers.IO) {
+            runCatching { HelperApk.embeddedVersionCode(app) }.getOrDefault(-1)
+        }
+        return HelperVersions.needsInstall(installed, embedded)
+    }
+
+    private const val HELPER_PACKAGE = "com.idupi.shell"
 }

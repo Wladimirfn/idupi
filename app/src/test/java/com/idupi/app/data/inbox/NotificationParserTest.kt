@@ -28,6 +28,8 @@ class NotificationParserTest {
         text: String? = null,
         bigText: String? = null,
         conversationTitle: String? = null,
+        selfName: String? = null,
+        isGroup: Boolean = false,
         lines: List<MessagingLine> = emptyList()
     ) = NotificationSnapshot(
         packageName = packageName,
@@ -40,6 +42,8 @@ class NotificationParserTest {
         text = text,
         bigText = bigText,
         conversationTitle = conversationTitle,
+        selfName = selfName,
+        isGroup = isGroup,
         messagingLines = lines
     )
 
@@ -90,6 +94,132 @@ class NotificationParserTest {
         assertEquals("Ana", captured.sender)
         assertEquals("Taller", captured.conversation)
         assertEquals("Necesitamos el service urgente", captured.text)
+        assertEquals(false, captured.isGroup)
+    }
+
+    @Test
+    fun `the owner's own line is a style sample, never an alert`() {
+        val captured = parse(
+            snapshot(
+                title = "Carlos",
+                lines = listOf(
+                    MessagingLine("Carlos", "Hola"),
+                    MessagingLine("Tú", "Ya voy en camino", isFromUser = true)
+                )
+            )
+        )
+
+        requireNotNull(captured)
+        assertEquals(true, captured.fromOwner)
+        assertEquals("Ya voy en camino", captured.text)
+        assertEquals("Carlos", captured.conversation)
+    }
+
+    @Test
+    fun `a self name marks the line even without the person flag`() {
+        val captured = parse(
+            snapshot(
+                title = "Carlos",
+                selfName = "Tú",
+                lines = listOf(MessagingLine("Tú", "Voy llegando"))
+            )
+        )
+
+        requireNotNull(captured)
+        assertEquals(true, captured.fromOwner)
+        assertEquals("Carlos", captured.conversation)
+    }
+
+    @Test
+    fun `a self line in a group keeps the group as conversation`() {
+        val captured = parse(
+            snapshot(
+                title = "Equipo",
+                conversationTitle = "Equipo",
+                selfName = "You",
+                isGroup = true,
+                lines = listOf(MessagingLine("You", "Confirmado", isFromUser = true))
+            )
+        )
+
+        requireNotNull(captured)
+        assertEquals(true, captured.fromOwner)
+        assertEquals("Equipo", captured.conversation)
+    }
+
+    @Test
+    fun `a self line with no real conversation is not captured`() {
+        val captured = parse(
+            snapshot(
+                lines = listOf(MessagingLine("Tú", "Hola", isFromUser = true))
+            )
+        )
+
+        assertNull(captured)
+    }
+
+    @Test
+    fun `a Tú title is not a conversation for a self line`() {
+        val captured = parse(
+            snapshot(
+                title = "Tú",
+                selfName = "Tú",
+                lines = listOf(MessagingLine("Tú", "Hola", isFromUser = true))
+            )
+        )
+
+        assertNull(captured)
+    }
+
+    @Test
+    fun `a contact line is still a normal alert`() {
+        val captured = parse(
+            snapshot(
+                title = "Carlos",
+                lines = listOf(
+                    MessagingLine("Carlos", "Hola"),
+                    MessagingLine("Tú", "Ya voy", isFromUser = true),
+                    MessagingLine("Carlos", "Dale", isFromUser = false)
+                )
+            )
+        )
+
+        requireNotNull(captured)
+        assertEquals(false, captured.fromOwner)
+        assertEquals("Dale", captured.text)
+        assertEquals("Carlos", captured.conversation)
+    }
+
+    @Test
+    fun `MessagingStyle group signal is captured`() {
+        val captured = parse(
+            snapshot(
+                title = "Taller",
+                conversationTitle = "Taller",
+                isGroup = true,
+                lines = listOf(MessagingLine("Ana", "Necesitamos el service urgente"))
+            )
+        )
+
+        requireNotNull(captured)
+        assertEquals(true, captured.isGroup)
+        assertEquals("Taller", captured.conversation)
+    }
+
+    @Test
+    fun `mail is never a group even with a stale group signal`() {
+        val captured = parse(
+            snapshot(
+                packageName = "com.google.android.gm",
+                title = "Banco",
+                bigText = "Resumen de tu cuenta",
+                isGroup = true
+            )
+        )
+
+        requireNotNull(captured)
+        assertEquals(false, captured.isGroup)
+        assertEquals("Banco", captured.conversation)
     }
 
     @Test

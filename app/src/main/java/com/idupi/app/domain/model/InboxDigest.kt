@@ -34,6 +34,11 @@ data class InboxDigest(
     /** Questions or requests addressed to the owner that are still pending. */
     val pendingForOwner: List<String> = emptyList(),
     val suggestedReply: String = "",
+    /**
+     * notification-flow T1: digest importance for a group ("high" when the
+     * owner is mentioned or asked). Null on older servers and promotions.
+     */
+    val importance: String? = null,
     val status: String = InboxDigestStatus.READY,
     val error: String? = null,
     val updatedAt: String? = null

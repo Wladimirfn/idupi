@@ -133,6 +133,18 @@ interface IduPiClient {
     suspend fun getInboxItems(limit: Int = 50): List<InboxItem>
     suspend fun setInboxItemState(id: String, state: String): InboxItem
     suspend fun retryInboxItem(id: String): InboxItem
+
+    /**
+     * notification-flow T10: records one owner line so the PC learns their
+     * voice for that conversation. Best effort; the caller may ignore failures.
+     */
+    suspend fun postInboxStyleSample(
+        app: String,
+        conversation: String,
+        text: String,
+        sentAt: String,
+        source: String
+    )
     suspend fun getInboxConfig(): InboxConfig
     /**
      * [proactive] (alerts-flow A4) is optional: null keeps whatever the PC has,
@@ -142,7 +154,8 @@ interface IduPiClient {
         agent: String,
         model: String,
         effort: String,
-        proactive: Boolean? = null
+        proactive: Boolean? = null,
+        groupDigestMinutes: Int? = null
     ): InboxConfig
     /** Empty list for agents whose catalog the server does not cache yet. */
     suspend fun getInboxModels(agent: String): List<String>

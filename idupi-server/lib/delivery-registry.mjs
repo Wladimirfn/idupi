@@ -1,11 +1,16 @@
-// APK delivery registry (apk-delivery, T1).
+// Delivery registry (apk-delivery T1, deliveries-everything T1).
 //
-// The server is where an APK is built; the phone installs it. A delivery is a
-// SNAPSHOT: register() streams the source file into storeDir while hashing it,
-// so a rebuild that replaces the source cannot change the bytes under an
-// in-flight download. The index is persisted next to the snapshots (temp file
-// + rename) and reloaded on startup; entries whose snapshot disappeared are
-// dropped instead of being served as broken downloads.
+// The server is where a file is built or downloaded; the phone installs APKs
+// and saves or opens everything else. A delivery is a SNAPSHOT: register()
+// streams the source file into storeDir while hashing it, so a rebuild that
+// replaces the source cannot change the bytes under an in-flight download. The
+// index is persisted next to the snapshots (temp file + rename) and reloaded on
+// startup; entries whose snapshot disappeared are dropped instead of being
+// served as broken downloads.
+//
+// Every entry carries `kind` (`apk` | `file`) and `mimeType` so the phone knows
+// what to do with it. Entries persisted before files were supported have
+// neither, nor a stored filename: they are read as APKs and keep `<id>.apk`.
 //
 // Zero dependencies, node built-ins only, same as the rest of idupi-server.
 
@@ -24,12 +29,18 @@ import { stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { renameWithRetry } from "./atomic-rename.mjs";
 
 export const ID_PATTERN = /^dlv-[0-9a-f]{12}$/;
+// A stored filename is the id plus an optional sanitized extension; nothing
+// else may ever be joined onto storeDir.
+const STORED_FILE_PATTERN = /^dlv-[0-9a-f]{12}(\.[a-z0-9]{1,10})?$/;
+
+const DELIVERY_KINDS = new Set(["apk", "file"]);
 
 export const DELIVERY_ERROR_CODES = new Set([
     "INVALID_PATH",
-    "NOT_APK",
+    "INVALID_NAME",
     "NOT_FILE",
     "TOO_LARGE",
     "NOT_FOUND",
@@ -37,12 +48,60 @@ export const DELIVERY_ERROR_CODES = new Set([
 
 const INDEX_FILE = "index.json";
 const DEFAULT_MAX_ENTRIES = 10;
-const DEFAULT_MAX_BYTES = 300 * 1024 * 1024;
+const DEFAULT_MAX_BYTES = 4 * 1024 * 1024 * 1024;
+const FALLBACK_MIME = "application/octet-stream";
+const APK_MIME = "application/vnd.android.package-archive";
+
+const MIME_BY_EXT = new Map([
+    ["apk", APK_MIME],
+    ["pdf", "application/pdf"],
+    ["txt", "text/plain"],
+    ["md", "text/markdown"],
+    ["csv", "text/csv"],
+    ["json", "application/json"],
+    ["html", "text/html"],
+    ["jpg", "image/jpeg"],
+    ["jpeg", "image/jpeg"],
+    ["png", "image/png"],
+    ["gif", "image/gif"],
+    ["webp", "image/webp"],
+    ["heic", "image/heic"],
+    ["mp4", "video/mp4"],
+    ["mov", "video/quicktime"],
+    ["mkv", "video/x-matroska"],
+    ["webm", "video/webm"],
+    ["mp3", "audio/mpeg"],
+    ["m4a", "audio/mp4"],
+    ["wav", "audio/wav"],
+    ["ogg", "audio/ogg"],
+    ["zip", "application/zip"],
+    ["7z", "application/x-7z-compressed"],
+    ["rar", "application/vnd.rar"],
+    ["doc", "application/msword"],
+    ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+    ["xls", "application/vnd.ms-excel"],
+    ["xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+    ["ppt", "application/vnd.ms-powerpoint"],
+    ["pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+]);
 
 function typedError(code, message) {
     const err = new Error(message);
     err.code = code;
     return err;
+}
+
+/**
+ * Lowercased extension without the dot when it is safe to use in a filename
+ * (`[a-z0-9]{1,10}`), or `""` when the file has none we are willing to keep.
+ */
+function extensionOf(path) {
+    const raw = extname(path).slice(1).toLowerCase();
+    return /^[a-z0-9]{1,10}$/.test(raw) ? raw : "";
+}
+
+function mimeTypeFor(ext) {
+    return MIME_BY_EXT.get(ext) || FALLBACK_MIME;
 }
 
 /**
@@ -69,14 +128,55 @@ function toIso(value) {
     return new Date().toISOString();
 }
 
-function isValidEntry(candidate) {
-    if (!candidate || typeof candidate !== "object") return false;
-    if (!ID_PATTERN.test(String(candidate.id ?? ""))) return false;
-    if (typeof candidate.name !== "string" || candidate.name.length === 0) return false;
-    if (!Number.isInteger(candidate.size) || candidate.size <= 0) return false;
-    if (!/^[0-9a-f]{64}$/.test(String(candidate.sha256 ?? ""))) return false;
-    if (typeof candidate.sourcePath !== "string" || candidate.sourcePath.length === 0) return false;
-    return Number.isFinite(Date.parse(String(candidate.createdAt ?? "")));
+/**
+ * Returns the entry with the fields we serve, or null when the persisted row
+ * cannot be trusted. Pre-file rows (no `kind`, no `file`) are APKs stored as
+ * `<id>.apk`, which is exactly what that registry version wrote.
+ */
+function normalizeEntry(candidate) {
+    if (!candidate || typeof candidate !== "object") return null;
+    const id = String(candidate.id ?? "");
+    if (!ID_PATTERN.test(id)) return null;
+    if (typeof candidate.name !== "string" || candidate.name.length === 0) return null;
+    if (!Number.isInteger(candidate.size) || candidate.size <= 0) return null;
+    if (!/^[0-9a-f]{64}$/.test(String(candidate.sha256 ?? ""))) return null;
+    if (typeof candidate.sourcePath !== "string" || candidate.sourcePath.length === 0) return null;
+    if (!Number.isFinite(Date.parse(String(candidate.createdAt ?? "")))) return null;
+
+    let file = `${id}.apk`;
+    let kind = "apk";
+    let mimeType = APK_MIME;
+
+    if (candidate.kind !== undefined || candidate.file !== undefined) {
+        if (!DELIVERY_KINDS.has(candidate.kind)) return null;
+        const stored = String(candidate.file ?? "");
+        if (
+            !STORED_FILE_PATTERN.test(stored) ||
+            (stored !== id && !stored.startsWith(`${id}.`))
+        ) {
+            return null;
+        }
+        file = stored;
+        kind = candidate.kind;
+        // The value is served as a header, so a hand-edited index must not be
+        // able to smuggle a CRLF or a comma into it.
+        mimeType = typeof candidate.mimeType === "string" &&
+            /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(candidate.mimeType)
+            ? candidate.mimeType
+            : mimeTypeFor(extensionOf(stored));
+    }
+
+    return {
+        id,
+        name: candidate.name,
+        kind,
+        mimeType,
+        file,
+        size: candidate.size,
+        sha256: candidate.sha256,
+        sourcePath: candidate.sourcePath,
+        createdAt: candidate.createdAt,
+    };
 }
 
 function safeUnlink(path) {
@@ -146,7 +246,7 @@ export function createDeliveryRegistry({
         ? newId
         : () => `dlv-${randomBytes(6).toString("hex")}`;
 
-    /** @type {Array<{id:string,name:string,size:number,sha256:string,sourcePath:string,createdAt:string}>} */
+    /** @type {Array<{id:string,name:string,kind:"apk"|"file",mimeType:string,file:string,size:number,sha256:string,sourcePath:string,createdAt:string}>} */
     const entries = [];
     let tempCounter = 0;
 
@@ -160,7 +260,7 @@ export function createDeliveryRegistry({
         const tempPath = join(storeDir, `.index-${process.pid}-${tempCounter}.tmp`);
         writeFileSync(tempPath, indexPayload(), "utf8");
         try {
-            renameSync(tempPath, join(storeDir, INDEX_FILE));
+            renameWithRetry(tempPath, join(storeDir, INDEX_FILE));
         } catch (err) {
             safeUnlink(tempPath);
             throw err;
@@ -197,26 +297,20 @@ export function createDeliveryRegistry({
         let dropped = false;
         const seen = new Set();
         for (const candidate of listed) {
-            if (!isValidEntry(candidate) || seen.has(candidate.id)) {
+            const entry = normalizeEntry(candidate);
+            if (!entry || seen.has(entry.id)) {
                 dropped = true;
                 continue;
             }
             try {
-                const info = statSync(join(storeDir, `${candidate.id}.apk`));
+                const info = statSync(join(storeDir, entry.file));
                 if (!info.isFile()) throw new Error("not a file");
             } catch {
                 dropped = true;
                 continue;
             }
-            seen.add(candidate.id);
-            entries.push({
-                id: candidate.id,
-                name: candidate.name,
-                size: candidate.size,
-                sha256: candidate.sha256,
-                sourcePath: candidate.sourcePath,
-                createdAt: candidate.createdAt,
-            });
+            seen.add(entry.id);
+            entries.push(entry);
         }
 
         if (dropped) {
@@ -241,16 +335,17 @@ export function createDeliveryRegistry({
     function evictBeyondLimit() {
         while (entries.length > maxCount) {
             const [removed] = entries.splice(oldestIndex(), 1);
-            safeUnlink(join(storeDir, `${removed.id}.apk`));
+            safeUnlink(join(storeDir, removed.file));
         }
     }
 
     /**
-     * Registers an existing APK on this PC and returns the delivery entry.
+     * Registers an existing file on this PC and returns the delivery entry.
      *
-     * @param {string} sourcePath absolute path to a regular `.apk` file
+     * @param {string} sourcePath absolute path to a regular file
+     * @param {{ name?: string }} [options] optional shown name override
      */
-    async function register(sourcePath) {
+    async function register(sourcePath, { name: shownName } = {}) {
         if (typeof sourcePath !== "string" || sourcePath.trim().length === 0) {
             throw typedError("INVALID_PATH", "path is required");
         }
@@ -260,8 +355,13 @@ export function createDeliveryRegistry({
         if (!isAbsolute(sourcePath)) {
             throw typedError("INVALID_PATH", "path must be absolute");
         }
-        if (extname(sourcePath).toLowerCase() !== ".apk") {
-            throw typedError("NOT_APK", "only .apk files can be delivered");
+
+        let displayName = basename(sourcePath);
+        if (shownName !== undefined) {
+            if (typeof shownName !== "string" || shownName.trim().length === 0) {
+                throw typedError("INVALID_NAME", "name must be a non-empty string");
+            }
+            displayName = shownName.trim();
         }
 
         let info;
@@ -283,12 +383,18 @@ export function createDeliveryRegistry({
             throw typedError("TOO_LARGE", `file exceeds ${maxSize} bytes`);
         }
 
+        const ext = extensionOf(sourcePath);
+        const kind = ext === "apk" ? "apk" : "file";
+        const mimeType = mimeTypeFor(ext);
+
         mkdirSync(storeDir, { recursive: true });
         let id;
+        let fileName;
         let stored;
         for (let attempt = 0; ; attempt += 1) {
             id = generateId();
-            const destPath = join(storeDir, `${id}.apk`);
+            fileName = ext ? `${id}.${ext}` : id;
+            const destPath = join(storeDir, fileName);
             try {
                 stored = await copyHashed(sourcePath, destPath, maxSize);
                 break;
@@ -309,7 +415,10 @@ export function createDeliveryRegistry({
 
         const entry = {
             id,
-            name: basename(sourcePath),
+            name: displayName,
+            kind,
+            mimeType,
+            file: fileName,
             size: stored.size,
             sha256: stored.sha256,
             sourcePath,
@@ -340,7 +449,8 @@ export function createDeliveryRegistry({
     }
 
     function filePath(id) {
-        return get(id) ? join(storeDir, `${id}.apk`) : null;
+        const entry = entries.find((candidate) => candidate.id === id);
+        return entry ? join(storeDir, entry.file) : null;
     }
 
     async function remove(id) {
@@ -348,7 +458,7 @@ export function createDeliveryRegistry({
         const index = entries.findIndex((candidate) => candidate.id === id);
         if (index === -1) return false;
         const [removed] = entries.splice(index, 1);
-        safeUnlink(join(storeDir, `${removed.id}.apk`));
+        safeUnlink(join(storeDir, removed.file));
         persist();
         log?.info?.(`[delivery] eliminada ${removed.id}`);
         return true;

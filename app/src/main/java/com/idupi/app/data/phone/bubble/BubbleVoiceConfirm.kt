@@ -227,6 +227,13 @@ sealed interface BubbleConfirmState {
     /** The recognizer is listening for yes / read / add / cancel. */
     data object AwaitingAnswer : BubbleConfirmState
 
+    /**
+     * Listening again after one unclear answer (agent direct actions T2). A
+     * second unclear answer stops with the notification fallback; nothing is
+     * ever appended.
+     */
+    data object AwaitingAnswerRetry : BubbleConfirmState
+
     /** The recognizer is listening for the words to append. */
     data object AwaitingAddition : BubbleConfirmState
 
@@ -238,7 +245,7 @@ sealed interface BubbleConfirmState {
 }
 
 /** What the loop listens for after speaking a prompt. */
-enum class ConfirmListenTarget { ANSWER, ADDITION }
+enum class ConfirmListenTarget { ANSWER, ADDITION, RETRY_ANSWER }
 
 /** One thing that can happen during a spoken loop. */
 sealed interface BubbleConfirmEvent {

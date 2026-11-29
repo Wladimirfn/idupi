@@ -65,6 +65,7 @@ class BubbleVoiceApprovalTest {
     fun `a second approval never replaces the active one`() {
         listOf(
             BubbleConfirmState.AwaitingAnswer,
+            BubbleConfirmState.AwaitingAnswerRetry,
             BubbleConfirmState.AwaitingAddition,
             BubbleConfirmState.Reading,
             BubbleConfirmState.Writing,
@@ -134,7 +135,7 @@ class BubbleVoiceApprovalTest {
     fun `an addition with content is written to the compose field before asking again`() {
         val writing = reduce(
             awaitingAnswer(),
-            BubbleConfirmEvent.Answer("agrégale que llego a las 8"),
+            BubbleConfirmEvent.Answer("agrega que llego a las 8"),
         )
 
         assertEquals(BubbleConfirmState.Writing, writing.state)
@@ -162,7 +163,7 @@ class BubbleVoiceApprovalTest {
 
     @Test
     fun `a failed append asks whether to send it as it is`() {
-        val written = reduce(awaitingAnswer(), BubbleConfirmEvent.Answer("y una nota"))
+        val written = reduce(awaitingAnswer(), BubbleConfirmEvent.Answer("agrega y una nota"))
         assertEquals(BubbleConfirmState.Writing, written.state)
 
         val spoken = reduce(BubbleConfirmState.Writing, BubbleConfirmEvent.AppendFailed)
@@ -183,28 +184,39 @@ class BubbleVoiceApprovalTest {
     }
 
     @Test
-    fun `a bare add intent asks what to add and appends the heard words`() {
-        val asking = reduce(awaitingAnswer(), BubbleConfirmEvent.Answer("agrega algo"))
+    fun `an explicit edit prefix appends only the words after it`() {
+        val writing = reduce(
+            awaitingAnswer(),
+            BubbleConfirmEvent.Answer("agrega que salí antes"),
+        )
+        assertEquals(BubbleConfirmState.Writing, writing.state)
         assertEquals(
-            BubbleConfirmState.Speaking(BubbleVoiceConfirm.PROMPT_ADD, ConfirmListenTarget.ADDITION),
+            listOf(BubbleConfirmAction.AppendToCompose("que salí antes")),
+            writing.actions,
+        )
+    }
+
+    @Test
+    fun `an explicit edit with only the prefix is unclear and never appended`() {
+        val asking = reduce(awaitingAnswer(), BubbleConfirmEvent.Answer("agrega"))
+
+        assertEquals(
+            BubbleConfirmState.Speaking(
+                ApprovalVoiceCopy.unclearPrompt(ApprovalVoiceKind.MESSAGE),
+                ConfirmListenTarget.RETRY_ANSWER,
+            ),
             asking.state,
         )
-        assertEquals(
-            listOf(
-                BubbleConfirmAction.ShowPrompt(BubbleVoiceConfirm.PROMPT_ADD),
-                BubbleConfirmAction.Speak(BubbleVoiceConfirm.PROMPT_ADD),
-            ),
-            asking.actions,
-        )
+        assertTrue(asking.actions.none { it is BubbleConfirmAction.AppendToCompose })
+    }
 
-        val listening = reduce(asking.state, BubbleConfirmEvent.TtsDone)
-        assertEquals(BubbleConfirmState.AwaitingAddition, listening.state)
-        assertEquals(listOf(BubbleConfirmAction.StartRecognizer), listening.actions)
-
+    @Test
+    fun `an answer heard while listening for an addition is still appended`() {
         val writing = reduce(
             BubbleConfirmState.AwaitingAddition,
             BubbleConfirmEvent.Answer("que salí antes"),
         )
+
         assertEquals(BubbleConfirmState.Writing, writing.state)
         assertEquals(
             listOf(BubbleConfirmAction.AppendToCompose("que salí antes")),
@@ -245,12 +257,87 @@ class BubbleVoiceApprovalTest {
         )
     }
 
+    @Test
+    fun `the real send utterances approve or reject instead of typing`() {
+        listOf("envía", "enviar").forEach { answer ->
+            assertEquals(
+                "'$answer' approves",
+                listOf(BubbleConfirmAction.HidePrompt, BubbleConfirmAction.Approve),
+                reduce(awaitingAnswer(), BubbleConfirmEvent.Answer(answer)).actions,
+            )
+        }
+        assertEquals(
+            "elimina enviar rejects",
+            listOf(
+                BubbleConfirmAction.HidePrompt,
+                BubbleConfirmAction.Speak(ApprovalVoiceCopy.MESSAGE_REJECTED),
+                BubbleConfirmAction.Reject,
+            ),
+            reduce(awaitingAnswer(), BubbleConfirmEvent.Answer("elimina enviar")).actions,
+        )
+    }
+
+    @Test
+    fun `an unclear answer is re-asked once and never appended`() {
+        val prompt = ApprovalVoiceCopy.unclearPrompt(ApprovalVoiceKind.MESSAGE)
+        val asking = reduce(awaitingAnswer(), BubbleConfirmEvent.Answer("y una nota"))
+
+        assertEquals(
+            BubbleConfirmState.Speaking(prompt, ConfirmListenTarget.RETRY_ANSWER),
+            asking.state,
+        )
+        assertEquals(
+            listOf(
+                BubbleConfirmAction.ShowPrompt(prompt),
+                BubbleConfirmAction.Speak(prompt),
+            ),
+            asking.actions,
+        )
+        assertTrue(asking.actions.none { it is BubbleConfirmAction.AppendToCompose })
+
+        val listening = reduce(asking.state, BubbleConfirmEvent.TtsDone)
+        assertEquals(BubbleConfirmState.AwaitingAnswerRetry, listening.state)
+        assertEquals(listOf(BubbleConfirmAction.StartRecognizer), listening.actions)
+
+        val fallback = reduce(
+            BubbleConfirmState.AwaitingAnswerRetry,
+            BubbleConfirmEvent.Answer("otra cosa"),
+        )
+        assertEquals(BubbleConfirmState.Idle, fallback.state)
+        assertEquals(
+            listOf(
+                BubbleConfirmAction.HidePrompt,
+                BubbleConfirmAction.PostFallbackNotification,
+            ),
+            fallback.actions,
+        )
+    }
+
+    @Test
+    fun `a decision after the re-ask still works`() {
+        assertEquals(
+            listOf(BubbleConfirmAction.HidePrompt, BubbleConfirmAction.Approve),
+            reduce(BubbleConfirmState.AwaitingAnswerRetry, BubbleConfirmEvent.Answer("envía"))
+                .actions,
+        )
+        assertEquals(
+            listOf(
+                BubbleConfirmAction.HidePrompt,
+                BubbleConfirmAction.Speak(ApprovalVoiceCopy.MESSAGE_REJECTED),
+                BubbleConfirmAction.Reject,
+            ),
+            reduce(BubbleConfirmState.AwaitingAnswerRetry, BubbleConfirmEvent.Answer("no"))
+                .actions,
+        )
+    }
+
     // --- stopping ---------------------------------------------------------
 
     @Test
     fun `silence falls back to the notification`() {
         listOf(
             BubbleConfirmState.AwaitingAnswer,
+            BubbleConfirmState.AwaitingAnswerRetry,
             BubbleConfirmState.AwaitingAddition,
         ).forEach { state ->
             val decision = reduce(state, BubbleConfirmEvent.NoSpeech)
@@ -285,6 +372,7 @@ class BubbleVoiceApprovalTest {
         listOf(
             speakingAnswer(),
             BubbleConfirmState.AwaitingAnswer,
+            BubbleConfirmState.AwaitingAnswerRetry,
             BubbleConfirmState.AwaitingAddition,
             BubbleConfirmState.Reading,
             BubbleConfirmState.Writing,
@@ -332,6 +420,7 @@ class BubbleVoiceApprovalTest {
             listOf(
                 speakingAnswer(),
                 BubbleConfirmState.AwaitingAnswer,
+                BubbleConfirmState.AwaitingAnswerRetry,
                 BubbleConfirmState.Reading,
             ).forEach { state ->
                 val decision = reduce(state, event)
@@ -413,6 +502,14 @@ class BubbleVoiceApprovalTest {
         )
         assertEquals("No lo envié.", ApprovalVoiceCopy.MESSAGE_REJECTED)
         assertEquals("Dime qué agrego", BubbleVoiceConfirm.PROMPT_ADD)
+        assertEquals(
+            "No te entendí. Di sí para enviar o no para cancelar.",
+            ApprovalVoiceCopy.unclearPrompt(ApprovalVoiceKind.MESSAGE),
+        )
+        assertEquals(
+            "No te entendí. Di sí para hacerlo o no para cancelar.",
+            ApprovalVoiceCopy.unclearPrompt(ApprovalVoiceKind.CACHE),
+        )
     }
 
     @Test
@@ -650,7 +747,7 @@ class BubbleVoiceApprovalTest {
             ApprovalVoiceKind.DATA_WIPE to dataWipePrompt,
             ApprovalVoiceKind.DESTRUCTIVE to destructivePrompt,
         ).forEach { (kind, prompt) ->
-            listOf("agrégale algo", "agregar", "una nota más").forEach { answer ->
+            listOf("agrega algo", "agrega una nota más").forEach { answer ->
                 val decision = reduce(
                     BubbleConfirmState.AwaitingAnswer,
                     BubbleConfirmEvent.Answer(answer),
@@ -677,10 +774,26 @@ class BubbleVoiceApprovalTest {
     }
 
     @Test
-    fun `the messaging flow still treats an addition as content`() {
+    fun `an unclear answer on a destructive prompt is also re-asked once`() {
+        val prompt = ApprovalVoiceCopy.unclearPrompt(ApprovalVoiceKind.CACHE)
+        val asking = reduce(
+            BubbleConfirmState.AwaitingAnswer,
+            BubbleConfirmEvent.Answer("una nota más"),
+            ApprovalVoiceKind.CACHE,
+        )
+
+        assertEquals(
+            BubbleConfirmState.Speaking(prompt, ConfirmListenTarget.RETRY_ANSWER),
+            asking.state,
+        )
+        assertTrue(asking.actions.none { it is BubbleConfirmAction.AppendToCompose })
+    }
+
+    @Test
+    fun `the messaging flow still treats an explicit edit as content`() {
         val decision = reduce(
             BubbleConfirmState.AwaitingAnswer,
-            BubbleConfirmEvent.Answer("agrégale que llego a las 8"),
+            BubbleConfirmEvent.Answer("agrega que llego a las 8"),
             ApprovalVoiceKind.MESSAGE,
         )
 
@@ -698,6 +811,7 @@ class BubbleVoiceApprovalTest {
         listOf(
             speakingAnswer(),
             BubbleConfirmState.AwaitingAnswer,
+            BubbleConfirmState.AwaitingAnswerRetry,
             BubbleConfirmState.Reading,
             BubbleConfirmState.Writing,
         ).forEach { state ->

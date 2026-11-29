@@ -15,9 +15,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { HOST, resolvePort, resolveToken } from "../lib/term-cli.mjs";
 import { validateHostPort } from "../lib/adb-connection.mjs";
 import {
+    GUARDIAN_ACTIONS,
+    GUARDIAN_LEVELS,
     SETTINGS_SCREENS,
     SHELL_BACKGROUND_MODES,
     SHELL_INFO_TOPICS,
+    SHELL_MAX_FREE_RAM_PACKAGES,
+    SHELL_STANDBY_BUCKETS,
+    MESSAGE_APPS,
     isProtectedShellPackage,
     isValidPackageName,
 } from "../lib/phone-store.mjs";
@@ -49,10 +54,18 @@ Uso:
                                         Responde por la acción rápida de esa conversación
   idupi-phone open-alert <conversationKey|alertId>
                                         Abre el mensaje original o su app
-  idupi-phone shell info <storage|memory|battery|packages>
+  idupi-phone message <app> <to> <texto...>
+                                        Envía un mensaje a un contacto (la app:
+                                        whatsapp|telegram|messenger|instagram|sms)
+  idupi-phone contacts <query>          Busca contactos y chats por nombre
+  idupi-phone shell info <storage|memory|battery|packages|processes>
                                         Lee el estado del dispositivo con la shell del teléfono
   idupi-phone shell scan                Analiza apps, caché, uso y candidatas a limpiar
   idupi-phone shell trim-caches         Borra la caché de todas las apps (dice el espacio liberado)
+  idupi-phone shell free-ram [paquete...]
+                                        Libera la RAM y detiene los paquetes que indiques
+  idupi-phone shell standby <paquete> <active|working_set|frequent|rare|restricted>
+                                        Ajusta el nivel de standby de una app
   idupi-phone shell force-stop <paquete>
                                         Detiene una app
   idupi-phone shell background <paquete> <allow|ignore>
@@ -62,6 +75,12 @@ Uso:
   idupi-phone shell uninstall <paquete> Desinstala una app (pide tu aprobación)
   idupi-phone shell batch '<json>' | @archivo.json
                                         Ejecuta varios pasos con UNA sola aprobación
+  idupi-phone guardian list             Apps vigiladas por el guardián
+  idupi-phone guardian add <paquete> <none|background|strict|stop>
+                                        Agrega o cambia el nivel de una app vigilada
+  idupi-phone guardian remove <paquete>
+                                        Quita una app de la lista de vigiladas
+  idupi-phone guardian run              Aplica ahora los niveles de la lista
   idupi-phone wait <ms>                 Espera en el teléfono (0..10000)
   idupi-phone calendar [agenda] [--days N] [--json]
                                         Agenda de los calendarios del teléfono (7 días por defecto)
@@ -239,8 +258,11 @@ export function parseArgs(argv = []) {
     }
 
     if (head === "shell") return parseShellArgs(rest);
+    if (head === "guardian") return parseGuardianArgs(rest);
     if (head === "reply") return parseReplyArgs(rest);
     if (head === "open-alert") return parseOpenAlertArgs(rest);
+    if (head === "message") return parseMessageArgs(rest);
+    if (head === "contacts") return parseContactsArgs(rest);
 
     if (head === "wait") {
         if (rest.length !== 1 || !/^\d+$/.test(rest[0])) {
@@ -287,9 +309,11 @@ const SETTINGS_USAGE =
     "idupi-phone settings app <paquete>";
 
 const SHELL_USAGE =
-    "Uso: idupi-phone shell info <storage|memory|battery|packages> | " +
+    "Uso: idupi-phone shell info <storage|memory|battery|packages|processes> | " +
     "idupi-phone shell scan | " +
     "idupi-phone shell trim-caches | " +
+    "idupi-phone shell free-ram [paquete...] | " +
+    "idupi-phone shell standby <paquete> <" + SHELL_STANDBY_BUCKETS.join("|") + "> | " +
     "idupi-phone shell force-stop <paquete> | " +
     "idupi-phone shell background <paquete> <allow|ignore> | " +
     "idupi-phone shell disable <paquete> | idupi-phone shell enable <paquete> | " +
@@ -298,6 +322,12 @@ const SHELL_USAGE =
 
 const SHELL_BATCH_USAGE =
     "Uso: idupi-phone shell batch '<json array>' | idupi-phone shell batch @archivo.json";
+
+const GUARDIAN_USAGE =
+    "Uso: idupi-phone guardian list | " +
+    "idupi-phone guardian add <paquete> <" + GUARDIAN_LEVELS.join("|") + "> | " +
+    "idupi-phone guardian remove <paquete> | " +
+    "idupi-phone guardian run";
 
 /**
  * Parses the typed shell surface (phone-shell T4). Only the contract's actions
@@ -325,6 +355,26 @@ function parseShellArgs(rest) {
     if (action === "trim-caches") {
         if (tail.length !== 0) return fail();
         return { command: "shell", action: "trim-caches" };
+    }
+    if (action === "free-ram") {
+        // 0..20 packages, each a valid id; the protected list never enters a
+        // kill list (the server validates the same list again).
+        if (tail.length > SHELL_MAX_FREE_RAM_PACKAGES) return fail();
+        const packages = [];
+        for (const token of tail) {
+            if (!isValidPackageName(token)) return fail();
+            if (isProtectedShellPackage("force-stop", token)) return fail();
+            packages.push(token);
+        }
+        return packages.length > 0
+            ? { command: "shell", action: "free-ram", packages }
+            : { command: "shell", action: "free-ram" };
+    }
+    if (action === "standby") {
+        if (tail.length !== 2 || !SHELL_STANDBY_BUCKETS.includes(tail[1])) return fail();
+        const packageName = shellPackage(tail[0]);
+        if (packageName === null) return fail();
+        return { command: "shell", action: "standby", package: packageName, bucket: tail[1] };
     }
     if (
         action === "force-stop" || action === "disable" ||
@@ -365,6 +415,29 @@ function parseShellArgs(rest) {
 }
 
 /**
+ * `guardian list|add <pkg> <level>|remove <pkg>|run`: the guardian watch list is
+ * a closed surface like `shell`. The phone re-validates it before storing.
+ */
+function parseGuardianArgs(rest) {
+    const args = Array.isArray(rest) ? rest : [];
+    const fail = () => ({ command: "help", error: GUARDIAN_USAGE });
+    const [action, ...tail] = args;
+    if (!GUARDIAN_ACTIONS.includes(action)) return fail();
+    if (action === "list" || action === "run") {
+        if (tail.length !== 0) return fail();
+        return { command: "guardian", action };
+    }
+    if (action === "add") {
+        if (tail.length !== 2) return fail();
+        if (!isValidPackageName(tail[0]) || !GUARDIAN_LEVELS.includes(tail[1])) return fail();
+        return { command: "guardian", action: "add", package: tail[0], level: tail[1] };
+    }
+    // remove
+    if (tail.length !== 1 || !isValidPackageName(tail[0])) return fail();
+    return { command: "guardian", action: "remove", package: tail[0] };
+}
+
+/**
  * `reply <conversationKey> <text...>`: the key is one argv element (quote it
  * when the shell would split it), the text is the remaining words joined.
  */
@@ -396,6 +469,39 @@ function parseOpenAlertArgs(rest) {
     return value.includes("|")
         ? { command: "open-alert", conversationKey: value }
         : { command: "open-alert", alertId: value };
+}
+
+const MESSAGE_USAGE =
+    "Uso: idupi-phone message <" + MESSAGE_APPS.join("|") + "> <to> <texto...>";
+
+/**
+ * `message <app> <to> <text...>`: the recipient is one argv element (quote it
+ * when it has spaces), the text is the remaining words joined. `to` is the name
+ * as the owner said it; the phone resolves it with its contact matcher.
+ */
+function parseMessageArgs(rest) {
+    const args = Array.isArray(rest) ? rest : [];
+    if (args.length < 3) return { command: "help", error: MESSAGE_USAGE };
+    const [app, to, ...words] = args;
+    if (!MESSAGE_APPS.includes(app)) return { command: "help", error: MESSAGE_USAGE };
+    if (typeof to !== "string" || to.trim().length === 0) {
+        return { command: "help", error: MESSAGE_USAGE };
+    }
+    const text = words.join(" ");
+    if (text.trim().length === 0) return { command: "help", error: MESSAGE_USAGE };
+    return { command: "message", app, to, text };
+}
+
+/**
+ * `contacts <query>`: the query is the remaining words joined, so an unquoted
+ * name works. The phone answers `name<TAB>score<TAB>sources<TAB>phone`.
+ */
+function parseContactsArgs(rest) {
+    const usage = "Uso: idupi-phone contacts <query>";
+    const args = Array.isArray(rest) ? rest : [];
+    const query = args.join(" ");
+    if (query.trim().length === 0) return { command: "help", error: usage };
+    return { command: "contacts", query };
 }
 
 const CALENDAR_USAGE =
@@ -1887,8 +1993,16 @@ export function actionFor(parsed) {
             if (parsed.topic) args.topic = parsed.topic;
             if (parsed.package) args.package = parsed.package;
             if (parsed.mode) args.mode = parsed.mode;
+            if (parsed.bucket) args.bucket = parsed.bucket;
+            if (Array.isArray(parsed.packages)) args.packages = parsed.packages;
             if (Array.isArray(parsed.steps)) args.steps = parsed.steps;
             return { type: "shell", args };
+        }
+        case "guardian": {
+            const args = { action: parsed.action };
+            if (parsed.package) args.package = parsed.package;
+            if (parsed.level) args.level = parsed.level;
+            return { type: "guardian", args };
         }
         case "reply": {
             const args = { conversationKey: parsed.conversationKey, text: parsed.text };
@@ -1901,6 +2015,13 @@ export function actionFor(parsed) {
             if (parsed.alertId) args.alertId = parsed.alertId;
             return { type: "open-alert", args };
         }
+        case "message":
+            return {
+                type: "message",
+                args: { app: parsed.app, to: parsed.to, text: parsed.text },
+            };
+        case "contacts":
+            return { type: "contacts", args: { query: parsed.query } };
         case "wait":
             return { type: "wait", args: { ms: parsed.ms } };
         case "screen":

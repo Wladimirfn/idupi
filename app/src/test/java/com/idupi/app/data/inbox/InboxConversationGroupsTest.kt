@@ -1,7 +1,9 @@
 package com.idupi.app.data.inbox
 
+import com.idupi.app.domain.model.InboxDigest
 import com.idupi.app.domain.model.InboxItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -18,17 +20,90 @@ class InboxConversationGroupsTest {
         appLabel: String = "",
         sender: String = "Ana",
         promotion: Boolean = false,
+        isGroup: Boolean = false,
+        text: String = "Hola",
+        summary: String = "",
+        suggestedReply: String = "",
     ) = InboxItem(
         id = id,
         app = app,
         appLabel = appLabel,
         sender = sender,
         conversation = conversation,
-        text = "Hola",
+        text = text,
+        summary = summary,
+        suggestedReply = suggestedReply,
         receivedAt = receivedAt,
         notificationKey = "key-$id",
-        promotion = promotion
+        promotion = promotion,
+        isGroup = isGroup
     )
+
+    @Test
+    fun `a group chat is flagged from its items`() {
+        val group = InboxConversationGroups.group(
+            listOf(
+                item("a", isGroup = true, receivedAt = "2026-11-24T10:00:00Z"),
+                item("b", isGroup = true, receivedAt = "2026-11-24T11:00:00Z")
+            )
+        ).single()
+
+        assertTrue(group.isGroup)
+    }
+
+    @Test
+    fun `summary and reply fall back to the newest item without a digest`() {
+        val group = InboxConversationGroups.group(
+            listOf(
+                item(
+                    "old",
+                    summary = "resumen viejo",
+                    suggestedReply = "respuesta vieja",
+                    receivedAt = "2026-11-24T10:00:00Z"
+                ),
+                item(
+                    "new",
+                    summary = "resumen nuevo",
+                    suggestedReply = "respuesta nueva",
+                    receivedAt = "2026-11-24T11:00:00Z"
+                )
+            )
+        ).single()
+
+        assertEquals("resumen nuevo", group.summary(null))
+        assertEquals("respuesta nueva", group.suggestedReply(null))
+    }
+
+    @Test
+    fun `the digest wins over the newest item and falls back field by field`() {
+        val group = InboxConversationGroups.group(
+            listOf(
+                item(
+                    "a",
+                    summary = "resumen del mensaje",
+                    suggestedReply = "respuesta del mensaje"
+                )
+            )
+        ).single()
+
+        assertEquals(
+            "resumen del chat",
+            group.summary(InboxDigest(summary = "resumen del chat"))
+        )
+        assertEquals(
+            "respuesta del mensaje",
+            group.suggestedReply(InboxDigest(summary = "resumen del chat"))
+        )
+        assertEquals(
+            "respuesta del chat",
+            group.suggestedReply(
+                InboxDigest(
+                    summary = "resumen del chat",
+                    suggestedReply = "respuesta del chat"
+                )
+            )
+        )
+    }
 
     @Test
     fun `items of the same app and conversation become one group`() {

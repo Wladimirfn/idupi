@@ -54,6 +54,16 @@ object ApprovalVoiceCopy {
     const val PROMPT_YES_NO = "Responde sí o no."
 
     /**
+     * Re-asked once when the answer decided nothing (agent direct actions T2).
+     * A second unclear answer falls back to the notification instead of typing
+     * anything into the chat.
+     */
+    fun unclearPrompt(kind: ApprovalVoiceKind): String = when (kind) {
+        ApprovalVoiceKind.MESSAGE -> "No te entendí. Di sí para enviar o no para cancelar."
+        else -> "No te entendí. Di sí para hacerlo o no para cancelar."
+    }
+
+    /**
      * The package of an Android resource id (`com.whatsapp:id/send` ->
      * `com.whatsapp`), or null when [resourceId] is not one.
      */
@@ -221,10 +231,13 @@ object ApprovalVoiceCopy {
  * - read ("léemelo"): read the recipient and the composed text from the screen
  *   (a cache/uninstall prompt reads the size line or the Settings title) and
  *   ask again;
- * - add with content / anything else: append to the compose field and ask
- *   again; a failed append asks whether to send it as it is. For a cache or
- *   uninstall prompt an addition makes no sense, so every non-answer asks
- *   "Responde sí o no." again;
+ * - an explicit add prefix ("agrega/añade/escribe/pon ..."): append only the
+ *   words after the prefix and ask again; a failed append asks whether to send
+ *   it as it is. For a cache or uninstall prompt an addition makes no sense, so
+ *   it asks "Responde sí o no." again;
+ * - any other sentence is UNCLEAR (agent direct actions T2): re-ask once by
+ *   voice, then fall back to the notification. An unclear answer is never
+ *   appended to the chat;
  * - bare add intent: ask what to add (messages) or yes/no (cache/uninstall);
  * - cancel: reject and say the family's rejection copy;
  * - the Aprobar / Rechazar buttons decide from any active state through the
@@ -284,7 +297,9 @@ object BubbleVoiceApprovalReducer {
     ): BubbleConfirmDecision {
         val answer = raw.trim()
         return when (state) {
-            BubbleConfirmState.AwaitingAnswer -> onAnswerToApproval(answer, kind)
+            BubbleConfirmState.AwaitingAnswer -> onAnswerToApproval(answer, kind, retry = false)
+            BubbleConfirmState.AwaitingAnswerRetry ->
+                onAnswerToApproval(answer, kind, retry = true)
             BubbleConfirmState.AwaitingAddition -> onAddition(answer)
             // Anywhere else the microphone is not the approval's: a late
             // callback must never approve or reject.
@@ -307,27 +322,55 @@ object BubbleVoiceApprovalReducer {
         return writeToCompose(answer)
     }
 
+    /**
+     * Agent direct actions T2: only an explicit decision acts. An unclear
+     * answer is re-asked once and never appended; the second unclear answer
+     * falls back to the notification. A read request keeps working before the
+     * classifier (it is not a decision and types nothing).
+     */
     private fun onAnswerToApproval(
         answer: String,
         kind: ApprovalVoiceKind,
+        retry: Boolean,
     ): BubbleConfirmDecision {
         if (answer.isEmpty()) {
             return stopWithFallback(BubbleConfirmState.AwaitingAnswer, stopSpeech = false)
         }
-        return when (val reply = BubbleVoiceConfirm.classify(answer)) {
-            ConfirmReply.Affirmative -> BubbleConfirmDecision(
-                state = BubbleConfirmState.Idle,
-                actions = listOf(BubbleConfirmAction.HidePrompt, BubbleConfirmAction.Approve),
-            )
-            ConfirmReply.Read -> BubbleConfirmDecision(
+        if (BubbleVoiceConfirm.classify(answer) == ConfirmReply.Read) {
+            return BubbleConfirmDecision(
                 state = BubbleConfirmState.Reading,
                 actions = listOf(BubbleConfirmAction.ReadScreen),
             )
-            is ConfirmReply.AddWithContent -> additionOrAsk(reply.addition, kind)
-            ConfirmReply.AddOnly -> additionOrAsk(null, kind)
-            ConfirmReply.Cancel -> rejectAndSayIt(kind)
-            is ConfirmReply.Other -> additionOrAsk(reply.text, kind)
         }
+        return when (val reply = ApprovalAnswerClassifier.classify(answer)) {
+            ApprovalAnswer.Approve -> BubbleConfirmDecision(
+                state = BubbleConfirmState.Idle,
+                actions = listOf(BubbleConfirmAction.HidePrompt, BubbleConfirmAction.Approve),
+            )
+            ApprovalAnswer.Reject -> rejectAndSayIt(kind)
+            is ApprovalAnswer.Edit -> additionOrAsk(reply.text, kind)
+            ApprovalAnswer.Unclear ->
+                if (retry) {
+                    stopWithFallback(BubbleConfirmState.AwaitingAnswerRetry, stopSpeech = false)
+                } else {
+                    askAgain(kind)
+                }
+        }
+    }
+
+    /** One spoken re-ask; the next unclear answer falls back. */
+    private fun askAgain(kind: ApprovalVoiceKind): BubbleConfirmDecision {
+        val prompt = ApprovalVoiceCopy.unclearPrompt(kind)
+        return BubbleConfirmDecision(
+            state = BubbleConfirmState.Speaking(
+                prompt,
+                ConfirmListenTarget.RETRY_ANSWER,
+            ),
+            actions = listOf(
+                BubbleConfirmAction.ShowPrompt(prompt),
+                BubbleConfirmAction.Speak(prompt),
+            ),
+        )
     }
 
     /**
@@ -429,6 +472,7 @@ object BubbleVoiceApprovalReducer {
                 state = when (state.next) {
                     ConfirmListenTarget.ANSWER -> BubbleConfirmState.AwaitingAnswer
                     ConfirmListenTarget.ADDITION -> BubbleConfirmState.AwaitingAddition
+                    ConfirmListenTarget.RETRY_ANSWER -> BubbleConfirmState.AwaitingAnswerRetry
                 },
                 actions = listOf(BubbleConfirmAction.StartRecognizer),
             )
@@ -465,6 +509,7 @@ object BubbleVoiceApprovalReducer {
     private fun onNoSpeech(state: BubbleConfirmState): BubbleConfirmDecision =
         when (state) {
             BubbleConfirmState.AwaitingAnswer,
+            BubbleConfirmState.AwaitingAnswerRetry,
             BubbleConfirmState.AwaitingAddition,
             -> stopWithFallback(state, stopSpeech = false)
             // The recognizer never runs in the other states, so this is a stale

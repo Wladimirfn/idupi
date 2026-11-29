@@ -48,6 +48,40 @@ class ShellPlanTextTest {
             ShellPlanText.actionLine(single("force-stop", "com.example.a")),
         )
         assertEquals(
+            "Liberar la RAM del teléfono",
+            ShellPlanText.actionLine(single("free-ram")),
+        )
+        assertEquals(
+            "Cambiar el ahorro de batería de «com.example.a»",
+            ShellPlanText.actionLine(
+                buildJsonObject {
+                    put("action", "standby")
+                    put("package", "com.example.a")
+                    put("bucket", "frequent")
+                }
+            ),
+        )
+        assertEquals(
+            "Restringir el ahorro de batería de «com.example.a»",
+            ShellPlanText.actionLine(
+                buildJsonObject {
+                    put("action", "standby")
+                    put("package", "com.example.a")
+                    put("bucket", "restricted")
+                }
+            ),
+        )
+        assertEquals(
+            "Quitar el ahorro de batería de «com.example.a»",
+            ShellPlanText.actionLine(
+                buildJsonObject {
+                    put("action", "standby")
+                    put("package", "com.example.a")
+                    put("bucket", "active")
+                }
+            ),
+        )
+        assertEquals(
             "Permitir el segundo plano de «com.example.a»",
             ShellPlanText.actionLine(single("background", "com.example.a", "allow")),
         )
@@ -117,6 +151,20 @@ class ShellPlanTextTest {
         assertEquals(
             "Detener 1 app: com.example.a",
             ShellPlanText.actionLine(plan),
+        )
+    }
+
+    @Test
+    fun `a plan groups the guardian actions`() {
+        val plan = batch(
+            single("standby", "com.example.a"),
+            single("free-ram"),
+            single("trim-caches"),
+        )
+        assertEquals(
+            "Borrar la caché de todas las apps; liberar la RAM del teléfono; " +
+                "cambiar el ahorro de batería de 1 app: App A",
+            ShellPlanText.actionLine(plan, labelFor),
         )
     }
 

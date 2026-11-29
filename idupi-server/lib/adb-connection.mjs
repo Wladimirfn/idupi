@@ -26,6 +26,7 @@ import net from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { renameWithRetry } from "./atomic-rename.mjs";
 
 export const STATE_FILE = "adb-targets.json";
 export const MAX_TARGETS = 8;
@@ -328,7 +329,7 @@ export function createAdbConnection({
         const tempPath = `${stateFile}.${process.pid}-${tempCounter}.tmp`;
         writeFileSync(tempPath, payload, "utf8");
         try {
-            renameSync(tempPath, stateFile);
+            renameWithRetry(tempPath, stateFile);
         } catch (err) {
             try {
                 unlinkSync(tempPath);

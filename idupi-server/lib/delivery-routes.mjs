@@ -1,8 +1,13 @@
-// APK delivery routes (apk-delivery, T1), split out of index.mjs for the same
-// reason pty-routes.mjs exists: the monolith's route chain is not the place for
-// a new lifecycle. Dispatch contract mirrors handlePtyRoute: index.mjs calls the
-// handler right after requireAuth and the handler answers true when the path is
-// ours. Nothing here may run before the bearer token is verified upstream.
+// Delivery routes (apk-delivery T1, deliveries-everything T1), split out of
+// index.mjs for the same reason pty-routes.mjs exists: the monolith's route
+// chain is not the place for a new lifecycle. Dispatch contract mirrors
+// handlePtyRoute: index.mjs calls the handler right after requireAuth and the
+// handler answers true when the path is ours. Nothing here may run before the
+// bearer token is verified upstream.
+//
+// A delivery is any file; the download serves the entry's own mimeType so the
+// phone can hand it to the right app, while the Content-Disposition keeps the
+// name the owner saw on the PC.
 
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -73,15 +78,39 @@ function readJsonBody(req, maxBytes) {
 /**
  * Filenames reach the Content-Disposition header, so quotes, backslashes and
  * control characters (header injection) are stripped rather than escaped.
- * Code points above U+00FF are replaced too: Node refuses them in a header and
- * would turn the download into a 500. Latin-1 names (e.g. "versión.apk") keep
- * their accents.
+ *
+ * Non-ASCII names cannot go in the plain `filename` parameter: Node 24 throws
+ * `ERR_INVALID_CHAR` for a Latin-1 value when Content-Length is also present
+ * (the download became a 500), and when it does write one it emits UTF-8 bytes
+ * that clients decode as Latin-1 ("versión" -> "versiÃ³n"). So the plain
+ * parameter is transliterated to printable ASCII and the exact name travels in
+ * the RFC 5987 `filename*`, which every modern client prefers.
+ *
+ * @returns {{ filename: string, extValue: string }}
  */
-function safeFilename(name, id) {
+function contentDispositionName(name, id, file) {
     const cleaned = String(name ?? "")
-        .replace(/[\u0000-\u001f\u007f-\u009f"\\\u0100-\uffff]/g, "_")
+        .replace(/[\u0000-\u001f\u007f-\u009f"\\/]/g, "_")
         .trim();
-    return cleaned || `${id}.apk`;
+    const original = cleaned || String(file || `${id}.apk`);
+    const ascii = original.replace(/[^\x20-\x7e]/g, "_");
+    let extValue;
+    try {
+        extValue = encodeURIComponent(original).replace(
+            /['()*]/g,
+            (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+        );
+    } catch {
+        // A lone surrogate cannot be percent-encoded; the ASCII name is enough.
+        return { filename: ascii, extValue: "" };
+    }
+    return { filename: ascii, extValue };
+}
+
+function contentDisposition(name, id, file) {
+    const { filename, extValue } = contentDispositionName(name, id, file);
+    const base = `attachment; filename="${filename}"`;
+    return extValue === filename ? base : `${base}; filename*=UTF-8''${extValue}`;
 }
 
 async function sendDownload(registry, res, id, { head }) {
@@ -103,9 +132,9 @@ async function sendDownload(registry, res, id, { head }) {
     }
 
     const headers = {
-        "Content-Type": "application/vnd.android.package-archive",
+        "Content-Type": entry.mimeType || "application/octet-stream",
         "Content-Length": String(info.size),
-        "Content-Disposition": `attachment; filename="${safeFilename(entry.name, entry.id)}"`,
+        "Content-Disposition": contentDisposition(entry.name, entry.id, entry.file),
         "Cache-Control": "no-store",
         "X-Content-SHA256": entry.sha256,
     };
@@ -185,8 +214,20 @@ export function createDeliveryRoutes(
                     );
                     return true;
                 }
+                if (
+                    body.name !== undefined &&
+                    (typeof body.name !== "string" || body.name.trim().length === 0)
+                ) {
+                    sendError(
+                        res,
+                        400,
+                        "name must be a non-empty string when present",
+                        "INVALID_NAME",
+                    );
+                    return true;
+                }
                 try {
-                    const entry = await registry.register(body.path);
+                    const entry = await registry.register(body.path, { name: body.name });
                     sendJson(res, 201, entry);
                 } catch (err) {
                     if (err && DELIVERY_ERROR_CODES.has(err.code)) {

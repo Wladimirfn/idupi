@@ -14,6 +14,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "
 import { join } from "node:path";
 
 import { AGENTS, EFFORTS, MAX_INTERACTION_ANSWER_CHARS, MAX_INTERACTION_INSTRUCTION_CHARS, MAX_PROJECT_HINT_CHARS } from "./inbox-agent.mjs";
+import { renameWithRetry } from "./atomic-rename.mjs";
 
 export const ITEM_ID_PATTERN = /^inb-[0-9a-f]{12}$/;
 
@@ -52,6 +53,20 @@ export const DEFAULT_MAX_TEXT_CHARS = 4000;
  * digest instead of being classified on its own.
  */
 export const DIGEST_ONLY_CATEGORY = "Silenciado";
+
+/**
+ * Category stored on a group item (notify-flow T1): group chats skip the
+ * per-message run and are summarized by the group digest instead.
+ */
+export const GROUP_CATEGORY = "Grupo";
+
+/** Open messages a stack-aware run may see; older ones are dropped. */
+export const MAX_STACK_ITEMS = 20;
+
+/** Group digest cadence (minutes) and its accepted range. */
+export const DEFAULT_GROUP_DIGEST_MINUTES = 30;
+export const MIN_GROUP_DIGEST_MINUTES = 1;
+export const MAX_GROUP_DIGEST_MINUTES = 1440;
 
 /** Closed items older than this are pruned; open items are never pruned. */
 export const DEFAULT_PRUNE_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -205,12 +220,18 @@ export function createInboxStore({
 
     /** @type {object[]} insertion order: oldest first */
     const items = [];
-    /** @type {{ agent: string, model: string, effort: string, proactive: boolean }} */
+    /**
+     * @type {{
+     *   agent: string, model: string, effort: string, proactive: boolean,
+     *   groupDigestMinutes: number,
+     * }}
+     */
     let config = {
         agent: DEFAULT_AGENT,
         model: DEFAULT_MODEL,
         effort: DEFAULT_EFFORT,
         proactive: DEFAULT_PROACTIVE,
+        groupDigestMinutes: DEFAULT_GROUP_DIGEST_MINUTES,
     };
 
     let tempCounter = 0;
@@ -225,7 +246,7 @@ export function createInboxStore({
         const tempPath = `${filePath}.${process.pid}-${tempCounter}.tmp`;
         writeFileSync(tempPath, payload, "utf8");
         try {
-            renameSync(tempPath, filePath);
+            renameWithRetry(tempPath, filePath);
         } catch (err) {
             try {
                 unlinkSync(tempPath);
@@ -321,6 +342,10 @@ export function createInboxStore({
                 projectHint: singleLine(candidate.projectHint, MAX_PROJECT_HINT_CHARS),
                 // Items written before alerts-flow A3 have no interaction: null.
                 interaction: sanitizeStoredInteraction(candidate.interaction),
+                // notify-flow T1: group flag and the stack pointer. Older items
+                // decode as not-group / no pointer.
+                isGroup: candidate.isGroup === true,
+                supersededBy: singleLine(candidate.supersededBy, MAX_FIELD_CHARS) || null,
                 event: sanitizeStoredEvent(candidate.event),
                 eventConflicts: sanitizeEventConflicts(candidate.eventConflicts),
                 error: candidate.error ? clip(candidate.error, MAX_ERROR_CHARS) : null,
@@ -368,6 +393,7 @@ export function createInboxStore({
             log?.warn?.("[inbox] configuración inválida, se usan los valores por defecto");
             return;
         }
+        const groupMinutes = parsed?.groupDigestMinutes;
         config = {
             agent: candidate.agent,
             model: clip(candidate.model.trim(), MAX_CONFIG_MODEL_CHARS),
@@ -376,6 +402,12 @@ export function createInboxStore({
             proactive: typeof parsed?.proactive === "boolean"
                 ? parsed.proactive
                 : DEFAULT_PROACTIVE,
+            // notify-flow T1: older files keep the 30 minute default.
+            groupDigestMinutes: Number.isInteger(groupMinutes) &&
+                groupMinutes >= MIN_GROUP_DIGEST_MINUTES &&
+                groupMinutes <= MAX_GROUP_DIGEST_MINUTES
+                ? groupMinutes
+                : DEFAULT_GROUP_DIGEST_MINUTES,
         };
     }
 
@@ -409,7 +441,10 @@ export function createInboxStore({
         // A silenced conversation is summarized per conversation on demand, so
         // its items skip the per-message agent entirely (inbox-management T4):
         // they are stored already "ready" and the digest route does the work.
-        const digestOnly = input.digestOnly === true;
+        // notify-flow T1: a group conversation does the same and stays open and
+        // visible; the group digest timer summarizes it every N minutes.
+        const isGroup = input.isGroup === true;
+        const digestOnly = input.digestOnly === true || isGroup;
         const item = {
             id: `inb-${randomBytes(6).toString("hex")}`,
             app,
@@ -423,7 +458,7 @@ export function createInboxStore({
             notificationKey,
             status: digestOnly ? "ready" : "analyzing",
             importance: digestOnly ? "low" : null,
-            category: digestOnly ? DIGEST_ONLY_CATEGORY : "",
+            category: isGroup ? GROUP_CATEGORY : digestOnly ? DIGEST_ONLY_CATEGORY : "",
             summary: "",
             suggestedReply: "",
             promotion: false,
@@ -432,6 +467,10 @@ export function createInboxStore({
             projectHint: "",
             // Interactuar (alerts-flow A3): filled by the route, not the capture.
             interaction: null,
+            // notify-flow T1: group flag and the stack pointer (set later for
+            // older messages of a stack).
+            isGroup,
+            supersededBy: null,
             event: null,
             eventConflicts: [],
             error: null,
@@ -462,6 +501,14 @@ export function createInboxStore({
             }
         }
         const safeLimit = Number.isInteger(limit) && limit > 0 ? limit : 50;
+        // notify-flow T1: how many open messages of the same conversation the
+        // item belongs to. The app shows it as "3 mensajes" on one alert.
+        const openStacks = new Map();
+        for (const item of items) {
+            if (item.state !== "open") continue;
+            const key = `${item.app}\u0000${item.conversation}`;
+            openStacks.set(key, (openStacks.get(key) ?? 0) + 1);
+        }
         return items
             .map((item, index) => ({ item, index }))
             .sort((a, b) => {
@@ -469,7 +516,10 @@ export function createInboxStore({
                 return delta !== 0 ? delta : b.index - a.index;
             })
             .slice(0, safeLimit)
-            .map(({ item }) => clone(item));
+            .map(({ item }) => ({
+                ...clone(item),
+                stackCount: openStacks.get(`${item.app}\u0000${item.conversation}`) ?? 0,
+            }));
     }
 
     /**
@@ -509,6 +559,33 @@ export function createInboxStore({
             .sort((a, b) => Date.parse(a.receivedAt) - Date.parse(b.receivedAt))
             .slice(-safeLimit)
             .map((item) => clone(item));
+    }
+
+    /**
+     * Open group conversations, oldest first per conversation (notify-flow T1).
+     * The group digest scheduler walks this list.
+     *
+     * @returns {Array<{ app: string, conversation: string, items: object[] }>}
+     */
+    function openGroupConversations(limit = 200) {
+        const safeLimit = Number.isInteger(limit) && limit > 0 ? limit : 200;
+        const grouped = new Map();
+        for (const item of items) {
+            if (item.state !== "open" || item.isGroup !== true) continue;
+            const key = `${item.app}\u0000${item.conversation}`;
+            if (!grouped.has(key)) {
+                grouped.set(key, { app: item.app, conversation: item.conversation, items: [] });
+            }
+            grouped.get(key).items.push(item);
+        }
+        return [...grouped.values()].map((entry) => ({
+            app: entry.app,
+            conversation: entry.conversation,
+            items: entry.items
+                .sort((a, b) => Date.parse(a.receivedAt) - Date.parse(b.receivedAt))
+                .slice(-safeLimit)
+                .map(clone),
+        }));
     }
 
     /**
@@ -610,6 +687,15 @@ export function createInboxStore({
         if ("interaction" in patch) {
             item.interaction = sanitizeStoredInteraction(patch.interaction);
         }
+        if ("isGroup" in patch) {
+            if (typeof patch.isGroup !== "boolean") throw new Error("invalid isGroup");
+            item.isGroup = patch.isGroup;
+        }
+        if ("supersededBy" in patch) {
+            item.supersededBy = patch.supersededBy
+                ? singleLine(patch.supersededBy, MAX_FIELD_CHARS)
+                : null;
+        }
         if ("event" in patch) item.event = sanitizeStoredEvent(patch.event);
         if ("eventConflicts" in patch) {
             item.eventConflicts = sanitizeEventConflicts(patch.eventConflicts);
@@ -640,8 +726,20 @@ export function createInboxStore({
         if (model.length > MAX_CONFIG_MODEL_CHARS) throw new Error("model is too long");
         const proactive = next.proactive === undefined ? config.proactive : next.proactive;
         if (typeof proactive !== "boolean") throw new Error("invalid proactive");
+        const groupDigestMinutes = next.groupDigestMinutes === undefined
+            ? config.groupDigestMinutes
+            : next.groupDigestMinutes;
+        if (
+            !Number.isInteger(groupDigestMinutes) ||
+            groupDigestMinutes < MIN_GROUP_DIGEST_MINUTES ||
+            groupDigestMinutes > MAX_GROUP_DIGEST_MINUTES
+        ) {
+            throw new Error(
+                `groupDigestMinutes must be an integer between ${MIN_GROUP_DIGEST_MINUTES} and ${MAX_GROUP_DIGEST_MINUTES}`,
+            );
+        }
 
-        config = { agent, model, effort, proactive };
+        config = { agent, model, effort, proactive, groupDigestMinutes };
         persistConfig();
         return getConfig();
     }
@@ -655,6 +753,7 @@ export function createInboxStore({
         list,
         related,
         openByConversation,
+        openGroupConversations,
         closeConversation,
         openPromotions,
         closePromotions,

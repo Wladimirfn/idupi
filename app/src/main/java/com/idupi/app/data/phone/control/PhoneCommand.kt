@@ -55,6 +55,48 @@ sealed interface PhoneCommand {
     ) : PhoneCommand
 
     /**
+     * Sends [text] to the person named [to] through the shortest available path
+     * (agent direct actions T3). [app] is the fixed wire value
+     * `whatsapp|telegram|messenger|instagram|sms`; the phone resolves the name
+     * with the contact matcher and never sends to an ambiguous match. Risk
+     * category `message`.
+     */
+    data class Message(
+        override val id: String,
+        override val expiresAt: String?,
+        val app: String,
+        val to: String,
+        val text: String,
+        val approval: CommandApproval? = null,
+    ) : PhoneCommand
+
+    /**
+     * Read-only contact lookup for disambiguation (agent direct actions T3):
+     * lines `name<TAB>score<TAB>sources<TAB>phone(0|1)`, sources `contacts`
+     * and/or `chats`.
+     */
+    data class Contacts(
+        override val id: String,
+        override val expiresAt: String?,
+        val query: String,
+        val limit: Int,
+    ) : PhoneCommand
+
+    /**
+     * Phone guardian (phone-guardian T2): list / add / remove / run the watch
+     * list. [level] is one of none|background|strict|stop and is present only
+     * for `add`.
+     */
+    data class Guardian(
+        override val id: String,
+        override val expiresAt: String?,
+        val action: String,
+        val packageName: String? = null,
+        val level: String? = null,
+        val approval: CommandApproval? = null,
+    ) : PhoneCommand
+
+    /**
      * Opens the original message through the cached notification content intent,
      * falling back to the source app's launcher (alert actions T2). Free.
      */

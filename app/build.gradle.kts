@@ -41,8 +41,8 @@ android {
         // "which APK am I running" is answerable from the system settings.
         // Same-versionCode installs get silently skipped by some phone
         // installers -- that is how a stale build masqueraded as the new one.
-        versionCode = 84
-        versionName = "1.83-sugerencia-burbuja"
+        versionCode = 93
+        versionName = "1.92-ram-sin-silenciar"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -131,6 +131,10 @@ dependencies {
 
     // DataStore-backed settings persistence (PR 3 / Task 4.2).
     implementation(libs.androidx.datastore.preferences)
+
+    // Phone guardian (phone-guardian T2): a 6 h periodic pass and the
+    // throttled screen-off run survive process death and reboot via WorkManager.
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 
     // Health Connect (phone-health T2): the phone reads steps, heart rate,
     // sleep and friends from the platform store. Pinned to the last stable

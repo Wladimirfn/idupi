@@ -24,6 +24,11 @@
          turns the bubble on. Denying it keeps the system sheet working. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- Agent direct actions (T3): optional contact source for the `contacts`
+         and `message` commands. Without it, only chat titles are matched; the
+         WhatsApp phone link needs a number from here. Ajustes requests it. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+
     <!-- Phone calendar (phone-calendar T2/T3): read the phone's calendars and
          write an event only after the owner confirms it in the app. Both are
          runtime permissions; Ajustes > CALENDARIO requests them. -->
@@ -67,6 +72,17 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.HOME" />
         </intent>
+        <!-- Entregas (deliveries-everything T2): resolving the viewer and the
+             share targets for a saved file. Without this, Android 11+ hides
+             every handler and the app would wrongly say there is no app. -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="*/*" />
+        </intent>
         <package android:name="com.google.android.apps.healthdata" />
         <package android:name="com.sec.android.app.shealth" />
         <package android:name="com.mi.health" />
@@ -82,6 +98,37 @@
         <package android:name="com.strava" />
         <package android:name="com.huawei.health" />
         <package android:name="com.hihonor.health" />
+        <!-- Phone guardian (phone-guardian T2): the shipped OEM catalog lists
+             one package per entry so "installed-only" can be checked without
+             QUERY_ALL_PACKAGES. A new catalog entry also declares its package
+             here. -->
+        <package android:name="com.facebook.appmanager" />
+        <package android:name="com.facebook.services" />
+        <package android:name="com.facebook.system" />
+        <package android:name="com.google.android.apps.wellbeing" />
+        <package android:name="com.samsung.android.rubin.app" />
+        <package android:name="com.samsung.android.app.spage" />
+        <package android:name="com.samsung.android.app.omcagent" />
+        <package android:name="com.samsung.attribution" />
+        <package android:name="com.samsung.android.dqagent" />
+        <package android:name="com.motorola.motocare" />
+        <package android:name="com.motorola.iqimotmetrics" />
+        <package android:name="com.motorola.bug2go" />
+        <package android:name="com.motorola.ccc.notification" />
+        <package android:name="com.motorola.brapps" />
+        <package android:name="com.motorola.smartfeed" />
+        <package android:name="com.miui.msa.global" />
+        <package android:name="com.miui.systemAdSolution" />
+        <package android:name="com.miui.analytics" />
+        <package android:name="com.xiaomi.mipicks" />
+        <package android:name="com.mi.globalminusscreen" />
+        <package android:name="com.miui.bugreport" />
+        <package android:name="com.hihonor.hiboard" />
+        <package android:name="com.hihonor.assistant" />
+        <package android:name="com.hihonor.search" />
+        <package android:name="com.hihonor.appmarket" />
+        <package android:name="com.hihonor.magazine" />
+        <package android:name="com.hihonor.detectrepair" />
         <!-- Phone shell (phone-shell T3b): the app checks the helper's install
              state and version through PackageManager. -->
         <package android:name="com.idupi.shell" />
@@ -206,6 +253,12 @@
             android:name="com.idupi.app.data.install.InstallResultReceiver"
             android:exported="false" />
 
+        <!-- deliveries-everything T2: "Guardar y abrir" from the delivery
+             notice saves in the background, then opens or posts the follow-up. -->
+        <receiver
+            android:name="com.idupi.app.data.notification.DeliverySaveAndOpenReceiver"
+            android:exported="false" />
+
         <!-- Phone shell (phone-shell T3/T3b). Short-lived foreground service:
              pair over Wireless debugging, then install/start the helper. It is
              started from Ajustes and stopped when done or after five minutes. -->
@@ -249,6 +302,13 @@
              component explicitly, so it stays unexported. -->
         <receiver
             android:name="com.idupi.app.data.phone.approval.ApprovalActionReceiver"
+            android:exported="false" />
+
+        <!-- One-per-conversation inbox notification actions (notification-flow
+             T2). Responder / Resumir ahora PendingIntents are immutable and
+             target this component explicitly, so it stays unexported. -->
+        <receiver
+            android:name="com.idupi.app.data.inbox.InboxStackActionReceiver"
             android:exported="false" />
 
         <!-- Phone bubble dictation (phone-bubble T5). Fallback only since T11:

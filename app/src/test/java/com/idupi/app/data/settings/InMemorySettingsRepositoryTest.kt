@@ -1,5 +1,6 @@
 package com.idupi.app.data.settings
 
+import com.idupi.app.domain.model.BubbleAlertLevel
 import com.idupi.app.domain.model.InboxSettings
 import com.idupi.app.domain.model.ThemeColors
 import com.idupi.app.domain.model.ThemeMode
@@ -69,6 +70,25 @@ class InMemorySettingsRepositoryTest {
     }
 
     @Test
+    fun `the bubble alert level defaults to the second option and normalizes`() = runTest {
+        val repo = InMemorySettingsRepository()
+
+        assertEquals(
+            BubbleAlertLevel.MEDIUM_HIGH_MESSAGES,
+            repo.inboxSettings.first().bubbleAlertLevel
+        )
+
+        repo.setInboxBubbleAlertLevel(BubbleAlertLevel.HIGH)
+        assertEquals(BubbleAlertLevel.HIGH, repo.inboxSettings.first().bubbleAlertLevel)
+
+        repo.setInboxBubbleAlertLevel("not-a-level")
+        assertEquals(
+            BubbleAlertLevel.MEDIUM_HIGH_MESSAGES,
+            repo.inboxSettings.first().bubbleAlertLevel
+        )
+    }
+
+    @Test
     fun `inbox setters update only their own field`() = runTest {
         val repo = InMemorySettingsRepository()
 
@@ -107,6 +127,19 @@ class InMemorySettingsRepositoryTest {
 
         assertEquals(true, repo.phoneControlEnabled.first())
         assertEquals(true, repo.phoneStatusEnabled.first())
+    }
+
+    @Test
+    fun `avisos solo de IDUPI is off by default and toggles on demand`() = runTest {
+        val repo = InMemorySettingsRepository()
+
+        assertEquals(false, repo.inboxSettings.first().quietAlertsEnabled)
+
+        repo.setInboxQuietAlertsEnabled(true)
+        assertEquals(true, repo.inboxSettings.first().quietAlertsEnabled)
+
+        repo.setInboxQuietAlertsEnabled(false)
+        assertEquals(false, repo.inboxSettings.first().quietAlertsEnabled)
     }
 
     @Test

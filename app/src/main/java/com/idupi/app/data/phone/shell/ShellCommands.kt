@@ -10,9 +10,15 @@ package com.idupi.app.data.phone.shell
  */
 object ShellCommands {
 
-    /** Starts the helper's instrumentation bridge as uid 2000. */
+    /**
+     * Starts the helper's instrumentation bridge as uid 2000.
+     *
+     * `--no-hidden-api-checks` lets the helper reflect on hidden APIs
+     * (`INotificationManager`, `ServiceManager`, `ParceledListSlice`) so it can
+     * read and change other apps' notification channels (T7a).
+     */
     fun instrumentBridge(): String =
-        "am instrument -w -r com.idupi.shell/.ShellBridgeInstrumentation"
+        "am instrument -w -r --no-hidden-api-checks com.idupi.shell/.ShellBridgeInstrumentation"
 
     /**
      * Installs or updates the embedded helper APK. `-r` replaces an existing
@@ -44,7 +50,7 @@ object ShellCommands {
      * session held open worked).
      */
     fun startBridgeDetached(): String =
-        "setsid sh -c 'am instrument -w -r com.idupi.shell/.ShellBridgeInstrumentation > /dev/null 2>&1' < /dev/null > /dev/null 2>&1 & sleep $DETACH_SETTLE_SECONDS"
+        "setsid sh -c 'am instrument -w -r --no-hidden-api-checks com.idupi.shell/.ShellBridgeInstrumentation > /dev/null 2>&1' < /dev/null > /dev/null 2>&1 & sleep $DETACH_SETTLE_SECONDS"
 
     private const val DETACH_SETTLE_SECONDS = 3
 

@@ -27,6 +27,8 @@ data class PendingInboxUpload(
     val appLabel: String = "",
     /** inbox-management T4: silenced conversation, kept across a retry. */
     val digestOnly: Boolean = false,
+    /** notification-flow T1: group chat signal, kept across a retry. */
+    val isGroup: Boolean = false,
 ) {
     /** The wire request rebuilt from the persisted capture. */
     fun toRequest(): InboxMessageRequest = InboxMessageRequest(
@@ -38,7 +40,8 @@ data class PendingInboxUpload(
         text = text,
         postedAt = postedAt,
         notificationKey = notificationKey,
-        digestOnly = digestOnly
+        digestOnly = digestOnly,
+        isGroup = isGroup
     )
 
     companion object {
@@ -53,7 +56,8 @@ data class PendingInboxUpload(
                 notificationKey = captured.notificationKey,
                 queuedAtMillis = queuedAtMillis,
                 appLabel = captured.appLabel,
-                digestOnly = captured.digestOnly
+                digestOnly = captured.digestOnly,
+                isGroup = captured.isGroup
             )
     }
 }

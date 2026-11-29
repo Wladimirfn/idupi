@@ -21,8 +21,10 @@ object ShellPlanText {
 
     private val GROUP_ORDER = listOf(
         "trim-caches",
+        "free-ram",
         "force-stop",
         "background",
+        "standby",
         "disable",
         "enable",
         "uninstall",
@@ -65,6 +67,8 @@ object ShellPlanText {
                     "ignore" -> "Limitar el segundo plano de $display"
                     else -> "Cambiar el segundo plano de $display"
                 }
+                "free-ram" -> "Liberar la RAM del teléfono"
+                "standby" -> "Cambiar el ahorro de batería de $display"
                 "disable" -> "Desactivar $display"
                 "enable" -> "Activar $display"
                 "uninstall" -> "Desinstalar $display"
@@ -97,6 +101,15 @@ object ShellPlanText {
             val verb = if (args.stringValue("mode") == "allow") "Permitir" else "Limitar"
             "$verb el segundo plano de «${display(args, labelFor)}»"
         }
+        "free-ram" -> "Liberar la RAM del teléfono"
+        "standby" -> {
+            val verb = when (args.stringValue("bucket") ?: args.stringValue("mode")) {
+                "active" -> "Quitar"
+                "restricted" -> "Restringir"
+                else -> "Cambiar"
+            }
+            "$verb el ahorro de batería de «${display(args, labelFor)}»"
+        }
         "disable" -> "Desactivar la app «${display(args, labelFor)}»"
         "enable" -> "Activar la app «${display(args, labelFor)}»"
         "uninstall" -> "Desinstalar la app «${display(args, labelFor)}»"
@@ -116,8 +129,10 @@ object ShellPlanText {
                 .distinct()
             when (action) {
                 "trim-caches" -> groups += "borrar la caché de todas las apps"
+                "free-ram" -> groups += "liberar la RAM del teléfono"
                 "force-stop" -> groups += countLine("detener", "app", "apps", packages)
                 "background" -> groups += countLine("cambiar el segundo plano de", "app", "apps", packages)
+                "standby" -> groups += countLine("cambiar el ahorro de batería de", "app", "apps", packages)
                 "disable" -> groups += countLine("desactivar", "app", "apps", packages)
                 "enable" -> groups += countLine("activar", "app", "apps", packages)
                 "uninstall" -> groups += countLine("desinstalar", "app", "apps", packages)

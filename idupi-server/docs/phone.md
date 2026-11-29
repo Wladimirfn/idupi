@@ -61,7 +61,10 @@ command queue is memory-only; a server restart never replays a stale command.
 | `settings` | `{screen}` where screen is `device-care`, `storage`, `battery` or `apps`; `{screen: "app", package}` for one app | Open a fixed Settings screen by intent |
 | `reply` | `{conversationKey, text, alertId?}` | Answer a captured conversation through its quick-reply action. `conversationKey` is the Android `app|conversation` key; no live reply action fails with `sin respuesta rápida`, and the agent falls back to `open-alert` + typing |
 | `open-alert` | `{conversationKey}` or `{alertId}` (at least one) | Open the original message (cached content intent) or its app |
+| `message` | `{app, to, text}` where app is `whatsapp`, `telegram`, `messenger`, `instagram` or `sms`; `to` is the recipient as said (1..120 chars); `text` is 1..4000 chars | Send a message to a contact the phone resolves with its matcher (see [Direct send](#direct-send-message-and-contacts-agent-direct-actions-t4)) |
+| `contacts` | `{query, limit?}` where query is 1..120 chars and limit is 1..10 (default 5) | Read-only contact/chat lookup used only to disambiguate a recipient |
 | `shell` | `{action}` plus that action's exact keys (see [Shell](#shell-phone-shell-t4)) | Run one typed command with the phone's shell identity |
+| `guardian` | `{action}` where action is `list`, `add` (`{package, level}`), `remove` (`{package}`) or `run`; level is `none`, `background`, `strict` or `stop` | Manage the guardian watch list (see [Guardian](#guardian-phone-guardian-t3)) |
 | `wait` | `{ms}` (0..10000) | Pause inside the phone executor |
 | `status` | `{}` | Ask the phone to report `POST /phone/status` now |
 
@@ -95,6 +98,8 @@ result carries a short `error`; a successful one may carry `result`.
 | `screen` | `{ "text": "<dump>" }` | the dump text (or the raw JSON with `--json`) |
 | `settings` | `{ "message": "..." }`, plus `"fallback": true` when `device-care` fell back to storage | `Listo: <message>` (a fallback appends `(fallback: true)`) |
 | `reply` | `{ "message": "..." }` | `Listo: <message>`; a missing quick-reply action fails with `sin respuesta rápida` |
+| `message` | `{ "text": "sent via reply\|link\|search to \"<resolved name>\"", "path": "reply"\|"link"\|"search", "name": "..." }` | the `text` line; a failure carries `error` `ambiguous: A \| B \| C`, `not found` or `no path: <reason>` |
+| `contacts` | `{ "text": "name<TAB>score<TAB>sources<TAB>phone" lines, "contacts": [{name, score, sources, phone}] }` | the lines (empty text when nothing matches) |
 | every other type | `{}` or `{ "message": "..." }` | `Listo.` or `Listo: <message>` |
 
 A failed phone-side execution reports `{ ok: false, error: "<reason>" }`; the
@@ -128,6 +133,51 @@ Every intent starts from the accessibility service with
   storage screen.
 - `settings` is navigation: `phone-risk.mjs` classifies it free, like `open`.
 
+## Direct send (`message` and `contacts`, agent-direct-actions T4)
+
+"Envía X a Y" is done in one command: the phone resolves the recipient with its
+contact matcher and sends through the shortest path, instead of the agent
+walking the UI step by step.
+
+Source: [`lib/phone-store.mjs`](../lib/phone-store.mjs) (validation),
+[`lib/phone-risk.mjs`](../lib/phone-risk.mjs) (risk). The executor and the pure
+matcher live on the phone (`message` / `contacts` executors, T3).
+
+`message` takes `{app, to, text}`:
+
+- `app` is `whatsapp`, `telegram`, `messenger`, `instagram` or `sms`.
+- `to` is the recipient as the owner said it (1..120 chars), not a conversation
+  key. `text` is 1..4000 chars.
+- The phone resolves `to` with the contact matcher (case/accent/emoji-insensitive
+  tokens, edit distance per token, prefix/containment, nickname tokens; scores
+  0..1; a single hit >= 0.8 with a 0.15 lead resolves, otherwise ambiguous), then
+  sends by the first path that works:
+  1. a live notification reply action for that app + conversation
+     (ReplyActionRegistry) — no UI;
+  2. WhatsApp only, contact with a phone number: open
+     `https://api.whatsapp.com/send?phone=<digits>&text=<urlencoded>` in
+     `com.whatsapp`, wait for the chat, tap `com.whatsapp:id/send` (the internal
+     tap is part of the approved command: no second approval);
+  3. in-app search run by the phone as one command (open app, search the name,
+     open the first exact/fuzzy hit, type, send).
+- The successful `result` is `{ "text": "sent via reply|link|search to
+  \"<resolved name>\"", "path": "<reply|link|search>", "name": "<resolved>" }`;
+  the CLI prints the `text`. A failure reports `ambiguous: A | B | C`,
+  `not found`, or `no path: <reason>`.
+
+`contacts` takes `{query, limit?}` (query 1..120 chars, limit 1..10, default 5)
+and answers one line per match, `name<TAB>score<TAB>sources<TAB>phone(0|1)`:
+
+- `sources` is `contacts` (Android Contacts, needs READ_CONTACTS) and/or `chats`
+  (chat titles seen in captured notifications).
+- `phone` is `1` when the match carries a phone number.
+- It is read-only: no approval.
+
+Risk: `message` is an outbound message (`category: "message"`, reason
+`type_submit`), auto-approved inside an owner turn like `reply` and
+`type --submit`; outside an owner turn it waits for the owner. `contacts` is
+free, like `open-alert`.
+
 ## Shell (phone-shell T4)
 
 `shell` runs one typed operation with the phone's shell identity. It is an
@@ -143,9 +193,11 @@ the executor lives in `shellhelper/`.
 
 | `action` | `args` | What it runs |
 |----------|--------|--------------|
-| `info` | `{topic}` where topic is `storage`, `memory`, `battery` or `packages` | Read device state: free/total storage, available/total memory (`/proc/meminfo`), battery level/status/temperature, or the third-party package list (`pm list packages -3`, first 30 names) |
+| `info` | `{topic}` where topic is `storage`, `memory`, `battery`, `packages` or `processes` | Read device state: free/total storage, available/total memory (`/proc/meminfo`), battery level/status/temperature, the third-party package list (`pm list packages -3`, first 30 names), or the top 20 processes by PSS (`package<TAB>label<TAB>MB<TAB>state`, preceded by MemAvailable/MemTotal) |
 | `scan` | `{}` | T4b: read the app inventory in the app itself, no helper needed. Returns Spanish text plus a JSON block with each third-party app's `cacheBytes`, `appBytes`, `dataBytes`, `lastUsed` (UsageStats), the total reclaimable cache and the candidates (`unused`: not opened in 30+ days, launchable, not protected; `heavyCache`: top cache holders) |
 | `trim-caches` | `{}` | Free every app's cache (`cmd package trim-caches 4096G`) and report the space freed |
+| `free-ram` | `{packages?}` where packages is 0..20 package ids | Free RAM: `am kill-all` (cached/background only), then force-stop each listed package; report MemAvailable before -> after |
+| `standby` | `{package, bucket}` where bucket is `active`, `working_set`, `frequent`, `rare` or `restricted` | Set the app's standby bucket (`am set-standby-bucket`) |
 | `force-stop` | `{package}` | Stop one app (`am force-stop`) |
 | `background` | `{package, mode}` where mode is `allow` or `ignore` | Set `RUN_ANY_IN_BACKGROUND` to `allow` / `ignore` |
 | `disable` | `{package}` | Disable the app for the owner (`pm disable-user --user 0`) |
@@ -156,8 +208,9 @@ the executor lives in `shellhelper/`.
 - `package` must be a package id (same regex as `settings app`: at least two
   dot-separated segments). An unknown action, a missing key, an extra key, an
   unknown topic or mode is `400 INVALID_COMMAND`; nothing is created.
-- `force-stop`, `background`, `disable` and `uninstall` refuse the protected
-  packages: `com.idupi.app`, `com.idupi.shell`, `android`, `com.android.systemui`,
+- `force-stop`, `background`, `standby`, `disable`, `uninstall` and the
+  `free-ram` package list refuse the protected packages: `com.idupi.app`,
+  `com.idupi.shell`, `android`, `com.android.systemui`,
   `com.android.settings`, `com.android.phone`,
   `com.android.providers.settings`, `com.google.android.gms`,
   `com.sec.android.app.launcher` and `com.samsung.android.honeyboard`. Stopping,
@@ -181,18 +234,48 @@ the executor lives in `shellhelper/`.
 - The phone re-checks the allowlist before executing, so a forged Binder call
   cannot widen the surface; a refusal answers `{ ok: false, error: "<message>" }`.
 
+## Guardian (phone-guardian T3)
+
+The phone keeps a persisted watch list and re-applies each level through the
+bridge (every 6 h, plus a throttled pass at screen off). A level restricts; it
+never disables or uninstalls. Source: [`lib/phone-store.mjs`](../lib/phone-store.mjs)
+(validation), [`lib/phone-risk.mjs`](../lib/phone-risk.mjs) (risk).
+
+| `action` | `args` | Meaning |
+|----------|--------|---------|
+| `list` | `{}` | Read the watch list |
+| `add` | `{package, level}` where level is `none`, `background`, `strict` or `stop` | Add or change one entry. `background` = `RUN_ANY_IN_BACKGROUND` ignore, `strict` = background ignore + standby `restricted`, `stop` = strict + force-stop when the screen turns off, `none` = restore (`background allow` + standby `active`) |
+| `remove` | `{package}` | Restore and remove one entry |
+| `run` | `{}` | Apply the current levels now and return the pass report (apps kept in check, RAM before/after) |
+
+`package` is required for `add` and `remove`, and `level` only for `add`. An
+unknown action, a wrong or extra key, an invalid package or an unknown level is
+`400 INVALID_COMMAND`; nothing is created.
+
+Risk ([`lib/phone-risk.mjs`](../lib/phone-risk.mjs)): `list` is free; `add`,
+`remove` and `run` are optimization steps (`category: "optimization"`), so they
+are auto-approved inside an owner turn like `trim-caches`/`background` and wait
+for the owner outside one.
+
+The RAM playbook uses the shell: `shell info processes` first, then
+`shell free-ram` with the heavy non-essential background packages (never the
+foreground app, IDUPI, the launcher, the keyboard or the phone/dialer). It never
+opens the Device Care / Mantenimiento UI to free RAM while the shell works.
+
 Risk and approvals ([`lib/phone-risk.mjs`](../lib/phone-risk.mjs)):
 
-- `info`, `scan` and `enable` are free: reading state and undoing a disable
-  change nothing.
-- `trim-caches`, `force-stop` and `background` are optimization steps
-  (`category: "optimization"`, reason `shell_optimization`).
+- `info` (`processes` included), `scan` and `enable` are free: reading state and
+  undoing a disable change nothing. `guardian list` is free too.
+- `trim-caches`, `free-ram`, `standby`, `force-stop` and `background` are
+  optimization steps (`category: "optimization"`, reason `shell_optimization`),
+  as are `guardian add`, `guardian remove` and `guardian run`.
 - `disable` and `uninstall` are destructive (`shell_destructive`). `batch` is
   ONE `plan` approval (`shell_plan`); a batch containing `uninstall` or `disable`
   carries `riskKind: "batch_destructive"` so the phone prompts by voice when a
   manual decision is needed.
 - `reply` is an outbound message (`category: "message"`, reason `type_submit`),
-  the same as `type --submit`. `open-alert` is free navigation.
+  the same as `type --submit`. `message` is the same category and reason.
+  `open-alert` and `contacts` are free navigation / reads.
 - Owner-turn consent (alert-actions T1): inside an active owner turn every gated
   category is auto-approved EXCEPT money. That covers `message`,
   `optimization`, `plan`, `destructive` (including tap deletes and data wipes)
@@ -213,12 +296,13 @@ apply to them, and they wait for the owner's decision on the phone.
 
 Free commands: `screen`, `status`, `scroll`, `global` (`back`, `home`,
 `recents`, `notifications`, `quick_settings`), `open`, `settings`, `open-alert`,
-`wait`, and `tap`/`long_press` by text that is not risky.
+`contacts`, `wait`, and `tap`/`long_press` by text that is not risky.
 
 Gated commands:
 
 - `type` with `submit: true`. The text may be harmless; the send is not.
 - `reply`: sending a message to a captured conversation.
+- `message`: sending a message to a resolved contact.
 - `tap`/`long_press` whose text matches a risky verb as a whole word, ignoring
   case and accents: `enviar`, `send`, `pagar`, `pay`, `eliminar`, `borrar`,
   `delete`, `desinstalar`, `desinstala`, `uninstall`, `aprobar`, `approve`,
@@ -437,9 +521,9 @@ When a gated command belongs to a resolving owner turn, the server creates the
 approval and marks it approved at once with
 `decidedBy: "owner-request:<turnId>"` for EVERY gated category except money:
 
-- `message` (`type --submit`, `reply`, a tap on messaging text or inside a
-  messaging app), `optimization`, `plan`, `destructive` (a tap on delete, a data
-  wipe, shell `disable`/`uninstall`) and `confirmation`.
+- `message` (`type --submit`, `reply`, `message`, a tap on messaging text or
+  inside a messaging app), `optimization`, `plan`, `destructive` (a tap on
+  delete, a data wipe, shell `disable`/`uninstall`) and `confirmation`.
 
 The command is delivered on the next phone poll carrying the same `approvalId`,
 `approvedTarget` and `approvalReason` a manual approval produces, so no pending
@@ -481,6 +565,17 @@ something cannot be done, never to answer "no tengo permisos" or "no tengo
 aprobaciones" when a path exists, to act directly on clear requests, and to ask
 only when the request is genuinely ambiguous or irreversible and not named.
 
+The prompt also carries the direct-send rules (agent-direct-actions T4): for any
+request to send, write or reply to a message it uses ONE `message` command and
+nothing else — no UI navigation — unless that fails with "no path"; it uses
+`contacts` only when `message` answers `ambiguous` or the recipient is unclear,
+asks the owner once with the candidates, and never calls unless the request
+clearly asks to call (llama, llámala, llámalo, llamar a, haz una llamada). A
+pending request from `<recent_turns>` wins over a new reinterpretation, and a
+word in the owner's answer that matches part of a contact or chat name being
+asked about is part of that name (dictation errors such as "llamada" for
+"Amada").
+
 The prompt also carries the optimization playbook (T4c: "optimiza mi teléfono",
 "libera espacio", "limpia la RAM", "qué apps no uso"): if the request already
 authorizes the actions ("borra la caché", "desinstala lo que no uso menos X", or
@@ -500,6 +595,17 @@ never part of an optimization. The prompt tells the agent to use `settings`
 instead of searching Settings by hand (no `open` "Ajustes", no typing in the
 search field, no scrolling through menus) and to never tap IDUPI's own controls
 (bubble, "Minimizar", "Enviar", "Aprobar", "Rechazar").
+
+The prompt also carries the RAM and guardian playbook: a RAM request ("libera la
+RAM", "optimiza la memoria", "está lento") runs `shell info processes` then
+`shell free-ram` with the heavy non-essential background packages (never the
+foreground app, IDUPI, the launcher, the keyboard or the phone/dialer) and
+reports MemAvailable before/after in GB; it never opens the Device Care /
+Mantenimiento UI to free RAM while the shell works. "Vigila X", "mantén a raya X"
+or "que no gaste batería X" runs `guardian add <package> strict` (or `stop` when
+the owner wants it closed), and "qué tienes vigilado" runs `guardian list`. A
+proposal the owner answers with "aprobado", "dale" or "sí" is executed as
+proposed, not re-proposed.
 
 The prompt includes the owner's last 3 turns from the previous 15 minutes
 (request text and final answer, clipped to the turn-store caps) inside a
@@ -737,6 +843,8 @@ idupi-phone settings app com.whatsapp
 idupi-phone reply "whatsapp|Gustavo" "Sí se puede bajar el precio"   # respuesta rápida
 idupi-phone open-alert "whatsapp|Gustavo"    # abre el mensaje original o la app
 idupi-phone open-alert inb-1a2b3c4d5e6f      # por id de alerta
+idupi-phone message whatsapp "Mi Canchonini Amada" "hola mi amor"  # envío directo
+idupi-phone contacts "amada"         # busca contactos y chats para desambiguar
 idupi-phone shell info storage       # estado del dispositivo con la shell del teléfono
 idupi-phone shell scan               # analiza apps, caché y candidatas (propone)
 idupi-phone shell trim-caches        # libera la caché de todas las apps
@@ -747,6 +855,14 @@ idupi-phone shell enable com.facebook.katana
 idupi-phone shell uninstall com.facebook.katana # pide tu aprobación
 idupi-phone shell batch '[{"action":"trim-caches"},{"action":"disable","package":"com.facebook.katana"}]'
 idupi-phone shell batch @plan.json   # el mismo plan desde un archivo
+idupi-phone shell info processes     # top 20 procesos por RAM, con MemAvailable
+idupi-phone shell free-ram           # libera la RAM (am kill-all)
+idupi-phone shell free-ram com.facebook.katana com.instagram.android
+idupi-phone shell standby com.facebook.katana rare
+idupi-phone guardian list            # apps vigiladas
+idupi-phone guardian add com.facebook.katana strict
+idupi-phone guardian remove com.facebook.katana
+idupi-phone guardian run             # aplica los niveles ahora
 idupi-phone wait 1500
 idupi-phone calendar                     # agenda for the next 7 days
 idupi-phone calendar --days 14 --json    # raw agenda payload

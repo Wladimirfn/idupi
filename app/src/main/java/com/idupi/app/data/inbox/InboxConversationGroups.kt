@@ -1,5 +1,6 @@
 package com.idupi.app.data.inbox
 
+import com.idupi.app.domain.model.InboxDigest
 import com.idupi.app.domain.model.InboxItem
 import java.time.Instant
 
@@ -24,6 +25,18 @@ data class InboxConversationGroup(
 
     /** The item whose suggested reply/actions a single-item card uses. */
     val newestItem: InboxItem get() = items.first()
+
+    /** notification-flow T2: the chat is a group, so it gets "Resumir ahora". */
+    val isGroup: Boolean get() = items.any { it.isGroup }
+
+    /** Digest summary when it exists; the newest item's stack summary otherwise. */
+    fun summary(digest: InboxDigest?): String =
+        digest?.summary?.trim()?.takeIf { it.isNotEmpty() } ?: newestItem.stackSummary
+
+    /** Digest reply when it exists; the newest item's stack reply otherwise. */
+    fun suggestedReply(digest: InboxDigest?): String =
+        digest?.suggestedReply?.trim()?.takeIf { it.isNotEmpty() }
+            ?: newestItem.stackSuggestedReply
 }
 
 /** Pure grouping and ordering for the Alertas conversation cards. */

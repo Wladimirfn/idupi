@@ -41,9 +41,17 @@ object SuggestionBubbleHost {
     fun offer(
         text: String,
         packageName: String,
+        app: String = "",
+        conversation: String = "",
         nowMillis: Long = SystemClock.uptimeMillis(),
     ): Boolean {
-        val offer = SuggestionOfferPolicy.create(text, packageName, nowMillis)
+        val offer = SuggestionOfferPolicy.create(
+            text = text,
+            packageName = packageName,
+            nowMillis = nowMillis,
+            app = app,
+            conversation = conversation,
+        )
         if (offer == null) {
             Log.i(TAG, "offer received: blank, dropped")
             return false

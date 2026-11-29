@@ -2,11 +2,17 @@ package com.idupi.app.data.inbox
 
 import com.idupi.app.domain.model.InboxApp
 import java.time.Instant
+import java.util.Locale
 
-/** One MessagingStyle entry, reduced to the two fields capture cares about. */
+/** One MessagingStyle entry, reduced to the fields capture cares about. */
 data class MessagingLine(
     val sender: String?,
-    val text: String?
+    val text: String?,
+    /**
+     * notification-flow T10: the line's Person is the MessagingStyle user, so
+     * this is the owner's own message and never an alert.
+     */
+    val isFromUser: Boolean = false
 )
 
 /**
@@ -28,6 +34,16 @@ data class NotificationSnapshot(
     val bigText: String? = null,
     /** Group name from MessagingStyle (or EXTRA_CONVERSATION_TITLE). */
     val conversationTitle: String? = null,
+    /**
+     * notification-flow T10: the MessagingStyle user (the owner) name. Lines
+     * whose sender matches it are the owner's own lines.
+     */
+    val selfName: String? = null,
+    /**
+     * notification-flow T1: `MessagingStyle.isGroupConversation()`. False when
+     * the notification has no MessagingStyle; mail is never a group.
+     */
+    val isGroup: Boolean = false,
     val messagingLines: List<MessagingLine> = emptyList()
 )
 
@@ -53,7 +69,17 @@ data class CapturedMessage(
      * upload asks the server to skip the per-message agent and keep the item
      * for the conversation digest.
      */
-    val digestOnly: Boolean = false
+    val digestOnly: Boolean = false,
+    /**
+     * notification-flow T1: MessagingStyle marked this notification as a group
+     * conversation. Always false for mail.
+     */
+    val isGroup: Boolean = false,
+    /**
+     * notification-flow T10: the newest MessagingStyle line came from the
+     * style's user (the owner). Uploaded as a style sample, never an alert.
+     */
+    val fromOwner: Boolean = false
 )
 
 /**
@@ -87,6 +113,9 @@ object NotificationParser {
         "^\\s*\\d+\\s+(mensajes nuevos|new messages)(\\s+de\\s+.*)?\\s*$",
         RegexOption.IGNORE_CASE
     )
+
+    /** Common localized labels apps use for the owner inside MessagingStyle. */
+    private val SELF_SENDER_LABELS = setOf("tú", "tu", "you", "yo", "me", "mí")
 
     /**
      * @param followedApps preset ids or package names the owner follows.
@@ -142,12 +171,45 @@ object NotificationParser {
             // summary, never a child conversation to open.
             if (MESSAGING_SUMMARY.matches(text)) return null
             val groupName = snapshot.conversationTitle?.trim().orEmpty()
-            val sender = lastLine?.sender?.trim().takeUnless { it.isNullOrEmpty() }
-                ?: snapshot.title?.trim().orEmpty()
-            groupName.ifEmpty { sender }
+            val title = snapshot.title?.trim().orEmpty()
+            val lastIsSelf = lastLine != null && isSelfLine(lastLine, snapshot)
+            // T10: the owner's own line must keep the real chat: the group
+            // name, the other participant or the notification title — never
+            // the "Tú"/"You" sender.
+            val otherSender = snapshot.messagingLines
+                .lastOrNull { !it.text.isNullOrBlank() && !isSelfLine(it, snapshot) }
+                ?.sender
+                ?.trim()
+                .takeUnless { it.isNullOrEmpty() }
+            val lastSender = lastLine?.sender?.trim().takeUnless { it.isNullOrEmpty() }
+            when {
+                groupName.isNotEmpty() -> groupName
+                lastIsSelf -> otherSender ?: title
+                else -> lastSender ?: title
+            }
         }
         if (conversation.isEmpty()) return null
+        // T10: a self line whose only "conversation" is the owner label has no
+        // real chat to learn from; skip it instead of storing a "Tú" sample.
+        if (isSelfConversation(conversation, snapshot)) return null
         return appId to conversation
+    }
+
+    private fun isSelfConversation(conversation: String, snapshot: NotificationSnapshot): Boolean {
+        val normalized = conversation.trim()
+        if (normalized.lowercase(Locale.ROOT) in SELF_SENDER_LABELS) return true
+        val selfName = snapshot.selfName?.trim().orEmpty()
+        return selfName.isNotEmpty() && normalized.equals(selfName, ignoreCase = true)
+    }
+
+    /** T10: the style's user, its name or the common self labels. */
+    private fun isSelfLine(line: MessagingLine, snapshot: NotificationSnapshot): Boolean {
+        if (line.isFromUser) return true
+        val sender = line.sender?.trim().orEmpty()
+        if (sender.isEmpty()) return false
+        val selfName = snapshot.selfName?.trim().orEmpty()
+        if (selfName.isNotEmpty() && sender.equals(selfName, ignoreCase = true)) return true
+        return sender.lowercase(Locale.ROOT) in SELF_SENDER_LABELS
     }
 
     /**
@@ -174,6 +236,7 @@ object NotificationParser {
 
         val sender = lastLine?.sender?.trim().takeUnless { it.isNullOrEmpty() }
             ?: snapshot.title?.trim().orEmpty()
+        val fromOwner = lastLine != null && isSelfLine(lastLine, snapshot)
 
         return CapturedMessage(
             app = appId,
@@ -182,14 +245,16 @@ object NotificationParser {
             conversation = conversation,
             text = text,
             postedAt = postedAt,
-            notificationKey = snapshot.key
+            notificationKey = snapshot.key,
+            isGroup = snapshot.isGroup,
+            fromOwner = fromOwner
         )
     }
 
     /**
      * Mail: the title is the sender, `bigText` is subject + snippet and is the
      * text the agent must analyze. Gmail sets a group summary for threaded
-     * mail, so those are already filtered above.
+     * mail, so those are already filtered above. Mail is never a group chat.
      */
     private fun mail(
         snapshot: NotificationSnapshot,

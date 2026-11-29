@@ -109,3 +109,25 @@ test("the alert context carries the fields the prompt and reply need", () => {
 
     assert.equal(buildAlertContext(null, related), null);
 });
+
+test("the alert context carries the owner's style samples", () => {
+    const item = {
+        id: "inb-1a2b3c4d5e6f",
+        app: "whatsapp",
+        conversation: "Gustavo",
+        text: "¿se puede bajar?",
+    };
+    const styleSamples = [
+        { text: "Pucha amochito nada que hacerle :(" },
+        "ya voy mi amor ❤️",
+        { text: "   " },
+        ...Array.from({ length: 15 }, (_, index) => ({ text: `línea ${index}` })),
+    ];
+
+    const context = buildAlertContext(item, [], styleSamples);
+
+    assert.equal(context.styleSamples.length, 12);
+    assert.equal(context.styleSamples[0], "Pucha amochito nada que hacerle :(");
+    assert.equal(context.styleSamples[1], "ya voy mi amor ❤️");
+    assert.equal(context.styleSamples.includes("   "), false);
+});

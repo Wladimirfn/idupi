@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// idupi-push: publishes an APK built on the PC so the phone can install it
-// (apk-delivery, T1). Thin I/O shell: argument parsing and formatting live in
-// this file as exported pure helpers (a dedicated lib module was outside the
-// T1 file set), while the actual delivery work is the server's
-// (lib/delivery-routes.mjs). Token and port resolution are REUSED from
-// lib/term-cli.mjs so both CLIs behave identically.
+// idupi-push: publishes a file from the PC so the phone can install it (APK) or
+// save and open it (anything else) (apk-delivery T1, deliveries-everything T1).
+// Thin I/O shell: argument parsing and formatting live in this file as exported
+// pure helpers (a dedicated lib module was outside the T1 file set), while the
+// actual delivery work is the server's (lib/delivery-routes.mjs). Token and port
+// resolution are REUSED from lib/term-cli.mjs so both CLIs behave identically.
 
 import { readFileSync, writeSync } from "node:fs";
 import http from "node:http";
@@ -18,10 +18,11 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 // at the repository root, two levels above idupi-server/bin/.
 const TOKEN_PATH = resolvePath(SCRIPT_DIR, "..", "..", ".idupi-token");
 
-const USAGE = `idupi-push — entrega APKs de la PC al teléfono
+const USAGE = `idupi-push — entrega archivos de la PC al teléfono
 
 Uso:
-  idupi-push <archivo.apk>   Publica el APK para el teléfono
+  idupi-push <archivo> [--name <nombre mostrado>]
+                             Publica el archivo para el teléfono (APK o cualquier otro)
   idupi-push ls              Lista las entregas publicadas
   idupi-push help            Muestra esta ayuda
 `;
@@ -31,6 +32,7 @@ const SERVER_UNREACHABLE =
 const SERVER_UNREACHABLE_HINT =
     ". ¿Está corriendo? (idupi-server/scripts/start-server.ps1)";
 const TOKEN_REJECTED = "Token rechazado: revisa .idupi-token.";
+const PUSH_USAGE = "Uso: idupi-push <archivo> [--name <nombre mostrado>]";
 
 let port = 8788;
 let token = "";
@@ -39,12 +41,12 @@ let token = "";
  * Parses the command line. `argv` excludes `node` and the script path.
  *
  * @param {string[]} [argv]
- * @returns {{ command: "push", file: string } | { command: "list" } | { command: "help", error?: string }}
+ * @returns {{ command: "push", file: string, name?: string } | { command: "list" } | { command: "help", error?: string }}
  */
 export function parseArgs(argv = []) {
     const args = Array.isArray(argv) ? [...argv] : [];
     if (args.length === 0) {
-        return { command: "help", error: "Falta el archivo APK." };
+        return { command: "help", error: "Falta el archivo." };
     }
 
     const [head, ...rest] = args;
@@ -60,10 +62,37 @@ export function parseArgs(argv = []) {
     if (head.startsWith("-")) {
         return { command: "help", error: `Opción desconocida: ${head}` };
     }
-    if (rest.length > 0) {
-        return { command: "help", error: "Uso: idupi-push <archivo.apk>" };
+
+    let name;
+    for (let i = 0; i < rest.length; i += 1) {
+        const arg = rest[i];
+        if (arg === "--name") {
+            const value = rest[i + 1];
+            if (value === undefined || value.startsWith("-")) {
+                return { command: "help", error: "Falta el nombre después de --name." };
+            }
+            name = value;
+            i += 1;
+            continue;
+        }
+        if (arg.startsWith("--name=")) {
+            name = arg.slice("--name=".length);
+            if (name.length === 0) {
+                return { command: "help", error: "Falta el nombre después de --name." };
+            }
+            continue;
+        }
+        return {
+            command: "help",
+            error: arg.startsWith("-")
+                ? `Opción desconocida: ${arg}`
+                : PUSH_USAGE,
+        };
     }
-    return { command: "push", file: head };
+
+    return name === undefined
+        ? { command: "push", file: head }
+        : { command: "push", file: head, name };
 }
 
 /**
@@ -79,7 +108,7 @@ export function formatSize(bytes) {
 }
 
 /**
- * @param {Array<{id: string, name: string, size: number, createdAt: string}>} deliveries
+ * @param {Array<{id: string, name: string, kind?: string, size: number, createdAt: string}>} deliveries
  * @returns {string}
  */
 export function formatDeliveryList(deliveries) {
@@ -88,8 +117,9 @@ export function formatDeliveryList(deliveries) {
     }
     const lines = [`Entregas (${deliveries.length}):`];
     for (const delivery of deliveries) {
+        const kind = delivery.kind === "file" ? "file" : "apk";
         lines.push(
-            `  ${delivery.id}  ${delivery.name}  ` +
+            `  ${delivery.id}  ${kind}  ${delivery.name}  ` +
             `${formatSize(delivery.size)} MB  ${delivery.createdAt}`,
         );
     }
@@ -167,10 +197,11 @@ function apiRequest(method, path, body) {
     });
 }
 
-async function pushFile(file) {
+async function pushFile(file, name) {
+    const body = name === undefined ? { path: file } : { path: file, name };
     let res;
     try {
-        res = await apiRequest("POST", "/api/v1/deliveries", { path: file });
+        res = await apiRequest("POST", "/api/v1/deliveries", body);
     } catch {
         fail(serverUnreachable());
     }
@@ -181,9 +212,9 @@ async function pushFile(file) {
     }
     if (res.status !== 201) fail(`IDUPI respondió HTTP ${res.status}.`);
     const entry = res.json || {};
-    const name = entry.name || basename(file);
+    const shownName = entry.name || basename(file);
     writeOut(
-        `APK enviada al teléfono: ${name} ` +
+        `Enviado al teléfono: ${shownName} ` +
         `(${formatSize(entry.size)} MB, id ${entry.id})\n`,
     );
 }
@@ -230,7 +261,7 @@ async function main() {
         return;
     }
 
-    await pushFile(resolvePath(process.cwd(), parsed.file));
+    await pushFile(resolvePath(process.cwd(), parsed.file), parsed.name);
 }
 
 const invokedDirectly = process.argv[1]

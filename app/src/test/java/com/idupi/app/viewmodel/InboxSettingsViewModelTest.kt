@@ -9,6 +9,8 @@ import com.idupi.app.data.inbox.InboxScanResult
 import com.idupi.app.data.inbox.InstalledAppInventory
 import com.idupi.app.data.inbox.InstalledApps
 import com.idupi.app.data.inbox.InstalledAppsSource
+import com.idupi.app.data.inbox.quiet.QuietChannelController
+import com.idupi.app.data.inbox.quiet.QuietChannelState
 import com.idupi.app.data.settings.InMemorySettingsRepository
 import com.idupi.app.domain.model.InboxConfig
 import com.idupi.app.domain.model.InboxImportance
@@ -48,7 +50,33 @@ class InboxSettingsViewModelTest {
     private fun viewModel(
         gateway: InboxCaptureGateway = FakeInboxCaptureGateway(),
         installed: InstalledAppsSource = FakeInstalledAppsSource(),
-    ) = InboxSettingsViewModel(FakeClientSource(fake), repository, gateway, installed)
+        quiet: QuietChannelController = FakeQuietChannelController(),
+    ) = InboxSettingsViewModel(FakeClientSource(fake), repository, gateway, installed, quiet)
+
+    /** Records the T7b coordinator calls the ViewModel is expected to make. */
+    private class FakeQuietChannelController : QuietChannelController {
+        override val state = MutableStateFlow(QuietChannelState())
+        var enabledCalls = 0
+        var disabledCalls = 0
+        var followedChangedCalls = 0
+        var bridgeReadyCalls = 0
+
+        override fun onEnabled() {
+            enabledCalls++
+        }
+
+        override fun onDisabled() {
+            disabledCalls++
+        }
+
+        override fun onFollowedAppsChanged() {
+            followedChangedCalls++
+        }
+
+        override fun onBridgeReady() {
+            bridgeReadyCalls++
+        }
+    }
 
     private fun config(
         agent: String = "opencode",
@@ -167,6 +195,21 @@ class InboxSettingsViewModelTest {
     }
 
     @Test
+    fun `setGroupDigestMinutes saves the interval through the config route`() = runTest {
+        fake.inboxConfigToReturn = config().copy(groupDigestMinutes = 30)
+        val viewModel = viewModel()
+        viewModel.loadConfig()
+        advanceUntilIdle()
+
+        viewModel.setGroupDigestMinutes(60)
+        advanceUntilIdle()
+
+        assertEquals(60, fake.lastInboxConfigGroupDigestMinutes)
+        assertEquals(60, viewModel.agentConfig.value.groupDigestMinutes)
+        assertEquals("Frecuencia de resumen guardada", viewModel.agentConfig.value.successMessage)
+    }
+
+    @Test
     fun `saveConfig rejects an empty model without calling the client`() = runTest {
         val viewModel = viewModel()
         viewModel.setAgent("claude")
@@ -238,6 +281,38 @@ class InboxSettingsViewModelTest {
             InboxSettings().followedApps - "gmail",
             repository.inboxSettings.first().followedApps
         )
+    }
+
+    @Test
+    fun `unfollowing an app asks the quiet controller to reconcile`() = runTest {
+        val quiet = FakeQuietChannelController()
+        val viewModel = viewModel(quiet = quiet)
+        advanceUntilIdle()
+
+        viewModel.setAppFollowed("gmail", false)
+        advanceUntilIdle()
+
+        assertEquals(1, quiet.followedChangedCalls)
+    }
+
+    @Test
+    fun `avisos solo de IDUPI persists and asks the controller to apply or restore`() = runTest {
+        val quiet = FakeQuietChannelController()
+        val viewModel = viewModel(quiet = quiet)
+        advanceUntilIdle()
+
+        viewModel.setQuietAlertsEnabled(true)
+        advanceUntilIdle()
+
+        assertTrue(repository.inboxSettings.first().quietAlertsEnabled)
+        assertEquals(1, quiet.enabledCalls)
+        assertEquals(0, quiet.disabledCalls)
+
+        viewModel.setQuietAlertsEnabled(false)
+        advanceUntilIdle()
+
+        assertFalse(repository.inboxSettings.first().quietAlertsEnabled)
+        assertEquals(1, quiet.disabledCalls)
     }
 
     // --- Installed apps inventory (phone-inbox T3) ---

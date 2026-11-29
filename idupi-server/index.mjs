@@ -74,7 +74,9 @@ import { createOsProcessesRoutes } from "./lib/os-processes-routes.mjs";
 import { createInboxAgentRunner } from "./lib/inbox-agent.mjs";
 import { createInboxDigestStore } from "./lib/inbox-digest.mjs";
 import { createInboxStore } from "./lib/inbox-store.mjs";
+import { createInboxStyleStore } from "./lib/inbox-style-store.mjs";
 import { createInboxRoutes } from "./lib/inbox-routes.mjs";
+import { createInboxGroupDigestScheduler } from "./lib/inbox-group-scheduler.mjs";
 // Phone agent (phone-agent, T1): status ingest plus the PC-to-phone command
 // queue and its two long polls. Status is persisted in data/, commands are
 // memory-only so a restart never replays a stale tap.
@@ -1319,7 +1321,7 @@ const ptyContext = createPtyContext({
 });
 const handlePtyRoute = createPtyRoutes(ptyManager, { context: ptyContext });
 
-// PC -> phone APK deliveries: the snapshot store lives next to this file and
+// PC -> phone file deliveries: the snapshot store lives next to this file and
 // travels with the server checkout. The registry loads its index synchronously
 // (at most maxEntries rows), so construction stays cheap at module scope.
 const deliveryRegistry = createDeliveryRegistry({
@@ -1358,12 +1360,17 @@ const inboxStore = createInboxStore({
 const inboxDigestStore = createInboxDigestStore({
     dataDir: fileURLToPath(new URL("./data", import.meta.url)),
 });
+// notify-flow T10: the owner's own lines, learned per contact and globally.
+const inboxStyleStore = createInboxStyleStore({
+    dataDir: fileURLToPath(new URL("./data", import.meta.url)),
+});
 const inboxRunner = createInboxAgentRunner({
     resolveCommand: resolveInboxAgentCommand,
 });
 const handleInboxRoute = createInboxRoutes({
     store: inboxStore,
     digestStore: inboxDigestStore,
+    styleStore: inboxStyleStore,
     runner: inboxRunner,
     // Interactuar (alerts-flow A3): the same runner, a separate read-only
     // tool profile, and the live project registry for the cwd.
@@ -1378,6 +1385,12 @@ const handleInboxRoute = createInboxRoutes({
     projects: () => registeredProjects,
     calendarStore: phoneCalendarStore,
     openCodeModels: () => openCodeCli.listAllModels(),
+});
+// notify-flow T1: group chats skip the per-message run; this timer digests the
+// open group conversations every `groupDigestMinutes` (config) when stale.
+const inboxGroupDigestScheduler = createInboxGroupDigestScheduler({
+    runGroupDigests: () => handleInboxRoute.runGroupDigests(),
+    getIntervalMs: () => inboxStore.getConfig().groupDigestMinutes * 60 * 1000,
 });
 
 // Phone agent: the phone reports status and collects queued commands here; the
@@ -3514,7 +3527,7 @@ const handleRequest = async (req, res) => {
     // Interactive PTY terminals live in lib/pty-routes.mjs; it answers true
     // when the path is theirs. Still behind requireAuth like everything below.
     if (await handlePtyRoute(req, res, pathname)) return;
-    // APK deliveries live in lib/delivery-routes.mjs; behind the same token.
+    // File deliveries live in lib/delivery-routes.mjs; behind the same token.
     if (await handleDeliveryRoute(req, res, pathname)) return;
     // Dashboard metrics live in lib/system-metrics-routes.mjs; behind the same token.
     if (await handleSystemMetricsRoute(req, res, pathname)) return;
@@ -5744,6 +5757,9 @@ if (process.env.IDUPI_NO_LISTEN !== "1") {
     // returns before touching adb. The interval is unref'd, so it never keeps
     // the process alive on shutdown.
     healthScheduler.start();
+    // Same opt-out shape as the health timer: it only walks open group items
+    // and its timer is unref'd, so an idle server stays quiet.
+    inboxGroupDigestScheduler.start();
     server.listen(PORT, "0.0.0.0", () => {
     console.log(`✅ IDUPI Server listo y escuchando en el Puerto: ${PORT}`);
     console.log("-------------------------------------------------");

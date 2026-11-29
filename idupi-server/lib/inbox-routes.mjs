@@ -22,6 +22,7 @@ import {
     INBOX_STATES,
     ITEM_ID_PATTERN,
     MAX_APP_LABEL_CHARS,
+    MAX_STACK_ITEMS,
     isValidAppId,
 } from "./inbox-store.mjs";
 import {
@@ -40,6 +41,11 @@ import {
 } from "./inbox-digest.mjs";
 import { conflictsWith } from "./phone-calendar-store.mjs";
 import { buildAlertContext, decideAlertRoute } from "./alert-routing.mjs";
+import {
+    MAX_STYLE_CONVERSATION_CHARS,
+    MAX_STYLE_TEXT_CHARS,
+    STYLE_SOURCES,
+} from "./inbox-style-store.mjs";
 
 const PREFIX = "/api/v1/inbox";
 // One notification is a few hundred bytes; 64 KiB covers long mail bodies and
@@ -50,6 +56,9 @@ const MAX_LIMIT = 200;
 const MAX_ERROR_CHARS = 300;
 const MAX_CONVERSATION_CHARS = 200;
 const RELATED_CONTEXT_LIMIT = 5;
+// notify-flow T1: wait for a conversation to go quiet before analyzing its
+// stack. Injectable so tests do not wait 15 s.
+const DEFAULT_STACK_DEBOUNCE_MS = 15 * 1000;
 // Proactive matching (alerts-flow A4): a shared substring shorter than this
 // never selects a project, so "api" and "web" cannot claim every repo.
 const PROACTIVE_MIN_TOKEN_CHARS = 4;
@@ -176,6 +185,7 @@ function publicDigest(record) {
         summary: record.summary,
         pendingForOwner: record.pendingForOwner,
         suggestedReply: record.suggestedReply,
+        importance: record.importance ?? null,
         status: record.status,
         error: record.error,
         updatedAt: record.updatedAt,
@@ -204,6 +214,7 @@ export function createInboxRoutes({
     store,
     runner,
     digestStore = null,
+    styleStore = null,
     calendarStore = null,
     interactionRunner = null,
     phoneInteraction = null,
@@ -211,6 +222,7 @@ export function createInboxRoutes({
     now = () => new Date(),
     openCodeModels = () => [],
     maxJsonBytes = DEFAULT_MAX_JSON_BYTES,
+    stackDebounceMs = DEFAULT_STACK_DEBOUNCE_MS,
 } = {}) {
     // One agent process at a time. The chain never rejects: analyze() owns its
     // failures and stores them on the item, and a persistence failure must not
@@ -243,9 +255,34 @@ export function createInboxRoutes({
         }
     }
 
-    function enqueueAnalysis(id) {
+    // notify-flow T1: one quiet-timer per app+conversation. A burst of messages
+    // resets the timer; when it fires, the newest open item is analyzed with
+    // the whole open stack as context.
+    const stackTimers = new Map();
+    const debounceMs = Number.isFinite(stackDebounceMs) && stackDebounceMs >= 0
+        ? stackDebounceMs
+        : DEFAULT_STACK_DEBOUNCE_MS;
+
+    function stackKey(app, conversation) {
+        return `${app}\u0000${conversation}`;
+    }
+
+    function scheduleStackAnalysis(item) {
+        if (!item || item.isGroup === true) return;
+        const key = stackKey(item.app, item.conversation);
+        const pending = stackTimers.get(key);
+        if (pending) clearTimeout(pending);
+        const timer = setTimeout(() => {
+            stackTimers.delete(key);
+            enqueueStackAnalysis(item.app, item.conversation);
+        }, debounceMs);
+        if (timer && typeof timer.unref === "function") timer.unref();
+        stackTimers.set(key, timer);
+    }
+
+    function enqueueStackAnalysis(app, conversation) {
         queueTail = queueTail
-            .then(() => analyze(id), () => analyze(id))
+            .then(() => analyzeStack(app, conversation), () => analyzeStack(app, conversation))
             .catch(() => {});
     }
 
@@ -253,16 +290,25 @@ export function createInboxRoutes({
         return isoFrom(now());
     }
 
-    async function analyze(id) {
+    /**
+     * Analyzes the newest open item of one conversation with the whole open
+     * stack as context, then settles the older stack entries without another
+     * agent run (notify-flow T1).
+     */
+    async function analyzeStack(app, conversation) {
         try {
-            const item = store.get(id);
-            if (!item) return;
-            const related = store.related(item, RELATED_CONTEXT_LIMIT);
+            const stack = store.openByConversation(app, conversation, MAX_STACK_ITEMS);
+            if (stack.length === 0) return;
+            const newest = stack[stack.length - 1];
+            const older = stack.slice(0, -1);
             const config = store.getConfig();
+            const styleSamples = styleStore ? styleStore.forPrompt(app, conversation) : [];
             try {
-                const result = await runner.run(config, item, related);
+                const result = typeof runner.runStack === "function"
+                    ? await runner.runStack(config, { item: newest, stack, styleSamples })
+                    : await runner.run(config, newest, stack.slice(-RELATED_CONTEXT_LIMIT));
                 const event = result?.event ?? null;
-                const ready = store.update(id, {
+                const ready = store.update(newest.id, {
                     status: "ready",
                     importance: result?.importance ?? null,
                     category: result?.category ?? "",
@@ -276,9 +322,20 @@ export function createInboxRoutes({
                     error: null,
                     updatedAt: stamp(),
                 });
+                for (const entry of older) {
+                    try {
+                        store.update(entry.id, {
+                            status: "ready",
+                            supersededBy: newest.id,
+                            error: null,
+                            updatedAt: stamp(),
+                        });
+                    } catch {
+                        // One entry failing to settle must not undo the stack.
+                    }
+                }
                 // alerts-flow A4: a ready high technical alert with no work on
-                // it yet may get its investigation started by itself. Failures
-                // here must never mark the classification as failed.
+                // it yet may get its investigation started by itself.
                 if (ready) {
                     try {
                         maybeStartProactiveInteraction(ready, config);
@@ -287,15 +344,27 @@ export function createInboxRoutes({
                     }
                 }
             } catch (err) {
+                const message = shortError(err);
                 try {
-                    store.update(id, {
+                    store.update(newest.id, {
                         status: "failed",
-                        error: shortError(err),
+                        error: message,
                         updatedAt: stamp(),
                     });
                 } catch {
-                    // The JSON file could not be written; the in-memory item
-                    // still shows "analyzing" and the phone can retry later.
+                    // The in-memory item still shows "analyzing".
+                }
+                for (const entry of older) {
+                    try {
+                        store.update(entry.id, {
+                            status: "failed",
+                            error: message,
+                            supersededBy: newest.id,
+                            updatedAt: stamp(),
+                        });
+                    } catch {
+                        // One entry failing to settle must not undo the stack.
+                    }
                 }
             }
         } catch {
@@ -358,6 +427,16 @@ export function createInboxRoutes({
             sendError(res, 400, "digestOnly must be a boolean", "INVALID_MESSAGE");
             return;
         }
+        // notify-flow T1: the phone sends MessagingStyle.isGroupConversation.
+        if (body.isGroup !== undefined && typeof body.isGroup !== "boolean") {
+            sendError(res, 400, "isGroup must be a boolean", "INVALID_MESSAGE");
+            return;
+        }
+        // notify-flow T10: the owner's own line, stored as a style sample.
+        if (body.fromOwner !== undefined && typeof body.fromOwner !== "boolean") {
+            sendError(res, 400, "fromOwner must be a boolean", "INVALID_MESSAGE");
+            return;
+        }
 
         let input;
         try {
@@ -373,9 +452,38 @@ export function createInboxRoutes({
                 postedAt: body.postedAt ?? null,
                 notificationKey,
                 digestOnly: body.digestOnly === true,
+                isGroup: body.isGroup === true,
             };
         } catch (err) {
             sendError(res, 400, (err && err.message) || "invalid message", "INVALID_MESSAGE");
+            return;
+        }
+
+        // notify-flow T10: an owner line never becomes an alert. It teaches the
+        // owner's voice for this contact instead.
+        if (body.fromOwner === true) {
+            if (!styleStore) {
+                sendError(res, 503, "style samples are not configured", "STYLE_UNAVAILABLE");
+                return;
+            }
+            try {
+                styleStore.add({
+                    app,
+                    conversation: input.conversation,
+                    text,
+                    sentAt: input.postedAt,
+                    source: "notification",
+                });
+            } catch (err) {
+                sendError(
+                    res,
+                    400,
+                    (err && err.message) || "invalid style sample",
+                    "INVALID_STYLE_SAMPLE",
+                );
+                return;
+            }
+            sendJson(res, 200, { styleSample: true });
             return;
         }
 
@@ -388,9 +496,12 @@ export function createInboxRoutes({
         }
 
         if (stored.created) {
-            // A digest-only item is already "ready"; the per-message agent is
-            // skipped on purpose (conversation digest runs only when asked).
-            if (input.digestOnly !== true) enqueueAnalysis(stored.item.id);
+            // A digest-only item and a group item are already "ready"; the
+            // per-message agent is skipped on purpose (the conversation digest
+            // runs on demand or on the group timer).
+            if (input.digestOnly !== true && input.isGroup !== true) {
+                scheduleStackAnalysis(stored.item);
+            }
             sendJson(res, 202, { item: stored.item });
             return;
         }
@@ -449,6 +560,7 @@ export function createInboxRoutes({
                     summary: parsed.summary,
                     pendingForOwner: parsed.pendingForOwner,
                     suggestedReply: parsed.suggestedReply,
+                    importance: parsed.importance,
                     status: "ready",
                     error: null,
                     updatedAt: stamp(),
@@ -461,6 +573,7 @@ export function createInboxRoutes({
                     summary: "",
                     pendingForOwner: [],
                     suggestedReply: "",
+                    importance: "medium",
                     status: "failed",
                     error: shortError(err),
                     updatedAt: stamp(),
@@ -481,11 +594,18 @@ export function createInboxRoutes({
     }
 
     function enqueueDigest(app, conversation, inputHash, items) {
+        const isGroup = Array.isArray(items) && items.some((item) => item?.isGroup === true);
         enqueueDigestJob(() => runDigestJob({
             app,
             conversation,
             key: digestKey(app, conversation),
-            buildPrompt: () => buildDigestPrompt({ app, conversation, items }),
+            buildPrompt: () => buildDigestPrompt({
+                app,
+                conversation,
+                items,
+                isGroup,
+                styleSamples: styleStore ? styleStore.forPrompt(app, conversation) : [],
+            }),
             items,
             parse: parseDigestResult,
             inputHash,
@@ -511,6 +631,152 @@ export function createInboxRoutes({
     }
 
     /**
+     * Shared cache/queue contract of every digest scope. Returns whether a run
+     * started (and the digest to show) instead of writing HTTP itself, so the
+     * on-demand route and the group scheduler share one code path.
+     */
+    function startDigest({ app, conversation, scope = null, key, items, enqueue }) {
+        if (!digestStore) throw new Error("digest is not configured");
+        const selected = selectDigestItems(items);
+        const inputHash = digestInputHash(selected);
+
+        let cached = null;
+        try {
+            cached = digestStore.get(app, conversation);
+        } catch {
+            cached = null;
+        }
+        if (cached && cached.inputHash === inputHash && cached.status === "ready") {
+            return { started: false, reason: "fresh", digest: cached };
+        }
+        // Analyzing, or a job for this exact snapshot already queued behind
+        // the analysis queue: report that state instead of stacking a run.
+        if (
+            cached &&
+            cached.inputHash === inputHash &&
+            (cached.status === "analyzing" || digestJobs.has(key))
+        ) {
+            return { started: false, reason: "running", digest: cached };
+        }
+
+        const analyzing = {
+            app,
+            conversation,
+            scope,
+            itemCount: selected.length,
+            summary: "",
+            pendingForOwner: [],
+            suggestedReply: "",
+            importance: "medium",
+            status: "analyzing",
+            error: null,
+            updatedAt: stamp(),
+            inputHash,
+        };
+        digestStore.set(app, conversation, analyzing);
+        digestJobs.add(key);
+        enqueue(inputHash, selected);
+        return { started: true, reason: "started", digest: analyzing };
+    }
+
+    /**
+     * Digest staleness for the group scheduler: a ready digest whose input hash
+     * still matches the open item ids+texts is fresh; everything else (missing,
+     * failed, analyzing, or new/closed messages) is stale.
+     */
+    function digestIsStale(app, conversation, items) {
+        const selected = selectDigestItems(items);
+        const inputHash = digestInputHash(selected);
+        let cached = null;
+        try {
+            cached = digestStore ? digestStore.get(app, conversation) : null;
+        } catch {
+            cached = null;
+        }
+        return !(cached && cached.status === "ready" && cached.inputHash === inputHash);
+    }
+
+    /**
+     * notify-flow T1: digest every open group conversation whose digest is
+     * stale. The scheduler and the on-demand route share startDigest.
+     */
+    function runGroupDigests() {
+        if (!digestStore) {
+            return { ok: false, skipped: "no_digest_store", conversations: 0, started: 0 };
+        }
+        let conversations = [];
+        try {
+            conversations = store.openGroupConversations();
+        } catch {
+            return { ok: false, skipped: "store", conversations: 0, started: 0 };
+        }
+
+        let started = 0;
+        let skipped = 0;
+        let failed = 0;
+        const startedKeys = [];
+        for (const entry of conversations) {
+            if (!Array.isArray(entry.items) || entry.items.length === 0) continue;
+            if (!digestIsStale(entry.app, entry.conversation, entry.items)) {
+                skipped += 1;
+                continue;
+            }
+            try {
+                const outcome = startDigest({
+                    app: entry.app,
+                    conversation: entry.conversation,
+                    key: digestKey(entry.app, entry.conversation),
+                    items: entry.items,
+                    enqueue: (inputHash, selected) => enqueueDigest(
+                        entry.app,
+                        entry.conversation,
+                        inputHash,
+                        selected,
+                    ),
+                });
+                if (outcome.started) {
+                    started += 1;
+                    startedKeys.push(`${entry.app}|${entry.conversation}`);
+                } else {
+                    skipped += 1;
+                }
+            } catch {
+                failed += 1;
+            }
+        }
+        return {
+            ok: true,
+            conversations: conversations.length,
+            started,
+            skipped,
+            failed,
+            startedKeys,
+        };
+    }
+
+    /** Refresh one conversation's digest with its current open items. */
+    function enqueueConversationDigest(app, conversation) {
+        if (!digestStore) return { started: false, reason: "no_digest_store" };
+        const items = store.openByConversation(app, conversation, 200);
+        if (items.length === 0) return { started: false, reason: "empty" };
+        if (!digestIsStale(app, conversation, items)) {
+            return { started: false, reason: "fresh" };
+        }
+        return startDigest({
+            app,
+            conversation,
+            key: digestKey(app, conversation),
+            items,
+            enqueue: (inputHash, selected) => enqueueDigest(
+                app,
+                conversation,
+                inputHash,
+                selected,
+            ),
+        });
+    }
+
+    /**
      * Shared cache/queue contract of both digest scopes: no items means the
      * cached record is dropped and the empty digest answers; the same input
      * hash answers the cache (200 ready, 202 analyzing/queued); otherwise the
@@ -528,52 +794,18 @@ export function createInboxRoutes({
             return;
         }
 
-        const selected = selectDigestItems(items);
-        const inputHash = digestInputHash(selected);
-
-        let cached = null;
+        let outcome;
         try {
-            cached = digestStore.get(app, conversation);
-        } catch {
-            cached = null;
-        }
-        if (cached && cached.inputHash === inputHash && cached.status === "ready") {
-            sendJson(res, 200, { digest: publicDigest(cached) });
-            return;
-        }
-        // Analyzing, or a job for this exact snapshot already queued behind
-        // the analysis queue: report that state instead of stacking a run.
-        if (
-            cached &&
-            cached.inputHash === inputHash &&
-            (cached.status === "analyzing" || digestJobs.has(key))
-        ) {
-            sendJson(res, 202, { digest: publicDigest(cached) });
-            return;
-        }
-
-        const analyzing = {
-            app,
-            conversation,
-            scope,
-            itemCount: selected.length,
-            summary: "",
-            pendingForOwner: [],
-            suggestedReply: "",
-            status: "analyzing",
-            error: null,
-            updatedAt: stamp(),
-            inputHash,
-        };
-        try {
-            digestStore.set(app, conversation, analyzing);
+            outcome = startDigest({ app, conversation, scope, key, items, enqueue });
         } catch (err) {
             sendError(res, 500, shortError(err), "INTERNAL");
             return;
         }
-        digestJobs.add(key);
-        enqueue(inputHash, selected);
-        sendJson(res, 202, { digest: publicDigest(analyzing) });
+        sendJson(
+            res,
+            outcome.started || outcome.reason === "running" ? 202 : 200,
+            { digest: publicDigest(outcome.digest) },
+        );
     }
 
     async function postDigest(req, res) {
@@ -763,13 +995,155 @@ export function createInboxRoutes({
         sendJson(res, 200, { closed: closed.length, items: closed });
     }
 
+    /**
+     * notify-flow T1: attach the conversation's latest ready digest to every
+     * item the app lists. `stackCount` comes from the store.
+     */
+    function itemWithDigest(item) {
+        if (!digestStore) return item;
+        let digest = null;
+        try {
+            digest = digestStore.get(item.app, item.conversation);
+        } catch {
+            digest = null;
+        }
+        if (!digest || digest.status !== "ready" || !digest.summary) return item;
+        return {
+            ...item,
+            digestSummary: digest.summary,
+            digestSuggestedReply: digest.suggestedReply,
+            digestImportance: digest.importance ?? null,
+        };
+    }
+
     function listMessages(req, res) {
         const limit = parseLimit(queryValue(req, "limit"));
         if (limit === null) {
             sendError(res, 400, `limit must be an integer between 1 and ${MAX_LIMIT}`, "INVALID_LIMIT");
             return;
         }
-        sendJson(res, 200, { items: store.list({ limit }) });
+        sendJson(res, 200, { items: store.list({ limit }).map(itemWithDigest) });
+    }
+
+    // --- Owner style samples (notify-flow T10) ---------------------------
+
+    async function postStyleSample(req, res) {
+        if (!styleStore) {
+            sendError(res, 503, "style samples are not configured", "STYLE_UNAVAILABLE");
+            return;
+        }
+        let body;
+        try {
+            body = await readJsonBody(req, maxJsonBytes);
+        } catch (err) {
+            if (err && err.code === "TOO_LARGE") {
+                sendError(res, 413, err.message, "TOO_LARGE");
+            } else {
+                sendError(res, 400, (err && err.message) || "invalid body", "BAD_REQUEST");
+            }
+            return;
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+            sendError(res, 400, "body must be a JSON object", "INVALID_MESSAGE");
+            return;
+        }
+
+        const app = typeof body.app === "string" ? body.app : "";
+        if (!isValidAppId(app)) {
+            sendError(
+                res,
+                400,
+                "app must be an id or package name (letters, digits, _ and ., at most 120)",
+                "INVALID_APP",
+            );
+            return;
+        }
+        const text = typeof body.text === "string" ? body.text : "";
+        if (text.trim().length === 0) {
+            sendError(res, 400, "text is required", "INVALID_TEXT");
+            return;
+        }
+        if (text.length > MAX_STYLE_TEXT_CHARS) {
+            sendError(
+                res,
+                400,
+                `text exceeds ${MAX_STYLE_TEXT_CHARS} characters`,
+                "INVALID_TEXT",
+            );
+            return;
+        }
+        if (body.conversation !== undefined && typeof body.conversation !== "string") {
+            sendError(res, 400, "conversation must be a string", "INVALID_CONVERSATION");
+            return;
+        }
+        const conversation = (body.conversation ?? "")
+            .slice(0, MAX_STYLE_CONVERSATION_CHARS);
+        if (body.sentAt !== undefined && body.sentAt !== null) {
+            if (typeof body.sentAt !== "string" || Number.isNaN(Date.parse(body.sentAt))) {
+                sendError(res, 400, "sentAt must be an ISO date", "INVALID_SENT_AT");
+                return;
+            }
+        }
+        const source = body.source === undefined ? "notification" : body.source;
+        if (!STYLE_SOURCES.includes(source)) {
+            sendError(
+                res,
+                400,
+                "source must be one of: " + STYLE_SOURCES.join(", "),
+                "INVALID_SOURCE",
+            );
+            return;
+        }
+
+        let result;
+        try {
+            result = styleStore.add({
+                app,
+                conversation,
+                text,
+                sentAt: body.sentAt ?? null,
+                source,
+            });
+        } catch (err) {
+            sendError(
+                res,
+                400,
+                (err && err.message) || "invalid style sample",
+                "INVALID_STYLE_SAMPLE",
+            );
+            return;
+        }
+        sendJson(res, result.created ? 201 : 200, {
+            sample: result.sample,
+            duplicate: !result.created,
+        });
+    }
+
+    function getStyleSamples(req, res) {
+        if (!styleStore) {
+            sendError(res, 503, "style samples are not configured", "STYLE_UNAVAILABLE");
+            return;
+        }
+        const app = queryValue(req, "app") ?? "";
+        if (!isValidAppId(app)) {
+            sendError(res, 400, "app must be an id or package name", "INVALID_APP");
+            return;
+        }
+        const conversation = (queryValue(req, "conversation") ?? "")
+            .trim()
+            .slice(0, MAX_STYLE_CONVERSATION_CHARS);
+        if (conversation.length === 0) {
+            sendError(res, 400, "conversation is required", "INVALID_CONVERSATION");
+            return;
+        }
+        const counts = styleStore.counts(app, conversation);
+        const samples = styleStore.recentFor(app, conversation, 5).map((sample) => ({
+            text: sample.text,
+            sentAt: sample.sentAt,
+            source: sample.source,
+            receivedAt: sample.receivedAt,
+        }));
+        sendJson(res, 200, { app, conversation, counts, samples });
     }
 
     async function changeState(req, res, id) {
@@ -805,7 +1179,31 @@ export function createInboxRoutes({
             sendError(res, 404, "inbox item not found", "NOT_FOUND");
             return;
         }
-        sendJson(res, 200, { item });
+
+        // notify-flow T8: marking the newest item handled/replied must close the
+        // WHOLE open stack of that chat, superseded entries included, so a
+        // conversation never stays half-open.
+        let closed = 0;
+        if (state === "handled" || state === "replied") {
+            try {
+                closed = store.closeConversation(
+                    item.app,
+                    item.conversation,
+                    state,
+                    stamp(),
+                ).length;
+            } catch {
+                closed = 0;
+            }
+            if (digestStore) {
+                try {
+                    digestStore.remove(item.app, item.conversation);
+                } catch {
+                    // The items are closed; a stale digest is pruned on restart.
+                }
+            }
+        }
+        sendJson(res, 200, { item, closed });
     }
 
     function retryAnalysis(req, res, id) {
@@ -816,6 +1214,17 @@ export function createInboxRoutes({
         const existing = store.get(id);
         if (!existing) {
             sendError(res, 404, "inbox item not found", "NOT_FOUND");
+            return;
+        }
+        // notify-flow T1: a group never runs per message; retry refreshes the
+        // conversation digest instead.
+        if (existing.isGroup === true) {
+            try {
+                enqueueConversationDigest(existing.app, existing.conversation);
+            } catch {
+                // The group timer will try again; the item still stands.
+            }
+            sendJson(res, 202, { item: existing });
             return;
         }
         let item;
@@ -829,7 +1238,8 @@ export function createInboxRoutes({
             sendError(res, 500, shortError(err), "INTERNAL");
             return;
         }
-        enqueueAnalysis(id);
+        // Analyze the whole open stack of this conversation immediately.
+        enqueueStackAnalysis(existing.app, existing.conversation);
         sendJson(res, 202, { item });
     }
 
@@ -1231,7 +1641,10 @@ export function createInboxRoutes({
                 return;
             }
             const related = store.related(current, RELATED_CONTEXT_LIMIT);
-            const context = buildAlertContext(current, related);
+            const styleSamples = styleStore
+                ? styleStore.forPrompt(current.app, current.conversation)
+                : [];
+            const context = buildAlertContext(current, related, styleSamples);
 
             const startedAt = stamp();
             const token = (interactionTokens.get(id) ?? 0) + 1;
@@ -1333,6 +1746,7 @@ export function createInboxRoutes({
             model: config.model,
             effort: config.effort,
             proactive: config.proactive !== false,
+            groupDigestMinutes: config.groupDigestMinutes,
             agents: AGENTS,
             efforts: EFFORTS,
         });
@@ -1366,6 +1780,7 @@ export function createInboxRoutes({
             model: config.model,
             effort: config.effort,
             proactive: config.proactive !== false,
+            groupDigestMinutes: config.groupDigestMinutes,
             agents: AGENTS,
             efforts: EFFORTS,
         });
@@ -1409,7 +1824,7 @@ export function createInboxRoutes({
         }
     }
 
-    return async function handleInboxRoute(req, res, pathname) {
+    async function handleInboxRoute(req, res, pathname) {
         if (pathname !== PREFIX && !pathname.startsWith(PREFIX + "/")) return false;
         const parts = pathname.slice(PREFIX.length).split("/").filter(Boolean);
         if (parts.length > 2) return false;
@@ -1431,6 +1846,20 @@ export function createInboxRoutes({
                 return true;
             }
             await createMessage(req, res);
+            return true;
+        }
+
+        // GET/POST /inbox/style-samples (notify-flow T10)
+        if (parts.length === 1 && parts[0] === "style-samples") {
+            if (req.method === "POST") {
+                await postStyleSample(req, res);
+                return true;
+            }
+            if (req.method === "GET") {
+                getStyleSamples(req, res);
+                return true;
+            }
+            methodNotAllowed(res, "GET, POST");
             return true;
         }
 
@@ -1522,5 +1951,16 @@ export function createInboxRoutes({
         }
 
         return false;
+    }
+
+    // notify-flow T1: the group digest timer calls this without HTTP.
+    handleInboxRoute.runGroupDigests = runGroupDigests;
+    // Test/lifecycle seam: cancel pending quiet timers and await the serial
+    // queue, so a shutdown or a test cleanup never races an inbox write.
+    handleInboxRoute.stop = () => {
+        for (const timer of stackTimers.values()) clearTimeout(timer);
+        stackTimers.clear();
     };
+    handleInboxRoute.drain = () => queueTail;
+    return handleInboxRoute;
 }

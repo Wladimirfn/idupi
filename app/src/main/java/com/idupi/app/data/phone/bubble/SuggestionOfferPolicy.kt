@@ -13,6 +13,9 @@ data class SuggestionOffer(
     val text: String,
     val packageName: String,
     val createdAtMillis: Long,
+    /** Conversation the suggestion came from (empty when unknown). */
+    val app: String = "",
+    val conversation: String = "",
 )
 
 /** Why a pending suggestion is dropped before the chip was shown. */
@@ -58,13 +61,21 @@ object SuggestionOfferPolicy {
     /** How long a bubble shown only for this suggestion may stay up. */
     const val TEMPORARY_SESSION_MILLIS = 120_000L
 
-    fun create(text: String, packageName: String, nowMillis: Long): SuggestionOffer? {
+    fun create(
+        text: String,
+        packageName: String,
+        nowMillis: Long,
+        app: String = "",
+        conversation: String = "",
+    ): SuggestionOffer? {
         val suggestion = text.trim()
         if (suggestion.isEmpty()) return null
         return SuggestionOffer(
             text = suggestion,
             packageName = packageName.trim(),
             createdAtMillis = nowMillis,
+            app = app.trim(),
+            conversation = conversation.trim(),
         )
     }
 
@@ -92,6 +103,33 @@ object SuggestionOfferPolicy {
         accessibilityConnected: Boolean,
     ): SuggestionDecision {
         if (expired(offer, nowMillis)) return SuggestionDecision.Drop(SuggestionDropReason.EXPIRED)
+        val ready = targetForeground || ready(offer, nowMillis)
+        return gate(
+            ready = ready,
+            bubbleVisible = bubbleVisible,
+            bubbleExpanded = bubbleExpanded,
+            bubbleEnabled = bubbleEnabled,
+            phoneControlEnabled = phoneControlEnabled,
+            keyguardLocked = keyguardLocked,
+            accessibilityConnected = accessibilityConnected,
+        )
+    }
+
+    /**
+     * Shared gate for both the F1 suggestion and the Navi rows: no overlay
+     * above the keyguard, phone control and accessibility are required, a
+     * hidden bubble with the owner's setting off gets a temporary session, and
+     * an expanded panel waits for its collapse.
+     */
+    fun gate(
+        ready: Boolean,
+        bubbleVisible: Boolean,
+        bubbleExpanded: Boolean,
+        bubbleEnabled: Boolean,
+        phoneControlEnabled: Boolean,
+        keyguardLocked: Boolean,
+        accessibilityConnected: Boolean,
+    ): SuggestionDecision {
         if (!accessibilityConnected) {
             return SuggestionDecision.Drop(SuggestionDropReason.ACCESSIBILITY_OFF)
         }
@@ -99,7 +137,6 @@ object SuggestionOfferPolicy {
         if (!phoneControlEnabled) {
             return SuggestionDecision.Drop(SuggestionDropReason.PHONE_CONTROL_OFF)
         }
-        val ready = targetForeground || ready(offer, nowMillis)
         if (bubbleVisible) {
             if (bubbleExpanded) return SuggestionDecision.Wait
             return if (ready) SuggestionDecision.Show else SuggestionDecision.Wait

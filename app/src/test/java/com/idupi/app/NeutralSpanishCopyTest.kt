@@ -109,6 +109,7 @@ class NeutralSpanishCopyTest {
      */
     private val inputVocabularyExemptions = mapOf(
         "BubbleVoiceConfirm.kt" to setOf("dale"),
+        "ApprovalAnswerClassifier.kt" to setOf("dale"),
     )
 
     private fun violationsInKotlinStrings(file: File): List<String> {
