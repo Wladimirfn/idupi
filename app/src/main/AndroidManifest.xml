@@ -61,6 +61,7 @@
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
     <uses-permission android:name="android.permission.health.READ_WEIGHT" />
     <uses-permission android:name="android.permission.health.WRITE_WEIGHT" />
+    <uses-permission android:name="android.permission.health.WRITE_HEART_RATE" />
     <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION" />
     <!-- Xiaomi S200 scale (polish round T6): passive MiBeacon listening.
          Android 12+ uses the nearby-devices permissions; BLUETOOTH_SCAN is

@@ -1,8 +1,8 @@
 package com.idupi.app.data.health.scale
 
 /**
- * MiBeacon v2+ service data from the Xiaomi Smart Scale S200 (polish round
- * T6). Frame layout follows the `xiaomi-ble` parser:
+ * MiBeacon v2+ service data from a Xiaomi scale (S200, S400/S400 Pro, S800).
+ * Frame layout follows the `xiaomi-ble` parser:
  *
  * ```
  * frame control (2 LE) | product id (2 LE) | counter (1) |
@@ -28,6 +28,9 @@ object MiBeacon {
 
     /** Encrypted object carrying profile, weight and timestamp. */
     const val OBJECT_WEIGHT = 0x4E16
+
+    /** S400 / S400 Pro body-composition object. */
+    const val OBJECT_BODY_COMPOSITION = 0x6E16
 
     internal const val MIN_LENGTH = 5
 
@@ -87,6 +90,7 @@ object MiBeacon {
             rawLength = serviceData.size,
             rawHex = rawHex,
             isS200 = productId in S200_PRODUCT_IDS,
+            macBytes = header.mac,
         )
     }
 
@@ -168,4 +172,6 @@ data class MiBeaconFrame(
     /** Service data hex with the embedded MAC blanked. */
     val rawHex: String,
     val isS200: Boolean,
+    /** Effective MAC bytes for key lookup; never rendered or logged. */
+    internal val macBytes: ByteArray? = null,
 )

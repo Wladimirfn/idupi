@@ -12,6 +12,8 @@ data class ScaleFrameRecord(
     val rawHex: String,
     val isS200: Boolean,
     val capturedAtMillis: Long,
+    /** `FE95`, `0x181D` or `0x181B`. */
+    val source: String = "FE95",
 )
 
 /**
@@ -43,10 +45,11 @@ class ScaleFrameLog(private val max: Int = MAX_FRAMES) {
 
         /** Plain-text block for "Copiar"; the MAC is only its last two bytes. */
         fun copyText(frames: List<ScaleFrameRecord>): String = buildString {
-            appendLine("# IDUPI Xiaomi S200 capture (MAC redacted)")
-            appendLine("# product fc counter len encrypted object mac raw")
+            appendLine("# IDUPI Xiaomi scale capture (MAC redacted)")
+            appendLine("# source product fc counter len encrypted object mac raw")
             frames.forEachIndexed { index, frame ->
                 append(index + 1)
+                append(" source=").append(frame.source)
                 append(" product=0x").append("%04X".format(frame.productId))
                 append(" fc=0x").append("%04X".format(frame.frameControl))
                 append(" counter=").append(frame.counter)

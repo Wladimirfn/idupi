@@ -11,15 +11,27 @@ import android.os.ParcelUuid
 import android.util.Log
 
 /**
- * Passive MiBeacon listener for the S200 (polish round T6).
+ * One low-latency scan for every supported Xiaomi scale advertisement (T3):
+ * the plaintext Mi Smart Scale (0x181D) and Body Composition (0x181B)
+ * services and the MiBeacon FE95 frames (S200, S400/S400 Pro, S800).
  *
- * It never connects: it asks the stack for low-latency BLE scans for [DURATION_MS]
- * and keeps only results whose service data is under UUID 0xFE95. The MAC is
- * passed to the parser as bytes and is never logged.
+ * It never connects: it asks the stack for low-latency BLE scans for
+ * [DURATION_MS] and reports each matching service data record. The address is
+ * passed along for key selection; it is never logged and never shown whole.
  */
 class XiaomiScaleScanner(
     private val context: Context,
-    private val onFrame: (frame: MiBeaconFrame, raw: ByteArray, address: ByteArray?) -> Unit,
+    private val onMiFrame: (
+        frame: MiBeaconFrame,
+        raw: ByteArray,
+        address: ByteArray?,
+        addressHex: String?,
+    ) -> Unit,
+    private val onPlainFrame: (
+        serviceUuid: String,
+        data: ByteArray,
+        addressHex: String?,
+    ) -> Unit,
     private val onStopped: (reason: String?) -> Unit,
 ) {
 
@@ -32,10 +44,18 @@ class XiaomiScaleScanner(
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             if (!running) return
             val record = result.scanRecord ?: return
-            val serviceData = record.getServiceData(SERVICE_UUID) ?: return
-            val address = addressBytes(result.device?.address)
-            val frame = MiBeacon.parse(serviceData, address) ?: return
-            onFrame(frame, serviceData, address)
+            val address = result.device?.address
+            val addressBytes = addressBytes(address)
+            SERVICE_UUIDS.forEach { uuid ->
+                val data = runCatching { record.getServiceData(uuid) }.getOrNull()
+                    ?: return@forEach
+                if (uuid == MIBEACON_UUID) {
+                    val frame = MiBeacon.parse(data, addressBytes) ?: return@forEach
+                    onMiFrame(frame, data, addressBytes, address)
+                } else {
+                    onPlainFrame(uuid.uuid.toString(), data, address)
+                }
+            }
         }
 
         override fun onScanFailed(errorCode: Int) {
@@ -99,6 +119,11 @@ class XiaomiScaleScanner(
     companion object {
         private const val TAG = "IdupiScale"
         const val DURATION_MS = 60_000L
-        val SERVICE_UUID: ParcelUuid = ParcelUuid.fromString(MiBeacon.SERVICE_UUID)
+        val SERVICE_UUIDS: List<ParcelUuid> = listOf(
+            ParcelUuid.fromString(XiaomiScaleModels.SERVICE_MI_SCALE),
+            ParcelUuid.fromString(XiaomiScaleModels.SERVICE_BODY_COMPOSITION),
+            ParcelUuid.fromString(MiBeacon.SERVICE_UUID),
+        )
+        private val MIBEACON_UUID = ParcelUuid.fromString(MiBeacon.SERVICE_UUID)
     }
 }
