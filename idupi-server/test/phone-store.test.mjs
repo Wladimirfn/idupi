@@ -1793,7 +1793,7 @@ test("devices do accepts the Xiaomi value actions (T5)", () => {
         ["action", "a"],
         ["action", "UPPER"],
         ["action", "reset filter"],
-        ["action", "x".repeat(41)],
+        ["action", "x".repeat(61)],
         ["action", undefined],
     ];
     for (const [action, value] of invalid) {

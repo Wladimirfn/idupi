@@ -314,7 +314,7 @@ clear text when the model lacks that control:
 | `fan_level` | an integer (`^\d{1,3}$`) | Set the fan level |
 | `brightness` | an integer 1..100 | Set the brightness on a lamp |
 | `target_temperature` | an integer 16..32 | Set the target temperature in °C |
-| `action` | a spec slug (`^[a-z0-9_-]{2,40}$`) | Run one device action, for example `toggle` or `reset-filter-life` |
+| `action` | a spec slug (`^[a-z0-9._-]{2,60}$`, same as the phone) | Run one device action, for example `toggle` or `reset-filter-life` |
 
 `id` is the stable id from `devices list` (1..120 chars); the phone also
 resolves a name like contacts. `devices list` prints one line per device with

@@ -222,7 +222,7 @@ export const DEVICE_KEY_PATTERN = /^[a-z0-9.\-]{3,60}$/;
 // Xiaomi rows (T5): `get` reads one device, optionally one sensor key; `do`
 // takes the MiOT vocabulary with a value drawn from the device's own spec.
 export const DEVICE_SENSOR_PATTERN = /^[A-Za-z0-9._-]{2,40}$/;
-export const DEVICE_ACTION_SLUG_PATTERN = /^[a-z0-9_-]{2,40}$/;
+export const DEVICE_ACTION_SLUG_PATTERN = /^[a-z0-9._-]{2,60}$/;
 export const DEVICE_BRIGHTNESS_MIN = 1;
 export const DEVICE_BRIGHTNESS_MAX = 100;
 export const DEVICE_TARGET_TEMPERATURE_MIN = 16;
