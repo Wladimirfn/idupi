@@ -77,15 +77,6 @@ internal fun healthSummary(state: HealthSettingsState): String = when {
     else -> "Health Connect no está en el teléfono"
 }
 
-/** Row summary of "Cuenta Xiaomi": imported devices, stored keys, or none. */
-internal fun xiaomiAccountSummary(importedDevices: Int, storedKeys: Int): String = when {
-    importedDevices == 1 -> "1 dispositivo importado"
-    importedDevices > 1 -> "$importedDevices dispositivos importados"
-    storedKeys == 1 -> "1 llave guardada"
-    storedKeys > 1 -> "$storedKeys llaves guardadas"
-    else -> "Sin conectar"
-}
-
 /** Fixed copy of the "Ayuda y comandos" hub row. */
 internal const val HELP_CATEGORY_SUMMARY = "Referencia de comandos de la PC"
 

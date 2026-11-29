@@ -14,12 +14,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Adb
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
@@ -56,11 +56,15 @@ import com.idupi.app.domain.model.contrastRatioArgb
 import com.idupi.app.domain.model.isLowContrast
 import com.idupi.app.domain.model.relativeLuminance
 import com.idupi.app.ui.screens.settings.ACTIONS_CATEGORY_SUMMARY
+import com.idupi.app.ui.screens.settings.AccountProviderKind
+import com.idupi.app.ui.screens.settings.AccountsSection
 import com.idupi.app.ui.screens.settings.COLORS_EXPANDED_ON_ENTRY
 import com.idupi.app.ui.screens.settings.HELP_CATEGORY_SUMMARY
 import com.idupi.app.ui.screens.settings.SettingsCategoryRow
 import com.idupi.app.ui.screens.settings.SettingsRoute
 import com.idupi.app.ui.screens.settings.SettingsSubScreen
+import com.idupi.app.ui.screens.settings.accountsHubRows
+import com.idupi.app.ui.screens.settings.accountsHubSummary
 import com.idupi.app.ui.screens.settings.alertsSummary
 import com.idupi.app.ui.screens.settings.appearanceSummary
 import com.idupi.app.ui.screens.settings.back
@@ -69,7 +73,6 @@ import com.idupi.app.ui.screens.settings.connectionSummary
 import com.idupi.app.ui.screens.settings.healthSummary
 import com.idupi.app.ui.screens.settings.nextColorsExpanded
 import com.idupi.app.ui.screens.settings.phoneAssistantSummary
-import com.idupi.app.ui.screens.settings.xiaomiAccountSummary
 import com.idupi.app.ui.theme.AppShapes
 import com.idupi.app.ui.theme.AppSpacing
 import com.idupi.app.ui.theme.AppTypography
@@ -111,6 +114,7 @@ fun SettingsScreen(
     onNavigateToHome: () -> Unit
 ) {
     val themeSettings by mainViewModel.themeSettings.collectAsState()
+    val xiaomiState by xiaomiViewModel.state.collectAsState()
 
     val context = LocalContext.current
     val connectionStorage = remember { ConnectionStorage(context) }
@@ -124,6 +128,7 @@ fun SettingsScreen(
     // stale or unknown value after a future route is renamed.
     var routeName by rememberSaveable { mutableStateOf(SettingsRoute.Hub.name) }
     val route = SettingsRoute.fromName(routeName)
+    var pendingXiaomiSignIn by remember { mutableStateOf(false) }
     val goBack: () -> Unit = {
         back(route)?.let { routeName = it.name }
     }
@@ -185,8 +190,40 @@ fun SettingsScreen(
         SettingsRoute.Health -> SettingsSubScreen("Salud", onBack = goBack) {
             HealthSection(healthViewModel)
         }
-        SettingsRoute.XiaomiAccount -> SettingsSubScreen("Cuenta Xiaomi", onBack = goBack) {
-            XiaomiAccountSection(xiaomiViewModel)
+        SettingsRoute.Accounts -> SettingsSubScreen("Cuentas", onBack = goBack) {
+            AccountsSection(
+                rows = accountsHubRows(
+                    importedDevices = xiaomiState.importedDevices.size,
+                    storedKeys = xiaomiState.storedKeys.byMac.size +
+                        if (xiaomiState.storedKeys.defaultKey != null) 1 else 0,
+                    lastImportAtMillis = xiaomiState.lastImportAtMillis,
+                ),
+                onOpenProvider = { openRoute(SettingsRoute.XiaomiAccount) },
+                onConnect = { provider ->
+                    if (provider == AccountProviderKind.XIAOMI) {
+                        pendingXiaomiSignIn = true
+                        openRoute(SettingsRoute.XiaomiAccount)
+                    }
+                },
+                onReimport = { provider ->
+                    if (provider == AccountProviderKind.XIAOMI) {
+                        pendingXiaomiSignIn = true
+                        openRoute(SettingsRoute.XiaomiAccount)
+                    }
+                },
+                onRemove = { provider ->
+                    if (provider == AccountProviderKind.XIAOMI) {
+                        xiaomiViewModel.removeAllXiaomi()
+                    }
+                },
+            )
+        }
+        SettingsRoute.XiaomiAccount -> SettingsSubScreen("Xiaomi", onBack = goBack) {
+            XiaomiAccountSection(
+                viewModel = xiaomiViewModel,
+                autoStartSignIn = pendingXiaomiSignIn,
+                onAutoStartConsumed = { pendingXiaomiSignIn = false },
+            )
         }
         SettingsRoute.Actions -> SettingsSubScreen("Acciones y seguridad", onBack = goBack) {
             ActionsSection(
@@ -314,14 +351,17 @@ private fun SettingsHub(
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.Link,
-                title = "Cuenta Xiaomi",
-                summary = xiaomiAccountSummary(
-                    importedDevices = xiaomiState.importedDevices.size,
-                    storedKeys = xiaomiState.storedKeys.byMac.size +
-                        if (xiaomiState.storedKeys.defaultKey != null) 1 else 0,
+                icon = Icons.Default.AccountCircle,
+                title = "Cuentas",
+                summary = accountsHubSummary(
+                    accountsHubRows(
+                        importedDevices = xiaomiState.importedDevices.size,
+                        storedKeys = xiaomiState.storedKeys.byMac.size +
+                            if (xiaomiState.storedKeys.defaultKey != null) 1 else 0,
+                        lastImportAtMillis = xiaomiState.lastImportAtMillis,
+                    ),
                 ),
-                onClick = { onOpenRoute(SettingsRoute.XiaomiAccount) },
+                onClick = { onOpenRoute(SettingsRoute.Accounts) },
             )
 
             SettingsCategoryRow(

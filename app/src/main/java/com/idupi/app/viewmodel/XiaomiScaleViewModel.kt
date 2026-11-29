@@ -659,7 +659,7 @@ class XiaomiScaleViewModel(application: Application) : AndroidViewModel(applicat
 
         const val ENCRYPTED_MESSAGE =
             "La pesa envía el peso cifrado. Importa la clave de su MAC desde Ajustes > " +
-                "Cuenta Xiaomi o pega el bindkey de 32 caracteres."
+                "Cuentas > Xiaomi o pega el bindkey de 32 caracteres."
 
         const val NO_SCALE_MESSAGE =
             "No se detectó ninguna pesa Xiaomi. Acércala al teléfono y vuelve a intentar."
