@@ -140,6 +140,11 @@ dependencies {
     // client that can trust the TV's self-signed certificate on its LAN host.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
+    // Accounts hub (T8): Xiaomi's own login page runs in an in-app WebView, and
+    // the Google handoff opens the QR login link in a Custom Tab so the
+    // browser's Google session works (WebViews get `disallowed_useragent`).
+    implementation("androidx.browser:browser:1.8.0")
+
     // Health Connect (phone-health T2): the phone reads steps, heart rate,
     // sleep and friends from the platform store. Pinned to the last stable
     // release; alpha/beta builds are not a base for a health data reader.

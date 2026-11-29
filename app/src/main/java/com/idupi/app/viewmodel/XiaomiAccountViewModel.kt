@@ -9,10 +9,13 @@ import com.idupi.app.data.xiaomi.cloud.PasswordLoginResult
 import com.idupi.app.data.xiaomi.cloud.QrStartResult
 import com.idupi.app.data.xiaomi.cloud.XiaomiCloudClient
 import com.idupi.app.data.xiaomi.cloud.XiaomiDeviceCandidate
+import com.idupi.app.data.xiaomi.cloud.XiaomiDiag
 import com.idupi.app.data.xiaomi.cloud.XiaomiExtractorParser
 import com.idupi.app.data.xiaomi.cloud.XiaomiLog
 import com.idupi.app.data.xiaomi.cloud.XiaomiLoginClient
 import com.idupi.app.data.xiaomi.cloud.XiaomiSession
+import com.idupi.app.data.xiaomi.cloud.XiaomiWebChallengeType
+import com.idupi.app.data.xiaomi.store.XiaomiAccountMetaStore
 import com.idupi.app.data.xiaomi.store.XiaomiBleKeyStore
 import com.idupi.app.data.xiaomi.store.XiaomiBleKeys
 import com.idupi.app.data.xiaomi.store.XiaomiDeviceStore
@@ -32,17 +35,26 @@ enum class XiaomiAccountStage {
     QR,
     PASSWORD,
     CAPTCHA,
-    EMAIL_CODE,
     SCANNING,
     CANDIDATES,
 }
 
 /**
- * State of Ajustes > Cuenta Xiaomi.
+ * Requests the in-app WebView for a Xiaomi verification the password flow
+ * could not complete (T8). The screen opens [url] and keeps the challenge type
+ * for the diagnostics.
+ */
+data class XiaomiWebLoginRequest(
+    val url: String,
+    val challengeType: XiaomiWebChallengeType,
+)
+
+/**
+ * State of Ajustes > Cuentas > Xiaomi.
  *
  * Transient login data (password, its hash, ssecurity, serviceToken, raw
- * responses) never enters this state or the disk. The QR image and link live in
- * memory only while the screen polls.
+ * responses, cookies) never enters this state or the disk. The QR image and
+ * link live in memory only while the screen polls.
  */
 data class XiaomiAccountState(
     val stage: XiaomiAccountStage = XiaomiAccountStage.IDLE,
@@ -55,6 +67,9 @@ data class XiaomiAccountState(
     val importedDevices: List<XiaomiStoredDevice> = emptyList(),
     val storedKeys: XiaomiBleKeys = XiaomiBleKeys(),
     val scanProgress: String? = null,
+    val webLoginRequest: XiaomiWebLoginRequest? = null,
+    val browserLoginUrl: String? = null,
+    val lastImportAtMillis: Long? = null,
     val message: String? = null,
     val error: Boolean = false,
     val busy: Boolean = false,
@@ -66,15 +81,17 @@ sealed interface XiaomiImportOutcome {
 }
 
 /**
- * "Cuenta Xiaomi": links an account through the unofficial Xiaomi API (QR first,
- * password second), imports the selected devices and keeps only the device
- * keys, encrypted on this phone. The login session and the QR link are dropped
- * as soon as the device scan finishes.
+ * "Cuentas > Xiaomi": links an account through Xiaomi's own login page in an
+ * in-app WebView (T8), with QR and password as secondary routes, imports the
+ * selected devices and keeps only the device keys, encrypted on this phone.
+ * The login session, the cookies and the QR link are dropped as soon as the
+ * device scan finishes.
  */
 class XiaomiAccountViewModel(application: Application) : AndroidViewModel(application) {
 
     private val deviceStore = XiaomiDeviceStore(application)
     private val keyStore = XiaomiBleKeyStore(application)
+    private val metaStore = XiaomiAccountMetaStore(application)
 
     private var loginClient: XiaomiLoginClient? = null
     private var loginJob: Job? = null
@@ -93,13 +110,70 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             val devices = withContext(Dispatchers.IO) { deviceStore.load() }
             val keys = withContext(Dispatchers.IO) { keyStore.loadAll() }
-            _state.update { it.copy(importedDevices = devices, storedKeys = keys) }
+            val lastImport = withContext(Dispatchers.IO) { metaStore.lastImportAtMillis() }
+            _state.update {
+                it.copy(
+                    importedDevices = devices,
+                    storedKeys = keys,
+                    lastImportAtMillis = lastImport,
+                )
+            }
         }
     }
 
-    // --- Login --------------------------------------------------------------
+    // --- WebView login (primary) --------------------------------------------
 
-    fun startQrLogin() {
+    /**
+     * The WebView read `passToken` and `userId`; complete the session outside
+     * the WebView and run the same region scan the other routes use.
+     */
+    fun startPassTokenLogin(passToken: String, userId: String, deviceId: String?) {
+        cancelJobs()
+        val client = newLoginClient()
+        _state.update {
+            it.copy(
+                stage = XiaomiAccountStage.SCANNING,
+                scanProgress = "0/8",
+                busy = true,
+                webLoginRequest = null,
+                message = null,
+                error = false,
+            )
+        }
+        loginJob = viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    client.loginWithPassToken(passToken, userId, deviceId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LoginResult.Failure(QR_UNAVAILABLE)
+            }
+            when (result) {
+                is LoginResult.Success -> scanDevices(result.session)
+                is LoginResult.Failure -> fail(result.message)
+            }
+        }
+    }
+
+    /** A password challenge the state machine could not finish is done in the WebView. */
+    fun consumeWebLoginRequest() {
+        _state.update { it.copy(webLoginRequest = null) }
+    }
+
+    fun browserLoginOpened() {
+        _state.update { it.copy(browserLoginUrl = null) }
+    }
+
+    // --- QR and password (secondary) ---------------------------------------
+
+    fun startQrLogin() = startQrLogin(openInBrowser = false)
+
+    /** Google blocks sign-in inside WebViews; this route finishes it in a browser. */
+    fun startQrLoginInBrowser() = startQrLogin(openInBrowser = true)
+
+    private fun startQrLogin(openInBrowser: Boolean) {
         cancelJobs()
         val client = newLoginClient()
         _state.update {
@@ -109,6 +183,8 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
                 loginUrl = null,
                 captchaImage = null,
                 captchaWrongCode = false,
+                webLoginRequest = null,
+                browserLoginUrl = null,
                 message = null,
                 error = false,
                 busy = true,
@@ -129,6 +205,11 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
                         it.copy(
                             qrImage = start.challenge.image,
                             loginUrl = start.challenge.loginUrl,
+                            browserLoginUrl = if (openInBrowser) {
+                                start.challenge.loginUrl
+                            } else {
+                                null
+                            },
                             busy = false,
                         )
                     }
@@ -201,23 +282,6 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun submitEmailCode(code: String) {
-        if (code.isBlank()) return
-        val client = loginClient
-            ?: return fail("La verificación por correo venció. Vuelve a iniciar sesión.")
-        _state.update { it.copy(busy = true, message = null, error = false) }
-        loginJob = viewModelScope.launch {
-            val result = try {
-                withContext(Dispatchers.IO) { client.submitEmailCode(code) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                PasswordLoginResult.Failure(PASSWORD_UNAVAILABLE)
-            }
-            handlePasswordResult(result)
-        }
-    }
-
     fun cancelLogin() {
         cancelJobs()
         loginClient = null
@@ -229,6 +293,8 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
                 captchaImage = null,
                 captchaWrongCode = false,
                 scanProgress = null,
+                webLoginRequest = null,
+                browserLoginUrl = null,
                 busy = false,
                 message = null,
                 error = false,
@@ -255,12 +321,14 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
                     )
                 }
             }
-            is PasswordLoginResult.EmailCodeRequired -> {
+            is PasswordLoginResult.WebChallengeRequired -> {
+                XiaomiDiag.challenge(result.type)
                 _state.update {
                     it.copy(
-                        stage = XiaomiAccountStage.EMAIL_CODE,
+                        stage = XiaomiAccountStage.IDLE,
+                        webLoginRequest = XiaomiWebLoginRequest(result.url, result.type),
                         busy = false,
-                        message = "Xiaomi envió un código al correo de la cuenta.",
+                        message = null,
                         error = false,
                     )
                 }
@@ -360,9 +428,16 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
         }
         _state.update { it.copy(busy = true, message = null, error = false) }
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.IO) { importCandidates(chosen) }
+            val outcome = withContext(Dispatchers.IO) {
+                importCandidates(chosen).also { result ->
+                    if (result is XiaomiImportOutcome.Saved) {
+                        metaStore.recordImport(System.currentTimeMillis())
+                    }
+                }
+            }
             val devices = withContext(Dispatchers.IO) { deviceStore.load() }
             val keys = withContext(Dispatchers.IO) { keyStore.loadAll() }
+            val lastImport = withContext(Dispatchers.IO) { metaStore.lastImportAtMillis() }
             _state.update {
                 it.copy(
                     stage = XiaomiAccountStage.IDLE,
@@ -370,6 +445,7 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
                     selectedDids = emptySet(),
                     importedDevices = devices,
                     storedKeys = keys,
+                    lastImportAtMillis = lastImport,
                     busy = false,
                     message = when (outcome) {
                         is XiaomiImportOutcome.Saved -> outcome.message
@@ -456,11 +532,17 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
             return
         }
         viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) { keyStore.saveForMac(mac, key) }
+            val saved = withContext(Dispatchers.IO) {
+                keyStore.saveForMac(mac, key).also { ok ->
+                    if (ok) metaStore.recordImport(System.currentTimeMillis())
+                }
+            }
             val keys = withContext(Dispatchers.IO) { keyStore.loadAll() }
+            val lastImport = withContext(Dispatchers.IO) { metaStore.lastImportAtMillis() }
             _state.update {
                 it.copy(
                     storedKeys = keys,
+                    lastImportAtMillis = lastImport,
                     message = if (saved) {
                         "Llave guardada en este teléfono."
                     } else {
@@ -508,6 +590,41 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    /** "Quitar" from Ajustes > Cuentas: drop every imported device and key. */
+    fun removeAllXiaomi() {
+        cancelJobs()
+        loginClient = null
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                deviceStore.clear()
+                keyStore.clear()
+                metaStore.clear()
+            }
+            val devices = withContext(Dispatchers.IO) { deviceStore.load() }
+            val keys = withContext(Dispatchers.IO) { keyStore.loadAll() }
+            _state.update {
+                it.copy(
+                    stage = XiaomiAccountStage.IDLE,
+                    qrImage = null,
+                    loginUrl = null,
+                    captchaImage = null,
+                    captchaWrongCode = false,
+                    candidates = emptyList(),
+                    selectedDids = emptySet(),
+                    importedDevices = devices,
+                    storedKeys = keys,
+                    lastImportAtMillis = null,
+                    scanProgress = null,
+                    webLoginRequest = null,
+                    browserLoginUrl = null,
+                    busy = false,
+                    message = "Cuenta quitada. Se borraron los dispositivos y las llaves importadas.",
+                    error = false,
+                )
+            }
+        }
+    }
+
     fun clearMessage() {
         _state.update { it.copy(message = null, error = false) }
     }
@@ -530,6 +647,8 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
                 captchaImage = null,
                 captchaWrongCode = false,
                 scanProgress = null,
+                webLoginRequest = null,
+                browserLoginUrl = null,
                 busy = false,
                 message = message,
                 error = true,

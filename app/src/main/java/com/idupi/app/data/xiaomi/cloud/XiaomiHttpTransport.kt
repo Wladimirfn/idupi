@@ -53,6 +53,12 @@ interface XiaomiHttpTransport {
 
     /** Session cookie set by the login redirects, for example serviceToken. */
     fun cookie(name: String): String?
+
+    /**
+     * Injects a cookie the WebView already obtained (T8): passToken, userId and
+     * deviceId go into the one-attempt jar before the serviceLogin call.
+     */
+    fun setCookie(name: String, value: String)
 }
 
 /**
@@ -105,6 +111,8 @@ class OkHttpXiaomiTransport(
     }
 
     override fun cookie(name: String): String? = jar.value(name)
+
+    override fun setCookie(name: String, value: String) = jar.set(name, value)
 
     private fun requestBuilder(
         url: String,
@@ -178,18 +186,34 @@ class OkHttpXiaomiTransport(
 
     /**
      * One account per jar: name-keyed cookies, which is enough for the
-     * xiaomi.com and sts.api.io.mi.com hops of a single login.
+     * xiaomi.com and sts.api.io.mi.com hops of a single login. Values are kept
+     * as strings so the WebView's passToken/userId can seed the same jar.
      */
     private class SessionCookieJar : CookieJar {
-        private val cookies = linkedMapOf<String, Cookie>()
+        private val cookies = linkedMapOf<String, String>()
 
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-            for (cookie in cookies) this.cookies[cookie.name] = cookie
+            for (cookie in cookies) this.cookies[cookie.name] = cookie.value
         }
 
-        override fun loadForRequest(url: HttpUrl): List<Cookie> = cookies.values.toList()
+        override fun loadForRequest(url: HttpUrl): List<Cookie> = cookies.map { (name, value) ->
+            Cookie.Builder()
+                .name(name)
+                .value(value)
+                .domain(COOKIE_DOMAIN)
+                .path("/")
+                .build()
+        }
 
-        fun value(name: String): String? = cookies[name]?.value
+        fun value(name: String): String? = cookies[name]
+
+        fun set(name: String, value: String) {
+            cookies[name] = value
+        }
+
+        private companion object {
+            const val COOKIE_DOMAIN = "account.xiaomi.com"
+        }
     }
 
     private companion object {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +43,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.idupi.app.data.xiaomi.cloud.XiaomiDeviceCandidate
+import com.idupi.app.data.xiaomi.cloud.XiaomiWebNavigationPolicy
 import com.idupi.app.data.xiaomi.store.XiaomiStoredDevice
 import com.idupi.app.ui.screens.settings.SettingsCard
 import com.idupi.app.ui.theme.AppShapes
@@ -56,31 +59,81 @@ import com.idupi.app.viewmodel.XiaomiAccountStage
 import com.idupi.app.viewmodel.XiaomiAccountViewModel
 
 /**
- * Ajustes > Cuenta Xiaomi: link an account once (QR recommended, password with
- * captcha/email as alternatives), scan every region, import the selected
- * devices, paste the extractor's text, or store one BLE key by hand.
+ * Ajustes > Cuentas > Xiaomi.
+ *
+ * The primary route signs in through Xiaomi's own page in an in-app WebView
+ * (T8): Xiaomi asks for whatever it needs, and IDUPI only harvests the
+ * passToken/userId cookies to read the devices. QR, password, the extractor
+ * text and a manual key stay available under "Otras formas de vincular".
  *
  * Imported keys are encrypted on this phone; "Quitar" deletes them.
  */
 @Composable
-fun XiaomiAccountSection(viewModel: XiaomiAccountViewModel) {
+fun XiaomiAccountSection(
+    viewModel: XiaomiAccountViewModel,
+    autoStartSignIn: Boolean = false,
+    onAutoStartConsumed: () -> Unit = {},
+) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var pastedText by rememberSaveable { mutableStateOf("") }
     var manualMac by rememberSaveable { mutableStateOf("") }
     var manualKey by remember { mutableStateOf("") }
+    var webLoginOpen by rememberSaveable { mutableStateOf(false) }
+    var webLoginUrl by rememberSaveable { mutableStateOf(XiaomiWebNavigationPolicy.LOGIN_URL) }
 
-    SettingsSection {
+    fun openWebLogin(url: String) {
+        webLoginUrl = url
+        webLoginOpen = true
+    }
+
+    LaunchedEffect(autoStartSignIn) {
+        if (autoStartSignIn) {
+            openWebLogin(XiaomiWebNavigationPolicy.LOGIN_URL)
+            onAutoStartConsumed()
+        }
+    }
+
+    LaunchedEffect(state.webLoginRequest) {
+        val request = state.webLoginRequest ?: return@LaunchedEffect
+        openWebLogin(request.url)
+        viewModel.consumeWebLoginRequest()
+    }
+
+    LaunchedEffect(state.browserLoginUrl) {
+        val url = state.browserLoginUrl ?: return@LaunchedEffect
+        openBrowser(context, url)
+        viewModel.browserLoginOpened()
+    }
+
+    SettingsSection("INICIAR SESIÓN") {
         SettingsCard {
-            Text("Cómo funciona", style = AppTypography.titleSmall, color = TextPrimary)
             Text(
-                text = "La conexión usa la API no oficial de Xiaomi. IDUPI guarda solo las " +
-                    "llaves de tus dispositivos, cifradas en este teléfono; nunca tu contraseña. " +
-                    "«Quitar» borra las llaves importadas.",
+                text = "Iniciar sesión en Xiaomi",
+                style = AppTypography.bodyLarge,
+                color = TextPrimary,
+            )
+            Text(
+                text = "Se abre la página de Xiaomi: completa lo que te pida (contraseña, " +
+                    "Google, código o captcha) y IDUPI importa tus dispositivos sola. " +
+                    "IDUPI guarda solo las llaves de tus dispositivos, cifradas en este " +
+                    "teléfono; nunca tu contraseña.",
                 style = AppTypography.bodySmall,
                 color = TextSecondary,
             )
+            Button(
+                onClick = { openWebLogin(XiaomiWebNavigationPolicy.LOGIN_URL) },
+                enabled = !state.busy,
+                shape = AppShapes.button,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PrimaryIndigo,
+                    contentColor = Color.White,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Iniciar sesión en Xiaomi", style = AppTypography.bodySmall)
+            }
             Text(
                 text = "Basado en Xiaomi Cloud Tokens Extractor (MIT).",
                 style = AppTypography.labelSmall,
@@ -98,16 +151,77 @@ fun XiaomiAccountSection(viewModel: XiaomiAccountViewModel) {
         )
     }
 
-    SettingsSection("CONECTAR") {
+    if (state.stage == XiaomiAccountStage.SCANNING) {
+        SettingsSection("BUSCANDO DISPOSITIVOS") {
+            SettingsCard {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = PrimaryIndigo,
+                    trackColor = SlateBorder,
+                )
+                Text(
+                    text = "Consultando las ocho regiones de Xiaomi… " +
+                        (state.scanProgress ?: ""),
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary,
+                )
+            }
+        }
+    }
+
+    if (state.candidates.isNotEmpty()) {
+        SettingsSection("DISPOSITIVOS ENCONTRADOS") {
+            SettingsCard {
+                Text(
+                    text = "Elige los que quieras importar.",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                    TextButton(onClick = { viewModel.setAllCandidatesSelected(true) }) {
+                        Text("Todos", style = AppTypography.labelSmall, color = PrimaryIndigo)
+                    }
+                    TextButton(onClick = { viewModel.setAllCandidatesSelected(false) }) {
+                        Text("Ninguno", style = AppTypography.labelSmall, color = PrimaryIndigo)
+                    }
+                }
+                for (candidate in state.candidates) {
+                    CandidateRow(
+                        candidate = candidate,
+                        selected = candidate.did in state.selectedDids,
+                        onSelectedChange = { selected ->
+                            viewModel.toggleCandidate(candidate.did, selected)
+                        },
+                    )
+                }
+                Button(
+                    onClick = viewModel::importSelected,
+                    enabled = state.selectedDids.isNotEmpty() && !state.busy,
+                    shape = AppShapes.button,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryIndigo,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text(
+                        text = "Importar seleccionados (${state.selectedDids.size})",
+                        style = AppTypography.bodySmall,
+                    )
+                }
+            }
+        }
+    }
+
+    SettingsSection("OTRAS FORMAS DE VINCULAR") {
         SettingsCard {
             Text(
-                text = "Conectar con QR (recomendado)",
+                text = "Conectar con QR",
                 style = AppTypography.bodyLarge,
                 color = TextPrimary,
             )
             Text(
                 text = "Escanea el código con la app Mi Home y confirma el inicio de sesión " +
-                    "en el teléfono.",
+                    "en el teléfono. También puedes abrirlo en el navegador.",
                 style = AppTypography.bodySmall,
                 color = TextSecondary,
             )
@@ -177,9 +291,7 @@ fun XiaomiAccountSection(viewModel: XiaomiAccountViewModel) {
                 )
             }
 
-            if (showPassword || state.stage == XiaomiAccountStage.CAPTCHA ||
-                state.stage == XiaomiAccountStage.EMAIL_CODE
-            ) {
+            if (showPassword || state.stage == XiaomiAccountStage.CAPTCHA) {
                 PasswordLoginForm(
                     stage = state.stage,
                     busy = state.busy,
@@ -187,69 +299,7 @@ fun XiaomiAccountSection(viewModel: XiaomiAccountViewModel) {
                     captchaWrongCode = state.captchaWrongCode,
                     onSubmit = viewModel::startPasswordLogin,
                     onSubmitCaptcha = viewModel::submitCaptcha,
-                    onSubmitEmailCode = viewModel::submitEmailCode,
                 )
-            }
-        }
-    }
-
-    if (state.stage == XiaomiAccountStage.SCANNING) {
-        SettingsSection("BUSCANDO DISPOSITIVOS") {
-            SettingsCard {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = PrimaryIndigo,
-                    trackColor = SlateBorder,
-                )
-                Text(
-                    text = "Consultando las ocho regiones de Xiaomi… " +
-                        (state.scanProgress ?: ""),
-                    style = AppTypography.bodySmall,
-                    color = TextSecondary,
-                )
-            }
-        }
-    }
-
-    if (state.candidates.isNotEmpty()) {
-        SettingsSection("DISPOSITIVOS ENCONTRADOS") {
-            SettingsCard {
-                Text(
-                    text = "Elige los que quieras importar.",
-                    style = AppTypography.bodySmall,
-                    color = TextSecondary,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
-                    TextButton(onClick = { viewModel.setAllCandidatesSelected(true) }) {
-                        Text("Todos", style = AppTypography.labelSmall, color = PrimaryIndigo)
-                    }
-                    TextButton(onClick = { viewModel.setAllCandidatesSelected(false) }) {
-                        Text("Ninguno", style = AppTypography.labelSmall, color = PrimaryIndigo)
-                    }
-                }
-                for (candidate in state.candidates) {
-                    CandidateRow(
-                        candidate = candidate,
-                        selected = candidate.did in state.selectedDids,
-                        onSelectedChange = { selected ->
-                            viewModel.toggleCandidate(candidate.did, selected)
-                        },
-                    )
-                }
-                Button(
-                    onClick = viewModel::importSelected,
-                    enabled = state.selectedDids.isNotEmpty() && !state.busy,
-                    shape = AppShapes.button,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryIndigo,
-                        contentColor = Color.White,
-                    ),
-                ) {
-                    Text(
-                        text = "Importar seleccionados (${state.selectedDids.size})",
-                        style = AppTypography.bodySmall,
-                    )
-                }
             }
         }
     }
@@ -352,6 +402,25 @@ fun XiaomiAccountSection(viewModel: XiaomiAccountViewModel) {
             }
         }
     }
+
+    if (webLoginOpen) {
+        XiaomiWebLoginSheet(
+            initialUrl = webLoginUrl,
+            onCookies = { cookies ->
+                webLoginOpen = false
+                viewModel.startPassTokenLogin(
+                    passToken = cookies.passToken,
+                    userId = cookies.userId,
+                    deviceId = cookies.deviceId,
+                )
+            },
+            onBrowserLogin = {
+                webLoginOpen = false
+                viewModel.startQrLoginInBrowser()
+            },
+            onDismiss = { webLoginOpen = false },
+        )
+    }
 }
 
 @Composable
@@ -362,12 +431,10 @@ private fun PasswordLoginForm(
     captchaWrongCode: Boolean,
     onSubmit: (String, String) -> Unit,
     onSubmitCaptcha: (String) -> Unit,
-    onSubmitEmailCode: (String) -> Unit,
 ) {
     var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var captchaCode by remember { mutableStateOf("") }
-    var emailCode by remember { mutableStateOf("") }
 
     Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
         OutlinedTextField(
@@ -388,7 +455,8 @@ private fun PasswordLoginForm(
             modifier = Modifier.fillMaxWidth(),
         )
         Text(
-            text = "Tu contraseña se usa solo para pedir la sesión; no se guarda.",
+            text = "Tu contraseña se usa solo para pedir la sesión; no se guarda. " +
+                "Si Xiaomi pide otra verificación, se abre su página aquí mismo.",
             style = AppTypography.labelSmall,
             color = TextSecondary,
         )
@@ -451,37 +519,6 @@ private fun PasswordLoginForm(
                 ),
             ) {
                 Text("Verificar captcha", style = AppTypography.bodySmall)
-            }
-        }
-
-        if (stage == XiaomiAccountStage.EMAIL_CODE) {
-            Divider(color = SlateBorder)
-            Text(
-                text = "Escribe el código que Xiaomi envió al correo de la cuenta.",
-                style = AppTypography.bodySmall,
-                color = TextPrimary,
-            )
-            OutlinedTextField(
-                value = emailCode,
-                onValueChange = { emailCode = it },
-                label = { Text("Código del correo", style = AppTypography.bodySmall) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(
-                onClick = {
-                    onSubmitEmailCode(emailCode)
-                    emailCode = ""
-                },
-                enabled = !busy && emailCode.isNotBlank(),
-                shape = AppShapes.button,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = PrimaryIndigo,
-                    contentColor = Color.White,
-                ),
-            ) {
-                Text("Verificar código", style = AppTypography.bodySmall)
             }
         }
     }
@@ -584,8 +621,13 @@ private fun keyTokenLabel(candidate: XiaomiDeviceCandidate): String = when {
     else -> "Sin token"
 }
 
+/** The QR long poll is server-side, so a browser or Custom Tab completes it. */
 private fun openBrowser(context: Context, url: String) {
     runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
+    }.onFailure {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }
     }
 }

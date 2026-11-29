@@ -8,8 +8,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
-import java.net.URI
-import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.Base64
 
@@ -17,11 +15,12 @@ import java.util.Base64
  * Login state machine for the unofficial Xiaomi account API, ported from
  * Xiaomi-cloud-tokens-extractor v1.5.1 (MIT).
  *
- * QR is the primary route: IDUPI shows the image and, as an alternative, opens
- * [QrChallenge.loginUrl] in the browser while it long-polls [QrChallenge].
- * The password route is secondary and supports captcha and email-ticket
- * challenges. Nothing here is persisted: the session lives in memory and is
- * dropped by the caller after the import.
+ * The WebView route (T8) is primary: Xiaomi's own page handles every
+ * verification, then [loginWithPassToken] completes the session with the
+ * cookies it left. QR remains an alternative (the browser can also finish it)
+ * and the password route is secondary with captcha support; any other Xiaomi
+ * challenge is handed to the WebView instead of failing. Nothing here is
+ * persisted: the session lives in memory and is dropped after the import.
  */
 class XiaomiLoginClient(
     private val transport: XiaomiHttpTransport,
@@ -30,7 +29,6 @@ class XiaomiLoginClient(
 ) {
 
     private var pendingPassword: PendingPassword? = null
-    private var pendingEmailContext: String? = null
 
     // --- QR -----------------------------------------------------------------
 
@@ -63,7 +61,7 @@ class XiaomiLoginClient(
         val timeout = (json["timeout"] as? JsonPrimitive)?.longOrNull ?: QR_DEFAULT_TIMEOUT_MS
         val image = loadImage(qr)
             ?: return QrStartResult.Failure("No se pudo cargar el código QR.")
-        XiaomiLog.info(TAG, "qr challenge ready")
+        XiaomiDiag.qrPoll("challenge_ready")
         return QrStartResult.Ready(QrChallenge(image, loginUrl, longPollUrl, timeout))
     }
 
@@ -73,6 +71,7 @@ class XiaomiLoginClient(
      */
     suspend fun awaitQrLogin(challenge: QrChallenge): LoginResult {
         val deadline = clockMillis() + challenge.timeoutMillis
+        XiaomiDiag.qrPoll("waiting")
         while (clockMillis() < deadline) {
             val poll = try {
                 transport.get(challenge.longPollUrl, headers = LOGIN_HEADERS)
@@ -91,18 +90,76 @@ class XiaomiLoginClient(
                         val token = followLocation(location)
                             ?: return LoginResult.Failure(SESSION_FAILED)
                         val userId = json.string("userId") ?: transport.cookie("userId") ?: ""
-                        XiaomiLog.info(TAG, "qr login authorized")
+                        XiaomiDiag.qrPoll("authorized")
                         return LoginResult.Success(XiaomiSession(userId, ssecurity, token))
                     }
                     val code = (json["code"] as? JsonPrimitive)?.intOrNull
                     if (code != null && code != 0) {
+                        XiaomiDiag.qrPoll("rejected")
                         return LoginResult.Failure(QR_EXPIRED)
                     }
                 }
             }
             sleep(QR_POLL_INTERVAL_MS)
         }
+        XiaomiDiag.qrPoll("expired")
         return LoginResult.Failure(QR_EXPIRED)
+    }
+
+    // --- WebView passToken ---------------------------------------------------
+
+    /**
+     * Completes the sign-in the WebView already authorized (T8): with the
+     * passToken/userId cookies it asks serviceLogin for `ssecurity` and
+     * `location`, follows the location and reads the serviceToken. The cookies
+     * were obtained by Xiaomi's own page, so no password or challenge handling
+     * happens here.
+     */
+    suspend fun loginWithPassToken(
+        passToken: String,
+        userId: String,
+        deviceId: String? = null,
+    ): LoginResult {
+        if (passToken.isBlank() || userId.isBlank()) return LoginResult.Failure(SESSION_FAILED)
+        transport.setCookie("passToken", passToken)
+        transport.setCookie("userId", userId)
+        if (!deviceId.isNullOrBlank()) transport.setCookie("deviceId", deviceId)
+        XiaomiDiag.cookiePresent("passToken", true)
+        XiaomiDiag.cookiePresent("userId", true)
+        XiaomiDiag.step("pass_token_start")
+
+        val response = try {
+            transport.get(
+                url = "$ACCOUNT_BASE/pass/serviceLogin",
+                query = listOf("sid" to "xiaomiio", "_json" to "true"),
+                headers = LOGIN_HEADERS,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return LoginResult.Failure(SESSION_FAILED)
+        }
+        val json = parseAccountJson(response.body)
+        val code = (json?.get("code") as? JsonPrimitive)?.intOrNull
+        XiaomiDiag.serviceLogin(response.code, code)
+
+        if (response.code != 200) {
+            return LoginResult.Failure("Xiaomi no respondió al inicio de sesión (${response.code}).")
+        }
+        if (json == null) return LoginResult.Failure(UNEXPECTED_RESPONSE)
+        if (code != null && code != 0) return LoginResult.Failure(SESSION_FAILED)
+
+        val ssecurity = json.string("ssecurity")?.takeIf { it.length > 4 }
+            ?: return LoginResult.Failure(SESSION_FAILED)
+        val location = json.string("location")
+            ?: return LoginResult.Failure("Xiaomi no devolvió el destino de la sesión.")
+        val token = followLocation(location)
+        XiaomiDiag.locationFollowed(token != null)
+        if (token == null) return LoginResult.Failure(SESSION_FAILED)
+
+        val id = json.string("userId") ?: transport.cookie("userId") ?: userId
+        XiaomiDiag.step("pass_token_authorized")
+        return LoginResult.Success(XiaomiSession(id, ssecurity, token))
     }
 
     // --- Password -----------------------------------------------------------
@@ -136,76 +193,6 @@ class XiaomiLoginClient(
         val pending = pendingPassword
             ?: return PasswordLoginResult.Failure("La sesión del captcha venció. Vuelve a iniciar sesión.")
         return submitPassword(pending.fields + ("captCode" to code))
-    }
-
-    suspend fun submitEmailCode(code: String): PasswordLoginResult {
-        val context = pendingEmailContext
-            ?: return PasswordLoginResult.Failure("La verificación por correo venció. Vuelve a iniciar sesión.")
-        val verify = transport.post(
-            url = "$ACCOUNT_BASE/identity/auth/verifyEmail",
-            query = listOf(
-                "_flag" to "8",
-                "_json" to "true",
-                "sid" to "xiaomiio",
-                "context" to context,
-                "mask" to "0",
-                "_locale" to "en_US",
-            ),
-            form = listOf(
-                "_flag" to "8",
-                "ticket" to code,
-                "trust" to "false",
-                "_json" to "true",
-                "ick" to (transport.cookie("ick") ?: ""),
-            ),
-            headers = LOGIN_HEADERS,
-            followRedirects = false,
-        )
-        if (verify.code != 200) {
-            return PasswordLoginResult.Failure("El código del correo no es correcto.")
-        }
-
-        val verifyJson = parseAccountJson(verify.body)
-        var finishUrl = verifyJson?.string("location") ?: header(verify, "Location")
-        if (finishUrl == null) {
-            finishUrl = RESULT_CHECK_URL.find(verify.body)?.value
-        }
-        if (finishUrl == null) {
-            val fallback = transport.get(
-                url = "$ACCOUNT_BASE/identity/result/check",
-                query = listOf("sid" to "xiaomiio", "context" to context, "_locale" to "en_US"),
-                headers = LOGIN_HEADERS,
-                followRedirects = false,
-            )
-            finishUrl = header(fallback, "Location")
-        }
-
-        val endUrl = if (finishUrl != null && finishUrl.contains("identity/result/check")) {
-            val hop = transport.get(finishUrl, headers = LOGIN_HEADERS, followRedirects = false)
-            header(hop, "Location")
-        } else {
-            finishUrl
-        } ?: return PasswordLoginResult.Failure(VERIFY_FAILED)
-
-        var end = transport.get(endUrl, headers = LOGIN_HEADERS, followRedirects = false)
-        if (end.code == 200 && end.body.contains("Xiaomi Account - Tips")) {
-            end = transport.get(endUrl, headers = LOGIN_HEADERS, followRedirects = false)
-        }
-        val pragma = header(end, "extension-pragma")
-        val ssecurity = pragma?.let { parseAccountJson(it)?.string("ssecurity") }
-            ?: return PasswordLoginResult.Failure(VERIFY_FAILED)
-        val stsUrl = header(end, "Location") ?: STS_REDIRECT_URL.find(end.body)?.value
-            ?: return PasswordLoginResult.Failure(VERIFY_FAILED)
-        val sts = transport.get(stsUrl, headers = LOGIN_HEADERS, followRedirects = true)
-        if (sts.code != 200) {
-            return PasswordLoginResult.Failure(SESSION_FAILED)
-        }
-        val token = transport.cookie("serviceToken")
-            ?: return PasswordLoginResult.Failure(SESSION_FAILED)
-        val userId = transport.cookie("userId") ?: ""
-        pendingEmailContext = null
-        XiaomiLog.info(TAG, "email login authorized")
-        return PasswordLoginResult.Success(XiaomiSession(userId, ssecurity, token))
     }
 
     private suspend fun requestSign(): SignState {
@@ -275,11 +262,20 @@ class XiaomiLoginClient(
 
         val notificationUrl = json.string("notificationUrl")
         if (notificationUrl != null) {
-            pendingPassword = null
-            return beginEmailFlow(notificationUrl)
+            XiaomiDiag.challenge(XiaomiWebChallengeType.NOTIFICATION)
+            return PasswordLoginResult.WebChallengeRequired(
+                notificationUrl,
+                XiaomiWebChallengeType.NOTIFICATION,
+            )
         }
 
-        return PasswordLoginResult.Failure(UNSUPPORTED_CHALLENGE)
+        // Anything else is a verification this state machine does not model;
+        // the WebView lets the owner finish it with Xiaomi directly.
+        XiaomiDiag.challenge(XiaomiWebChallengeType.UNSUPPORTED)
+        return PasswordLoginResult.WebChallengeRequired(
+            url = XiaomiWebNavigationPolicy.LOGIN_URL,
+            type = XiaomiWebChallengeType.UNSUPPORTED,
+        )
     }
 
     private suspend fun finishPasswordLogin(
@@ -293,42 +289,6 @@ class XiaomiLoginClient(
         val userId = json.string("userId") ?: transport.cookie("userId") ?: ""
         XiaomiLog.info(TAG, "password login authorized")
         return PasswordLoginResult.Success(XiaomiSession(userId, ssecurity, token))
-    }
-
-    private suspend fun beginEmailFlow(notificationUrl: String): PasswordLoginResult {
-        val context = queryParameter(notificationUrl, "context")
-            ?: return PasswordLoginResult.Failure(UNSUPPORTED_CHALLENGE)
-
-        transport.get(notificationUrl, headers = LOGIN_HEADERS)
-        val list = transport.get(
-            url = "$ACCOUNT_BASE/identity/list",
-            query = listOf("sid" to "xiaomiio", "context" to context, "_locale" to "en_US"),
-            headers = LOGIN_HEADERS,
-        )
-        if (list.code != 200) return PasswordLoginResult.Failure(EMAIL_FAILED)
-
-        val send = transport.post(
-            url = "$ACCOUNT_BASE/identity/auth/sendEmailTicket",
-            query = listOf(
-                "_dc" to clockMillis().toString(),
-                "sid" to "xiaomiio",
-                "context" to context,
-                "mask" to "0",
-                "_locale" to "en_US",
-            ),
-            form = listOf(
-                "retry" to "0",
-                "icode" to "",
-                "_json" to "true",
-                "ick" to (transport.cookie("ick") ?: ""),
-            ),
-            headers = LOGIN_HEADERS,
-        )
-        if (send.code != 200) return PasswordLoginResult.Failure(EMAIL_FAILED)
-
-        pendingEmailContext = context
-        XiaomiLog.info(TAG, "email ticket requested")
-        return PasswordLoginResult.EmailCodeRequired(context)
     }
 
     private suspend fun followLocation(location: String): String? {
@@ -352,23 +312,12 @@ class XiaomiLoginClient(
     private fun baseFields(fields: List<Pair<String, String>>): List<Pair<String, String>> =
         fields.filterNot { it.first == "captCode" }
 
-    private fun header(response: XiaomiHttpResponse, name: String): String? =
-        response.headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
-
     private fun parseAccountJson(body: String): JsonObject? = runCatching {
         Json.parseToJsonElement(body.replace(START_MARKER, "")) as JsonObject
     }.getOrNull()
 
     private fun JsonObject.string(name: String): String? =
         (this[name] as? JsonPrimitive)?.contentOrNull
-
-    private fun queryParameter(url: String, name: String): String? = runCatching {
-        URI(url).rawQuery
-            ?.split('&')
-            ?.firstOrNull { it.substringBefore('=') == name }
-            ?.substringAfter('=', "")
-            ?.let { URLDecoder.decode(it, "UTF-8") }
-    }.getOrNull()
 
     private fun md5Upper(value: String): String =
         MessageDigest.getInstance("MD5")
@@ -404,18 +353,11 @@ class XiaomiLoginClient(
         const val INVALID_USER = "No se pudo reconocer la cuenta. Revisa el correo o teléfono."
         const val SESSION_FAILED = "No se pudo obtener el token de la sesión."
         const val QR_EXPIRED = "El código QR venció. Genera uno nuevo."
-        const val EMAIL_FAILED = "No se pudo enviar el código al correo. Prueba con el código QR."
-        const val VERIFY_FAILED = "No se pudo completar la verificación por correo."
-        const val UNSUPPORTED_CHALLENGE =
-            "Xiaomi pide una verificación que IDUPI no puede completar. " +
-                "Prueba con el código QR o con el extractor en la PC."
 
         val LOGIN_HEADERS = mapOf(
             "User-Agent" to "idupi-android APP/com.xiaomi.mihome APPV/10.5.201",
             "Content-Type" to "application/x-www-form-urlencoded",
         )
-        val RESULT_CHECK_URL = Regex("""https://account\.xiaomi\.com/identity/result/check\?[^"']+""")
-        val STS_REDIRECT_URL = Regex("""https://sts\.api\.io\.mi\.com/sts[^"']*""")
     }
 }
 
@@ -442,6 +384,16 @@ sealed interface PasswordLoginResult {
         val image: ByteArray,
         val wrongCode: Boolean = false,
     ) : PasswordLoginResult
-    data class EmailCodeRequired(val context: String) : PasswordLoginResult
+
+    /**
+     * Xiaomi asked for something the password state machine does not model.
+     * The caller opens [url] in the in-app WebView (T8) so the owner finishes
+     * whatever Xiaomi asks there; success then continues through passToken.
+     */
+    data class WebChallengeRequired(
+        val url: String,
+        val type: XiaomiWebChallengeType,
+    ) : PasswordLoginResult
+
     data class Failure(val message: String) : PasswordLoginResult
 }

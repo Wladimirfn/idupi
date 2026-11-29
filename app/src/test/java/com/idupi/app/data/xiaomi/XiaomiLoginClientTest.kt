@@ -231,8 +231,10 @@ class XiaomiLoginClientTest {
     }
 
     @Test
-    fun `email ticket challenge completes the verification chain`() = runTest {
+    fun `email ticket challenge opens the xiaomi webview instead of failing`() = runTest {
         val transport = FakeXiaomiTransport()
+        val notificationUrl =
+            "https://account.xiaomi.com/identity/list?sid=xiaomiio&context=CTX1"
         transport.handler = { request ->
             when {
                 request.url == "https://account.xiaomi.com/pass/serviceLogin" ->
@@ -240,62 +242,23 @@ class XiaomiLoginClientTest {
                 request.url == "https://account.xiaomi.com/pass/serviceLoginAuth2" ->
                     XiaomiHttpResponse(
                         200,
-                        """&&&START&&&{"code":70016,"notificationUrl":""" +
-                            """"https://account.xiaomi.com/identity/list?sid=xiaomiio&context=CTX1"}""",
+                        """&&&START&&&{"code":70016,"notificationUrl":"$notificationUrl"}""",
                         emptyMap(),
                     )
-                request.url.substringBefore('?') == "https://account.xiaomi.com/identity/list" ->
-                    XiaomiHttpResponse(200, "{}", emptyMap())
-                request.url == "https://account.xiaomi.com/identity/auth/sendEmailTicket" ->
-                    XiaomiHttpResponse(200, "{}", emptyMap())
-                request.url == "https://account.xiaomi.com/identity/auth/verifyEmail" -> {
-                    if (request.formValue("ticket") != "654321") {
-                        throw AssertionError("email code not submitted")
-                    }
-                    XiaomiHttpResponse(
-                        200,
-                        """{"location":"https://account.xiaomi.com/identity/result/check?ctx=CTX1"}""",
-                        emptyMap(),
-                    )
-                }
-                request.url.startsWith("https://account.xiaomi.com/identity/result/check") ->
-                    XiaomiHttpResponse(
-                        302,
-                        "",
-                        mapOf("location" to "https://account.xiaomi.com/pass/serviceLoginAuth2/end?ctx=CTX1"),
-                    )
-                request.url.startsWith("https://account.xiaomi.com/pass/serviceLoginAuth2/end") ->
-                    XiaomiHttpResponse(
-                        200,
-                        "ok",
-                        mapOf(
-                            "extension-pragma" to """{"ssecurity":"$ssecurity"}""",
-                            "location" to "https://sts.api.io.mi.com/sts",
-                        ),
-                    )
-                request.url == "https://sts.api.io.mi.com/sts" -> {
-                    transport.cookies["serviceToken"] = serviceToken
-                    XiaomiHttpResponse(200, "", emptyMap())
-                }
                 else -> throw AssertionError("unexpected ${request.method} ${request.url}")
             }
         }
 
-        val login = client(transport)
-        val challenge = login.loginWithPassword("owner@example.com", "secret-password")
-        assertTrue(challenge is PasswordLoginResult.EmailCodeRequired)
-        assertEquals("CTX1", (challenge as PasswordLoginResult.EmailCodeRequired).context)
+        val result = client(transport).loginWithPassword("owner@example.com", "secret-password")
 
-        val result = login.submitEmailCode("654321")
-
-        assertTrue(result is PasswordLoginResult.Success)
-        val session = (result as PasswordLoginResult.Success).session
-        assertEquals(ssecurity, session.ssecurity)
-        assertEquals(serviceToken, session.serviceToken)
+        assertTrue(result is PasswordLoginResult.WebChallengeRequired)
+        val challenge = result as PasswordLoginResult.WebChallengeRequired
+        assertEquals(notificationUrl, challenge.url)
+        assertEquals(com.idupi.app.data.xiaomi.cloud.XiaomiWebChallengeType.NOTIFICATION, challenge.type)
     }
 
     @Test
-    fun `unsupported challenge fails with guidance`() = runTest {
+    fun `unsupported challenge falls back to the webview login page`() = runTest {
         val transport = FakeXiaomiTransport()
         transport.handler = { request ->
             when (request.url) {
@@ -309,8 +272,16 @@ class XiaomiLoginClientTest {
 
         val result = client(transport).loginWithPassword("owner@example.com", "secret-password")
 
-        assertTrue(result is PasswordLoginResult.Failure)
-        assertTrue((result as PasswordLoginResult.Failure).message.contains("QR"))
+        assertTrue(result is PasswordLoginResult.WebChallengeRequired)
+        val challenge = result as PasswordLoginResult.WebChallengeRequired
+        assertEquals(
+            com.idupi.app.data.xiaomi.cloud.XiaomiWebNavigationPolicy.LOGIN_URL,
+            challenge.url,
+        )
+        assertEquals(
+            com.idupi.app.data.xiaomi.cloud.XiaomiWebChallengeType.UNSUPPORTED,
+            challenge.type,
+        )
     }
 
     private fun md5Upper(value: String): String =

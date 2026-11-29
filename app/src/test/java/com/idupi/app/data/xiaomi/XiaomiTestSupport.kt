@@ -66,6 +66,10 @@ internal class FakeXiaomiTransport(
     }
 
     override fun cookie(name: String): String? = cookies[name]
+
+    override fun setCookie(name: String, value: String) {
+        cookies[name] = value
+    }
 }
 
 internal object ReferenceCrypto {

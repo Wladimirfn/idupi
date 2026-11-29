@@ -63,14 +63,14 @@ class XiaomiCloudClient(
                         found += device.copy(beaconKey = beaconKey)
                     }
                 }
-                XiaomiLog.info(TAG, "region=${region.code} homes=${homes.size} devices=${found.size}")
+                XiaomiDiag.region(region.code, found.size)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 failedRegions += 1
                 lastFailure = e as? XiaomiCloudException
                     ?: XiaomiCloudException("No se pudo consultar la región ${region.code}.")
-                XiaomiLog.info(TAG, "region=${region.code} failed=${e.javaClass.simpleName}")
+                XiaomiDiag.region(region.code, null)
             }
             onProgress(XiaomiScanProgress(region, index, regions.size, found.size))
         }
@@ -251,7 +251,6 @@ class XiaomiCloudClient(
         (this[name] as? JsonPrimitive)?.contentOrNull
 
     private companion object {
-        const val TAG = "IdupiXiaomiCloud"
         const val USER_AGENT = "idupi-android APP/com.xiaomi.mihome APPV/10.5.201"
     }
 }
