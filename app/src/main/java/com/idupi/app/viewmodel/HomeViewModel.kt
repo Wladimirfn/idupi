@@ -10,11 +10,21 @@ import com.idupi.app.data.lan.LanAction
 import com.idupi.app.data.lan.LanDriverResult
 import com.idupi.app.data.lan.LanHome
 import com.idupi.app.data.lan.LanRepository
+import com.idupi.app.data.lan.LanKind
 import com.idupi.app.data.lan.canRepeat
 import com.idupi.app.data.lan.care.AdbTarget
 import com.idupi.app.data.lan.care.CareOption
 import com.idupi.app.data.lan.care.CareResult
 import com.idupi.app.data.lan.wireName
+import com.idupi.app.data.xiaomi.home.XiaomiHomeRepository
+import com.idupi.app.data.xiaomi.home.XiaomiLanIds
+import com.idupi.app.data.xiaomi.miio.MiotControl
+import com.idupi.app.data.xiaomi.miio.MiotControlKind
+import com.idupi.app.data.xiaomi.miio.MiotDevice
+import com.idupi.app.data.xiaomi.miio.MiotValues
+import com.idupi.app.data.xiaomi.miio.XiaomiDeviceController
+import com.idupi.app.data.xiaomi.miio.XiaomiState
+import com.idupi.app.data.xiaomi.store.XiaomiStoredDevice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +33,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
 
 /** One section of the Hogar list. */
 data class HomeUiState(
@@ -30,7 +44,43 @@ data class HomeUiState(
     val rooms: List<String> = emptyList(),
     val scanning: Boolean = false,
     val message: String? = null,
+    /** Xiaomi rows whose local hello failed; the row says "Solo por la nube". */
+    val xiaomiCloudOnly: Set<String> = emptySet(),
 )
+
+/** One read value: what the UI shows and the raw JSON the device sent. */
+data class XiaomiControlValue(val text: String, val raw: JsonElement?)
+
+/**
+ * Hogar's Xiaomi card (T2): the controls the spec produced, the sensor values
+ * and one message slot. Nothing here is hardcoded per model.
+ */
+data class XiaomiSheetState(
+    val did: String,
+    val model: String,
+    val modelName: String,
+    val loading: Boolean = false,
+    val local: Boolean = false,
+    val cloudOnly: Boolean = false,
+    val message: String = "",
+    val failed: Boolean = false,
+    val device: MiotDevice? = null,
+    val values: Map<String, XiaomiControlValue> = emptyMap(),
+    val busyKey: String? = null,
+) {
+    fun valueOf(control: MiotControl): XiaomiControlValue? = values[control.propertyKey]
+
+    fun isOn(control: MiotControl): Boolean =
+        (valueOf(control)?.raw as? JsonPrimitive)?.booleanOrNull == true
+
+    fun number(control: MiotControl): Double? =
+        (valueOf(control)?.raw as? JsonPrimitive)?.let { it.doubleOrNull }
+
+    fun selectedOption(control: MiotControl): Long? =
+        (valueOf(control)?.raw as? JsonPrimitive)?.let { raw ->
+            control.options.firstOrNull { it.value.toDouble() == raw.doubleOrNull }?.value
+        }
+}
 
 /**
  * Per-device remote state (home-control T2). Kept in the ViewModel so a tap
@@ -81,6 +131,8 @@ data class HomeSheetState(
     val pairing: Boolean = false,
     val pinRequired: Boolean = false,
     val pinSubmitting: Boolean = false,
+    /** Set when this row is an imported Xiaomi Wi-Fi device (T2). */
+    val xiaomi: XiaomiSheetState? = null,
 )
 
 /**
@@ -89,6 +141,9 @@ data class HomeSheetState(
  */
 class HomeViewModel(
     private val repository: () -> LanRepository = { LanRepository.get(IduPiApp.instance) },
+    private val xiaomiHome: () -> XiaomiHomeRepository = {
+        XiaomiHomeRepository.get(IduPiApp.instance)
+    },
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(HomeUiState())
@@ -135,6 +190,10 @@ class HomeViewModel(
             val device = withContext(Dispatchers.IO) {
                 repository.homeDevices().firstOrNull { it.device.id == deviceId }
             } ?: return@launch
+            if (device.device.kind == LanKind.XIAOMI) {
+                openXiaomi(device)
+                return@launch
+            }
             val driver = repository.driverFor(device.device)
             val sheet = HomeSheetState(
                 device = device,
@@ -227,6 +286,195 @@ class HomeViewModel(
                 volumeText = volume ?: current.volumeText,
             )
         }
+    }
+
+    // --- Xiaomi (T2) --------------------------------------------------------
+
+    private suspend fun openXiaomi(device: HomeDevice) {
+        val stored = withContext(Dispatchers.IO) {
+            xiaomiHome().storedFor(device.device.id)
+        } ?: return
+        val repository = repository()
+        _sheet.value = HomeSheetState(
+            device = device,
+            room = device.room,
+            nickname = device.nickname,
+            driverId = device.device.driver,
+            driverUntested = false,
+            requiresPairing = false,
+            supported = emptySet(),
+            supportsLaunch = false,
+            rooms = withContext(Dispatchers.IO) { repository.homeRooms() },
+            xiaomi = XiaomiSheetState(
+                did = stored.did,
+                model = stored.model,
+                modelName = xiaomiModelName(stored.model),
+                loading = true,
+            ),
+        )
+        loadXiaomi(stored)
+    }
+
+    /** Reads the spec, says hello and reads every readable property. */
+    private suspend fun loadXiaomi(device: XiaomiStoredDevice) {
+        val state = try {
+            withContext(Dispatchers.IO) { xiaomiHome().controller.snapshot(device) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "xiaomi snapshot failed: ${error.javaClass.simpleName}")
+            null
+        }
+        val current = _sheet.value ?: return
+        val xiaomi = current.xiaomi ?: return
+        if (xiaomi.did != device.did) return
+        val model = state?.model
+        val lanId = XiaomiLanIds.of(device.did)
+        _ui.update { ui ->
+            ui.copy(
+                xiaomiCloudOnly = if (state?.cloudOnly == true) {
+                    ui.xiaomiCloudOnly + lanId
+                } else {
+                    ui.xiaomiCloudOnly - lanId
+                },
+            )
+        }
+        _sheet.value = current.copy(
+            xiaomi = xiaomi.copy(
+                loading = false,
+                local = state?.local == true,
+                cloudOnly = state?.cloudOnly == true,
+                device = model,
+                values = if (model == null || state == null) {
+                    emptyMap()
+                } else {
+                    uiValues(model, state.values)
+                },
+                message = state?.message.orEmpty(),
+                failed = state?.message != null,
+            ),
+        )
+    }
+
+    /** The card's refresh button: read the device again. */
+    fun refreshXiaomi() {
+        val current = _sheet.value ?: return
+        val xiaomi = current.xiaomi ?: return
+        if (xiaomi.loading) return
+        val device = xiaomiHome().storedFor(current.device.device.id) ?: return
+        _sheet.value = current.copy(xiaomi = xiaomi.copy(loading = true, busyKey = null))
+        viewModelScope.launch { loadXiaomi(device) }
+    }
+
+    fun toggleXiaomiPower(control: MiotControl, on: Boolean) {
+        setXiaomi(control, JsonPrimitive(on))
+    }
+
+    /** Writes one control and shows what the device read back. */
+    fun setXiaomi(control: MiotControl, value: JsonElement) {
+        val current = _sheet.value ?: return
+        val xiaomi = current.xiaomi ?: return
+        val model = xiaomi.device ?: return
+        if (xiaomi.busyKey != null || xiaomi.loading || xiaomi.cloudOnly) return
+        val device = xiaomiHome().storedFor(current.device.device.id) ?: return
+        _sheet.value = current.copy(
+            xiaomi = xiaomi.copy(busyKey = control.key, failed = false, message = ""),
+        )
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    xiaomiHome().controller.write(device, model, control, value)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "xiaomi write failed: ${error.javaClass.simpleName}")
+                null
+            }
+            finishXiaomi(
+                device = device,
+                ok = result?.ok == true,
+                message = result?.text ?: NO_XIAOMI_RESPONSE,
+                state = result?.state,
+            )
+        }
+    }
+
+    fun runXiaomiAction(control: MiotControl) {
+        val current = _sheet.value ?: return
+        val xiaomi = current.xiaomi ?: return
+        if (xiaomi.busyKey != null || xiaomi.loading || xiaomi.cloudOnly) return
+        val device = xiaomiHome().storedFor(current.device.device.id) ?: return
+        _sheet.value = current.copy(
+            xiaomi = xiaomi.copy(busyKey = control.key, failed = false, message = ""),
+        )
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) { xiaomiHome().controller.run(device, control) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "xiaomi action failed: ${error.javaClass.simpleName}")
+                null
+            }
+            finishXiaomi(
+                device = device,
+                ok = result?.ok == true,
+                message = result?.text ?: NO_XIAOMI_RESPONSE,
+                state = result?.state,
+            )
+        }
+    }
+
+    private fun finishXiaomi(
+        device: XiaomiStoredDevice,
+        ok: Boolean,
+        message: String,
+        state: XiaomiState?,
+    ) {
+        val current = _sheet.value ?: return
+        val xiaomi = current.xiaomi ?: return
+        if (xiaomi.did != device.did) return
+        val model = state?.model ?: xiaomi.device
+        _sheet.value = current.copy(
+            xiaomi = xiaomi.copy(
+                busyKey = null,
+                failed = !ok,
+                message = message,
+                local = state?.local ?: xiaomi.local,
+                cloudOnly = state?.cloudOnly ?: xiaomi.cloudOnly,
+                device = model,
+                values = if (model == null || state == null) {
+                    xiaomi.values
+                } else {
+                    uiValues(model, state.values)
+                },
+            ),
+        )
+    }
+
+    private fun uiValues(
+        model: MiotDevice,
+        values: Map<String, JsonElement>,
+    ): Map<String, XiaomiControlValue> = model.controls
+        .filter { it.piid != null }
+        .mapNotNull { control ->
+            val raw = values[control.propertyKey] ?: return@mapNotNull null
+            control.propertyKey to XiaomiControlValue(
+                text = MiotValues.display(control, raw) ?: "",
+                raw = raw,
+            )
+        }
+        .toMap()
+
+    /** Human model name before the spec arrives; the card uses the class later. */
+    private fun xiaomiModelName(model: String): String = when {
+        model.startsWith("zhimi.airp") -> "Purificador Xiaomi"
+        model.startsWith("zhimi.aircondition") -> "Aire acondicionado Xiaomi"
+        model.startsWith("yeelink.light") -> "Luz Xiaomi"
+        model.contains(".plug") -> "Enchufe Xiaomi"
+        model.contains(".light") -> "Luz Xiaomi"
+        else -> "Equipo Xiaomi"
     }
 
     fun applyCare(key: String) {
@@ -447,5 +695,6 @@ class HomeViewModel(
 
     private companion object {
         const val TAG = "IduPiHome"
+        const val NO_XIAOMI_RESPONSE = "No pude leer la respuesta del equipo."
     }
 }
