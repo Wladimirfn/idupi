@@ -110,6 +110,37 @@ Wi-Fi ones generically, Salud reads any supported Xiaomi scale, without the PC.
       Never write tokens/keys/ssecurity/serviceToken to disk or logs on the PC.
       Also fix the black in-app page if cheap (or hide that button and keep
       the browser + PC routes).
+      REVISION (owner 2026-11-28 22:00): "yo no he escaneado QR ... tú
+      levantaste la terminal, yo seguí esto: escribe tu usuario de Xiaomi y tu
+      clave ... luego Select server ... estos son los mismos pasos que
+      deberían suceder". Verified in `token_extractor.py` v1.5.1: `main()`
+      asks `p/q`; the owner chose `p` (password), typed username + password,
+      left the server empty (all regions). So the PRIMARY PC route is the
+      password route, driven exactly like that run:
+      - Engine A (primary): the server runs the official extractor (Windows:
+        `token_extractor.exe` v1.5.1 downloaded once into the IDUPI data dir
+        with sha256 `43079f88f7a7ad4937ae52b8bd234c93bfb256e4a777208f92df6c9048e7547b`
+        verified; elsewhere `python token_extractor.py` if Python is present)
+        in a private pseudo-terminal (not the Terminales PTY list, no
+        scrollback kept), answers `p`, username, password, the 2FA email code
+        or captcha when asked, and an empty server; parses its output with
+        the same block format as the app's extractor-text parser.
+      - Engine B (fallback): the native Node port (password + email ticket +
+        captcha, and QR) behind the same contract.
+      Contract additions: `POST /api/v1/xiaomi/link` body `{method:
+      "password"|"qr"}` (default password); states add `needs_credentials`,
+      `needs_code` (email 2FA), `needs_captcha` (`captchaImage` base64);
+      `POST /api/v1/xiaomi/link/:id/credentials {username, password}`,
+      `POST /api/v1/xiaomi/link/:id/code {code}`,
+      `POST /api/v1/xiaomi/link/:id/captcha {code}`. Username/password/code
+      live only in memory for that login, go straight to the engine's stdin,
+      and are never logged, echoed or persisted; the PTY output is parsed in
+      memory and discarded.
+      Phone: "Vincular con ayuda del PC" asks usuario (correo, teléfono o
+      ID) + clave in the app (masked), then the code or captcha if the PC
+      asks, shows "buscando en las regiones", then the checkbox list.
+      Agent-started link ("vincula mi cuenta Xiaomi"): the phone shows a
+      notification that opens that form; the agent never sees the password.
 - [ ] T6 Live: owner links the account from the phone, purifier controlled
       from Hogar and by voice, scale read from Salud; device matrix run.
 - [ ] T7 (optional, owner decision later) Cloud control for cloud-only and
