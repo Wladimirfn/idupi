@@ -1,22 +1,28 @@
 package com.idupi.app.viewmodel
 
 import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idupi.app.IduPiApp
 import com.idupi.app.data.IduPiClientProvider
+import com.idupi.app.data.inbox.AlertOpener
 import com.idupi.app.data.inbox.InboxConversationGroup
 import com.idupi.app.data.inbox.InboxConversationGroups
 import com.idupi.app.data.inbox.InboxNotifier
 import com.idupi.app.data.inbox.InboxReadyReply
 import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.inbox.inboxConversationKey
+import com.idupi.app.data.phone.approval.AlertInteractionTurns
 import com.idupi.app.data.phone.approval.ApprovalCardText
 import com.idupi.app.data.phone.approval.ApprovalDecisionFlow
 import com.idupi.app.data.phone.approval.PendingApprovalsStore
 import com.idupi.app.data.phone.approval.PhoneApprovals
+import com.idupi.app.data.phone.bubble.SuggestionBubbleHost
+import com.idupi.app.data.phone.bubble.SuggestionEligibility
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
+import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxDigest
 import com.idupi.app.domain.model.InboxDigestScope
 import com.idupi.app.domain.model.InboxDigestStatus
@@ -286,6 +292,47 @@ class AlertsViewModel(
 
     fun canReply(group: InboxConversationGroup): Boolean =
         hasReplyAction(group.conversationKey)
+
+    /**
+     * One-tap "Abrir" from Alertas (alert actions T5).
+     *
+     * It behaves like tapping the Android notification: the cached content
+     * intent and the notification still in the shade open the exact thread.
+     * Opening an alert is never an agent interaction; if both are gone the app
+     * launches and a short message says the original alert is no longer
+     * available. The bubble is never opened from here.
+     *
+     * Since T5 the tap also marks the alert handled (it leaves Alertas) and,
+     * when the alert is a message with a ready reply, hands that reply to the
+     * collapsed bubble: chip, then a red dot that opens the compact copy/paste
+     * card. Mail alerts and promotions keep no suggestion.
+     */
+    fun openAlert(item: InboxItem) {
+        val context = IduPiApp.instance
+        val opened = AlertOpener.openExisting(
+            context,
+            conversationKeyFor(item),
+            item.notificationKey,
+        )
+        if (!opened && !AlertOpener.launchPackage(context, item.packageName)) {
+            _errorMessage.value = "No se pudo abrir la app."
+            return
+        }
+        if (!opened) {
+            Toast.makeText(context, OPEN_FALLBACK_TEXT, Toast.LENGTH_SHORT).show()
+        }
+        markHandled(item)
+        val app = InboxApp.fromId(item.app) ?: InboxApp.fromPackageName(item.packageName)
+        if (SuggestionEligibility.eligible(
+                suggestedReply = item.suggestedReply,
+                promotion = item.promotion,
+                isMail = app?.isMail == true,
+            )
+        ) {
+            val packageName = item.packageName.ifBlank { app?.packageName.orEmpty() }
+            SuggestionBubbleHost.offer(item.suggestedReply, packageName)
+        }
+    }
 
     fun isSilenced(conversationKey: String): Boolean =
         conversationKey in _silencedConversations.value
@@ -575,11 +622,25 @@ class AlertsViewModel(
             projectId = projectId,
             projectName = projectNameOf(projectId)
         )
+        // The owner started this interaction from this phone. The marker is
+        // process-level so a lost POST reply can still register the turn when
+        // the next item poll shows its id.
+        AlertInteractionTurns.starting(item.id)
         updateInteraction(item.id, optimistic)
         viewModelScope.launch {
             try {
                 val updated = client.interactWithInboxItem(item.id, instruction, projectId)
-                updated.interaction?.let { updateInteraction(item.id, it) }
+                updated.interaction?.let { interaction ->
+                    // alert-actions T2: the server returns the phone turn id in
+                    // the interaction. Register it process-wide before the first
+                    // auto-approved command can arrive; the registration does
+                    // not depend on this screen staying open.
+                    AlertInteractionTurns.started(interaction.turnId)
+                    if (interaction.turnId.isNullOrBlank()) {
+                        AlertInteractionTurns.notStarted(item.id)
+                    }
+                    updateInteraction(item.id, interaction)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -830,6 +891,10 @@ class AlertsViewModel(
 
     /** Closed items leave Alertas; they are never part of the working list. */
     private fun publish(items: List<InboxItem>) {
+        // alert-actions T2: feed the process-level turn registration with what
+        // this list sees, so a finished interaction releases its local grant
+        // even when the owner stays on Alertas.
+        items.forEach(AlertInteractionTurns::observe)
         announceFinishedInteractions(_items.value, items)
         _items.value = items.filter { it.state == InboxItemState.OPEN }
         announceReadyReplies(_items.value)
@@ -859,6 +924,10 @@ class AlertsViewModel(
         private const val MAX_ANNOUNCED_READY_REPLIES = 200
 
         private const val POLL_INTERVAL_MS = 10_000L
+
+        /** Shown when the original alert is gone and only the app can open. */
+        private const val OPEN_FALLBACK_TEXT =
+            "El aviso original ya no está disponible; se abrió la app."
 
         fun conversationKeyFor(item: InboxItem): String =
             inboxConversationKey(item.app, item.conversation)

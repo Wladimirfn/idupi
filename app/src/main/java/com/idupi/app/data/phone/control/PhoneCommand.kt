@@ -40,6 +40,31 @@ sealed interface PhoneCommand {
         val approval: CommandApproval? = null,
     ) : PhoneCommand
 
+    /**
+     * Sends [text] through the notification's own reply action (alert actions
+     * T2). [conversationKey] is the server's inbox key; the executor normalizes
+     * it to the live registry key. Risk category `message`.
+     */
+    data class Reply(
+        override val id: String,
+        override val expiresAt: String?,
+        val conversationKey: String,
+        val text: String,
+        val alertId: String? = null,
+        val approval: CommandApproval? = null,
+    ) : PhoneCommand
+
+    /**
+     * Opens the original message through the cached notification content intent,
+     * falling back to the source app's launcher (alert actions T2). Free.
+     */
+    data class OpenAlert(
+        override val id: String,
+        override val expiresAt: String?,
+        val conversationKey: String? = null,
+        val alertId: String? = null,
+    ) : PhoneCommand
+
     data class Scroll(
         override val id: String,
         override val expiresAt: String?,

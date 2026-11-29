@@ -87,7 +87,7 @@ async function startHarness(t, { runner = controlledRunner(), getConfig = () => 
         server.closeAllConnections?.();
         await new Promise((resolve) => server.close(resolve));
     });
-    return { base, store, clock, runner, dir, turnGrants };
+    return { base, handle, store, clock, runner, dir, turnGrants };
 }
 
 function postJson(base, path, body) {
@@ -442,6 +442,59 @@ test("the grant never appears in turn steps or logs", async (t) => {
     const serialized = JSON.stringify(poll.turn);
     assert.equal(serialized.includes(grant), false);
     assert.equal(lines.join("\n").includes(grant), false);
+});
+
+test("startTurn runs a programmatic owner turn with alert context", async (t) => {
+    const { handle, runner, turnGrants } = await startHarness(t);
+
+    const started = handle.startTurn({
+        text: "envíale que sí se puede bajar el precio",
+        context: {
+            conversationKey: "whatsapp|Gustavo",
+            sender: "Gustavo",
+            text: "¿Se puede bajar el precio?",
+        },
+    });
+
+    assert.match(started.id, /^pat-[0-9a-f]{12}$/);
+    assert.match(turnGrants.secretFor(started.id), /^[0-9a-f]{64}$/);
+
+    await waitFor(() => runner.calls.length === 1);
+    const input = runner.calls[0].input;
+    assert.equal(input.text, "envíale que sí se puede bajar el precio");
+    assert.equal(input.currentTurnId, started.id);
+    assert.equal(input.alertContext.conversationKey, "whatsapp|Gustavo");
+    assert.equal(input.alertContext.sender, "Gustavo");
+
+    const completion = handle.waitForTurnResult(started.id, { timeoutMs: 2_000 });
+    runner.calls[0].resolve("Listo: mensaje enviado.");
+
+    const done = await completion;
+    assert.equal(done.status, "done");
+    assert.equal(done.answer, "Listo: mensaje enviado.");
+    assert.equal(turnGrants.secretFor(started.id), null, "the grant dies with the turn");
+});
+
+test("startTurn refuses when the runner cannot run phone turns", async (t) => {
+    const { handle } = await startHarness(t, {
+        runner: controlledRunner({ supported: false }),
+    });
+
+    assert.throws(
+        () => handle.startTurn({ text: "hola" }),
+        (error) => error.code === "AGENT_UNAVAILABLE",
+    );
+});
+
+test("waitForTurnResult rejects with the turn error on failure", async (t) => {
+    const { handle, runner } = await startHarness(t);
+    const started = handle.startTurn({ text: "hola" });
+    await waitFor(() => runner.calls.length === 1);
+
+    const completion = handle.waitForTurnResult(started.id, { timeoutMs: 2_000 });
+    runner.calls[0].reject(new Error("provider down"));
+
+    await assert.rejects(completion, /provider down/);
 });
 
 test("a later turn receives the earlier turns as context (T4c)", async (t) => {

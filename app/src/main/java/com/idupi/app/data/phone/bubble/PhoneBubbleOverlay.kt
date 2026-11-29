@@ -1,7 +1,10 @@
 package com.idupi.app.data.phone.bubble
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -18,10 +21,12 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -41,11 +46,13 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.compose.ui.graphics.toArgb
 import com.idupi.app.MainActivity
 import com.idupi.app.R
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.inbox.InboxNotifier
+import com.idupi.app.data.phone.approval.AlertAnswerHost
 import com.idupi.app.data.phone.approval.AppLabels
 import com.idupi.app.data.phone.approval.ApprovalNotifier
 import com.idupi.app.data.phone.approval.ApprovalVoiceFallback
@@ -57,14 +64,20 @@ import com.idupi.app.data.phone.approval.OwnerTurnRegistry
 import com.idupi.app.data.phone.approval.PendingApprovalsStore
 import com.idupi.app.data.phone.approval.PhoneApprovals
 import com.idupi.app.data.phone.approval.ShellPlanText
+import com.idupi.app.data.phone.control.AccessibilityControlState
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
+import com.idupi.app.domain.model.InboxInteraction
+import com.idupi.app.domain.model.InboxItem
+import com.idupi.app.domain.model.PhoneAgentTurnStatus
 import com.idupi.app.domain.model.PhoneApproval
 import com.idupi.app.domain.model.ThemeSettings
 import com.idupi.app.ui.theme.ThemePalettes
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,7 +86,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
@@ -121,10 +136,15 @@ class PhoneBubbleOverlay(
     private val controller: BubbleChatController = BubbleChatController(IduPiClientProvider),
     private val approvals: PendingApprovalsStore = PhoneApprovals.pendingStore,
     private val settings: SettingsRepository = SettingsProvider.repository,
+    /** Service-owned override for a suggestion-only bubble (T5). */
+    private val requestTemporarySession: (() -> Boolean)? = null,
+    private val endTemporarySession: (() -> Unit)? = null,
 ) {
 
     private val windowManager =
         service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val keyguardManager =
+        service.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
     private val density = service.resources.displayMetrics.density
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -195,6 +215,34 @@ class PhoneBubbleOverlay(
     private var mark: ImageView? = null
     private var highlight: View? = null
     private var badge: TextView? = null
+
+    /** Small red dot of an armed suggested reply (alert actions T5). */
+    private var suggestionDot: View? = null
+
+    /** Pure state machine of the T5 suggestion; [SuggestionBubblePolicy]. */
+    private var suggestionState = SuggestionBubbleState.IDLE
+    private var suggestionText = ""
+    private var suggestionJob: Job? = null
+    private var wiggleAnimator: ValueAnimator? = null
+    private var chipView: View? = null
+    private var cardRoot: View? = null
+
+    /** Pending-offer retry loop and the 60 s expiry watchdog (T5 follow-up). */
+    private var pendingRetryJob: Job? = null
+    private var pendingExpiryJob: Job? = null
+    private var temporarySessionJob: Job? = null
+    private var temporarySuggestionSession = false
+
+    /**
+     * Last settings values for the pure delivery gate. Both start optimistic:
+     * the first settings emission corrects them, and a pending offer must not
+     * be dropped before its own settings are known.
+     */
+    private var bubbleEnabled = true
+    private var phoneControlEnabled = true
+
+    /** Last wait sentence, so the 500 ms loop does not spam the log. */
+    private var lastPendingWait: String? = null
     private var panel: LinearLayout? = null
     private var messagesContainer: LinearLayout? = null
     private var messagesScroll: ScrollView? = null
@@ -300,6 +348,28 @@ class PhoneBubbleOverlay(
         // the accessibility service is bound, which is the grant this host
         // checks; when it is off, the host refuses and the screen explains.
         BubbleRequestHost.attach(::openForOwnerRequest)
+        // alert-actions follow-up: a finished alert interaction shows its
+        // answer in the same panel; a hidden bubble declines and the process
+        // fallback posts the notification.
+        AlertAnswerHost.attach(::offerAlertAnswer)
+        // alert-actions T5: "Abrir" on a message alert leaves a pending
+        // suggestion; the overlay consumes it when the target app is in front
+        // and the bubble can show the chip. A new offer replaces the old one.
+        SuggestionBubbleHost.attach(::onSuggestionAvailable)
+        // The gate needs the owner's bubble and phone-control switches even
+        // while the window is detached, so a pending suggestion can ask for
+        // the temporary session without waiting for an attach.
+        scope.launch {
+            combine(
+                settings.phoneBubbleEnabled,
+                settings.phoneControlEnabled,
+            ) { bubble, control -> bubble to control }
+                .collect { (bubble, control) ->
+                    bubbleEnabled = bubble
+                    phoneControlEnabled = control
+                    onSuggestionAvailable()
+                }
+        }
     }
 
     /** Adds the window when the gate turns on, removes it when it turns off. */
@@ -374,9 +444,577 @@ class PhoneBubbleOverlay(
         return true
     }
 
+    /**
+     * alert-actions follow-up: an alert interaction the owner started finished
+     * (done or failed). Expand the same panel a bubble turn uses and render its
+     * final answer, loading the turn by `interaction.turnId` for the full
+     * request/steps/answer rendering. The interaction's own answer/failure is
+     * the fallback when the turn cannot be read. False means the bubble is not
+     * available (disabled, keyguard, accessibility off) and the notification
+     * fallback runs.
+     */
+    private fun offerAlertAnswer(item: InboxItem, interaction: InboxInteraction): Boolean {
+        if (!visible) return false
+        scope.launch {
+            if (mode == BubbleMode.COLLAPSED) expand()
+            val turnId = interaction.turnId?.trim().orEmpty()
+            val turn = if (turnId.isEmpty()) {
+                null
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatching { IduPiClientProvider.client.getPhoneAgentTurn(turnId, 0) }
+                        .getOrNull()
+                }
+            }
+            if (turn != null &&
+                turn.status == PhoneAgentTurnStatus.DONE &&
+                turn.answer.isNotBlank()
+            ) {
+                controller.showExternalTurn(turn, interaction.instruction)
+            } else {
+                controller.showExternalResult(
+                    request = interaction.instruction,
+                    answer = interaction.answer,
+                    failure = interaction.error,
+                )
+            }
+        }
+        return true
+    }
+
+    // --- suggested reply after "Abrir" (T5) -------------------------------
+
+    /**
+     * Wake point for the pending suggestion: the host attached, a new offer
+     * arrived, the settings changed, the target window reached the foreground
+     * or the bubble changed mode/visibility. Restarts the retry loop so the
+     * first check is immediate; `Abrir` is tapped while IDUPI is still in
+     * front, so the first attempts normally wait.
+     */
+    fun onSuggestionAvailable() {
+        val offer = SuggestionBubbleHost.peek() ?: return
+        Log.i(SUGGESTION_TAG, "wake pending package=${offer.packageName}")
+        schedulePendingExpiry(offer)
+        pendingRetryJob?.cancel()
+        pendingRetryJob = scope.launch {
+            val startedAt = SystemClock.uptimeMillis()
+            while (isActive) {
+                val current = SuggestionBubbleHost.peek() ?: return@launch
+                if (SuggestionOfferPolicy.expired(current, SystemClock.uptimeMillis())) {
+                    dropPending(SuggestionDropReason.EXPIRED)
+                    return@launch
+                }
+                when (val decision = pendingDecision(current)) {
+                    SuggestionDecision.Wait -> Unit
+                    SuggestionDecision.Show -> {
+                        consumePending(current)
+                        return@launch
+                    }
+                    SuggestionDecision.RequestTemporarySession ->
+                        requestTemporarySuggestionSession()
+                    is SuggestionDecision.Drop -> {
+                        dropPending(decision.reason)
+                        return@launch
+                    }
+                }
+                if (SystemClock.uptimeMillis() - startedAt >=
+                    SuggestionOfferPolicy.RETRY_WINDOW_MILLIS
+                ) {
+                    Log.i(SUGGESTION_TAG, "retry window ended; waiting for a bubble change")
+                    return@launch
+                }
+                delay(SuggestionOfferPolicy.RETRY_MILLIS)
+            }
+        }
+    }
+
+    /** Accessibility window change: the opened app reached the foreground. */
+    fun onForegroundPackageChanged(packageName: String) {
+        val offer = SuggestionBubbleHost.peek() ?: return
+        if (offer.packageName.isNotEmpty() && offer.packageName == packageName) {
+            Log.i(SUGGESTION_TAG, "target package foreground")
+            onSuggestionAvailable()
+        }
+    }
+
+    private fun pendingDecision(offer: SuggestionOffer): SuggestionDecision {
+        // Never pop a chip anchored to a circle that is moving.
+        if (dragging) return SuggestionDecision.Wait
+        val now = SystemClock.uptimeMillis()
+        val foreground = targetInForeground(offer.packageName)
+        val decision = SuggestionOfferPolicy.decide(
+            offer = offer,
+            nowMillis = now,
+            targetForeground = foreground,
+            bubbleVisible = visible && root != null,
+            bubbleExpanded = mode == BubbleMode.EXPANDED,
+            bubbleEnabled = bubbleEnabled,
+            phoneControlEnabled = phoneControlEnabled,
+            keyguardLocked = isKeyguardLocked(),
+            accessibilityConnected = AccessibilityControlState.connected,
+        )
+        val wait = when {
+            decision != SuggestionDecision.Wait -> null
+            mode == BubbleMode.EXPANDED -> "panel open"
+            !visible || root == null -> "bubble not attached"
+            !SuggestionOfferPolicy.ready(offer, now) && !foreground -> "target not foreground"
+            else -> null
+        }
+        if (wait != null && wait != lastPendingWait) {
+            Log.i(SUGGESTION_TAG, "pending waiting: $wait")
+        }
+        lastPendingWait = wait
+        return decision
+    }
+
+    /** Claims the offer and starts the existing wiggle/chip/badge flow. */
+    private fun consumePending(offer: SuggestionOffer) {
+        if (!SuggestionBubbleHost.takeIfSame(offer)) return
+        pendingRetryJob?.cancel()
+        pendingRetryJob = null
+        pendingExpiryJob?.cancel()
+        pendingExpiryJob = null
+        lastPendingWait = null
+        Log.i(SUGGESTION_TAG, "suggestion consumed package=${offer.packageName}")
+        // A docked circle would hide half the chip; bring it back for the cue.
+        cancelDock()
+        hideSuggestionWindows()
+        suggestionText = offer.text
+        suggestionState = SuggestionBubbleStateMachine.reduce(
+            suggestionState,
+            SuggestionBubbleEvent.ARM,
+        )
+        renderPill()
+        playWiggle()
+        suggestionJob?.cancel()
+        suggestionJob = scope.launch {
+            delay(SUGGESTION_WIGGLE_MILLIS)
+            if (suggestionState != SuggestionBubbleState.ARMED) return@launch
+            suggestionState = SuggestionBubbleStateMachine.reduce(
+                suggestionState,
+                SuggestionBubbleEvent.CHIP_SHOWN,
+            )
+            showSuggestionChip()
+            renderPill()
+            delay(SUGGESTION_CHIP_MILLIS)
+            if (suggestionState != SuggestionBubbleState.CHIP) return@launch
+            suggestionState = SuggestionBubbleStateMachine.reduce(
+                suggestionState,
+                SuggestionBubbleEvent.CHIP_TIMEOUT,
+            )
+            hideChipWindow()
+            renderPill()
+            scheduleDock()
+        }
+    }
+
+    /** Drops the pending offer with a logged reason; the shown cue is untouched. */
+    private fun dropPending(reason: SuggestionDropReason) {
+        val offer = SuggestionBubbleHost.peek() ?: return
+        if (!SuggestionBubbleHost.dropIfSame(offer)) return
+        Log.i(SUGGESTION_TAG, "pending dropped: ${reason.logValue}")
+        pendingRetryJob?.cancel()
+        pendingRetryJob = null
+        pendingExpiryJob?.cancel()
+        pendingExpiryJob = null
+        lastPendingWait = null
+        if (temporarySuggestionSession) endTemporarySuggestionSession()
+    }
+
+    /** One watchdog even when the fast loop already stopped. */
+    private fun schedulePendingExpiry(offer: SuggestionOffer) {
+        pendingExpiryJob?.cancel()
+        val elapsed = SystemClock.uptimeMillis() - offer.createdAtMillis
+        val remaining = (SuggestionOfferPolicy.EXPIRY_MILLIS - elapsed).coerceAtLeast(0L)
+        pendingExpiryJob = scope.launch {
+            delay(remaining)
+            if (SuggestionBubbleHost.peek() == offer) {
+                dropPending(SuggestionDropReason.EXPIRED)
+            }
+        }
+    }
+
+    /**
+     * The owner's bubble setting is off: the service shows the bubble for this
+     * suggestion only. The gate still requires phone control and accessibility,
+     * and the service refuses while the keyguard is up.
+     */
+    private fun requestTemporarySuggestionSession() {
+        if (temporarySuggestionSession) return
+        if (requestTemporarySession?.invoke() != true) {
+            Log.i(SUGGESTION_TAG, "temporary session refused")
+            return
+        }
+        temporarySuggestionSession = true
+        Log.i(SUGGESTION_TAG, "temporary session requested")
+        temporarySessionJob?.cancel()
+        temporarySessionJob = scope.launch {
+            delay(SuggestionOfferPolicy.TEMPORARY_SESSION_MILLIS)
+            Log.i(SUGGESTION_TAG, "temporary session expired")
+            dropPending(SuggestionDropReason.EXPIRED)
+            if (suggestionState != SuggestionBubbleState.IDLE) dismissSuggestion()
+            endTemporarySuggestionSession()
+        }
+    }
+
+    private fun endTemporarySuggestionSession() {
+        temporarySessionJob?.cancel()
+        temporarySessionJob = null
+        if (!temporarySuggestionSession) return
+        temporarySuggestionSession = false
+        Log.i(SUGGESTION_TAG, "temporary session ended")
+        endTemporarySession?.invoke()
+    }
+
+    private fun targetInForeground(packageName: String): Boolean {
+        if (packageName.isEmpty()) return false
+        val active = runCatching {
+            service.rootInActiveWindow?.packageName?.toString()
+        }.getOrNull()
+        if (!active.isNullOrEmpty()) return active == packageName
+        return runCatching {
+            service.windows.firstOrNull { it.isActive }
+                ?.root?.packageName?.toString() == packageName
+        }.getOrDefault(false)
+    }
+
+    private fun isKeyguardLocked(): Boolean =
+        runCatching { keyguardManager?.isKeyguardLocked == true }.getOrDefault(false)
+
+    /** A tap with the dot up opens only the compact card, never [expand]. */
+    private fun openSuggestionCard() {
+        if (suggestionState != SuggestionBubbleState.BADGE) return
+        suggestionState = SuggestionBubbleStateMachine.reduce(
+            suggestionState,
+            SuggestionBubbleEvent.TAP_BUBBLE,
+        )
+        hideChipWindow()
+        showSuggestionCard()
+        renderPill()
+    }
+
+    /** Copy/paste used the suggestion: the dot and the card go away. */
+    private fun consumeSuggestion() {
+        suggestionJob?.cancel()
+        suggestionJob = null
+        suggestionState = SuggestionBubbleStateMachine.reduce(
+            suggestionState,
+            SuggestionBubbleEvent.CONSUME,
+        )
+        removeSuggestionWindows()
+        suggestionText = ""
+        lastPendingWait = null
+        Log.i(SUGGESTION_TAG, "suggestion used")
+        renderPill()
+        scheduleDock()
+        endTemporarySuggestionSession()
+    }
+
+    /** X, outside tap, a drag or opening the panel dismisses the cue. */
+    private fun dismissSuggestion() {
+        if (suggestionState == SuggestionBubbleState.IDLE) return
+        suggestionJob?.cancel()
+        suggestionJob = null
+        suggestionState = SuggestionBubbleStateMachine.reduce(
+            suggestionState,
+            SuggestionBubbleEvent.DISMISS,
+        )
+        removeSuggestionWindows()
+        suggestionText = ""
+        lastPendingWait = null
+        Log.i(SUGGESTION_TAG, "suggestion dismissed")
+        if (mode == BubbleMode.COLLAPSED) renderPill()
+        scheduleDock()
+        endTemporarySuggestionSession()
+    }
+
+    /**
+     * A ~400 ms horizontal wiggle plus one light haptic tick. It only moves
+     * `translationX`, so the idle breathing scale keeps running untouched.
+     */
+    private fun playWiggle() {
+        val circle = pill ?: return
+        circle.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        wiggleAnimator?.cancel()
+        wiggleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = SUGGESTION_WIGGLE_MILLIS
+            addUpdateListener { animator ->
+                val progress = animator.animatedValue as Float
+                // A rotation about the centre never clips the circle inside its
+                // square window; translation would lose the edge for 3 dp.
+                circle.rotation = (sin(progress * PI * 4) * WIGGLE_DEGREES).toFloat()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    circle.rotation = 0f
+                }
+            })
+            start()
+        }
+    }
+
+    private fun showSuggestionChip() {
+        if (chipView != null) return
+        val screen = screenSize()
+        val layout = SuggestionChipPolicy.layout(screen.first)
+        val chip = TextView(service).apply {
+            text = suggestionText
+            setTextColor(style.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            maxLines = layout.maxLines
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = glassSurface(
+                fill = style.panelFill,
+                radiusDp = SUGGESTION_CHIP_CORNER_DP,
+                strokeColor = style.panelRim,
+            )
+        }
+        chip.measure(
+            View.MeasureSpec.makeMeasureSpec(layout.maxWidthPx, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(screen.second, View.MeasureSpec.AT_MOST),
+        )
+        val width = chip.measuredWidth.coerceAtLeast(1)
+        val height = chip.measuredHeight.coerceAtLeast(1)
+        val spot = anchoredPosition(width, height)
+        val layoutParams = WindowManager.LayoutParams(
+            width,
+            height,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            BASE_FLAGS or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = spot.first
+            y = spot.second
+        }
+        chipView = chip
+        try {
+            windowManager.addView(chip, layoutParams)
+            Log.i(SUGGESTION_TAG, "chip shown")
+        } catch (error: Exception) {
+            // The dot still arrives when the chip times out: the owner keeps a
+            // way into the suggestion even if this window cannot be drawn.
+            Log.w(SUGGESTION_TAG, "chip failed: ${error.javaClass.simpleName}")
+            chipView = null
+        }
+    }
+
+    /**
+     * The compact card: only as big as the suggestion plus its two actions.
+     * It lives in a full-screen, non-focusable window so an outside tap
+     * dismisses it while the chat keeps the keyboard and the input focus that
+     * "Pegar" needs.
+     */
+    private fun showSuggestionCard() {
+        if (cardRoot != null) return
+        val screen = screenSize()
+        val maxWidth = SuggestionChipPolicy.layout(screen.first).maxWidthPx
+        val body = TextView(service).apply {
+            text = suggestionText
+            setTextColor(style.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setMaxWidth((maxWidth - dp(48)).coerceAtLeast(dp(120)))
+        }
+        val close = TextView(service).apply {
+            text = "✕"
+            setTextColor(style.textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            gravity = Gravity.CENTER
+            contentDescription = "Cerrar la sugerencia"
+            setPadding(dp(10), 0, 0, 0)
+            setOnClickListener { dismissSuggestion() }
+        }
+        val heading = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+            addView(body)
+            addView(close)
+        }
+        val copy = filledButton("Copiar") { copySuggestion() }
+        val paste = glassButton("Pegar") { pasteSuggestion() }
+        paste.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { marginStart = dp(8) }
+        val actions = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            addView(copy)
+            addView(paste)
+        }
+        val card = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassSurface(
+                fill = style.panelFill,
+                radiusDp = SUGGESTION_CARD_CORNER_DP,
+                strokeColor = style.panelRim,
+            )
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            isClickable = true
+            elevation = dp(6).toFloat()
+            addView(
+                heading,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
+                actions,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(10) },
+            )
+        }
+        card.measure(
+            View.MeasureSpec.makeMeasureSpec(maxWidth, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(screen.second, View.MeasureSpec.AT_MOST),
+        )
+        val width = card.measuredWidth.coerceAtLeast(1)
+        val height = card.measuredHeight.coerceAtLeast(1)
+        val spot = anchoredPosition(width, height)
+        val rootView = FrameLayout(service).apply {
+            isClickable = true
+            setOnClickListener { dismissSuggestion() }
+        }
+        rootView.addView(
+            card,
+            FrameLayout.LayoutParams(width, height).apply {
+                leftMargin = spot.first
+                topMargin = spot.second
+            },
+        )
+        val layoutParams = WindowManager.LayoutParams(
+            screen.first,
+            screen.second,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            BASE_FLAGS or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = 0
+        }
+        cardRoot = rootView
+        try {
+            windowManager.addView(rootView, layoutParams)
+            Log.i(SUGGESTION_TAG, "card opened")
+        } catch (error: Exception) {
+            Log.w(SUGGESTION_TAG, "card failed: ${error.javaClass.simpleName}")
+            cardRoot = null
+        }
+    }
+
+    /**
+     * Next to the circle on the side with room; centred under it when neither
+     * side fits (small displays). Vertically centred on the circle and kept on
+     * screen.
+     */
+    private fun anchoredPosition(width: Int, height: Int): Pair<Int, Int> {
+        val screen = screenSize()
+        val size = pillSize()
+        val gap = dp(8)
+        val left = position.first
+        val top = position.second
+        val rightX = left + size + gap
+        val x = when {
+            rightX + width <= screen.first -> rightX
+            left - gap - width >= 0 -> left - gap - width
+            else -> ((screen.first - width) / 2).coerceAtLeast(0)
+        }
+        val y = (top + size / 2 - height / 2)
+            .coerceIn(0, (screen.second - height).coerceAtLeast(0))
+        return x to y
+    }
+
+    private fun copySuggestion() {
+        if (copySuggestionText()) {
+            Log.i(SUGGESTION_TAG, "copy ok")
+            Toast.makeText(service, "Sugerencia copiada", Toast.LENGTH_SHORT).show()
+        } else {
+            Log.i(SUGGESTION_TAG, "copy failed")
+            Toast.makeText(service, "No se pudo copiar la sugerencia.", Toast.LENGTH_SHORT).show()
+        }
+        consumeSuggestion()
+    }
+
+    /**
+     * "Pegar" writes into the focused (or first) editable field of the app
+     * behind through accessibility. When there is no field, the suggestion is
+     * copied and the toast says so instead of failing silently.
+     */
+    private fun pasteSuggestion() {
+        val pasted = runCatching { screenReader.append(suggestionText) }.getOrDefault(false)
+        when {
+            pasted -> {
+                Log.i(SUGGESTION_TAG, "paste ok")
+                Toast.makeText(service, "Sugerencia pegada", Toast.LENGTH_SHORT).show()
+            }
+            copySuggestionText() -> {
+                Log.i(SUGGESTION_TAG, "paste fallback copy")
+                Toast.makeText(
+                    service,
+                    "No hay un campo para pegar; la sugerencia quedó copiada.",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+            else -> {
+                Log.i(SUGGESTION_TAG, "paste failed")
+                Toast.makeText(
+                    service,
+                    "No se pudo pegar ni copiar la sugerencia.",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+        consumeSuggestion()
+    }
+
+    private fun copySuggestionText(): Boolean {
+        val suggestion = suggestionText
+        if (suggestion.isEmpty()) return false
+        val clipboard =
+            service.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        return runCatching {
+            clipboard.setPrimaryClip(ClipData.newPlainText("Sugerencia de IDUPI", suggestion))
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun hideChipWindow() {
+        val view = chipView ?: return
+        chipView = null
+        runCatching { windowManager.removeView(view) }
+    }
+
+    private fun hideCardWindow() {
+        val view = cardRoot ?: return
+        cardRoot = null
+        runCatching { windowManager.removeView(view) }
+    }
+
+    /** Removes the cue windows but leaves the state machine where it is. */
+    private fun hideSuggestionWindows() {
+        hideChipWindow()
+        hideCardWindow()
+        wiggleAnimator?.cancel()
+        wiggleAnimator = null
+        pill?.rotation = 0f
+    }
+
+    private fun removeSuggestionWindows() {
+        hideSuggestionWindows()
+    }
+
     /** Re-clamps the window after a rotation or a display-size change. */
     fun onConfigurationChanged() {
         if (!visible) return
+        // The suggestion windows are anchored to the old display; drop them
+        // instead of leaving a chip floating at stale coordinates.
+        dismissSuggestion()
         // A dock is measured against the old screen; drop it before re-clamping
         // so the next layout is always fully valid on the new display.
         undock(animate = false)
@@ -422,6 +1060,10 @@ class PhoneBubbleOverlay(
 
     fun destroy() {
         BubbleRequestHost.detach()
+        AlertAnswerHost.detach()
+        SuggestionBubbleHost.detach()
+        dropPending(SuggestionDropReason.DESTROYED)
+        endTemporarySuggestionSession()
         visible = false
         detach()
         shutdownTts()
@@ -485,6 +1127,8 @@ class PhoneBubbleOverlay(
         // T23: the approval poll can now hand a messaging approval to the
         // bubble instead of posting a notification.
         ApprovalVoiceHost.attach(::offerVoiceApproval)
+        // A suggestion offered while the bubble was hidden may now be ready.
+        onSuggestionAvailable()
     }
 
     private fun detach() {
@@ -508,6 +1152,24 @@ class PhoneBubbleOverlay(
         cancelIdleAnimation()
         dockAnimator?.cancel()
         dockAnimator = null
+        suggestionJob?.cancel()
+        suggestionJob = null
+        wiggleAnimator?.cancel()
+        wiggleAnimator = null
+        removeSuggestionWindows()
+        suggestionState = SuggestionBubbleState.IDLE
+        suggestionText = ""
+        // A suggestion-only bubble dies with the gate that hid it: the keyguard
+        // or phone control going off also invalidates the pending offer.
+        if (temporarySuggestionSession) {
+            val reason = when {
+                isKeyguardLocked() -> SuggestionDropReason.KEYGUARD
+                !phoneControlEnabled -> SuggestionDropReason.PHONE_CONTROL_OFF
+                else -> SuggestionDropReason.SESSION_ENDED
+            }
+            dropPending(reason)
+            endTemporarySuggestionSession()
+        }
         // T21/T23: the spoken loop and its speech die with the window; the
         // request text stays where the owner left it, and a routed approval
         // falls back to its notification.
@@ -525,6 +1187,7 @@ class PhoneBubbleOverlay(
         mark = null
         highlight = null
         badge = null
+        suggestionDot = null
         panel = null
         messagesContainer = null
         messagesScroll = null
@@ -593,6 +1256,8 @@ class PhoneBubbleOverlay(
                 if (!visible) return@collect
                 // A palette change must repaint the live window, not only the
                 // next one: the owner can change the theme with the bubble up.
+                // The transient suggestion windows are rebuilt on the next cue.
+                hideSuggestionWindows()
                 cancelIdleAnimation()
                 rebuildContent()
             }
@@ -673,12 +1338,28 @@ class PhoneBubbleOverlay(
                 gravity = badgeGravity()
             }
         }
+        // T5: a second, smaller dot says "tengo tu sugerencia lista". It sits
+        // on the opposite corner so a pending approval keeps its own "!".
+        val dotView = View(service).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(style.error)
+            }
+            visibility = View.GONE
+            isClickable = false
+            layoutParams = FrameLayout.LayoutParams(dp(12), dp(12)).apply {
+                gravity = suggestionDotGravity()
+                setMargins(0, 0, dp(4), dp(4))
+            }
+        }
         container.addView(circle)
         container.addView(badgeView)
+        container.addView(dotView)
         pill = circle
         mark = markView
         highlight = sheen
         badge = badgeView
+        suggestionDot = dotView
         panel = null
         messagesContainer = null
         messagesScroll = null
@@ -728,6 +1409,14 @@ class PhoneBubbleOverlay(
         val size = pillSize()
         val left = BubbleOverlayPosition.snapsLeft(position.first, size, screenSize().first)
         return Gravity.TOP or (if (left) Gravity.END else Gravity.START)
+    }
+
+    /** T5 dot: same visible-side rule, opposite corner from the approval badge. */
+    private fun suggestionDotGravity(): Int {
+        if (!docked) return Gravity.BOTTOM or Gravity.END
+        val size = pillSize()
+        val left = BubbleOverlayPosition.snapsLeft(position.first, size, screenSize().first)
+        return Gravity.BOTTOM or (if (left) Gravity.END else Gravity.START)
     }
 
     // --- expanded panel ---------------------------------------------------
@@ -2074,6 +2763,9 @@ class PhoneBubbleOverlay(
                         // A drag takes over the window from the undock spring.
                         dockAnimator?.cancel()
                         dockAnimator = null
+                        // A chip anchored to the old spot must not trail the
+                        // circle across the screen.
+                        dismissSuggestion()
                     }
                     if (dragging) {
                         val screen = screenSize()
@@ -2105,10 +2797,18 @@ class PhoneBubbleOverlay(
                         collapsedPosition = position
                         applyWindow(spec)
                         scheduleDock()
+                        // A pending suggestion may have been waiting for the drag.
+                        onSuggestionAvailable()
                     } else if (event.actionMasked == MotionEvent.ACTION_UP && !touchBeganDocked) {
                         // A tap on a docked circle only un-docks it; opening the
                         // panel from a tucked edge would be a surprise.
-                        expand()
+                        // T5: with the suggestion dot up, the tap opens the
+                        // compact card instead of the big panel.
+                        if (suggestionState == SuggestionBubbleState.BADGE) {
+                            openSuggestionCard()
+                        } else {
+                            expand()
+                        }
                     }
                     dragging = false
                     touchBeganDocked = false
@@ -2120,6 +2820,8 @@ class PhoneBubbleOverlay(
     }
 
     private fun expand() {
+        // T5: opening the panel is a dismissal of the suggestion chip/badge.
+        dismissSuggestion()
         cancelDock()
         val screen = screenSize()
         collapsedPosition = position
@@ -2192,6 +2894,9 @@ class PhoneBubbleOverlay(
         buildPill()
         render()
         scheduleDock()
+        // T5 follow-up: a pending suggestion that waited for the panel to
+        // close can be shown now.
+        onSuggestionAvailable()
         if (!endSession) return
         // assistant-key T1: a panel opened by the system assistant lasts for
         // that session. Ending it lets the service gate hide a temporary panel
@@ -2335,6 +3040,9 @@ class PhoneBubbleOverlay(
     private fun scheduleDock() {
         dockJob?.cancel()
         if (mode != BubbleMode.COLLAPSED) return
+        // T5: while the suggestion dot is up the circle stays fully visible,
+        // so the first tap opens its card instead of only un-docking.
+        if (SuggestionBubbleStateMachine.dotVisible(suggestionState)) return
         val armedAt = SystemClock.uptimeMillis()
         lastTouchAt = armedAt
         dockJob = scope.launch {
@@ -2361,6 +3069,8 @@ class PhoneBubbleOverlay(
 
     private fun dock() {
         if (docked || mode != BubbleMode.COLLAPSED) return
+        // A pending suggestion keeps the whole circle (and its dot) visible.
+        if (SuggestionBubbleStateMachine.dotVisible(suggestionState)) return
         docked = true
         animateDock(dockedTarget = true, spring = false)
         // The badge moves to the visible side of the tucked circle.
@@ -2440,6 +3150,10 @@ class PhoneBubbleOverlay(
         val lp = badgeView.layoutParams as? FrameLayout.LayoutParams ?: return
         lp.gravity = badgeGravity()
         badgeView.layoutParams = lp
+        val dotView = suggestionDot ?: return
+        val dotLp = dotView.layoutParams as? FrameLayout.LayoutParams ?: return
+        dotLp.gravity = suggestionDotGravity()
+        dotView.layoutParams = dotLp
     }
 
     // --- rendering --------------------------------------------------------
@@ -2453,6 +3167,8 @@ class PhoneBubbleOverlay(
 
     private fun renderPill() {
         badge?.visibility = if (approvalUi.badgeVisible) View.VISIBLE else View.GONE
+        suggestionDot?.visibility =
+            if (SuggestionBubbleStateMachine.dotVisible(suggestionState)) View.VISIBLE else View.GONE
         updateBadgePlacement()
         pill?.alpha = if (docked) style.dockedAlpha else 1f
         // phone-dashboard T7: while a turn runs the panel is tucked away as the
@@ -2655,6 +3371,9 @@ class PhoneBubbleOverlay(
     companion object {
         private const val TAG = "PhoneBubbleOverlay"
 
+        /** T5 follow-up logs: outcomes only, never suggestion text or names. */
+        private const val SUGGESTION_TAG = "IdupiBubble"
+
         /** Kept in both modes; the focus flag is the only one we toggle. */
         private const val BASE_FLAGS =
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -2672,6 +3391,15 @@ class PhoneBubbleOverlay(
         /** Idle breathing: 97% .. 100% over a slow cycle. */
         private const val IDLE_SCALE_MIN = 0.97f
         private const val IDLE_BREATH_MILLIS = 3_000L
+
+        /** T5: the wiggle cue and how long the suggestion chip stays. */
+        private const val SUGGESTION_WIGGLE_MILLIS = 400L
+        private const val SUGGESTION_CHIP_MILLIS = 3_000L
+        private const val SUGGESTION_CHIP_CORNER_DP = 16
+        private const val SUGGESTION_CARD_CORNER_DP = 18
+
+        /** Peak rotation of the T5 wiggle, in degrees. */
+        private const val WIGGLE_DEGREES = 2.5
 
         /** Fill of the semantic approval banner; the stroke carries the colour. */
         private const val WARNING_FILL_ALPHA = 0.22f

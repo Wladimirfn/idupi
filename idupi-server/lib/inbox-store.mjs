@@ -164,6 +164,9 @@ function sanitizeStoredInteraction(value) {
         // Proactive jobs (alerts-flow A4) are marked so the app can say IDUPI
         // did the work itself. Missing on items from before A4: false.
         auto: value.auto === true,
+        // alert-actions T2: phone-agent turn that runs a phone-routed alert
+        // instruction. Missing on PC interactions and older items: null.
+        turnId: singleLine(value.turnId, MAX_FIELD_CHARS) || null,
     };
 }
 

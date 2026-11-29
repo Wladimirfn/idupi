@@ -119,6 +119,12 @@ data class InboxInteraction(
     val finishedAt: String? = null,
     val error: String? = null,
     /**
+     * alert-actions T2: the phone-agent turn that runs this instruction. The
+     * app registers it locally so the gate accepts the turn's auto-approved
+     * reply; null for PC investigations and items from older servers.
+     */
+    val turnId: String? = null,
+    /**
      * alerts-flow A4: IDUPI started this investigation by itself because a
      * high technical alert matched a project. The card says so and the owner
      * reviews the result like any other answer. Missing on jobs from an older

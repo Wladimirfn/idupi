@@ -58,6 +58,8 @@ export const COMMAND_TYPES = [
     "open",
     "settings",
     "shell",
+    "reply",
+    "open-alert",
     "wait",
     "status",
 ];
@@ -152,6 +154,11 @@ const MAX_TEXT_CHARS = 4000;
 const MAX_TARGET_TEXT_CHARS = 500;
 const MAX_TARGET_ID_CHARS = 200;
 const MAX_APP_CHARS = 200;
+// alert-actions T1: the Android conversation key is `app|conversation` (app
+// <=120, conversation <=200), and an alert id may be the inbox id or the
+// captured notification key.
+const MAX_REPLY_KEY_CHARS = 400;
+const MAX_REPLY_ALERT_ID_CHARS = 400;
 const MAX_COMMAND_ERROR_CHARS = 300;
 const MAX_COORDINATE = 100_000;
 const MAX_WAIT_MS = 10_000;
@@ -471,6 +478,49 @@ export function normalizeCommandArgs(type, rawArgs) {
         case "shell":
             // A typed command surface, not a free-form shell (phone-shell T4).
             return normalizeShellArgs(args);
+        case "reply": {
+            // alert-actions T1: answer a captured conversation through its
+            // quick-reply action. The conversation key is the Android
+            // `inboxConversationKey` (`app|conversation`); `alertId` is an
+            // optional hint for the original notification.
+            rejectUnknownArgs(args, ["conversationKey", "text", "alertId"]);
+            const conversationKey = requireString(
+                args.conversationKey,
+                "conversationKey",
+                MAX_REPLY_KEY_CHARS,
+            );
+            const text = requireString(args.text, "text", MAX_TEXT_CHARS);
+            const normalized = { conversationKey, text };
+            if (args.alertId !== undefined) {
+                normalized.alertId = requireString(
+                    args.alertId,
+                    "alertId",
+                    MAX_REPLY_ALERT_ID_CHARS,
+                );
+            }
+            return normalized;
+        }
+        case "open-alert": {
+            // alert-actions T1: open the original message (cached content
+            // intent) or its app. At least one identifier is required.
+            rejectUnknownArgs(args, ["conversationKey", "alertId"]);
+            const conversationKey = args.conversationKey === undefined
+                ? null
+                : requireString(args.conversationKey, "conversationKey", MAX_REPLY_KEY_CHARS);
+            const alertId = args.alertId === undefined
+                ? null
+                : requireString(args.alertId, "alertId", MAX_REPLY_ALERT_ID_CHARS);
+            if (conversationKey === null && alertId === null) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    "conversationKey or alertId is required",
+                );
+            }
+            const normalized = {};
+            if (conversationKey !== null) normalized.conversationKey = conversationKey;
+            if (alertId !== null) normalized.alertId = alertId;
+            return normalized;
+        }
         case "wait":
             rejectUnknownArgs(args, ["ms"]);
             if (!Number.isInteger(args.ms) || args.ms < 0 || args.ms > MAX_WAIT_MS) {
@@ -483,29 +533,20 @@ export function normalizeCommandArgs(type, rawArgs) {
 }
 
 /**
- * T4c: whether a running owner turn already consents to this gated command.
+ * Whether a running owner turn already consents to this gated command
+ * (alert-actions T1).
  *
- * `message` and `optimization` are the original auto-approved categories.
- * Shell `plan` (a batch) and single destructive shell steps (`disable`,
- * `uninstall`) join them because the owner's own shell request authorized the
- * whole plan. Everything else keeps its gate: a tap-based destructive step,
- * a data wipe, money, confirmation and sensitive-app taps are not covered.
+ * The owner wrote the turn, so every gated category is covered inside it
+ * EXCEPT money: payments, transfers and banking conversions keep their
+ * notification and stay for an explicit decision. Outside an owner turn
+ * nothing changes; every category keeps its normal gate.
  *
  * @param {{ gated: boolean, category?: string }} verdict
- * @param {string} type
- * @param {object} args normalized command args
  * @returns {boolean}
  */
-function ownerTurnApproves(verdict, type, args) {
+function ownerTurnApproves(verdict) {
     if (!verdict || verdict.gated !== true) return false;
-    if (verdict.category === "message" || verdict.category === "optimization") {
-        return true;
-    }
-    if (type !== "shell") return false;
-    if (verdict.category === "plan") return true;
-    const action = args && typeof args === "object" ? args.action : undefined;
-    return verdict.category === "destructive" &&
-        (action === "disable" || action === "uninstall");
+    return verdict.category !== "money";
 }
 
 /**
@@ -927,27 +968,18 @@ export function createPhoneStore({
                 requestedBy: requester,
                 ownerTurnId: turnId,
             });
-            // An owner bubble turn is the approval for its messaging steps
-            // (owner rule 2026-11-26). Money, confirmation and non-shell
-            // destructive/sensitive-app steps keep the normal gate. An
-            // optimization step (phone-shell T4: clearing caches, stopping or
-            // background-limiting an app) is the one the owner asked for by
-            // name when they say "optimiza mi teléfono", so it is auto-approved
-            // the same way and leaves `message` untouched.
-            //
-            // T4c: the owner's own request is also the consent for a shell
-            // `batch` plan and for single destructive shell actions (`disable`,
-            // `uninstall`). This is deliberately narrower than the category
-            // name: a tap-based delete/data wipe (category `destructive`) and
-            // money are NOT auto-approved, and a client field never grants it
-            // (only the server-resolved running turn id does). Outside an owner
-            // turn the same batch keeps its ONE `plan` approval.
+            // The owner's own turn is the consent (alert-actions T1): every
+            // gated category is auto-approved inside it EXCEPT money. Payments,
+            // transfers and bank/wallet confirmations keep the notification and
+            // wait for an explicit decision. A client field never grants any of
+            // this: only the server-resolved running turn id does. Outside an
+            // owner turn every category keeps its normal gate.
             //
             // The approval is marked approved before anyone can poll it, so no
             // card or notification is shown and the command is delivered on the
             // next poll carrying the same approvalId/approvedTarget a manual
             // approval produces.
-            if (turnId !== null && ownerTurnApproves(verdict, type, normalizedArgs)) {
+            if (turnId !== null && ownerTurnApproves(verdict)) {
                 const decided = approvalStore.decideApproval(approval.id, "approve", {
                     decidedBy: `owner-request:${turnId}`,
                 });

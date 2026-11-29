@@ -98,6 +98,47 @@ object CommandParser {
                 }
                 CommandParseResult.Valid(PhoneCommand.Scroll(id, expiresAt, direction))
             }
+            "reply" -> {
+                unknownArg(args, setOf("conversationKey", "text", "alertId") + APPROVAL_ARG_KEYS)
+                    ?.let { return invalid(id, type, it) }
+                val conversationKey = args.string("conversationKey")?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: return invalid(id, type, "falta conversationKey")
+                if (conversationKey.length > MAX_CONVERSATION_KEY_CHARS) {
+                    return invalid(id, type, "conversationKey demasiado larga")
+                }
+                val text = args.string("text")?.takeIf { it.isNotBlank() }
+                    ?: return invalid(id, type, "text inválido")
+                if (text.length > MAX_TEXT_CHARS) {
+                    return invalid(id, type, "text demasiado largo")
+                }
+                val alertId = args.string("alertId")?.trim()?.takeIf { it.isNotEmpty() }
+                if (alertId != null && alertId.length > MAX_ALERT_ID_CHARS) {
+                    return invalid(id, type, "alertId demasiado largo")
+                }
+                CommandParseResult.Valid(
+                    PhoneCommand.Reply(id, expiresAt, conversationKey, text, alertId, approval)
+                )
+            }
+            "open-alert" -> {
+                unknownArg(args, setOf("conversationKey", "alertId"))
+                    ?.let { return invalid(id, type, it) }
+                val conversationKey = args.string("conversationKey")?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                val alertId = args.string("alertId")?.trim()?.takeIf { it.isNotEmpty() }
+                if (conversationKey == null && alertId == null) {
+                    return invalid(id, type, "falta conversationKey o alertId")
+                }
+                if (conversationKey != null && conversationKey.length > MAX_CONVERSATION_KEY_CHARS) {
+                    return invalid(id, type, "conversationKey demasiado larga")
+                }
+                if (alertId != null && alertId.length > MAX_ALERT_ID_CHARS) {
+                    return invalid(id, type, "alertId demasiado largo")
+                }
+                CommandParseResult.Valid(
+                    PhoneCommand.OpenAlert(id, expiresAt, conversationKey, alertId)
+                )
+            }
             "global" -> {
                 unknownArg(args, setOf("action"))?.let { return invalid(id, type, it) }
                 val action = when (args.string("action")) {
@@ -436,6 +477,8 @@ object CommandParser {
     private const val MAX_COORDINATE = 100_000
     private const val MAX_WAIT_MS = 10_000
     private const val MAX_APPROVAL_ID_CHARS = 80
+    private const val MAX_CONVERSATION_KEY_CHARS = 400
+    private const val MAX_ALERT_ID_CHARS = 400
 
     private val APPROVAL_ARG_KEYS = setOf(
         "approvalId",

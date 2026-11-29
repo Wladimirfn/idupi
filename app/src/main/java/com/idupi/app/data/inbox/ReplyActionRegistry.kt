@@ -62,6 +62,9 @@ object ReplyActionRegistry {
 
     fun has(conversationKey: String): Boolean = actions.containsKey(conversationKey)
 
+    /** Snapshot of the live conversation keys, used to normalize server keys. */
+    fun keys(): Set<String> = actions.keys.toSet()
+
     fun drop(conversationKey: String) {
         actions.remove(conversationKey)
     }

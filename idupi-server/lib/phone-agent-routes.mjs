@@ -20,6 +20,7 @@ import {
     TURN_ID_PATTERN,
     TURN_TERMINAL_STATUSES,
 } from "./phone-agent-turns.mjs";
+import { DEFAULT_PHONE_TURN_TIMEOUT_MS } from "./phone-agent.mjs";
 
 const PREFIX = "/api/v1/phone/agent/turns";
 const DEFAULT_MAX_JSON_BYTES = 64 * 1024;
@@ -141,6 +142,10 @@ export function createPhoneAgentRoutes({
     // Live AbortControllers by turn id, so a supersede can kill the child.
     const controllers = new Map();
 
+    // alert-actions T1: an alert-triggered turn carries its alert as context.
+    // It is memory-only like the queue: a turn never resumes after a restart.
+    const turnContexts = new Map();
+
     function runnerConfig() {
         try {
             const config = getConfig();
@@ -191,6 +196,8 @@ export function createPhoneAgentRoutes({
                     // 15 minutes and excludes this turn by id.
                     currentTurnId: id,
                     recentTurns: store.list({ limit: 20 }),
+                    // alert-actions T1: the alert a voice/alert turn came from.
+                    alertContext: turnContexts.get(id) ?? null,
                     signal: controller.signal,
                     grant,
                     onStep: (step) => {
@@ -226,11 +233,65 @@ export function createPhoneAgentRoutes({
             } finally {
                 turnGrants?.revoke(id);
                 controllers.delete(id);
+                turnContexts.delete(id);
             }
         } catch {
             // Fire-and-forget: one broken turn must never stall the queue.
             turnGrants?.revoke(id);
+            turnContexts.delete(id);
         }
+    }
+
+    /**
+     * Starts one turn exactly like POST /turns: supersede, create, mint the
+     * per-turn secret and enqueue. Used by the alert-instruction route
+     * (alert-actions T1) so an alert turn is a real owner turn.
+     *
+     * @param {{ text?: string, context?: object | null }} input
+     * @returns {object} the queued turn
+     */
+    function beginTurn({ text, context = null } = {}) {
+        const normalized = typeof text === "string" ? text.trim() : "";
+        if (normalized.length === 0) {
+            throw typedError("INVALID_TEXT", "text is required");
+        }
+        if (normalized.length > MAX_TURN_TEXT_CHARS) {
+            throw typedError(
+                "INVALID_TEXT",
+                `text exceeds ${MAX_TURN_TEXT_CHARS} characters`,
+            );
+        }
+
+        const config = runnerConfig();
+        if (!runnerSupports(config)) {
+            throw typedError("AGENT_UNAVAILABLE", "phone agent is not available");
+        }
+
+        // Supersede before creating: the owner replaced the request, so the old
+        // one is cancelled and its child killed instead of finishing later.
+        // Its owner-turn grant dies with it: only a queued/running turn can
+        // approve its own steps.
+        const active = store.findActive();
+        if (active) {
+            const wasRunning = active.status === "running";
+            store.cancel(active.id);
+            if (wasRunning) controllers.get(active.id)?.abort();
+            turnGrants?.revoke(active.id);
+            log?.info?.(`[phone] turn ${active.id} cancelled`);
+        }
+
+        const turn = store.create({ text: normalized, agent: String(config.agent ?? "") });
+        if (context && typeof context === "object" && !Array.isArray(context)) {
+            turnContexts.set(turn.id, context);
+        }
+
+        // Mint the per-turn secret before the job can run. The agent never sees
+        // it: it travels only in the CLI child's env and then in one header.
+        turnGrants?.issue(turn.id);
+
+        enqueueTurn(turn.id);
+        log?.info?.(`[phone] turn ${turn.id} created`);
+        return turn;
     }
 
     async function createTurn(req, res) {
@@ -253,55 +314,94 @@ export function createPhoneAgentRoutes({
             sendError(res, 400, "text must be a string", "INVALID_TEXT");
             return;
         }
-        const text = body.text.trim();
-        if (text.length === 0) {
-            sendError(res, 400, "text is required", "INVALID_TEXT");
-            return;
-        }
-        if (text.length > MAX_TURN_TEXT_CHARS) {
-            sendError(res, 400, `text exceeds ${MAX_TURN_TEXT_CHARS} characters`, "INVALID_TEXT");
-            return;
-        }
 
-        const config = runnerConfig();
-        if (!runnerSupports(config)) {
-            sendError(res, 503, "phone agent is not available", "AGENT_UNAVAILABLE");
-            return;
-        }
-
-        // Supersede before creating: the owner replaced the request, so the old
-        // one is cancelled and its child killed instead of finishing later.
-        // Its owner-turn grant dies with it: only a queued/running turn can
-        // approve its own messaging steps.
-        const active = store.findActive();
-        if (active) {
-            const wasRunning = active.status === "running";
-            store.cancel(active.id);
-            if (wasRunning) controllers.get(active.id)?.abort();
-            turnGrants?.revoke(active.id);
-            log?.info?.(`[phone] turn ${active.id} cancelled`);
-        }
-
-        let turn;
         try {
-            turn = store.create({ text, agent: String(config.agent ?? "") });
+            const turn = beginTurn({ text: body.text });
+            sendJson(res, 202, { turn });
         } catch (err) {
+            const status = err?.code === "AGENT_UNAVAILABLE" ? 503 : 400;
             sendError(
                 res,
-                400,
+                status,
                 (err && err.message) || "invalid turn",
                 (err && err.code) || "INVALID_TEXT",
             );
-            return;
         }
+    }
 
-        // Mint the per-turn secret before the job can run. The agent never sees
-        // it: it travels only in the CLI child's env and then in one header.
-        turnGrants?.issue(turn.id);
+    /**
+     * Resolves with the terminal turn when it finished with an answer; rejects
+     * with the turn error, a cancellation notice or a timeout. Alert-actions T1
+     * uses it so the interaction answer is the turn's final answer.
+     *
+     * @param {string} id
+     * @param {{ timeoutMs?: number }} [options]
+     * @returns {Promise<object>}
+     */
+    function waitForTurnResult(id, { timeoutMs = DEFAULT_PHONE_TURN_TIMEOUT_MS + 30_000 } = {}) {
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            let timer = null;
+            let unsubscribe = () => {};
 
-        enqueueTurn(turn.id);
-        log?.info?.(`[phone] turn ${turn.id} created`);
-        sendJson(res, 202, { turn });
+            function cleanup() {
+                if (timer) {
+                    clearTimeout(timer);
+                    timer = null;
+                }
+                unsubscribe();
+            }
+
+            function outcome(turn) {
+                if (!turn) return new Error("turn not found");
+                if (turn.status === "done") {
+                    return typeof turn.answer === "string" && turn.answer.trim().length > 0
+                        ? null
+                        : new Error("El agente no devolvió una respuesta.");
+                }
+                if (turn.status === "cancelled") {
+                    return new Error("El pedido fue reemplazado por otro.");
+                }
+                return new Error(turn.error || "El agente no pudo completar el pedido.");
+            }
+
+            function settle() {
+                if (settled) return;
+                const turn = store.get(id);
+                if (!turn) {
+                    settled = true;
+                    cleanup();
+                    reject(new Error("turn not found"));
+                    return;
+                }
+                if (!TURN_TERMINAL_STATUSES.includes(turn.status)) return;
+                settled = true;
+                cleanup();
+                const error = outcome(turn);
+                if (error) reject(error);
+                else resolve(turn);
+            }
+
+            const first = store.get(id);
+            if (!first) {
+                reject(new Error("turn not found"));
+                return;
+            }
+            if (TURN_TERMINAL_STATUSES.includes(first.status)) {
+                const error = outcome(first);
+                if (error) reject(error);
+                else resolve(first);
+                return;
+            }
+
+            timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(new Error("El agente no terminó a tiempo."));
+            }, timeoutMs);
+            unsubscribe = store.subscribe(settle);
+        });
     }
 
     function listTurns(req, res) {
@@ -378,7 +478,7 @@ export function createPhoneAgentRoutes({
         res.on("close", onClose);
     }
 
-    return async function handlePhoneAgentRoute(req, res, pathname) {
+    async function handlePhoneAgentRoute(req, res, pathname) {
         if (pathname !== PREFIX && !pathname.startsWith(PREFIX + "/")) return false;
         const parts = pathname.slice(PREFIX.length).split("/").filter(Boolean);
         if (parts.length > 1) return false;
@@ -417,5 +517,11 @@ export function createPhoneAgentRoutes({
         }
         waitForTurn(req, res, id, wait);
         return true;
-    };
+    }
+
+    // alert-actions T1: the inbox route starts an owner turn and waits for its
+    // answer without going through HTTP.
+    handlePhoneAgentRoute.startTurn = beginTurn;
+    handlePhoneAgentRoute.waitForTurnResult = waitForTurnResult;
+    return handlePhoneAgentRoute;
 }

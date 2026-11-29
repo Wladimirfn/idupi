@@ -41,8 +41,8 @@ android {
         // "which APK am I running" is answerable from the system settings.
         // Same-versionCode installs get silently skipped by some phone
         // installers -- that is how a stale build masqueraded as the new one.
-        versionCode = 77
-        versionName = "1.76-tailscale-auto"
+        versionCode = 84
+        versionName = "1.83-sugerencia-burbuja"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

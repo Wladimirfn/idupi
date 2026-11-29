@@ -245,6 +245,68 @@ class BubbleChatController(
         }
     }
 
+    /**
+     * Shows a finished turn that started outside this controller (an alert
+     * interaction) with the same rendering as a bubble turn: the owner request,
+     * the server steps and the final answer. The caller expands the panel.
+     */
+    fun showExternalTurn(turn: PhoneAgentTurn, request: String?) {
+        turnJob?.cancel()
+        turnJob = null
+        unregisterTurn()
+        activeTurnId = null
+        renderedSteps = 0
+        answerRendered = false
+        errorRendered = false
+        lastTurn = turn
+        val owner = request?.trim().orEmpty()
+        _state.update { state ->
+            state.copy(
+                messages = buildList {
+                    addAll(state.messages)
+                    if (owner.isNotEmpty()) add(BubbleChatMessage(BubbleMessageRole.OWNER, owner))
+                },
+                phase = BubbleChatPhase.SENDING,
+                canRetry = false,
+                lastRequest = owner,
+            )
+        }
+        apply(turn)
+    }
+
+    /**
+     * Shows a finished alert interaction when its turn cannot be loaded: the
+     * interaction already carries the final answer (or the short failure).
+     */
+    fun showExternalResult(request: String?, answer: String, failure: String?) {
+        turnJob?.cancel()
+        turnJob = null
+        unregisterTurn()
+        activeTurnId = null
+        renderedSteps = 0
+        answerRendered = false
+        errorRendered = false
+        val owner = request?.trim().orEmpty()
+        val result = answer.trim()
+        val error = failure?.trim().orEmpty()
+        _state.update { state ->
+            state.copy(
+                messages = buildList {
+                    addAll(state.messages)
+                    if (owner.isNotEmpty()) add(BubbleChatMessage(BubbleMessageRole.OWNER, owner))
+                    if (result.isNotEmpty()) {
+                        add(BubbleChatMessage(BubbleMessageRole.ANSWER, result))
+                    } else {
+                        add(BubbleChatMessage(BubbleMessageRole.ERROR, error.ifEmpty { MESSAGE_FAILED }))
+                    }
+                },
+                phase = if (result.isNotEmpty()) BubbleChatPhase.DONE else BubbleChatPhase.FAILED,
+                canRetry = false,
+                lastRequest = owner,
+            )
+        }
+    }
+
     private fun fail(message: String) {
         errorRendered = true
         _state.update {

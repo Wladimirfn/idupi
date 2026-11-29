@@ -21,6 +21,11 @@ enum class BubbleMode { COLLAPSED, EXPANDED }
  * keyguard is showing — not even the temporary assistant session, because a
  * bubble turn auto-approves messaging (phone-bubble T23) and a locked phone
  * must not reach that.
+ *
+ * [suggestionSessionActive] is the alert-actions T5 override: a suggested
+ * reply offered by "Abrir" may show the bubble for a couple of minutes when
+ * the owner's bubble setting is off. Unlike the assistant session it still
+ * requires phone control and accessibility, and never bypasses the keyguard.
  */
 object BubbleGate {
     fun shouldShow(
@@ -28,10 +33,13 @@ object BubbleGate {
         phoneControlEnabled: Boolean,
         accessibilityConnected: Boolean,
         temporarySessionActive: Boolean = false,
+        suggestionSessionActive: Boolean = false,
         keyguardLocked: Boolean = false,
     ): Boolean = !keyguardLocked &&
         (temporarySessionActive ||
-            (bubbleEnabled && phoneControlEnabled && accessibilityConnected))
+            (phoneControlEnabled &&
+                accessibilityConnected &&
+                (bubbleEnabled || suggestionSessionActive)))
 }
 
 /**

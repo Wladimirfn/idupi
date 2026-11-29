@@ -377,4 +377,57 @@ class NotificationParserTest {
         requireNotNull(captured)
         assertEquals("1970-01-01T00:00:00Z", captured.postedAt)
     }
+
+    @Test
+    fun `conversationOf keeps a child the upload path skips`() {
+        // Blank text makes parse reject the upload, but the conversation is
+        // known and its content intent can still be cached.
+        val pair = NotificationParser.conversationOf(
+            snapshot(title = "Carlos", text = " "),
+            InboxApp.defaultFollowedIds,
+        )
+
+        assertEquals("whatsapp" to "Carlos", pair)
+    }
+
+    @Test
+    fun `conversationOf refuses a group summary`() {
+        assertNull(
+            NotificationParser.conversationOf(
+                snapshot(isGroupSummary = true, title = "Equipo", text = "hola"),
+                InboxApp.defaultFollowedIds,
+            )
+        )
+    }
+
+    @Test
+    fun `conversationOf refuses an aggregation row`() {
+        assertNull(
+            NotificationParser.conversationOf(
+                snapshot(title = "WhatsApp", text = "3 mensajes nuevos"),
+                InboxApp.defaultFollowedIds,
+            )
+        )
+    }
+
+    @Test
+    fun `conversationOf resolves mail and rejects unfollowed apps`() {
+        assertEquals(
+            "outlook" to "Recursos Humanos",
+            NotificationParser.conversationOf(
+                snapshot(
+                    packageName = "com.microsoft.office.outlook",
+                    title = "Recursos Humanos",
+                    bigText = "Recordatorio",
+                ),
+                InboxApp.defaultFollowedIds,
+            ),
+        )
+        assertNull(
+            NotificationParser.conversationOf(
+                snapshot(packageName = "com.example.other", title = "Alguien", text = "hola"),
+                setOf("whatsapp"),
+            )
+        )
+    }
 }

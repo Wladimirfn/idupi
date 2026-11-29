@@ -326,21 +326,29 @@ class ApprovalGateTest {
     }
 
     @Test
-    fun `an owner-request approval outside the message category is refused`() = runTest {
+    fun `an owner-turn approval is accepted for every category except money`() = runTest {
         OwnerTurnRegistry.register(OWNER_TURN)
 
         assertEquals(
-            ApprovalGateResult.Refused(ApprovalGate.NOT_GRANTED_ON_PHONE),
-            checkNode(ownerApproval(category = "money"), "Pagar"),
+            ApprovalGateResult.Allowed,
+            checkNode(ownerApproval(id = "apr-destructive", category = "destructive"), "Enviar"),
+        )
+        assertEquals(
+            ApprovalGateResult.Allowed,
+            checkNode(ownerApproval(id = "apr-confirmation", category = "confirmation"), "Enviar"),
         )
         assertEquals(
             ApprovalGateResult.Refused(ApprovalGate.NOT_GRANTED_ON_PHONE),
-            checkNode(ownerApproval(category = null), "Pagar"),
+            checkNode(ownerApproval(id = "apr-money", category = "money"), "Pagar"),
+        )
+        assertEquals(
+            ApprovalGateResult.Refused(ApprovalGate.NOT_GRANTED_ON_PHONE),
+            checkNode(ownerApproval(id = "apr-null-category", category = null), "Pagar"),
         )
     }
 
     @Test
-    fun `an owner-request approval with an unknown reason is refused`() = runTest {
+    fun `an owner-turn approval only needs a non-blank reason`() = runTest {
         OwnerTurnRegistry.register(OWNER_TURN)
 
         assertEquals(
@@ -348,8 +356,11 @@ class ApprovalGateTest {
             checkNode(ownerApproval(reason = ""), "Enviar"),
         )
         assertEquals(
-            ApprovalGateResult.Refused(ApprovalGate.NOT_GRANTED_ON_PHONE),
-            checkNode(ownerApproval(reason = "phone_detected_risky_target"), "Enviar"),
+            ApprovalGateResult.Allowed,
+            checkNode(
+                ownerApproval(id = "apr-phone-detected", reason = "phone_detected_risky_target"),
+                "Enviar",
+            ),
         )
     }
 
@@ -397,6 +408,63 @@ class ApprovalGateTest {
         assertEquals(
             ApprovalGateResult.Refused(ApprovalGate.NOT_GRANTED_ON_PHONE),
             ApprovalGate.checkSubmit(ownerApproval(), ledger, now),
+        )
+    }
+
+    // --- reply (alert actions, T2) ---------------------------------------
+
+    @Test
+    fun `a reply needs an approval`() = runTest {
+        assertEquals(
+            ApprovalGateResult.Refused(ApprovalGate.APPROVAL_REQUIRED),
+            ApprovalGate.checkReply(approval = null, ledger = ledger, nowMillis = now),
+        )
+    }
+
+    @Test
+    fun `an owner-turn approval authorizes a reply once`() = runTest {
+        OwnerTurnRegistry.register(OWNER_TURN)
+        val reply = ownerApproval(
+            id = "apr-reply",
+            reason = "message",
+            target = null,
+            category = "message",
+        )
+
+        assertEquals(ApprovalGateResult.Allowed, ApprovalGate.checkReply(reply, ledger, now))
+        assertEquals(
+            ApprovalGateResult.Refused(ApprovalGate.NOT_GRANTED_ON_PHONE),
+            ApprovalGate.checkReply(reply, ledger, now),
+        )
+    }
+
+    @Test
+    fun `money never authorizes a reply from an owner turn`() = runTest {
+        OwnerTurnRegistry.register(OWNER_TURN)
+        val reply = ownerApproval(
+            id = "apr-money-reply",
+            reason = "money",
+            target = null,
+            category = "money",
+        )
+
+        assertEquals(
+            ApprovalGateResult.Refused(ApprovalGate.NOT_GRANTED_ON_PHONE),
+            ApprovalGate.checkReply(reply, ledger, now),
+        )
+    }
+
+    @Test
+    fun `a manual grant still authorizes a reply`() = runTest {
+        ledger.record(grant("apr-manual-reply", reason = "message", target = null))
+
+        assertEquals(
+            ApprovalGateResult.Allowed,
+            ApprovalGate.checkReply(
+                approval(id = "apr-manual-reply", reason = "message", target = null),
+                ledger,
+                now,
+            ),
         )
     }
 

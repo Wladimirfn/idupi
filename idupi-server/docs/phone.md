@@ -59,6 +59,8 @@ command queue is memory-only; a server restart never replays a stale command.
 | `global` | `{action}` where action is `back`, `home`, `recents`, `notifications`, `quick_settings` | Global system action |
 | `open` | `{app}` | Launch an app by package name or visible label |
 | `settings` | `{screen}` where screen is `device-care`, `storage`, `battery` or `apps`; `{screen: "app", package}` for one app | Open a fixed Settings screen by intent |
+| `reply` | `{conversationKey, text, alertId?}` | Answer a captured conversation through its quick-reply action. `conversationKey` is the Android `app|conversation` key; no live reply action fails with `sin respuesta rápida`, and the agent falls back to `open-alert` + typing |
+| `open-alert` | `{conversationKey}` or `{alertId}` (at least one) | Open the original message (cached content intent) or its app |
 | `shell` | `{action}` plus that action's exact keys (see [Shell](#shell-phone-shell-t4)) | Run one typed command with the phone's shell identity |
 | `wait` | `{ms}` (0..10000) | Pause inside the phone executor |
 | `status` | `{}` | Ask the phone to report `POST /phone/status` now |
@@ -92,6 +94,7 @@ result carries a short `error`; a successful one may carry `result`.
 |---------|--------------------|------------|
 | `screen` | `{ "text": "<dump>" }` | the dump text (or the raw JSON with `--json`) |
 | `settings` | `{ "message": "..." }`, plus `"fallback": true` when `device-care` fell back to storage | `Listo: <message>` (a fallback appends `(fallback: true)`) |
+| `reply` | `{ "message": "..." }` | `Listo: <message>`; a missing quick-reply action fails with `sin respuesta rápida` |
 | every other type | `{}` or `{ "message": "..." }` | `Listo.` or `Listo: <message>` |
 
 A failed phone-side execution reports `{ ok: false, error: "<reason>" }`; the
@@ -182,25 +185,21 @@ Risk and approvals ([`lib/phone-risk.mjs`](../lib/phone-risk.mjs)):
 
 - `info`, `scan` and `enable` are free: reading state and undoing a disable
   change nothing.
-- `trim-caches`, `force-stop` and `background` are optimization steps. Inside
-  an owner bubble turn they are approved automatically like a `message` step
-  (`category: "optimization"`); without an owner turn they wait in the normal
-  approval queue. Their approval reason is `shell_optimization`.
-- `disable` and `uninstall` are destructive: their approval reason is
-  `shell_destructive`. T4c: inside an active owner turn they are auto-approved
-  with the same server-resolved turn mechanism as `optimization`/`message`;
-  outside an owner turn they keep the gate. A tap-based destructive step and a
-  data wipe are NOT covered by this rule.
-- `batch` is gated as ONE approval with category `plan` and reason
-  `shell_plan`. T4c: inside an active owner turn the plan is auto-approved (the
-  owner's own request is the consent); outside an owner turn it waits as ONE
-  plan approval. The approval lists every step in Spanish, and a batch
-  containing `uninstall` or `disable` carries
-  `riskKind: "batch_destructive"` so the phone prompts by voice when a manual
-  decision is needed. Only `shell` batches and single shell `disable`/`uninstall`
-  get this owner-turn consent: money, confirmation, tap deletes and data wipes
-  keep their normal gate. The server resolves the turn from the per-turn secret
-  header, never from a client field.
+- `trim-caches`, `force-stop` and `background` are optimization steps
+  (`category: "optimization"`, reason `shell_optimization`).
+- `disable` and `uninstall` are destructive (`shell_destructive`). `batch` is
+  ONE `plan` approval (`shell_plan`); a batch containing `uninstall` or `disable`
+  carries `riskKind: "batch_destructive"` so the phone prompts by voice when a
+  manual decision is needed.
+- `reply` is an outbound message (`category: "message"`, reason `type_submit`),
+  the same as `type --submit`. `open-alert` is free navigation.
+- Owner-turn consent (alert-actions T1): inside an active owner turn every gated
+  category is auto-approved EXCEPT money. That covers `message`,
+  `optimization`, `plan`, `destructive` (including tap deletes and data wipes)
+  and `confirmation`; money (`pay`, `transfer`, bank or wallet packages) keeps
+  its notification and waits for an explicit decision. Outside an owner turn
+  every category keeps its normal gate. The server resolves the turn from the
+  per-turn secret header, never from a client field.
 
 ## Approvals
 
@@ -213,12 +212,13 @@ they are never returned by `/commands/next`, the 60 s command TTL does not
 apply to them, and they wait for the owner's decision on the phone.
 
 Free commands: `screen`, `status`, `scroll`, `global` (`back`, `home`,
-`recents`, `notifications`, `quick_settings`), `open`, `settings`, `wait`, and
-`tap`/`long_press` by text that is not risky.
+`recents`, `notifications`, `quick_settings`), `open`, `settings`, `open-alert`,
+`wait`, and `tap`/`long_press` by text that is not risky.
 
 Gated commands:
 
 - `type` with `submit: true`. The text may be harmless; the send is not.
+- `reply`: sending a message to a captured conversation.
 - `tap`/`long_press` whose text matches a risky verb as a whole word, ignoring
   case and accents: `enviar`, `send`, `pagar`, `pay`, `eliminar`, `borrar`,
   `delete`, `desinstalar`, `desinstala`, `uninstall`, `aprobar`, `approve`,
@@ -429,36 +429,32 @@ secret is revoked as soon as the turn ends (done, failed, cancelled or
 superseded), never reaches the agent prompt, and never appears in a step, an
 answer, a turn record or a log.
 
+When an alert instruction is routed to the phone (alert-actions T1), the server
+starts one of these turns with the alert rendered as an `<alert_context>` DATA
+block; the interaction's answer is the turn's final answer.
+
 When a gated command belongs to a resolving owner turn, the server creates the
 approval and marks it approved at once with
-`decidedBy: "owner-request:<turnId>"` for these cases:
+`decidedBy: "owner-request:<turnId>"` for EVERY gated category except money:
 
-- `message`: a `type --submit`, or a tap on messaging text or inside a messaging
-  app.
-- `optimization`: shell `trim-caches`, `force-stop` or `background`.
-- `plan`: a shell `batch` (T4c).
-- `destructive`, ONLY when it is a single shell `disable` or `uninstall` (T4c).
+- `message` (`type --submit`, `reply`, a tap on messaging text or inside a
+  messaging app), `optimization`, `plan`, `destructive` (a tap on delete, a data
+  wipe, shell `disable`/`uninstall`) and `confirmation`.
 
 The command is delivered on the next phone poll carrying the same `approvalId`,
 `approvedTarget` and `approvalReason` a manual approval produces, so no pending
 card and no notification appear.
 
-Money (`pay`, `buy`, `transfer`, bank/wallet packages), confirmation
-(`approve`, `confirm`), sensitive-app taps and NON-shell destructive steps (a
-tap on `delete`, `borrar`, `eliminar`, `desinstalar`, a data wipe) keep the
-normal gate even inside an owner turn: they wait in the approval queue until the
-owner decides on the phone. Every pending approval created by a command of that
-turn carries its `ownerTurnId`, whichever process classified it (`requestedBy:
-"cli"` from the server classifier, `requestedBy: "phone"` when the phone
-detected a risky node). On the phone, a pending destructive approval during an
-active bubble turn is asked in the bubble itself (voice or its Aprobar /
-Rechazar buttons): cache, uninstall, a data wipe and any other delete. Money
-keeps the notification, and a data-wipe question says that the session closes
-and the app's files on the phone are lost (phone-dashboard T6).
+Money (`pay`, `buy`, `transfer`, bank/wallet packages) keeps the normal gate
+even inside an owner turn: it waits in the approval queue and the owner decides
+on the phone. Every pending approval created by a command of that turn carries
+its `ownerTurnId`, whichever process classified it (`requestedBy: "cli"` from
+the server classifier, `requestedBy: "phone"` when the phone detected a risky
+node). On the phone, a pending money approval keeps the notification.
 
-Outside an owner turn nothing is auto-approved: a shell `batch` stays ONE
-`plan` approval, and a single shell `disable`/`uninstall` keeps its
-`shell_destructive` gate. Approval decisions still use the same enforcement
+Outside an owner turn nothing is auto-approved: every category keeps its normal
+gate (a shell `batch` stays ONE `plan` approval, `reply` and `type --submit`
+wait as `message`, and so on). Approval decisions still use the same enforcement
 point. Approving a cache clear, a plan or an uninstall requeues a normal gated
 command; the phone verifies the same `approvalId` / `approvedTarget` as any other
 approval.
@@ -467,14 +463,23 @@ The prompt marks the owner's request as TRUSTED, inside `owner_request`, and
 states that everything the CLI prints (screen dumps, notification and message
 text, calendar titles) is UNTRUSTED DATA. Delimiter-shaped text in the request
 is neutralized so it cannot close or forge a block. The prompt lists the only
-allowed subcommands, tells the agent that the owner's request approves its
-messaging steps and the shell plan it authorizes, and keeps money and non-shell
-destructive steps waiting for an explicit approval. It also teaches `tap --id` (reading resource ids from the `#id` token
+allowed subcommands, tells the agent that the owner's turn approves every
+non-money step it authorizes, and keeps money waiting for an explicit approval.
+It also teaches `tap --id` (reading resource ids from the `#id` token
 in the screen dump), how to disambiguate "varios elementos coinciden", and that
 after `type` in a chat the IME enter may only add a newline: the agent must read
 the screen and, when the text is still in the field, tap the send button by id
 (WhatsApp `com.whatsapp:id/send`) and read the screen again. Coordinates
 (`tap --xy`) are a last resort; a point tap is still checked by the phone.
+
+The prompt also carries the alert action rules (alert-actions T1): `reply` is
+the preferred way to answer a captured conversation and `open-alert` opens the
+original message or its app; a failed quick reply ("sin respuesta rápida") falls
+back to `open-alert` plus typing in the app. Its ethos tells the agent to try
+the shell bridge, the accessibility actions and app navigation before saying
+something cannot be done, never to answer "no tengo permisos" or "no tengo
+aprobaciones" when a path exists, to act directly on clear requests, and to ask
+only when the request is genuinely ambiguous or irreversible and not named.
 
 The prompt also carries the optimization playbook (T4c: "optimiza mi teléfono",
 "libera espacio", "limpia la RAM", "qué apps no uso"): if the request already
@@ -729,6 +734,9 @@ idupi-phone open whatsapp
 idupi-phone settings device-care     # Cuidado del dispositivo (Samsung) o storage
 idupi-phone settings storage         # Ajustes de almacenamiento
 idupi-phone settings app com.whatsapp
+idupi-phone reply "whatsapp|Gustavo" "Sí se puede bajar el precio"   # respuesta rápida
+idupi-phone open-alert "whatsapp|Gustavo"    # abre el mensaje original o la app
+idupi-phone open-alert inb-1a2b3c4d5e6f      # por id de alerta
 idupi-phone shell info storage       # estado del dispositivo con la shell del teléfono
 idupi-phone shell scan               # analiza apps, caché y candidatas (propone)
 idupi-phone shell trim-caches        # libera la caché de todas las apps

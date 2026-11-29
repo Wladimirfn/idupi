@@ -218,11 +218,18 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
         return { gated: false, reason: "free" };
     }
 
-    if (type === "settings") {
-        // phone-dashboard T7: a fixed settings screen is navigation, like
-        // `open`. The allowlist is enforced by the store, so nothing here can
-        // become a free-form intent.
+    if (type === "settings" || type === "open-alert") {
+        // phone-dashboard T7 / alert-actions T1: a fixed settings screen and
+        // opening an alert are navigation, like `open`. Nothing is sent or
+        // changed by the intent itself.
         return { gated: false, reason: "free" };
+    }
+
+    if (type === "reply") {
+        // alert-actions T1: sending a reply to a captured conversation is an
+        // outbound message, the same category as `type --submit`. An owner turn
+        // is its consent; outside one it waits for the owner.
+        return { gated: true, reason: RISK_REASONS.typeSubmit, category: "message" };
     }
 
     if (type === "tap" || type === "long_press") {

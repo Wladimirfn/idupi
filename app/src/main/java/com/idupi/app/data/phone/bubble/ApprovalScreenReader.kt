@@ -2,6 +2,7 @@ package com.idupi.app.data.phone.bubble
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
@@ -85,7 +86,11 @@ class ApprovalScreenReader(private val service: AccessibilityService) {
             return false
         }
         if (field.isPassword) return false
-        val current = field.text?.toString().orEmpty()
+        val current = ComposeFieldText.typed(
+            text = field.text?.toString(),
+            hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) field.hintText?.toString() else null,
+            showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && field.isShowingHintText,
+        )
         val combined = if (current.isBlank()) text else current.trimEnd() + " " + text
         val arguments = Bundle().apply {
             putCharSequence(
@@ -288,5 +293,19 @@ class ApprovalScreenReader(private val service: AccessibilityService) {
             "chat_input",
             "compose",
         )
+    }
+}
+
+/**
+ * What the owner actually typed in a compose field. An empty field reports its
+ * placeholder as text on some apps (WhatsApp's "Mensaje"), so appending to it
+ * produced "Mensaje hola amor..." (owner, 2026-11-27).
+ */
+internal object ComposeFieldText {
+    fun typed(text: String?, hint: String?, showingHint: Boolean): String {
+        val current = text.orEmpty()
+        if (showingHint) return ""
+        if (!hint.isNullOrBlank() && current.trim() == hint.trim()) return ""
+        return current
     }
 }

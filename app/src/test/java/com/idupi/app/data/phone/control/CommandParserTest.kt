@@ -389,4 +389,113 @@ class CommandParserTest {
             ).error.contains("argumento desconocido"),
         )
     }
+
+    @Test
+    fun `parses a reply with its conversation, text, alert and approval`() {
+        val parsed = valid(
+            """
+            {"id":"phc-9","type":"reply","args":{
+              "conversationKey":"whatsapp|Gustavo","text":"Sí, se puede bajar",
+              "alertId":"inb-81b7f4fd44bb",
+              "approvalId":"apr-123456789abc","approvalReason":"message",
+              "ownerTurnId":"pat-0123456789ab","approvalCategory":"message",
+              "approvalExpiresAt":"2026-11-27T12:10:00.000Z"}}
+            """.trimIndent()
+        ) as PhoneCommand.Reply
+
+        assertEquals("whatsapp|Gustavo", parsed.conversationKey)
+        assertEquals("Sí, se puede bajar", parsed.text)
+        assertEquals("inb-81b7f4fd44bb", parsed.alertId)
+        assertEquals(
+            CommandApproval(
+                approvalId = "apr-123456789abc",
+                approvedTarget = null,
+                reason = "message",
+                ownerTurnId = "pat-0123456789ab",
+                category = "message",
+                expiresAt = "2026-11-27T12:10:00.000Z",
+            ),
+            parsed.approval,
+        )
+    }
+
+    @Test
+    fun `reply rejects missing, blank, oversized and unknown fields`() {
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"reply","args":{"text":"hola"}}""")
+                .error.contains("conversationKey"),
+        )
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"reply","args":{"conversationKey":"a|b"}}""")
+                .error.contains("text"),
+        )
+        assertTrue(
+            invalid(
+                """{"id":"phc-1","type":"reply","args":{"conversationKey":"a|b","text":"   "}}"""
+            ).error.contains("text"),
+        )
+        assertTrue(
+            invalid(
+                """{"id":"phc-1","type":"reply","args":{"conversationKey":"a|b","text":"hola","extra":1}}"""
+            ).error.contains("argumento desconocido"),
+        )
+        val longAlert = "a".repeat(401)
+        assertTrue(
+            invalid(
+                """{"id":"phc-1","type":"reply","args":{"conversationKey":"a|b","text":"hola","alertId":"$longAlert"}}"""
+            ).error.contains("alertId"),
+        )
+        val longKey = "a".repeat(401)
+        assertTrue(
+            invalid(
+                """{"id":"phc-1","type":"reply","args":{"conversationKey":"$longKey","text":"hola"}}"""
+            ).error.contains("conversationKey"),
+        )
+        val longText = "x".repeat(4001)
+        assertTrue(
+            invalid(
+                """{"id":"phc-1","type":"reply","args":{"conversationKey":"a|b","text":"$longText"}}"""
+            ).error.contains("demasiado largo"),
+        )
+    }
+
+    @Test
+    fun `parses open-alert by conversation, alert or both`() {
+        assertEquals(
+            PhoneCommand.OpenAlert("phc-1", null, "whatsapp|Gustavo", null),
+            valid(
+                """{"id":"phc-1","type":"open-alert","args":{"conversationKey":"whatsapp|Gustavo"}}"""
+            ),
+        )
+        assertEquals(
+            PhoneCommand.OpenAlert("phc-1", null, null, "inb-81b7f4fd44bb"),
+            valid(
+                """{"id":"phc-1","type":"open-alert","args":{"alertId":"inb-81b7f4fd44bb"}}"""
+            ),
+        )
+        assertEquals(
+            PhoneCommand.OpenAlert("phc-1", null, "whatsapp|Gustavo", "inb-81b7f4fd44bb"),
+            valid(
+                """{"id":"phc-1","type":"open-alert","args":{"conversationKey":"whatsapp|Gustavo","alertId":"inb-81b7f4fd44bb"}}"""
+            ),
+        )
+    }
+
+    @Test
+    fun `open-alert rejects missing keys, oversized ids and unknown args`() {
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"open-alert","args":{}}""")
+                .error.contains("conversationKey o alertId"),
+        )
+        val longAlert = "a".repeat(401)
+        assertTrue(
+            invalid("""{"id":"phc-1","type":"open-alert","args":{"alertId":"$longAlert"}}""")
+                .error.contains("alertId"),
+        )
+        assertTrue(
+            invalid(
+                """{"id":"phc-1","type":"open-alert","args":{"conversationKey":"a|b","extra":1}}"""
+            ).error.contains("argumento desconocido"),
+        )
+    }
 }

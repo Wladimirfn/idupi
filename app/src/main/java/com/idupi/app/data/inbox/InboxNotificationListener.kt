@@ -1,6 +1,7 @@
 package com.idupi.app.data.inbox
 
 import android.app.Notification
+import android.app.PendingIntent
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -9,6 +10,7 @@ import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.calendar.CalendarReporting
 import com.idupi.app.data.health.HealthReporting
 import com.idupi.app.data.phone.PhoneStatusReporting
+import com.idupi.app.data.phone.approval.AlertInteractionTurns
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxImportance
@@ -143,6 +145,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         super.onListenerConnected()
         connected = true
         InboxCaptureController.attach(this)
+        InboxActiveNotifications.attach(this)
         InboxCaptureDiagnostics.onListenerConnected()
         startSettingsWatch()
         startReminderLoop()
@@ -163,6 +166,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     override fun onListenerDisconnected() {
         connected = false
         InboxCaptureController.detach(this)
+        InboxActiveNotifications.detach(this)
         InboxCaptureDiagnostics.onListenerDisconnected()
         stopSettingsWatch()
         stopReminderLoop()
@@ -208,6 +212,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     override fun onDestroy() {
         connected = false
         InboxCaptureController.detach(this)
+        InboxActiveNotifications.detach(this)
         InboxCaptureDiagnostics.onListenerDisconnected()
         stopSettingsWatch()
         stopReminderLoop()
@@ -218,8 +223,12 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     }
 
     private fun handlePosted(sbn: StatusBarNotification) {
-        val parsed = NotificationParser.parse(snapshotOf(sbn), followedApps)
-            ?.withPackageLabel() ?: return
+        val snapshot = snapshotOf(sbn)
+        val parsed = NotificationParser.parse(snapshot, followedApps)?.withPackageLabel()
+        // Cache the conversation's own content intent even when this capture
+        // will not be uploaded; a group summary is refused inside.
+        cacheContentIntent(sbn, snapshot, parsed)
+        if (parsed == null) return
 
         // An update of the same notification is not "read": cancel any pending
         // handled marking before remembering the refreshed capture.
@@ -344,6 +353,16 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         val sbnByKey = pairs.associate { it.second.key to it.first }
         val captured = InboxActiveScan.select(pairs.map { it.second }, followed)
 
+        // The content-intent cache covers every active notification, including
+        // children the upload selection skips; the summary check is inside.
+        for ((sbn, snapshot) in pairs) {
+            cacheContentIntent(
+                sbn,
+                snapshot,
+                NotificationParser.parse(snapshot, followed)?.withPackageLabel(),
+            )
+        }
+
         var sent = 0
         var uploadDeferred = false
         for (raw in captured) {
@@ -409,6 +428,28 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         return pairs
     }
 
+    /**
+     * The active notification's content intent for [conversationKey], used by
+     * the open-alert path after a process restart: the process-local session is
+     * empty but the notification is still in the shade. The parser is the same
+     * one the capture uses, and the item's app is added to the follow set so an
+     * unfollowed conversation can still be opened.
+     */
+    internal fun activeContentIntentForConversation(conversationKey: String): PendingIntent? {
+        val (app, conversation) = InboxConversationKeys.split(conversationKey) ?: return null
+        return runCatching {
+            snapshotActiveNotifications().firstNotNullOfOrNull { (sbn, snapshot) ->
+                val captured = NotificationParser.parse(snapshot, followedApps + app)
+                    ?: return@firstNotNullOfOrNull null
+                if (captured.app == app && captured.conversation == conversation) {
+                    sbn.notification?.contentIntent
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
     /** The connect-time scan must never crash the listener (Android disables it). */
     private suspend fun runInitialScan() {
         try {
@@ -459,6 +500,9 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         val items = IduPiClientProvider.client.getInboxItems(LIST_LIMIT)
         val now = System.currentTimeMillis()
 
+        // alert-actions T2: keep the local owner-turn proof in step with the
+        // server interaction even when Alertas is not open.
+        items.forEach(AlertInteractionTurns::observe)
         pruneReminderState(items)
         notifyNewlyReady(items)
         executeActions(items, settings, now)
@@ -604,17 +648,50 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     }
 
     /**
-     * Keeps the first action that actually carries a [android.app.RemoteInput]
-     * (the "reply" action), keyed by conversation. Mark-as-read and other
-     * actions have no RemoteInput and are ignored.
+     * Caches the notification's own content intent for its conversation before
+     * the shade policy can clear it (alert actions follow-up).
+     *
+     * Runs before the upload decision, so a child the capture path will not
+     * upload (blank text, aggregation row, unfollowed now) still supplies the
+     * conversation's latest intent. A group summary is explicitly refused: its
+     * intent opens the app home, not the chat. [parsed] is the captured message
+     * when there is one; otherwise the same pure conversation derivation and
+     * the process-local session resolve the key.
+     */
+    private fun cacheContentIntent(
+        sbn: StatusBarNotification,
+        snapshot: NotificationSnapshot,
+        parsed: CapturedMessage?,
+    ) {
+        if (snapshot.isGroupSummary) return
+        val conversationKey = parsed?.let { inboxConversationKey(it.app, it.conversation) }
+            ?: NotificationParser.conversationOf(snapshot, followedApps)
+                ?.let { (app, conversation) -> inboxConversationKey(app, conversation) }
+            ?: InboxSession.find(snapshot.key)?.conversationKey
+            ?: return
+        ContentIntentRegistry.register(
+            conversationKey = conversationKey,
+            notificationKey = snapshot.key,
+            contentIntent = sbn.notification?.contentIntent,
+            packageName = snapshot.packageName,
+            postTimeMillis = snapshot.postTime,
+            isGroupSummary = snapshot.isGroupSummary,
+        )
+    }
+
+    /**
+     * Keeps the first action that actually carries a
+     * [android.app.RemoteInput] (the "reply" action), keyed by conversation.
+     * Mark-as-read and other actions have no RemoteInput and are ignored.
      */
     private fun registerReplyAction(sbn: StatusBarNotification, captured: CapturedMessage) {
+        val conversationKey = inboxConversationKey(captured.app, captured.conversation)
         val actions = sbn.notification?.actions ?: return
         for (action in actions) {
             val remoteInput = action.remoteInputs?.firstOrNull() ?: continue
             val actionIntent = action.actionIntent ?: continue
             ReplyActionRegistry.register(
-                inboxConversationKey(captured.app, captured.conversation),
+                conversationKey,
                 RemoteInputReplyAction(actionIntent, remoteInput)
             )
             return

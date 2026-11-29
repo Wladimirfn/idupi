@@ -237,6 +237,12 @@ class ApprovalGateShellTest {
             ApprovalGateResult.Refused(ApprovalGate.NOT_GRANTED_ON_PHONE),
             check(approval(id = "apr-wrong-3", category = "destructive"), ShellRisk.OPTIMIZATION),
         )
+        // The broadened owner-turn rule (T2) does not loosen the shell gate:
+        // a `message` category still cannot authorize a shell command.
+        assertEquals(
+            ApprovalGateResult.Refused(ApprovalGate.NOT_GRANTED_ON_PHONE),
+            check(approval(id = "apr-wrong-4", category = "message"), ShellRisk.DESTRUCTIVE),
+        )
     }
 
     @Test

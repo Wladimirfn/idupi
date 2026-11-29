@@ -23,6 +23,7 @@ import com.idupi.app.data.phone.bubble.AssistDictationHost
 import com.idupi.app.data.phone.bubble.BubbleGate
 import com.idupi.app.data.phone.bubble.BubbleRequestHost
 import com.idupi.app.data.phone.bubble.PhoneBubbleOverlay
+import com.idupi.app.data.phone.bubble.SuggestionBubbleHost
 import com.idupi.app.data.phone.tailscale.TailscaleLink
 import com.idupi.app.data.phone.tailscale.TailscaleTimeouts
 import com.idupi.app.data.settings.SettingsProvider
@@ -62,7 +63,13 @@ class IdupiAccessibilityService : AccessibilityService() {
     private val executor by lazy { PhoneCommandExecutor(this, PhoneApprovals.ledger(this)) }
 
     /** The floating bubble (phone-bubble T4); created on first use. */
-    private val bubbleOverlay by lazy { PhoneBubbleOverlay(this) }
+    private val bubbleOverlay by lazy {
+        PhoneBubbleOverlay(
+            service = this,
+            requestTemporarySession = ::requestSuggestionSession,
+            endTemporarySession = ::endSuggestionSession,
+        )
+    }
 
     /**
      * True while a launch from the system assistant keeps the bubble showing
@@ -71,6 +78,14 @@ class IdupiAccessibilityService : AccessibilityService() {
      * written here, and the gate falls back to it when the session ends.
      */
     private val assistSessionActive = MutableStateFlow(false)
+
+    /**
+     * alert-actions T5: a suggested reply offered by "Abrir" may show the
+     * bubble for a couple of minutes even when the owner's bubble setting is
+     * off. It still requires phone control and accessibility, and it is
+     * cleared when the suggestion is used, dismissed or expires.
+     */
+    private val suggestionSessionActive = MutableStateFlow(false)
 
     /**
      * Keyguard state for the bubble gate (assistant-key T5). Accessibility
@@ -163,17 +178,24 @@ class IdupiAccessibilityService : AccessibilityService() {
                 SettingsProvider.repository.phoneBubbleEnabled,
                 SettingsProvider.repository.phoneControlEnabled,
                 assistSessionActive,
+                suggestionSessionActive,
                 keyguardLocked,
-            ) { bubble, control, assist, locked ->
+            ) { bubble, control, assist, suggestion, locked ->
                 BubbleGate.shouldShow(
                     bubbleEnabled = bubble,
                     phoneControlEnabled = control,
                     accessibilityConnected = true,
                     temporarySessionActive = assist,
+                    suggestionSessionActive = suggestion,
                     keyguardLocked = locked,
                 )
             }.collect { show -> bubbleOverlay.setVisible(show) }
         }
+        // alert-actions T5: the overlay is created by the job above, but an
+        // unbind detaches the host while keeping this service instance, so a
+        // reconnect needs the listener again. Attaching also drains a pending
+        // offer stored while accessibility was off.
+        SuggestionBubbleHost.attach { bubbleOverlay.onSuggestionAvailable() }
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -182,7 +204,17 @@ class IdupiAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Commands read the tree on demand; live events are not needed.
+        // Commands read the tree on demand; the only live event T5 needs is
+        // the opened app reaching the foreground so the pending suggestion can
+        // move from "waiting" to "shown" without polling the window list.
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            // The screen/unlock broadcasts can be missed (2026-11-27: after an
+            // update installed on a locked phone the unlock never arrived and
+            // the bubble stayed hidden for every later use). An app reaching
+            // the foreground is a cheap, reliable moment to re-read the lock.
+            refreshKeyguardLocked()
+            event.packageName?.toString()?.let(bubbleOverlay::onForegroundPackageChanged)
+        }
     }
 
     override fun onInterrupt() {
@@ -198,9 +230,13 @@ class IdupiAccessibilityService : AccessibilityService() {
         // phone-dashboard T2: the Dashboard button must not reach an overlay
         // whose service is unbinding either.
         BubbleRequestHost.detach()
+        // alert-actions T5: no wake may reach the overlay while the service is
+        // unbound; a pending offer is kept for a reconnect or expires.
+        SuggestionBubbleHost.detach()
         unregisterKeyguardReceiver()
         unregisterNetworkRecovery()
         assistSessionActive.value = false
+        suggestionSessionActive.value = false
         bubbleOverlay.setVisible(false)
         bubbleJob?.cancel()
         bubbleJob = null
@@ -214,9 +250,11 @@ class IdupiAccessibilityService : AccessibilityService() {
         stopControlLoop()
         PhoneApprovalReporting.stop()
         AssistDictationHost.detach()
+        SuggestionBubbleHost.detach()
         unregisterKeyguardReceiver()
         unregisterNetworkRecovery()
         assistSessionActive.value = false
+        suggestionSessionActive.value = false
         bubbleOverlay.destroy()
         bubbleJob?.cancel()
         bubbleJob = null
@@ -224,6 +262,24 @@ class IdupiAccessibilityService : AccessibilityService() {
         settingsJob = null
         scope.cancel()
         super.onDestroy()
+    }
+
+    /**
+     * alert-actions T5: a suggested reply may show the bubble for a couple of
+     * minutes even with the owner's bubble setting off. The gate still requires
+     * phone control and accessibility, and the keyguard is checked again here
+     * so a lock that races the offer never puts an overlay above the lock
+     * screen. The persisted setting is never rewritten.
+     */
+    private fun requestSuggestionSession(): Boolean {
+        refreshKeyguardLocked()
+        if (keyguardLocked.value) return false
+        suggestionSessionActive.value = true
+        return true
+    }
+
+    private fun endSuggestionSession() {
+        suggestionSessionActive.value = false
     }
 
     private fun startControlLoop() {

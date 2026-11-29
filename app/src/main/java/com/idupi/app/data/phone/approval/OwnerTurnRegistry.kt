@@ -1,32 +1,37 @@
 package com.idupi.app.data.phone.approval
 
 /**
- * Bubble turns started ON THIS PHONE that are still queued or running
- * (phone-bubble, T18).
+ * Turns started ON THIS PHONE that are still queued or running.
  *
- * The server marks an owner-request approval as approved on its own, so the
- * wire alone cannot prove the owner asked for that step from this device. The
- * bubble controller registers a turn id right after a successful POST and
- * removes it on any terminal status, on close and when a new turn supersedes
- * it. [ApprovalGate] accepts an owner-request approval only while its turn is
- * in this registry; anything else stays `APPROVAL_NOT_GRANTED_ON_PHONE`.
+ * The server marks an owner-turn approval as approved on its own, so the wire
+ * alone cannot prove the owner asked for that step from this device. The bubble
+ * controller and the alert-interaction host register a turn id as soon as the
+ * app knows it and remove it on any terminal status or when a new turn
+ * supersedes it. [ApprovalGate] accepts an owner-request approval only while
+ * its turn is in this registry; anything else stays
+ * `APPROVAL_NOT_GRANTED_ON_PHONE`.
+ *
+ * An entry may carry an expiry (alert interactions do): a turn the phone never
+ * saw reach a terminal status stops authorizing commands after it. Bubble turns
+ * register without an expiry and are removed explicitly.
  *
  * Process-wide and thread-safe: the accessibility executor (the gate) and the
- * bubble controller run on different threads inside the same app process.
+ * UI/notification layers run on different threads inside the same app process.
  */
 object OwnerTurnRegistry {
 
-    private val active = mutableSetOf<String>()
+    /** turn id -> expiry in epoch millis (null = no expiry). */
+    private val active = mutableMapOf<String, Long?>()
 
     /** Owner-request approvals already turned into a local grant. Bounded. */
     private val issuedApprovals = ArrayDeque<String>()
 
-    /** Remembers [turnId]. Blank ids are ignored. */
+    /** Remembers [turnId], optionally until [expiresAtMillis]. Blank ids are ignored. */
     @Synchronized
-    fun register(turnId: String) {
+    fun register(turnId: String, expiresAtMillis: Long? = null) {
         val id = turnId.trim()
         if (id.isEmpty()) return
-        active.add(id)
+        active[id] = expiresAtMillis
     }
 
     /** Forgets [turnId]. A no-op when it was never active. */
@@ -35,20 +40,30 @@ object OwnerTurnRegistry {
         active.remove(turnId.trim())
     }
 
-    /** True while the bubble that started [turnId] still owns it on this phone. */
+    /** True while the turn that started [turnId] still owns it on this phone. */
     @Synchronized
-    fun isActive(turnId: String): Boolean {
+    fun isActive(turnId: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        pruneExpired(nowMillis)
         val id = turnId.trim()
         return id.isNotEmpty() && id in active
     }
 
     /**
-     * True while any bubble turn started on this phone is queued or running
-     * (T23). The voice approval of an outbound message only applies inside such
-     * a turn; with none active the approval keeps its notification.
+     * True while any turn started on this phone is queued or running (T23).
+     * The voice approval of an outbound message only applies inside such a
+     * turn; with none active the approval keeps its notification.
      */
     @Synchronized
-    fun hasActiveTurn(): Boolean = active.isNotEmpty()
+    fun hasActiveTurn(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        pruneExpired(nowMillis)
+        return active.isNotEmpty()
+    }
+
+    private fun pruneExpired(nowMillis: Long) {
+        active.entries.removeAll { (_, expiresAt) ->
+            expiresAt != null && expiresAt <= nowMillis
+        }
+    }
 
     /**
      * Claims [approvalId] for materialization and returns true exactly once, so

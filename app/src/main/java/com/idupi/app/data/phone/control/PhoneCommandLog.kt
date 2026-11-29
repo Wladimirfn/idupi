@@ -60,6 +60,8 @@ object PhoneCommandSummaries {
         is PhoneCommand.Tap -> "tap"
         is PhoneCommand.LongPress -> "long_press"
         is PhoneCommand.TypeText -> "type"
+        is PhoneCommand.Reply -> "reply"
+        is PhoneCommand.OpenAlert -> "open-alert"
         is PhoneCommand.Scroll -> "scroll"
         is PhoneCommand.Global -> "global"
         is PhoneCommand.OpenApp -> "open"
@@ -75,6 +77,8 @@ object PhoneCommandSummaries {
         is PhoneCommand.LongPress -> targetDescription(command.target)
         // Length only: the typed text is the owner's content.
         is PhoneCommand.TypeText -> "${command.text.length} caracteres"
+        is PhoneCommand.Reply -> "${command.text.length} caracteres"
+        is PhoneCommand.OpenAlert -> command.alertId?.take(MAX_TEXT_CHARS) ?: "aviso"
         is PhoneCommand.Scroll -> command.direction.name.lowercase()
         is PhoneCommand.Global -> command.action.name.lowercase()
         is PhoneCommand.OpenApp -> command.app.take(MAX_TEXT_CHARS)
