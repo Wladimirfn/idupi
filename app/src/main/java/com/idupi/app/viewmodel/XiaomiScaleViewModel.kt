@@ -10,8 +10,10 @@ import com.idupi.app.data.health.scale.MiBeaconCrypto
 import com.idupi.app.data.health.scale.MiBeaconFrame
 import com.idupi.app.data.health.scale.PlainScaleParser
 import com.idupi.app.data.health.scale.S400Reading
+import com.idupi.app.data.health.scale.ScaleDecryptResult
 import com.idupi.app.data.health.scale.ScaleFamily
 import com.idupi.app.data.health.scale.ScaleFrameLog
+import com.idupi.app.data.health.scale.ScaleFramePolicy
 import com.idupi.app.data.health.scale.ScaleFrameRecord
 import com.idupi.app.data.health.scale.ScaleHealth
 import com.idupi.app.data.health.scale.ScalePacketAssembler
@@ -310,20 +312,29 @@ class XiaomiScaleViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (_state.value.measurement != null) return
         if (!frame.hasObject) return
+        // S200/S400 readings only exist encrypted; a plaintext 0x4E16/0x6E16
+        // object is an injected reading and never becomes a measurement.
+        if (!ScaleFramePolicy.accepts(family, frame.encrypted)) {
+            setMessage(PLAINTEXT_MESSAGE)
+            return
+        }
 
         val header = MiBeacon.header(raw, addressBytes) ?: return
-        val payload = if (header.encrypted) {
-            val key = XiaomiScaleIdentity.keyFor(keys, frame.macBytes)
-            if (key == null) {
+        val decrypted = XiaomiScaleIdentity.decryptFrame(raw, header, keys, frame.macBytes)
+        val payload = when (decrypted) {
+            ScaleDecryptResult.MissingKey -> {
                 reportMissingKey(frame.macBytes)
                 return
             }
-            MiBeaconCrypto.decrypt(raw, header, key) ?: run {
+            ScaleDecryptResult.WrongKey -> {
                 reportWrongKey(frame.macBytes)
                 return
             }
-        } else {
-            raw.copyOfRange(header.offset, raw.size)
+            ScaleDecryptResult.NotEncrypted -> {
+                setMessage(PLAINTEXT_MESSAGE)
+                return
+            }
+            is ScaleDecryptResult.Payload -> decrypted.bytes
         }
 
         when (family) {
@@ -663,6 +674,10 @@ class XiaomiScaleViewModel(application: Application) : AndroidViewModel(applicat
 
         const val NO_SCALE_MESSAGE =
             "No se detectó ninguna pesa Xiaomi. Acércala al teléfono y vuelve a intentar."
+
+        const val PLAINTEXT_MESSAGE =
+            "La pesa envió una lectura sin cifrar; IDUPI la ignora hasta recibir una " +
+                "lectura autenticada."
 
         const val S800_NOTE = "Solo captura: este modelo no tiene lectura verificada."
     }

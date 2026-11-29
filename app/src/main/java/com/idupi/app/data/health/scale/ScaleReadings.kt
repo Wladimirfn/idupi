@@ -363,6 +363,36 @@ object XiaomiScaleModels {
 }
 
 /**
+ * Encryption policy for the MiBeacon measurement objects (XH-04).
+ *
+ * The S200 weight object (0x4E16) and the S400/S400 Pro body-composition object
+ * (0x6E16) only exist inside AES-CCM frames. A plaintext object with those ids
+ * is an injected reading, so those families are rejected unless the frame is
+ * encrypted. The plaintext services (0x181D/0x181B) are unaffected.
+ */
+object ScaleFramePolicy {
+
+    fun requiresEncryption(family: ScaleFamily): Boolean = when (family) {
+        ScaleFamily.S200, ScaleFamily.S400, ScaleFamily.S400_PRO -> true
+        else -> false
+    }
+
+    fun accepts(family: ScaleFamily, encrypted: Boolean): Boolean =
+        encrypted || !requiresEncryption(family)
+}
+
+/** Outcome of decrypting one MiBeacon frame with the stored keys (XH-04). */
+sealed interface ScaleDecryptResult {
+    data object NotEncrypted : ScaleDecryptResult
+    data object MissingKey : ScaleDecryptResult
+
+    /** The selected key failed the CCM tag; the default key is NOT retried. */
+    data object WrongKey : ScaleDecryptResult
+
+    class Payload(val bytes: ByteArray) : ScaleDecryptResult
+}
+
+/**
  * Identity helpers for D4: the key is picked by the frame MAC when it has one,
  * and a scale seen without a key is matched against the imported Bluetooth
  * devices by MAC. MACs are handled in memory only; nothing here logs them.
@@ -375,6 +405,24 @@ object XiaomiScaleIdentity {
 
     fun keyFor(keys: XiaomiBleKeys, mac: ByteArray?): ByteArray? =
         keys.keyFor(macString(mac))
+
+    /**
+     * Decrypts [serviceData] with exactly one key. When the MAC has its own
+     * key, a failed CCM tag is final: falling back to the default key would
+     * accept a reading authenticated for another device.
+     */
+    fun decryptFrame(
+        serviceData: ByteArray,
+        header: MiBeacon.Header,
+        keys: XiaomiBleKeys,
+        mac: ByteArray?,
+    ): ScaleDecryptResult {
+        if (!header.encrypted) return ScaleDecryptResult.NotEncrypted
+        val key = keyFor(keys, mac) ?: return ScaleDecryptResult.MissingKey
+        val payload = MiBeaconCrypto.decrypt(serviceData, header, key)
+            ?: return ScaleDecryptResult.WrongKey
+        return ScaleDecryptResult.Payload(payload)
+    }
 
     fun importedMatch(
         devices: List<XiaomiStoredDevice>,

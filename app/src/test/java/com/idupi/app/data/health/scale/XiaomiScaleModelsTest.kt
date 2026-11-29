@@ -4,8 +4,10 @@ import com.idupi.app.data.xiaomi.store.XiaomiBleKeys
 import com.idupi.app.data.xiaomi.store.XiaomiBleKeyStore
 import com.idupi.app.data.xiaomi.store.XiaomiStoredDevice
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -94,6 +96,98 @@ class XiaomiScaleModelsTest {
         )
 
         assertNull(XiaomiScaleIdentity.importedMatch(imported, scaleMac))
+    }
+
+    @Test
+    fun `plaintext S200 and S400 measurement objects are rejected`() {
+        val s200 = requireNotNull(MiBeacon.parse(plaintextFrame(productId = 0x4C04), null))
+        assertEquals(MiBeacon.OBJECT_WEIGHT, s200.objectId)
+        assertFalse(s200.encrypted)
+        assertFalse(ScaleFramePolicy.accepts(ScaleFamily.S200, s200.encrypted))
+
+        val s400 = requireNotNull(MiBeacon.parse(plaintextFrame(productId = 0x3BD5), null))
+        assertEquals(MiBeacon.OBJECT_BODY_COMPOSITION, s400.objectId)
+        assertFalse(ScaleFramePolicy.accepts(ScaleFamily.S400, s400.encrypted))
+        assertFalse(ScaleFramePolicy.accepts(ScaleFamily.S400_PRO, s400.encrypted))
+
+        assertTrue(ScaleFramePolicy.accepts(ScaleFamily.S200, encrypted = true))
+        assertTrue(ScaleFramePolicy.accepts(ScaleFamily.S400, encrypted = true))
+        assertTrue(ScaleFramePolicy.accepts(ScaleFamily.S800, encrypted = false))
+    }
+
+    @Test
+    fun `a wrong per-mac key never falls back to the default key`() {
+        val frame = hex(S200_ENCRYPTED)
+        val header = requireNotNull(MiBeacon.header(frame, scaleMac))
+        val keys = XiaomiBleKeys(
+            defaultKey = hex(S200_BINDKEY),
+            byMac = mapOf("D0:7B:6F:27:D7:29" to ByteArray(16)),
+        )
+
+        assertEquals(
+            ScaleDecryptResult.WrongKey,
+            XiaomiScaleIdentity.decryptFrame(frame, header, keys, scaleMac),
+        )
+    }
+
+    @Test
+    fun `without a mac key the default key decrypts the frame`() {
+        val frame = hex(S200_ENCRYPTED)
+        val header = requireNotNull(MiBeacon.header(frame, scaleMac))
+        val keys = XiaomiBleKeys(defaultKey = hex(S200_BINDKEY))
+
+        val result = XiaomiScaleIdentity.decryptFrame(frame, header, keys, scaleMac)
+
+        assertTrue(result is ScaleDecryptResult.Payload)
+        val reading = requireNotNull(
+            MiBeaconCrypto.decodeWeight((result as ScaleDecryptResult.Payload).bytes),
+        )
+        assertEquals(62.25, reading.weightKg, 0.0001)
+    }
+
+    @Test
+    fun `a frame without any key is reported missing`() {
+        val frame = hex(S200_ENCRYPTED)
+        val header = requireNotNull(MiBeacon.header(frame, scaleMac))
+
+        assertEquals(
+            ScaleDecryptResult.MissingKey,
+            XiaomiScaleIdentity.decryptFrame(frame, header, XiaomiBleKeys(), scaleMac),
+        )
+    }
+
+    private fun plaintextFrame(productId: Int): ByteArray {
+        val objectId = if (
+            XiaomiScaleModels.familyForProduct(productId) == ScaleFamily.S200
+        ) {
+            MiBeacon.OBJECT_WEIGHT
+        } else {
+            MiBeacon.OBJECT_BODY_COMPOSITION
+        }
+        val data = when (objectId) {
+            MiBeacon.OBJECT_WEIGHT -> hex("164e0901511800008a1b1169")
+            else -> hex("166e09" + "00".repeat(9))
+        }
+        return byteArrayOf(
+            0x70,
+            0x51, // v5, registered, object, capability, MAC, plaintext
+            (productId and 0xFF).toByte(),
+            ((productId shr 8) and 0xFF).toByte(),
+            0x2A,
+            0xFF.toByte(), 0xEE.toByte(), 0xDD.toByte(),
+            0xCC.toByte(), 0xBB.toByte(), 0xAA.toByte(),
+            0x00,
+        ) + data
+    }
+
+    private fun hex(value: String): ByteArray =
+        ByteArray(value.length / 2) { index ->
+            value.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+        }
+
+    private companion object {
+        const val S200_ENCRYPTED = "4859044c019a80a275939010f0abc4fadc0600003d29c044"
+        const val S200_BINDKEY = "653b1b10e1cb35e4ac5e60fa45f3bf29"
     }
 
     private fun bleDevice(name: String, mac: String) = XiaomiStoredDevice(

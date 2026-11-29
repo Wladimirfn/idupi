@@ -51,13 +51,11 @@ object MiBeaconCrypto {
     ): WeightReading? {
         val header = MiBeacon.header(serviceData, address) ?: return null
         if (!header.hasObject) return null
+        // 0x4E16 is an encrypted object; a plaintext one is injected.
+        if (!header.encrypted) return null
 
-        val payload = if (header.encrypted) {
-            val key = bindkey?.takeIf { it.size == BINDKEY_BYTES } ?: return null
-            decrypt(serviceData, header, key) ?: return null
-        } else {
-            serviceData.copyOfRange(header.offset, serviceData.size)
-        }
+        val key = bindkey?.takeIf { it.size == BINDKEY_BYTES } ?: return null
+        val payload = decrypt(serviceData, header, key) ?: return null
         return decodeWeight(payload)
     }
 

@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -70,7 +71,8 @@ fun XiaomiScaleCard(viewModel: XiaomiScaleViewModel) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var bindkeyInput by rememberSaveable { mutableStateOf("") }
+    // The bindkey is a secret: remember (never saveable) and clear after save.
+    var bindkeyInput by remember { mutableStateOf("") }
     var framesOpen by rememberSaveable { mutableStateOf(false) }
 
     val bluetoothPermission = rememberLauncherForActivityResult(
@@ -147,7 +149,10 @@ fun XiaomiScaleCard(viewModel: XiaomiScaleViewModel) {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 TextButton(
-                    onClick = { viewModel.saveBindkey(bindkeyInput) },
+                    onClick = {
+                        viewModel.saveBindkey(bindkeyInput)
+                        bindkeyInput = ""
+                    },
                     contentPadding = PaddingValues(horizontal = AppSpacing.xs),
                 ) {
                     Text(
