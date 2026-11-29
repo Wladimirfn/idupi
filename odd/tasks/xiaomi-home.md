@@ -44,13 +44,15 @@ Wi-Fi ones generically, Salud reads any supported Xiaomi scale, without the PC.
       filter life, actions), local/cloud-only detection. Hogar shows Xiaomi
       devices in their rooms with auto-built controls and sensor values.
       Tests: codec vector, mapper on a real spec fixture (zhimi purifier).
-- [ ] T3 App: Salud "Pesa Xiaomi" generic: scanner for 0x181D, 0x181B and
+- [x] T3 App: Salud "Pesa Xiaomi" generic: scanner for 0x181D, 0x181B and
       FE95; parsers for Mi Scale, Body Composition, S200, S400/S400 Pro (split
       packet aggregator, 0x7FF sentinel); model auto-detect, key picked by
       MAC from the imported keys; confirm-then-save to Health Connect
       (weight, plus body fat/impedance only where measured). Tests per family.
 - [ ] T4 App: BLE MiBeacon sensors (temp/humidity, battery, door, motion,
       leak, plant) for imported BLE devices, shown in Hogar.
+      Deferred in this pass: T3 shipped alone, so the sensor object decoders
+      and the short Hogar scan are still pending.
 - [x] T5 Server + agent: `devices` command extensions for Xiaomi devices
       (power, mode, fan_level, brightness, get <sensor>, action), CLI, risk
       labels, phone-agent prompt rules (one command per request, mode values
@@ -100,6 +102,27 @@ normalize and forward exactly them, and nothing else.
   header and the MD5 checksum formula against the document, and pins the
   corrected packet plus the double padding so it cannot come back silently.
   `MiioCodecTest` is the reference.
+- S400 layout (T3): the research matrix had the last two fields of object
+  0x6E16 swapped. xiaomi-ble reads it with `struct.unpack("<BII", ...)`
+  (profile, packed, timestamp) and the ESPHome S400 docs list data[1-4] as
+  the packed metrics and data[5-8] as the timestamp; the parser follows the
+  verified order and `S400ScaleTest` pins it. The packed word holds weight in
+  0.1 kg (bits 0-10; 0 or 0x7FF = no weight), heart rate minus 50 in bits
+  11-17 (decoded back with +50) and impedance in 0.1 ohm (bits 18-31).
+- S400 "split" (T3): the documented split is two complete objects of one
+  weigh-in, with different frame counters: weight + heart rate + 50 kHz
+  impedance, then a no-weight final packet with the 250 kHz impedance. The
+  per-device assembler waits for the final packet (3 s window), delivers a
+  weight-only packet immediately (socks) and flushes the buffered weight when
+  the final packet is lost. A fragmented object payload is also appended
+  before decoding.
+- Scale units and saves (T3): jin is never converted (the research says
+  implementations disagree) and the card labels it; pounds convert with the
+  0.45359237 factor. Health Connect 1.1.0 has no impedance record type, so
+  impedance is card-only; a measured S400 heart rate is written as a
+  single-sample `HeartRateRecord` with its own permission; body fat is not
+  computed ("grasa corporal: próximamente"). S800 (51E2) is detected and
+  captured only.
 
 ## Checks
 
@@ -113,4 +136,5 @@ normalize and forward exactly them, and nothing else.
 |------|--------|--------|
 | T1 | c66c5ce, f49eebe, 571c1c5, ce06b92 | Stores: AES-256-GCM Keystore blobs in `noBackupFilesDir`; device list `(did, name, model, mac, ip, token, home, room=null)`; per-MAC BLE keys; the single S200 bindkey migrates as the default key and the S200 card now reads it. Cloud: signed RC4 client with the research nonce vector, `rc4_hash__`/`signature` order, drop-1024 RC4 and response decryption; gethome, `get_device_cnt` shared homes, `home_device_list`, `blt_get_beaconkey`; all 8 regions with progress. Login: QR primary (in-app image plus browser link, server timeout) and password/captcha/87001/email-ticket secondary; session dropped after the scan, never persisted or logged. Ajustes > Cuenta Xiaomi: checkboxes (name, model, Wi-Fi/Bluetooth, key/token), extractor-text parser, manual key, Quitar; MIT notice at `app/src/main/assets/third_party_notices.txt`. 33 new unit tests (vectors, mocked login, parser, migration, no-secrets log capture). `:app:testDebugUnitTest` 2019 ok, 0 failures; `:app:assembleRelease` ok. |
 | T2 | d4056b8, 3d693da, 7c1ee98, a092763, a0a3d8d | miIO: codec pinned to the research vector (key `6e83…`, iv `6f43…`, header, MD5 checksum; the document's 96-byte packet is double-padded — see Findings), hello, stamp + elapsed, 2 retries, 2 s timeout, typed failures (unreachable, token rejected, -32601, device code), rediscovery by hello broadcast, token never logged. Spec: released URN list + per-URN instance cached in `filesDir` for 30 days, refetch on an unknown siid/piid, offline cache; mapper by URN slug (power, mode, fan level, brightness, target/color temperature, six sensors, reset-filter/toggle) with vendor namespaces as extras. Fixtures: released mb5, lamp4, cuco cp1 and za2 AC. Hogar: Wi-Fi devices as `kind=xiaomi` rows with the same room/nickname labels, a spec-built card (switch, chips, sliders, sensors with units, actions), read-back after every set, "Solo por la nube (próximamente)" when hello does not answer (zero key included). Phone: `devices list` 10 columns (kind xiaomi, model, room, controls with mode values), `devices do` power/mode/fan_level/brightness/target_temperature/action, `devices get <id> [sensor]`, parser wired to the server's current args. 67 new unit tests (codec, client, spec cache, mapper, commands, parser, home rows, no-secrets). `:app:testDebugUnitTest` 2086 ok, 0 failures; `:app:assembleRelease` ok. |
+| T3 | c322890 | Salud "Pesa Xiaomi": one 60 s low-latency scan for 0x181D, 0x181B and FE95 that stops on a stable reading. Parsers: Mi Smart Scale (kg/lb/jin flags, stabilized, removed), Body Composition (impedance, lb/jin), S200 0x4E16, S400/S400 Pro 0x6E16 with the 3 s two-packet assembler and the 0/0x7FF no-weight sentinels, S800 51E2 captured only (see Findings for the verified field order). Model auto-detect; per-MAC key first, default key second; missing/wrong key matched against imported `blt.` devices by MAC with a name-only message. Card shows the detected model, weight, lb note, impedance (card-only, Health Connect has no type), heart rate and "grasa corporal: próximamente", with confirm-then-save to `WeightRecord` and the optional single-sample `HeartRateRecord`. Keys and full MACs never logged; the capture shows only the MAC suffix. 32 new unit tests (per-family fixtures, stable/removed/lb/jin, impedance, S400 packets + timeout + sentinels, model detection, key selection, imported match). `:app:testDebugUnitTest` 2118 ok, 0 failures; `:app:assembleRelease` ok. T4 stays open. |
 | T5 | f447e78 | Server: `devices` normalizer accepts `get {id, sensor?}` (sensor `^[A-Za-z0-9._-]{2,40}$`, refused on any other action) and the six `do` values — `power on|off`, `mode`/`fan_level` `^\d{1,3}$`, `brightness` 1..100, `target_temperature` 16..32, `action` `^[a-z0-9_-]{2,40}$` — rejecting unknown keys/values like the rest of the surface. Risk: `get` is free; every new `do` keeps the `device` category (`device_control`), auto-approved in an owner turn, money untouched. CLI: `devices get <id> [sensor]`, the six `do` forms with help text, and `formatDeviceList` pads an older 8-column phone to the 10 columns. Prompt: documents the 10 columns and `kind=xiaomi`, resolves "el purificador"/room/nickname, sends the NUMBER from `controls` for mode, one `devices do` per request, `devices get` before state questions, neutral Spanish with the exact label; TV rules intact. Docs updated. `node --test test/phone-store.test.mjs test/phone-risk.test.mjs test/idupi-phone-cli.test.mjs test/phone-agent.test.mjs test/phone-routes.test.mjs`: 194 pass, 0 fail. |
