@@ -302,10 +302,13 @@ fun XiaomiAccountSection(
                 )
             }
         }
-    }
 
-    SettingsSection("PEGAR RESULTADO DEL EXTRACTOR") {
         SettingsCard {
+            Text(
+                text = "Pegar resultado del extractor",
+                style = AppTypography.bodyLarge,
+                color = TextPrimary,
+            )
             Text(
                 text = "Copia el texto completo que imprime el extractor en la PC y pégalo aquí.",
                 style = AppTypography.bodySmall,
@@ -331,10 +334,13 @@ fun XiaomiAccountSection(
                 Text("Leer texto", style = AppTypography.bodySmall)
             }
         }
-    }
 
-    SettingsSection("LLAVE MANUAL") {
         SettingsCard {
+            Text(
+                text = "Llave manual",
+                style = AppTypography.bodyLarge,
+                color = TextPrimary,
+            )
             OutlinedTextField(
                 value = manualMac,
                 onValueChange = { manualMac = it },
