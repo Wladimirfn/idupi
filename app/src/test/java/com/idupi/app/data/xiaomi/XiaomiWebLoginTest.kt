@@ -173,8 +173,60 @@ class XiaomiWebLoginTest {
             ),
         )
         assertEquals(
-            XiaomiWebNavigation.LOAD,
+            XiaomiWebNavigation.EXTERNAL,
             XiaomiWebNavigationPolicy.decide("not a url", desktopUserAgent = false),
+        )
+    }
+
+    @Test
+    fun `only xiaomi https pages stay inside the webview`() {
+        listOf(
+            "https://account.xiaomi.com/pass/serviceLogin?sid=xiaomiio&_locale=es_ES",
+            "https://id.account.xiaomi.com/pass/verify",
+            "https://login.mi.com/pass/serviceLogin",
+        ).forEach { url ->
+            assertEquals(
+                "expected LOAD for $url",
+                XiaomiWebNavigation.LOAD,
+                XiaomiWebNavigationPolicy.decide(url, desktopUserAgent = false),
+            )
+        }
+
+        listOf(
+            // Another origin, even over https.
+            "https://evil.example/pass/serviceLogin",
+            // A login-looking subdomain of the attacker.
+            "https://account.xiaomi.com.evil.example/pass/serviceLogin",
+            // userinfo cannot smuggle the allowlisted host.
+            "https://account.xiaomi.com@evil.example/pass/serviceLogin",
+            // Plain http, local files and data URLs never load in the WebView.
+            "http://account.xiaomi.com/pass/serviceLogin",
+            "file:///sdcard/secret.html",
+            "data:text/html,<script>alert(1)</script>",
+        ).forEach { url ->
+            assertEquals(
+                "expected EXTERNAL for $url",
+                XiaomiWebNavigation.EXTERNAL,
+                XiaomiWebNavigationPolicy.decide(url, desktopUserAgent = false),
+            )
+        }
+    }
+
+    @Test
+    fun `a notification url on another origin is sent to the browser`() {
+        assertEquals(
+            XiaomiWebNavigation.EXTERNAL,
+            XiaomiWebNavigationPolicy.decide(
+                "https://evil.example/identity/list?context=CTX1",
+                desktopUserAgent = false,
+            ),
+        )
+        assertEquals(
+            XiaomiWebNavigation.LOAD,
+            XiaomiWebNavigationPolicy.decide(
+                "https://account.xiaomi.com/identity/list?context=CTX1",
+                desktopUserAgent = false,
+            ),
         )
     }
 

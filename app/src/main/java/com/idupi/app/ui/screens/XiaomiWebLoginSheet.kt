@@ -76,13 +76,31 @@ internal fun XiaomiWebLoginSheet(
     onCookies: (XiaomiWebLoginCookies) -> Unit,
     onBrowserLogin: () -> Unit,
     onDismiss: () -> Unit,
+    onExternalUrl: (String) -> Unit,
     seedCookies: Map<String, String> = emptyMap(),
 ) {
     val context = LocalContext.current
     var webView by remember { mutableStateOf<WebView?>(null) }
-    var blockedGoogleUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    // Challenge URLs carry tokens in their query: remember, never saveable.
+    var blockedGoogleUrl by remember { mutableStateOf<String?>(null) }
     var desktopUserAgent by rememberSaveable { mutableStateOf(false) }
     var delivered by remember { mutableStateOf(false) }
+
+    // A notificationUrl (or any redirect) is checked before its first load.
+    val initialNavigation = remember(initialUrl) {
+        XiaomiWebNavigationPolicy.decide(initialUrl, desktopUserAgent = false)
+    }
+    LaunchedEffect(initialNavigation, initialUrl) {
+        when (initialNavigation) {
+            XiaomiWebNavigation.LOAD -> Unit
+            XiaomiWebNavigation.BLOCKED_GOOGLE -> blockedGoogleUrl = initialUrl
+            XiaomiWebNavigation.EXTERNAL -> {
+                XiaomiDiag.webviewPage(initialUrl)
+                onExternalUrl(initialUrl)
+                onDismiss()
+            }
+        }
+    }
 
     fun deliverCookies(header: String?, logPresence: Boolean = false) {
         if (delivered) return
@@ -174,23 +192,29 @@ internal fun XiaomiWebLoginSheet(
                                 request: WebResourceRequest?,
                             ): Boolean {
                                 val url = request?.url?.toString() ?: return false
-                                return intercept(url)
+                                return intercept(url, isMainFrame = request.isForMainFrame)
                             }
 
                             @Deprecated("Kept for WebViews before API 24")
                             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean =
-                                url != null && intercept(url)
+                                url != null && intercept(url, isMainFrame = true)
 
-                            private fun intercept(url: String): Boolean {
+                            private fun intercept(url: String, isMainFrame: Boolean): Boolean {
                                 XiaomiDiag.webviewPage(url)
                                 return when (
                                     XiaomiWebNavigationPolicy.decide(url, desktopUserAgent)
                                 ) {
+                                    XiaomiWebNavigation.LOAD -> false
                                     XiaomiWebNavigation.BLOCKED_GOOGLE -> {
-                                        blockedGoogleUrl = url
+                                        if (isMainFrame) blockedGoogleUrl = url
                                         true
                                     }
-                                    XiaomiWebNavigation.LOAD -> false
+                                    XiaomiWebNavigation.EXTERNAL -> {
+                                        // Main frames go to the owner's browser;
+                                        // a foreign iframe is simply not loaded.
+                                        if (isMainFrame) onExternalUrl(url)
+                                        true
+                                    }
                                 }
                             }
                         }
@@ -203,7 +227,9 @@ internal fun XiaomiWebLoginSheet(
                                 .setCookie(XIAOMI_ACCOUNT, "$name=$value")
                         }
                         CookieManager.getInstance().flush()
-                        loadUrl(initialUrl)
+                        if (initialNavigation == XiaomiWebNavigation.LOAD) {
+                            loadUrl(initialUrl)
+                        }
                         webView = this
                     }
                 },
@@ -293,7 +319,9 @@ private fun WebView.configureXiaomiWebView() {
     settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
     settings.cacheMode = WebSettings.LOAD_DEFAULT
     CookieManager.getInstance().setAcceptCookie(true)
-    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+    // The login page is first-party; Google is handed to the external browser,
+    // so the WebView never needs a third-party cookie jar.
+    CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
     setDownloadListener { _, _, _, _, _ -> }
 }
 

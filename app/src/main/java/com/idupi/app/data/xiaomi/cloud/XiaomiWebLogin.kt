@@ -28,6 +28,9 @@ enum class XiaomiWebChallengeType(val diagnostic: String) {
 enum class XiaomiWebNavigation {
     LOAD,
     BLOCKED_GOOGLE,
+
+    /** Another origin: never loaded here, opened by the external browser. */
+    EXTERNAL,
 }
 
 /**
@@ -69,6 +72,12 @@ object XiaomiWebCookies {
  * Google refuses OAuth inside a WebView (`disallowed_useragent`). The policy
  * blocks that navigation before it loads so the UI can offer the browser route
  * (the QR session's `loginUrl`) or the explicitly labeled desktop retry.
+ *
+ * Only Xiaomi's own https login pages load in the WebView. Any other origin,
+ * plain http, `file:` and `data:` are handed to the external browser, so a
+ * `notificationUrl` (or a redirect) cannot pull an arbitrary page into a
+ * WebView that holds the login cookies. The check runs before every main-frame
+ * navigation.
  */
 object XiaomiWebNavigationPolicy {
 
@@ -79,9 +88,10 @@ object XiaomiWebNavigationPolicy {
             "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     fun decide(url: String, desktopUserAgent: Boolean): XiaomiWebNavigation {
-        if (desktopUserAgent) return XiaomiWebNavigation.LOAD
-        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return XiaomiWebNavigation.LOAD
-        val host = uri.host?.lowercase(Locale.ROOT) ?: return XiaomiWebNavigation.LOAD
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return XiaomiWebNavigation.EXTERNAL
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return XiaomiWebNavigation.EXTERNAL
+        if (scheme != "https") return XiaomiWebNavigation.EXTERNAL
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return XiaomiWebNavigation.EXTERNAL
         val path = uri.path.orEmpty()
         val googleHost = host == "consent.google.com" ||
             host == "myaccount.google.com" ||
@@ -89,12 +99,28 @@ object XiaomiWebNavigationPolicy {
             host.startsWith("accounts.google.")
         val googleAccountsPath = (host == "google.com" || host.endsWith(".google.com")) &&
             path.startsWith("/accounts")
-        return if (googleHost || googleAccountsPath) {
-            XiaomiWebNavigation.BLOCKED_GOOGLE
-        } else {
+        if (googleHost || googleAccountsPath) {
+            // Google keeps its browser hand-off; the labeled retry loads it
+            // with the desktop UA instead.
+            return if (desktopUserAgent) {
+                XiaomiWebNavigation.LOAD
+            } else {
+                XiaomiWebNavigation.BLOCKED_GOOGLE
+            }
+        }
+        return if (isXiaomiHost(host)) {
             XiaomiWebNavigation.LOAD
+        } else {
+            XiaomiWebNavigation.EXTERNAL
         }
     }
+
+    /** Xiaomi's account pages plus any `mi.com` page the login flow uses. */
+    private fun isXiaomiHost(host: String): Boolean =
+        host == "account.xiaomi.com" ||
+            host.endsWith(".account.xiaomi.com") ||
+            host == "mi.com" ||
+            host.endsWith(".mi.com")
 }
 
 /**

@@ -80,11 +80,12 @@ fun XiaomiAccountSection(
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     var showPassword by rememberSaveable { mutableStateOf(false) }
-    var pastedText by rememberSaveable { mutableStateOf("") }
+    // Extractor text and challenge URLs carry tokens: remember, never saveable.
+    var pastedText by remember { mutableStateOf("") }
     var manualMac by rememberSaveable { mutableStateOf("") }
     var manualKey by remember { mutableStateOf("") }
     var webLoginOpen by rememberSaveable { mutableStateOf(false) }
-    var webLoginUrl by rememberSaveable { mutableStateOf(XiaomiWebNavigationPolicy.LOGIN_URL) }
+    var webLoginUrl by remember { mutableStateOf(XiaomiWebNavigationPolicy.LOGIN_URL) }
     var webLoginSeedCookies by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     // PC link credentials and codes: `remember`, never `rememberSaveable`, so
     // they cannot survive process death or a backup.
@@ -625,7 +626,10 @@ fun XiaomiAccountSection(
                 modifier = Modifier.fillMaxWidth(),
             )
             Button(
-                onClick = { viewModel.parseExtractor(pastedText) },
+                onClick = {
+                    viewModel.parseExtractor(pastedText)
+                    pastedText = ""
+                },
                 enabled = pastedText.isNotBlank() && !state.busy,
                 shape = AppShapes.button,
                 colors = ButtonDefaults.buttonColors(
@@ -727,6 +731,7 @@ fun XiaomiAccountSection(
                 webLoginOpen = false
                 viewModel.startQrLoginInBrowser()
             },
+            onExternalUrl = { url -> openBrowser(context, url) },
             onDismiss = { webLoginOpen = false },
         )
     }
