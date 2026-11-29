@@ -3,6 +3,9 @@ package com.idupi.app.data.settings
 import android.content.Context
 import androidx.datastore.preferences.preferencesDataStore
 import com.idupi.app.IduPiApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * Single DataStore instance for app settings. It must be created once per
@@ -17,6 +20,8 @@ private val Context.settingsDataStore by preferencesDataStore(name = "idupi_sett
 
 object SettingsProvider {
     val repository: SettingsRepository by lazy {
-        DataStoreSettingsRepository(IduPiApp.instance.settingsDataStore)
+        DataStoreSettingsRepository(IduPiApp.instance.settingsDataStore).also { repository ->
+            CoroutineScope(Dispatchers.IO).launch { repository.migrateSilencedSince() }
+        }
     }
 }

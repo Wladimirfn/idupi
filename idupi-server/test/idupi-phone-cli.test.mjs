@@ -430,6 +430,325 @@ test("parseArgs handles the guardian surface (phone-guardian T3)", () => {
     }
 });
 
+test("parseArgs handles the devices surface (lan-devices T4)", () => {
+    assert.deepEqual(parseArgs(["devices", "list"]), { command: "devices", action: "list" });
+    assert.deepEqual(parseArgs(["devices", "scan"]), { command: "devices", action: "scan" });
+    assert.deepEqual(parseArgs(["devices", "pair", "dev1"]), {
+        command: "devices",
+        action: "pair",
+        id: "dev1",
+    });
+    // An id with spaces is one quoted argv element; the phone resolves names.
+    assert.deepEqual(parseArgs(["devices", "pair", "LG webOS TV E533"]), {
+        command: "devices",
+        action: "pair",
+        id: "LG webOS TV E533",
+    });
+    assert.deepEqual(parseArgs(["devices", "pin", "dev1", "1A2B3C"]), {
+        command: "devices",
+        action: "pin",
+        id: "dev1",
+        pin: "1A2B3C",
+    });
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "power_off"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "power_off" },
+    });
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "volume_set", "30"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "volume_set", value: "30" },
+    });
+    // Volume read and stepped relative volume (phone volume fix).
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "volume_get"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "volume_get" },
+    });
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "volume_down", "4"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "volume_down", value: "4" },
+    });
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "volume_up", "5"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "volume_up", value: "5" },
+    });
+    // Without a step count the action keeps the single-step form.
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "volume_up"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "volume_up" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["devices", "do", "dev1", "volume_get"])), {
+        type: "devices",
+        args: { action: "do", id: "dev1", do: { action: "volume_get" } },
+    });
+    assert.deepEqual(actionFor(parseArgs(["devices", "do", "dev1", "volume_down", "4"])), {
+        type: "devices",
+        args: { action: "do", id: "dev1", do: { action: "volume_down", value: "4" } },
+    });
+    // The remaining words become a launch label, so an unquoted name works.
+    assert.deepEqual(parseArgs(["devices", "do", "dev1", "launch", "YouTube", "TV"]), {
+        command: "devices",
+        action: "do",
+        id: "dev1",
+        do: { action: "launch", value: "YouTube TV" },
+    });
+
+    // Wire shape the agent sends.
+    assert.deepEqual(actionFor(parseArgs(["devices", "list"])), {
+        type: "devices",
+        args: { action: "list" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["devices", "pair", "dev1"])), {
+        type: "devices",
+        args: { action: "pair", id: "dev1" },
+    });
+    assert.deepEqual(
+        actionFor(parseArgs(["devices", "pin", "dev1", "A1B2C3"])),
+        {
+            type: "devices",
+            args: { action: "pin", id: "dev1", pin: "A1B2C3" },
+        },
+    );
+    assert.deepEqual(
+        actionFor(parseArgs(["devices", "do", "dev1", "open_url", "https://example.com"])),
+        {
+            type: "devices",
+            args: {
+                action: "do",
+                id: "dev1",
+                do: { action: "open_url", value: "https://example.com" },
+            },
+        },
+    );
+
+    const validValues = {
+        volume_set: "30",
+        mute: "on",
+        key: "home",
+        launch: "Netflix",
+        open_url: "https://www.netflix.com",
+        input: "HDMI1",
+    };
+    for (const [doAction, value] of Object.entries(validValues)) {
+        assert.equal(
+            parseArgs(["devices", "do", "dev1", doAction, value]).do.action,
+            doAction,
+        );
+    }
+    for (const key of ["home", "back", "up", "down", "left", "right", "ok", "play", "pause", "menu"]) {
+        assert.deepEqual(parseArgs(["devices", "do", "dev1", "key", key]).do, {
+            action: "key",
+            value: key,
+        });
+    }
+
+    // home-control T3: `set` labels with a room and/or a nickname.
+    assert.deepEqual(parseArgs(["devices", "set", "dev1", "--room", "Living"]), {
+        command: "devices",
+        action: "set",
+        id: "dev1",
+        room: "Living",
+    });
+    assert.deepEqual(parseArgs(["devices", "set", "dev1", "--nickname", "Tele grande"]), {
+        command: "devices",
+        action: "set",
+        id: "dev1",
+        nickname: "Tele grande",
+    });
+    assert.deepEqual(
+        parseArgs(["devices", "set", "dev1", "--room", "Cuarto", "--nickname", "Tele chica"]),
+        {
+            command: "devices",
+            action: "set",
+            id: "dev1",
+            room: "Cuarto",
+            nickname: "Tele chica",
+        },
+    );
+    assert.deepEqual(
+        actionFor(parseArgs([
+            "devices", "set", "dev1", "--room", "Living", "--nickname", "Tele grande",
+        ])),
+        {
+            type: "devices",
+            args: { action: "set", id: "dev1", room: "Living", nickname: "Tele grande" },
+        },
+    );
+
+    // home-control T9: care, explain/apply/revert and the network-adb actions.
+    for (const op of ["options", "info", "updates", "optimize"]) {
+        assert.deepEqual(parseArgs(["devices", "care", "dev1", op]), {
+            command: "devices",
+            action: "care",
+            id: "dev1",
+            op,
+        });
+    }
+    for (const action of ["explain", "apply", "revert"]) {
+        assert.deepEqual(parseArgs(["devices", action, "dev1", "lg.homepromotion"]), {
+            command: "devices",
+            action,
+            id: "dev1",
+            key: "lg.homepromotion",
+        });
+    }
+    assert.deepEqual(parseArgs(["devices", "adb-pair", "dev1", "37123", "123456"]), {
+        command: "devices",
+        action: "adb-pair",
+        id: "dev1",
+        port: 37123,
+        code: "123456",
+    });
+    assert.deepEqual(
+        parseArgs(["devices", "adb-pair", "dev1", "37123", "123456", "--host", "192.168.1.12"]),
+        {
+            command: "devices",
+            action: "adb-pair",
+            id: "dev1",
+            port: 37123,
+            code: "123456",
+            host: "192.168.1.12",
+        },
+    );
+    assert.deepEqual(parseArgs(["devices", "adb-connect", "dev1"]), {
+        command: "devices",
+        action: "adb-connect",
+        id: "dev1",
+    });
+    assert.deepEqual(parseArgs(["devices", "adb-connect", "dev1", "65535"]), {
+        command: "devices",
+        action: "adb-connect",
+        id: "dev1",
+        port: 65535,
+    });
+    assert.deepEqual(
+        parseArgs(["devices", "adb-shell", "dev1", "getprop", "ro.build.version.release"]),
+        {
+            command: "devices",
+            action: "adb-shell",
+            id: "dev1",
+            cmd: "getprop ro.build.version.release",
+        },
+    );
+
+    // Wire shape the agent sends for the T9 actions.
+    assert.deepEqual(actionFor(parseArgs(["devices", "care", "dev1", "options"])), {
+        type: "devices",
+        args: { action: "care", id: "dev1", op: "options" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["devices", "apply", "dev1", "lg.homepromotion"])), {
+        type: "devices",
+        args: { action: "apply", id: "dev1", key: "lg.homepromotion" },
+    });
+    assert.deepEqual(
+        actionFor(parseArgs([
+            "devices", "adb-pair", "dev1", "37123", "123456", "--host", "192.168.1.12",
+        ])),
+        {
+            type: "devices",
+            args: {
+                action: "adb-pair",
+                id: "dev1",
+                port: 37123,
+                code: "123456",
+                host: "192.168.1.12",
+            },
+        },
+    );
+    assert.deepEqual(actionFor(parseArgs(["devices", "adb-connect", "dev1", "5555"])), {
+        type: "devices",
+        args: { action: "adb-connect", id: "dev1", port: 5555 },
+    });
+    assert.deepEqual(
+        actionFor(parseArgs(["devices", "adb-shell", "dev1", "pm", "list", "packages"])),
+        {
+            type: "devices",
+            args: { action: "adb-shell", id: "dev1", cmd: "pm list packages" },
+        },
+    );
+
+    for (const argv of [
+        ["devices"],
+        ["devices", "exec"],
+        ["devices", "list", "extra"],
+        ["devices", "scan", "extra"],
+        ["devices", "pair"],
+        ["devices", "pair", ""],
+        ["devices", "pair", "x".repeat(121)],
+        ["devices", "pair", "dev1", "extra"],
+        ["devices", "pin", "dev1"],
+        ["devices", "pin", "dev1", "123"],
+        ["devices", "pin", "dev1", "123456789"],
+        ["devices", "pin", "dev1", "zzzz"],
+        ["devices", "pin", "dev1", "1234", "extra"],
+        ["devices", "do"],
+        ["devices", "do", "dev1"],
+        ["devices", "do", "dev1", "exec"],
+        ["devices", "do", "dev1", "power_off", "extra"],
+        ["devices", "do", "dev1", "volume_set"],
+        ["devices", "do", "dev1", "volume_set", "101"],
+        // Volume steps are 1..50 and volume_get takes no value.
+        ["devices", "do", "dev1", "volume_get", "1"],
+        ["devices", "do", "dev1", "volume_down", "0"],
+        ["devices", "do", "dev1", "volume_down", "51"],
+        ["devices", "do", "dev1", "volume_up", "4.5"],
+        ["devices", "do", "dev1", "volume_up", "abc"],
+        ["devices", "do", "dev1", "mute", "maybe"],
+        ["devices", "do", "dev1", "key", "power"],
+        ["devices", "do", "dev1", "open_url", "file:///etc/passwd"],
+        ["devices", "do", "dev1", "launch"],
+        // home-control T3: set needs an id and at least one 1..40 char label.
+        ["devices", "set"],
+        ["devices", "set", "dev1"],
+        ["devices", "set", "", "--room", "Living"],
+        ["devices", "set", "dev1", "--room"],
+        ["devices", "set", "dev1", "--room", ""],
+        ["devices", "set", "dev1", "--room", "x".repeat(41)],
+        ["devices", "set", "dev1", "--nickname", "x".repeat(41)],
+        ["devices", "set", "dev1", "--room", "Living", "--room", "Cuarto"],
+        ["devices", "set", "dev1", "--bogus", "Living"],
+        ["devices", "set", "dev1", "Living"],
+        ["devices", "set", "dev1", "--room", "--nickname", "x"],
+        // home-control T9: care/explain/apply/revert/adb-* are closed shapes.
+        ["devices", "care", "dev1"],
+        ["devices", "care", "dev1", "exec"],
+        ["devices", "care", "dev1", "options", "extra"],
+        ["devices", "explain", "dev1"],
+        ["devices", "explain", "dev1", "ab"],
+        ["devices", "apply", "dev1", "UPPER"],
+        ["devices", "revert", "dev1", "x".repeat(61)],
+        ["devices", "adb-pair", "dev1", "37123"],
+        ["devices", "adb-pair", "dev1", "0", "123456"],
+        ["devices", "adb-pair", "dev1", "65536", "123456"],
+        ["devices", "adb-pair", "dev1", "37123", "12345"],
+        ["devices", "adb-pair", "dev1", "37123", "123456", "--host"],
+        ["devices", "adb-pair", "dev1", "37123", "123456", "--bogus", "x"],
+        ["devices", "adb-pair", "dev1", "37123", "123456", "--host", "a b"],
+        ["devices", "adb-connect"],
+        ["devices", "adb-connect", "dev1", "0"],
+        ["devices", "adb-connect", "dev1", "65536"],
+        ["devices", "adb-connect", "dev1", "5555", "extra"],
+        ["devices", "adb-shell", "dev1"],
+        ["devices", "adb-shell", "dev1", "   "],
+        ["devices", "adb-shell", "dev1", "x".repeat(2001)],
+        ["devices", "adb-shell", "dev1", "ls", "\0"],
+    ]) {
+        assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
+        assert.ok(parseArgs(argv).error, JSON.stringify(argv));
+    }
+});
+
 test("parseArgs handles reply and open-alert (alert-actions T1)", () => {
     assert.deepEqual(parseArgs(["reply", "whatsapp|Gustavo", "Sí", "se", "puede"]), {
         command: "reply",

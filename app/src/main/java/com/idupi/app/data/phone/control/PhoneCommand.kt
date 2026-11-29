@@ -97,6 +97,39 @@ sealed interface PhoneCommand {
     ) : PhoneCommand
 
     /**
+     * LAN devices (lan-devices T1): list/scan the Wi-Fi and pair or control a
+     * discovered device. [action] is `list|scan|pair|pin|do`; [deviceId] may be
+     * the stable id or a fuzzy name; [pin] is the code an Android TV shows and
+     * [doAction]/[doValue] carry the common action vocabulary.
+     */
+    data class Devices(
+        override val id: String,
+        override val expiresAt: String?,
+        val action: String,
+        val deviceId: String? = null,
+        val pin: String? = null,
+        val doAction: String? = null,
+        val doValue: String? = null,
+        /** `set`: room label; null means untouched. */
+        val room: String? = null,
+        /** `set`: nickname; null means untouched. */
+        val nickname: String? = null,
+        /** `care`: options|info|updates|optimize. */
+        val op: String? = null,
+        /** `explain`/`apply`/`revert`: catalog key. */
+        val careKey: String? = null,
+        /** `adb-pair`: optional host override; defaults to the device IP. */
+        val host: String? = null,
+        /** `adb-pair` pairing port / `adb-connect` connect port. */
+        val port: Int? = null,
+        /** `adb-pair`: six-digit pairing code. */
+        val code: String? = null,
+        /** `adb-shell`: one shell command on the TV. */
+        val cmd: String? = null,
+        val approval: CommandApproval? = null,
+    ) : PhoneCommand
+
+    /**
      * Opens the original message through the cached notification content intent,
      * falling back to the source app's launcher (alert actions T2). Free.
      */

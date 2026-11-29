@@ -324,6 +324,79 @@ test("the prompt teaches the RAM and guardian playbook (phone-guardian T3)", () 
     assert.match(prompt, /guardian \[list\|add\|remove\|run\]/);
 });
 
+test("the prompt teaches the Wi-Fi devices playbook (lan-devices T4)", () => {
+    const prompt = buildPhonePrompt({ text: "apaga la tele", cliPath: CLI });
+
+    assert.match(prompt, /Wi-Fi devices playbook/);
+    assert.match(prompt, /`devices list` first/);
+    assert.match(prompt, /`devices scan` only when nothing is listed or the device is missing/);
+    assert.match(prompt, /ONE `devices do <id> <action> \[value\]`/);
+    assert.match(prompt, /"apaga la tele"/);
+    assert.match(prompt, /"sube el volumen de la TV"/);
+    assert.match(prompt, /"pon YouTube en la tele"/);
+    assert.match(prompt, /"abre Netflix en el televisor"/);
+    assert.match(prompt, /`devices pair <id>`/);
+    assert.match(prompt, /accept the prompt, or read the PIN aloud/);
+    assert.match(prompt, /`devices pin <id> <pin>`/);
+    assert.match(prompt, /Never navigate the phone UI to control a TV/);
+
+    // home-control T3: rooms, nicknames and the `set` labels.
+    assert.match(
+        prompt,
+        /id<TAB>name<TAB>kind<TAB>ip<TAB>driver<TAB>paired<TAB>room<TAB>nickname/,
+    );
+    assert.match(prompt, /Resolve the target by nickname, room and kind/);
+    assert.match(prompt, /"la tele del cuarto"/);
+    assert.match(prompt, /room is Cuarto \(or Dormitorio\)/);
+    assert.match(prompt, /"la LG" matches the name or nickname/);
+    assert.match(prompt, /When two devices match, ask the owner ONCE and name them by room/);
+    assert.match(prompt, /Never guess between two matches/);
+    // Phone volume fix: absolute volume is one volume_set; relative volume
+    // reads the level then sets the computed number.
+    assert.match(
+        prompt,
+        /"volumen a 15", "déjala en 15"\) is ONE `devices do <id> volume_set 15`/,
+    );
+    assert.match(prompt, /reports `Volumen: x\/y`; that text is the truth to report/);
+    assert.match(prompt, /"a la mitad", "bájale un poco" or "sube 5"/);
+    assert.match(prompt, /devices do <id> volume_get/);
+    assert.match(prompt, /"un poco" = 3 steps/);
+    assert.match(prompt, /Never ask the owner to repeat "baja" step by step/);
+    assert.match(prompt, /Never suggest adb or any other setup for volume/);
+    assert.match(prompt, /Only if `volume_set` answers unsupported/);
+    assert.match(prompt, /devices do <id> volume_up <steps>.*volume_down <steps>/);
+    assert.match(prompt, /Always send ONE `devices do` per request otherwise/);
+    assert.match(prompt, /"la LG está en el living", "llámala tele grande"/);
+    assert.match(
+        prompt,
+        /`devices set <id> --room "<room>"` or `devices set <id> --nickname "<name>"`/,
+    );
+    assert.match(prompt, /Always send ONE `devices do` per request/);
+
+    // home-control T9: the binding advisor rule and the TV care actions.
+    assert.match(prompt, /TV care playbook \(advisor rule, binding\)/);
+    assert.match(prompt, /devices care <id> options/);
+    assert.match(prompt, /SHORT ranked recommendation/);
+    assert.match(prompt, /method, its risk, whether it is reversible \(yes\/no\)/);
+    assert.match(prompt, /devices explain <id> <key>/);
+    assert.match(prompt, /Never answer "no se puede" or "no es oficial"/);
+    assert.match(prompt, /"dale la primera", "hazlo con la de Luna"/);
+    assert.match(prompt, /devices apply <id> <key>/);
+    assert.match(prompt, /verified or unverified/);
+    assert.match(prompt, /"deshazlo".*devices revert <id> <key>/);
+    assert.match(prompt, /Wireless debugging/);
+    assert.match(prompt, /devices adb-pair <id> <port> <code> --host <ip>/);
+    assert.match(prompt, /devices adb-connect <id> \[port\]/);
+    assert.match(prompt, /devices adb-shell <id> <command>/);
+    assert.match(prompt, /launcherx.*gms.*setupwraith/);
+
+    // The allowlisted surface lists the new command and its actions.
+    assert.match(
+        prompt,
+        /devices \[list\|scan\|pair\|pin\|do\|set\|care\|explain\|apply\|revert\|adb-pair\|adb-connect\|adb-shell\]/,
+    );
+});
+
 test("recent turns are selected by window, count and current id", () => {
     const now = new Date("2026-11-27T15:00:00.000Z");
     const turns = [

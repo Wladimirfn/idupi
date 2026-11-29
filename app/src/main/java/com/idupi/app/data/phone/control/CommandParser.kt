@@ -307,6 +307,289 @@ object CommandParser {
                     else -> invalid(id, type, "acción inválida")
                 }
             }
+            "devices" -> {
+                // lan-devices T1: the phone owns discovery, the registry and the
+                // drivers. `id` is the stable id or a fuzzy device name.
+                unknownArg(
+                    args,
+                    setOf(
+                        "action", "id", "pin", "do", "room", "nickname",
+                        "op", "key", "host", "port", "code", "cmd",
+                    ) + APPROVAL_ARG_KEYS,
+                )?.let { return invalid(id, type, it) }
+                val action = args.string("action")?.takeIf { it.isNotBlank() }
+                    ?: return invalid(id, type, "falta la acción")
+                val deviceId = args.string("id")?.trim()?.takeIf { it.isNotEmpty() }
+                val pin = args.string("pin")?.trim()?.takeIf { it.isNotEmpty() }
+                val doElement = args["do"]
+                val room = args.string("room")?.trim()?.takeIf { it.isNotEmpty() }
+                val nickname = args.string("nickname")?.trim()?.takeIf { it.isNotEmpty() }
+                val op = args.string("op")?.trim()?.takeIf { it.isNotEmpty() }
+                val careKey = args.string("key")?.trim()?.takeIf { it.isNotEmpty() }
+                val host = args.string("host")?.trim()?.takeIf { it.isNotEmpty() }
+                val port = args.int("port") ?: args.string("port")?.toIntOrNull()
+                val code = args.string("code")?.trim()?.takeIf { it.isNotEmpty() }
+                val cmd = args.string("cmd")?.trim()?.takeIf { it.isNotEmpty() }
+                val careAction = action in setOf(
+                    "care", "explain", "apply", "revert",
+                    "adb-pair", "adb-connect", "adb-shell",
+                )
+                val careExtra = op != null || careKey != null || host != null ||
+                    port != null || code != null || cmd != null
+                if (!careAction && careExtra) {
+                    return invalid(id, type, "argumento no permitido")
+                }
+                when (action) {
+                    "care" -> {
+                        val target = deviceId ?: return invalid(id, type, "falta el id")
+                        val careOp = op ?: return invalid(id, type, "falta la operación")
+                        if (careOp !in setOf("options", "info", "updates", "optimize")) {
+                            return invalid(id, type, "operación inválida")
+                        }
+                        if (careKey != null || host != null || port != null ||
+                            code != null || cmd != null
+                        ) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        if (pin != null || doElement != null || room != null ||
+                            nickname != null
+                        ) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(
+                                id,
+                                expiresAt,
+                                action,
+                                deviceId = target,
+                                op = careOp,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    "explain", "apply", "revert" -> {
+                        val target = deviceId ?: return invalid(id, type, "falta el id")
+                        val key = careKey ?: return invalid(id, type, "falta la clave")
+                        if (!CARE_KEY_PATTERN.matches(key)) {
+                            return invalid(id, type, "clave inválida")
+                        }
+                        if (op != null || host != null || port != null ||
+                            code != null || cmd != null || pin != null ||
+                            doElement != null || room != null || nickname != null
+                        ) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(
+                                id,
+                                expiresAt,
+                                action,
+                                deviceId = target,
+                                careKey = key,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    "adb-pair" -> {
+                        val target = deviceId ?: return invalid(id, type, "falta el id")
+                        val pairPort = port ?: return invalid(id, type, "falta el puerto")
+                        if (pairPort !in 1..65535) {
+                            return invalid(id, type, "puerto inválido")
+                        }
+                        val pairingCode = code ?: return invalid(id, type, "falta el código")
+                        if (!ADB_CODE_PATTERN.matches(pairingCode)) {
+                            return invalid(id, type, "código inválido")
+                        }
+                        if (host != null &&
+                            (host.length > MAX_ADB_HOST_CHARS || host.any { it.isISOControl() })
+                        ) {
+                            return invalid(id, type, "host inválido")
+                        }
+                        if (op != null || careKey != null || cmd != null || pin != null ||
+                            doElement != null || room != null || nickname != null
+                        ) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(
+                                id,
+                                expiresAt,
+                                action,
+                                deviceId = target,
+                                host = host,
+                                port = pairPort,
+                                code = pairingCode,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    "adb-connect" -> {
+                        val target = deviceId ?: return invalid(id, type, "falta el id")
+                        if (port != null && port !in 1..65535) {
+                            return invalid(id, type, "puerto inválido")
+                        }
+                        if (op != null || careKey != null || host != null || code != null ||
+                            cmd != null || pin != null || doElement != null ||
+                            room != null || nickname != null
+                        ) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(
+                                id,
+                                expiresAt,
+                                action,
+                                deviceId = target,
+                                port = port,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    "adb-shell" -> {
+                        val target = deviceId ?: return invalid(id, type, "falta el id")
+                        val command = cmd ?: return invalid(id, type, "falta el comando")
+                        if (command.length > MAX_ADB_CMD_CHARS) {
+                            return invalid(id, type, "comando demasiado largo")
+                        }
+                        if (op != null || careKey != null || host != null || port != null ||
+                            code != null || pin != null || doElement != null ||
+                            room != null || nickname != null
+                        ) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(
+                                id,
+                                expiresAt,
+                                action,
+                                deviceId = target,
+                                cmd = command,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    "list", "scan" -> {
+                        if (deviceId != null || pin != null || doElement != null ||
+                            room != null || nickname != null
+                        ) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(id, expiresAt, action, approval = approval)
+                        )
+                    }
+                    "set" -> {
+                        val target = deviceId ?: return invalid(id, type, "falta el id")
+                        if (target.length > MAX_DEVICE_ID_CHARS) {
+                            return invalid(id, type, "id demasiado largo")
+                        }
+                        if (pin != null || doElement != null) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        if (room == null && nickname == null) {
+                            return invalid(id, type, "falta la habitación o el apodo")
+                        }
+                        if (room != null && !isValidDeviceLabel(room)) {
+                            return invalid(id, type, "habitación inválida")
+                        }
+                        if (nickname != null && !isValidDeviceLabel(nickname)) {
+                            return invalid(id, type, "apodo inválido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(
+                                id,
+                                expiresAt,
+                                action,
+                                deviceId = target,
+                                room = room,
+                                nickname = nickname,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    "pair" -> {
+                        val target = deviceId ?: return invalid(id, type, "falta el id")
+                        if (target.length > MAX_DEVICE_ID_CHARS) {
+                            return invalid(id, type, "id demasiado largo")
+                        }
+                        if (pin != null || doElement != null || room != null || nickname != null) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(
+                                id,
+                                expiresAt,
+                                action,
+                                deviceId = target,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    "pin" -> {
+                        val target = deviceId ?: return invalid(id, type, "falta el id")
+                        if (target.length > MAX_DEVICE_ID_CHARS) {
+                            return invalid(id, type, "id demasiado largo")
+                        }
+                        val code = pin ?: return invalid(id, type, "falta el PIN")
+                        if (!PIN_PATTERN.matches(code)) return invalid(id, type, "PIN inválido")
+                        if (doElement != null || room != null || nickname != null) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(
+                                id,
+                                expiresAt,
+                                action,
+                                deviceId = target,
+                                pin = code,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    "do" -> {
+                        val target = deviceId ?: return invalid(id, type, "falta el id")
+                        if (target.length > MAX_DEVICE_ID_CHARS) {
+                            return invalid(id, type, "id demasiado largo")
+                        }
+                        if (pin != null || room != null || nickname != null) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        val doObject = doElement as? JsonObject
+                            ?: return invalid(id, type, "do inválido")
+                        doObject.keys.firstOrNull { it !in setOf("action", "value") }
+                            ?.let { return invalid(id, type, "do: argumento desconocido: $it") }
+                        val doAction = doObject.string("action")?.takeIf { it.isNotBlank() }
+                            ?: return invalid(id, type, "do: falta la acción")
+                        if (doAction.length > MAX_DO_ACTION_CHARS) {
+                            return invalid(id, type, "do: acción demasiado larga")
+                        }
+                        val doValue = when (val raw = doObject["value"]) {
+                            null -> null
+                            is JsonPrimitive -> when {
+                                raw.isString -> raw.content
+                                raw.content.toDoubleOrNull() != null -> raw.content
+                                else -> return invalid(id, type, "do: valor inválido")
+                            }
+                            else -> return invalid(id, type, "do: valor inválido")
+                        }
+                        if (doValue != null && doValue.length > MAX_DO_VALUE_CHARS) {
+                            return invalid(id, type, "do: valor demasiado largo")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(
+                                id,
+                                expiresAt,
+                                action,
+                                deviceId = target,
+                                doAction = doAction,
+                                doValue = doValue,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    else -> invalid(id, type, "acción inválida")
+                }
+            }
             "wait" -> {
                 unknownArg(args, setOf("ms"))?.let { return invalid(id, type, it) }
                 val millis = args.int("ms")?.takeIf { it in 0..MAX_WAIT_MS }
@@ -566,6 +849,12 @@ object CommandParser {
     private fun isShellPackage(value: String): Boolean =
         value.length <= ShellCommandRules.MAX_PACKAGE_CHARS && PackageNames.isValid(value)
 
+    /** Room/nickname shape from the server: 1..40 printable characters. */
+    private fun isValidDeviceLabel(value: String): Boolean =
+        value.isNotBlank() &&
+            value.length <= MAX_DEVICE_LABEL_CHARS &&
+            value.none { it.isISOControl() }
+
     private fun target(
         type: String,
         args: JsonObject,
@@ -679,6 +968,15 @@ object CommandParser {
     private const val MAX_WAIT_MS = 10_000
     private const val MAX_APPROVAL_ID_CHARS = 80
     private const val MAX_FREE_RAM_PACKAGES = 20
+    private const val MAX_DEVICE_ID_CHARS = 120
+    private const val MAX_DO_ACTION_CHARS = 200
+    private const val MAX_DO_VALUE_CHARS = 300
+    private const val MAX_DEVICE_LABEL_CHARS = 40
+    private const val MAX_ADB_HOST_CHARS = 200
+    private const val MAX_ADB_CMD_CHARS = 2_000
+    private val PIN_PATTERN = Regex("^[0-9A-Fa-f]{4,8}$")
+    private val ADB_CODE_PATTERN = Regex("^[0-9]{6}$")
+    private val CARE_KEY_PATTERN = Regex("^[A-Za-z0-9._-]{1,80}$")
     private const val MAX_CONVERSATION_KEY_CHARS = 400
     private const val MAX_ALERT_ID_CHARS = 400
     private const val MAX_RECIPIENT_CHARS = 200

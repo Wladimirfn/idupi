@@ -43,6 +43,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -203,6 +204,10 @@ fun AgendaScreen(
             AgendaViewModeSelector(
                 selected = agenda.viewMode,
                 onSelect = viewModel::setViewMode,
+            )
+            AgendaAutoAcceptSwitch(
+                checked = agenda.autoAccept,
+                onCheckedChange = viewModel::setAutoAccept,
             )
             if (agenda.isLoading) {
                 Box(
@@ -372,6 +377,39 @@ fun AgendaScreen(
             calendars = agenda.calendars,
             zone = zone,
             onDismiss = { detailEvent = null },
+        )
+    }
+}
+
+/**
+ * polish-round T4: "Agendar automáticamente". The PC owns the value; the
+ * switch writes it through CalendarViewModel and mirrors it locally.
+ */
+@Composable
+private fun AgendaAutoAcceptSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AppSpacing.md),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Agendar automáticamente",
+                style = AppTypography.titleSmall,
+                color = TextPrimary,
+            )
+            Text(
+                text = "Cuando llegue algo agendable, IDUPI lo guarda y te avisa.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
         )
     }
 }

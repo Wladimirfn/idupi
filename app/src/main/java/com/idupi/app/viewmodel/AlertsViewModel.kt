@@ -407,6 +407,9 @@ class AlertsViewModel(
                 settingsRepository.setInboxSilencedConversations(
                     if (silenced) current + conversationKey else current - conversationKey
                 )
+                // Silencing is "read but never pop": remove a row that was
+                // already offered to the bubble, not just future captures.
+                if (silenced) InboxAlertHost.removeConversation(conversationKey)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

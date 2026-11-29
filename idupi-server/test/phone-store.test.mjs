@@ -873,6 +873,10 @@ test("money keeps the gate in an owner turn; other gated categories are auto-app
     assert.equal(banking.state, "awaiting_approval");
     assert.equal(banking.approvalReason, "sensitive_app");
 
+    // Back to a messaging app: outside a money foreground these labels keep
+    // their own categories (phase 2, F1 gates them as money only in a bank).
+    store.recordStatus({ foregroundApp: { packageName: "com.whatsapp", label: "WhatsApp" } });
+
     // Every other gated category is the owner's own request: auto-approved.
     for (const args of [
         { text: "Eliminar chat" },
@@ -885,6 +889,36 @@ test("money keeps the gate in an owner turn; other gated categories are auto-app
         assert.equal(approval.state, "approved", JSON.stringify(args));
         assert.equal(approval.decidedBy, `owner-request:${OWNER_TURN}`);
     }
+});
+
+test("a tap on any label in a money app stays gated inside an owner turn", async (t) => {
+    const dir = await makeDir(t);
+    const clock = makeClock();
+    const { store, approvals } = approvalHarness(dir, clock);
+    store.recordStatus({
+        foregroundApp: { packageName: "cl.bancoestado.app", label: "Banco Estado" },
+    });
+
+    // Phase 2, F1: "Enviar" and a neutral "Continuar" both leave the account in
+    // a bank app, so the owner's turn never auto-approves them.
+    for (const args of [{ text: "Enviar" }, { text: "Continuar" }, { text: "Aceptar" }]) {
+        const command = store.createCommand({ type: "tap", args, ownerTurnId: OWNER_TURN });
+        assert.equal(command.state, "awaiting_approval", JSON.stringify(args));
+        assert.equal(command.args.approvalCategory, undefined, JSON.stringify(args));
+        assert.equal(approvals.getApproval(command.approvalId).state, "pending");
+    }
+    assert.equal(store.takeNext(), null, "nothing is delivered unasked");
+
+    // The same label outside the bank keeps the owner-turn grant.
+    store.recordStatus({ foregroundApp: { packageName: "com.whatsapp", label: "WhatsApp" } });
+    const send = store.createCommand({
+        type: "tap",
+        args: { text: "Enviar" },
+        ownerTurnId: OWNER_TURN,
+    });
+    assert.equal(send.state, "pending");
+    assert.equal(send.args.approvalCategory, "message");
+    assert.equal(approvals.getApproval(send.approvalId).state, "approved");
 });
 
 test("requestedBy from the body never authorizes an owner turn", async (t) => {
@@ -1380,6 +1414,332 @@ test("free-ram, standby and guardian changes are optimization steps", async (t) 
     });
     assert.equal(auto.state, "pending");
     assert.equal(auto.args.approvalCategory, "optimization");
+    assert.equal(approvals.getApproval(auto.approvalId).state, "approved");
+});
+
+test("devices validates its closed surface (lan-devices T4)", () => {
+    assert.ok(COMMAND_TYPES.includes("devices"));
+    assert.deepEqual(normalizeCommandArgs("devices", { action: "list" }), { action: "list" });
+    assert.deepEqual(normalizeCommandArgs("devices", { action: "scan" }), { action: "scan" });
+    assert.deepEqual(normalizeCommandArgs("devices", { action: "pair", id: "dev1" }), {
+        action: "pair",
+        id: "dev1",
+    });
+    // A name with spaces is a valid id: the phone resolves it like a contact.
+    assert.deepEqual(
+        normalizeCommandArgs("devices", { action: "pair", id: "LG webOS TV E533" }),
+        { action: "pair", id: "LG webOS TV E533" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", { action: "pin", id: "dev1", pin: "1A2B3C" }),
+        { action: "pin", id: "dev1", pin: "1A2B3C" },
+    );
+
+    // home-control T3: `set` labels a device; at least one of room/nickname.
+    assert.deepEqual(
+        normalizeCommandArgs("devices", { action: "set", id: "dev1", room: "Living" }),
+        { action: "set", id: "dev1", room: "Living" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", { action: "set", id: "dev1", nickname: "Tele grande" }),
+        { action: "set", id: "dev1", nickname: "Tele grande" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", {
+            action: "set",
+            id: "dev1",
+            room: "Cuarto",
+            nickname: "Tele chica",
+        }),
+        { action: "set", id: "dev1", room: "Cuarto", nickname: "Tele chica" },
+    );
+
+    // home-control T9: care reads/ranks; explain/apply/revert use one key.
+    for (const op of ["options", "info", "updates", "optimize"]) {
+        assert.deepEqual(normalizeCommandArgs("devices", { action: "care", id: "dev1", op }), {
+            action: "care",
+            id: "dev1",
+            op,
+        });
+    }
+    for (const action of ["explain", "apply", "revert"]) {
+        assert.deepEqual(
+            normalizeCommandArgs("devices", { action, id: "dev1", key: "lg.homepromotion" }),
+            { action, id: "dev1", key: "lg.homepromotion" },
+        );
+    }
+    assert.deepEqual(
+        normalizeCommandArgs("devices", {
+            action: "adb-pair",
+            id: "dev1",
+            port: 37123,
+            code: "123456",
+        }),
+        { action: "adb-pair", id: "dev1", port: 37123, code: "123456" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", {
+            action: "adb-pair",
+            id: "dev1",
+            host: "192.168.1.12",
+            port: 1,
+            code: "000000",
+        }),
+        { action: "adb-pair", id: "dev1", host: "192.168.1.12", port: 1, code: "000000" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", { action: "adb-connect", id: "dev1" }),
+        { action: "adb-connect", id: "dev1" },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", { action: "adb-connect", id: "dev1", port: 65535 }),
+        { action: "adb-connect", id: "dev1", port: 65535 },
+    );
+    assert.deepEqual(
+        normalizeCommandArgs("devices", {
+            action: "adb-shell",
+            id: "dev1",
+            cmd: "getprop ro.build.version.release",
+        }),
+        { action: "adb-shell", id: "dev1", cmd: "getprop ro.build.version.release" },
+    );
+
+    const doCommand = (action, value) => {
+        const args = { action: "do", id: "dev1", do: value === undefined ? { action } : { action, value } };
+        return normalizeCommandArgs("devices", args);
+    };
+    for (const apply of ["power_off", "power_on", "volume_up", "volume_down", "volume_get", "info"]) {
+        assert.deepEqual(doCommand(apply), {
+            action: "do",
+            id: "dev1",
+            do: { action: apply },
+        });
+    }
+    for (const volume of ["0", "50", "100"]) {
+        assert.deepEqual(doCommand("volume_set", volume), {
+            action: "do",
+            id: "dev1",
+            do: { action: "volume_set", value: volume },
+        });
+    }
+    // `volume_up`/`volume_down` take an optional step count (1..50).
+    for (const [action, steps] of [
+        ["volume_up", "1"],
+        ["volume_up", "50"],
+        ["volume_down", "4"],
+        ["volume_down", "50"],
+    ]) {
+        assert.deepEqual(doCommand(action, steps), {
+            action: "do",
+            id: "dev1",
+            do: { action, value: steps },
+        });
+    }
+    for (const mute of ["on", "off"]) {
+        assert.deepEqual(doCommand("mute", mute), {
+            action: "do",
+            id: "dev1",
+            do: { action: "mute", value: mute },
+        });
+    }
+    for (const key of ["home", "back", "up", "down", "left", "right", "ok", "play", "pause", "menu"]) {
+        assert.deepEqual(doCommand("key", key), {
+            action: "do",
+            id: "dev1",
+            do: { action: "key", value: key },
+        });
+    }
+    for (const value of ["YouTube", "com.google.android.youtube"]) {
+        assert.deepEqual(doCommand("launch", value), {
+            action: "do",
+            id: "dev1",
+            do: { action: "launch", value },
+        });
+    }
+    for (const value of ["http://192.168.1.11:9080", "https://example.com/x?q=1"]) {
+        assert.deepEqual(doCommand("open_url", value), {
+            action: "do",
+            id: "dev1",
+            do: { action: "open_url", value },
+        });
+    }
+    assert.deepEqual(doCommand("input", "HDMI1"), {
+        action: "do",
+        id: "dev1",
+        do: { action: "input", value: "HDMI1" },
+    });
+
+    const invalid = [
+        ["devices", {}],
+        ["devices", { action: "exec" }],
+        ["devices", { action: "list", id: "dev1" }],
+        ["devices", { action: "scan", pin: "1234" }],
+        ["devices", { action: "list", extra: true }],
+        ["devices", { action: "pair" }],
+        ["devices", { action: "pair", id: "" }],
+        ["devices", { action: "pair", id: "x".repeat(121) }],
+        ["devices", { action: "pair", id: "dev1", pin: "1234" }],
+        ["devices", { action: "pair", id: "dev1", do: { action: "info" } }],
+        ["devices", { action: "pin", id: "dev1" }],
+        ["devices", { action: "pin", id: "dev1", pin: "123" }],
+        ["devices", { action: "pin", id: "dev1", pin: "123456789" }],
+        ["devices", { action: "pin", id: "dev1", pin: "zzzz" }],
+        ["devices", { action: "pin", id: "dev1", pin: "1234", do: { action: "info" } }],
+        ["devices", { action: "do", id: "dev1" }],
+        ["devices", { action: "do", do: { action: "info" } }],
+        ["devices", { action: "do", id: "dev1", do: "power_off" }],
+        ["devices", { action: "do", id: "dev1", do: { action: "exec" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "power_off", value: "1" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_set" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_set", value: "-1" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_set", value: "101" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_set", value: "50.5" } }],
+        // volume steps are 1..50 and volume_get takes no value.
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_down", value: "0" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_down", value: "51" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_up", value: "4.5" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_up", value: "abc" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_get", value: "1" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "volume_get", extra: true } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "mute" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "mute", value: "maybe" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "key" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "key", value: "power" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "launch" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "open_url", value: "file:///etc/passwd" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "open_url", value: "javascript:alert(1)" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "open_url", value: "not a url" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "input" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "info", value: "x" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "info", extra: true } }],
+        ["devices", { action: "do", id: "dev1", pin: "1234", do: { action: "info" } }],
+        ["devices", { action: "do", id: "dev1", do: { action: "launch", value: "x".repeat(301) } }],
+        // home-control T3: set requires id and at least one 1..40 char label.
+        ["devices", { action: "set" }],
+        ["devices", { action: "set", room: "Living" }],
+        ["devices", { action: "set", id: "" }],
+        ["devices", { action: "set", id: "dev1" }],
+        ["devices", { action: "set", id: "dev1", room: "" }],
+        ["devices", { action: "set", id: "dev1", nickname: "   " }],
+        ["devices", { action: "set", id: "dev1", room: "x".repeat(41) }],
+        ["devices", { action: "set", id: "dev1", nickname: "x".repeat(41) }],
+        ["devices", { action: "set", id: "dev1", room: "Living", pin: "1234" }],
+        ["devices", { action: "set", id: "dev1", room: "Living", do: { action: "info" } }],
+        ["devices", { action: "set", id: "dev1", extra: true }],
+        ["devices", { action: "pair", id: "dev1", room: "Living" }],
+        ["devices", { action: "pin", id: "dev1", pin: "1234", nickname: "x" }],
+        ["devices", { action: "do", id: "dev1", room: "Living", do: { action: "info" } }],
+        ["devices", { action: "list", room: "Living" }],
+        // home-control T9: care/explain/apply/revert/adb-* are closed shapes.
+        ["devices", { action: "care", id: "dev1" }],
+        ["devices", { action: "care", id: "dev1", op: "exec" }],
+        ["devices", { action: "care", id: "dev1", op: "options", key: "x.y.z" }],
+        ["devices", { action: "explain", id: "dev1" }],
+        ["devices", { action: "apply", id: "dev1", key: "ab" }],
+        ["devices", { action: "revert", id: "dev1", key: "UPPER" }],
+        ["devices", { action: "revert", id: "dev1", key: "x".repeat(61) }],
+        ["devices", { action: "explain", id: "dev1", key: "a.b", extra: true }],
+        ["devices", { action: "adb-pair", id: "dev1", code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 37123 }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 0, code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 65536, code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 1.5, code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: "37123", code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 37123, code: "12345" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 37123, code: "12345a" }],
+        ["devices", { action: "adb-pair", id: "dev1", host: "  ", port: 37123, code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", host: "a b", port: 37123, code: "123456" }],
+        ["devices", { action: "adb-pair", id: "dev1", port: 37123, code: "123456", pin: "1234" }],
+        ["devices", { action: "adb-connect" }],
+        ["devices", { action: "adb-connect", id: "dev1", port: 0 }],
+        ["devices", { action: "adb-connect", id: "dev1", port: 65536 }],
+        ["devices", { action: "adb-connect", id: "dev1", port: 1, code: "123456" }],
+        ["devices", { action: "adb-shell", id: "dev1" }],
+        ["devices", { action: "adb-shell", id: "dev1", cmd: "" }],
+        ["devices", { action: "adb-shell", id: "dev1", cmd: "ls\0" }],
+        ["devices", { action: "adb-shell", id: "dev1", cmd: "x".repeat(2001) }],
+        ["devices", { action: "adb-shell", id: "dev1", cmd: "ls", port: 5555 }],
+    ];
+    for (const [type, args] of invalid) {
+        assert.throws(
+            () => normalizeCommandArgs(type, args),
+            (err) => err.code === "INVALID_COMMAND",
+            `devices ${JSON.stringify(args)} should be rejected`,
+        );
+    }
+});
+
+test("devices pair/pin/do are device-category gates and list/scan are free", async (t) => {
+    const dir = await makeDir(t);
+    const clock = makeClock();
+    const { store, approvals } = approvalHarness(dir, clock);
+
+    const gated = [
+        { type: "devices", args: { action: "pair", id: "dev1" } },
+        { type: "devices", args: { action: "pin", id: "dev1", pin: "1A2B3C" } },
+        {
+            type: "devices",
+            args: { action: "do", id: "dev1", do: { action: "power_off" } },
+        },
+        {
+            type: "devices",
+            args: { action: "do", id: "dev1", do: { action: "volume_set", value: "15" } },
+        },
+        {
+            type: "devices",
+            args: { action: "do", id: "dev1", do: { action: "volume_down", value: "4" } },
+        },
+        // home-control T9: care optimize and the apply/revert/adb actions
+        // change the device, so they wait for the owner outside a turn.
+        { type: "devices", args: { action: "care", id: "dev1", op: "optimize" } },
+        { type: "devices", args: { action: "apply", id: "dev1", key: "lg.homepromotion" } },
+        { type: "devices", args: { action: "revert", id: "dev1", key: "lg.homepromotion" } },
+        {
+            type: "devices",
+            args: { action: "adb-pair", id: "dev1", port: 37123, code: "123456" },
+        },
+        { type: "devices", args: { action: "adb-connect", id: "dev1" } },
+        {
+            type: "devices",
+            args: { action: "adb-shell", id: "dev1", cmd: "getprop ro.build.version.release" },
+        },
+    ];
+    for (const command of gated) {
+        const created = store.createCommand(command);
+        assert.equal(created.state, "awaiting_approval", JSON.stringify(command));
+        assert.equal(created.approvalReason, "device_control", JSON.stringify(command));
+        assert.equal(created.approvalTarget, "dev1", JSON.stringify(command));
+        assert.equal(approvals.getApproval(created.approvalId).state, "pending");
+    }
+    assert.equal(store.takeNext(), null);
+
+    // Reads and labels are free outside an owner turn: list/scan/set and the
+    // care reads/ranks (`options`/`info`/`updates`) plus `explain`.
+    for (const args of [
+        { action: "list" },
+        { action: "scan" },
+        { action: "set", id: "dev1", room: "Living" },
+        { action: "set", id: "dev1", nickname: "Tele grande" },
+        { action: "care", id: "dev1", op: "options" },
+        { action: "care", id: "dev1", op: "info" },
+        { action: "care", id: "dev1", op: "updates" },
+        { action: "explain", id: "dev1", key: "lg.homepromotion" },
+        // Volume read only: no gate.
+        { action: "do", id: "dev1", do: { action: "volume_get" } },
+    ]) {
+        const created = store.createCommand({ type: "devices", args });
+        assert.equal(created.state, "pending", JSON.stringify(args));
+        assert.equal(created.approvalId, undefined, JSON.stringify(args));
+    }
+
+    // Inside an owner turn the device actions are auto-approved (not money).
+    const auto = store.createCommand({
+        type: "devices",
+        args: { action: "do", id: "dev1", do: { action: "volume_set", value: "30" } },
+        ownerTurnId: OWNER_TURN,
+    });
+    assert.equal(auto.state, "pending");
+    assert.equal(auto.args.approvalCategory, "device");
     assert.equal(approvals.getApproval(auto.approvalId).state, "approved");
 });
 

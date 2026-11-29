@@ -1064,6 +1064,18 @@ class RealIduPiClient : IduPiClient {
             setBody(ProposalDecisionPayload(decision = decision, eventId = eventId))
         }.body<ProposalDecisionEnvelope>().proposal
 
+    // polish-round T4: Agenda auto mode switch.
+    override suspend fun getPhoneCalendarSettings(): PhoneCalendarSettings =
+        send(HttpMethod.Get, "/api/v1/phone/calendar/settings").body()
+
+    override suspend fun setPhoneCalendarSettings(
+        settings: PhoneCalendarSettings,
+    ): PhoneCalendarSettings =
+        send(HttpMethod.Put, "/api/v1/phone/calendar/settings") {
+            contentType(ContentType.Application.Json)
+            setBody(settings)
+        }.body()
+
     // --- Phone health (phone-health T2) ---
 
     override suspend fun postHealthSamples(upload: HealthSamplesUpload) {

@@ -64,6 +64,8 @@ import com.idupi.app.ui.theme.StatusError
 import com.idupi.app.ui.theme.TextPrimary
 import com.idupi.app.ui.theme.TextSecondary
 import com.idupi.app.viewmodel.HealthSaludViewModel
+import com.idupi.app.viewmodel.XiaomiScaleViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 
 /**
  * Salud (phone-health T3): today's metrics with their source, simple Canvas
@@ -76,6 +78,7 @@ import com.idupi.app.viewmodel.HealthSaludViewModel
 fun HealthSaludScreen(
     viewModel: HealthSaludViewModel,
     onMenuClick: () -> Unit,
+    scaleViewModel: XiaomiScaleViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -141,6 +144,7 @@ fun HealthSaludScreen(
                     verticalArrangement = Arrangement.spacedBy(AppSpacing.md),
                     contentPadding = PaddingValues(bottom = AppSpacing.xl),
                 ) {
+                    item { XiaomiScaleCard(scaleViewModel) }
                     if (!state.view.hasData) {
                         item { EmptyHealthState() }
                     } else {

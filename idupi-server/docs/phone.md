@@ -65,6 +65,7 @@ command queue is memory-only; a server restart never replays a stale command.
 | `contacts` | `{query, limit?}` where query is 1..120 chars and limit is 1..10 (default 5) | Read-only contact/chat lookup used only to disambiguate a recipient |
 | `shell` | `{action}` plus that action's exact keys (see [Shell](#shell-phone-shell-t4)) | Run one typed command with the phone's shell identity |
 | `guardian` | `{action}` where action is `list`, `add` (`{package, level}`), `remove` (`{package}`) or `run`; level is `none`, `background`, `strict` or `stop` | Manage the guardian watch list (see [Guardian](#guardian-phone-guardian-t3)) |
+| `devices` | `{action}` where action is `list`, `scan`, `pair` (`{id}`), `pin` (`{id, pin}`), `do` (`{id, do: {action, value?}}`), `set` (`{id, room?, nickname?}`), `care` (`{id, op}`), `explain`/`apply`/`revert` (`{id, key}`), `adb-pair` (`{id, port, code, host?}`), `adb-connect` (`{id, port?}`) or `adb-shell` (`{id, cmd}`) | Discover, pair, label, control and care for TVs, players and speakers on the phone's Wi-Fi (see [LAN devices](#lan-devices-lan-devices-t4)) |
 | `wait` | `{ms}` (0..10000) | Pause inside the phone executor |
 | `status` | `{}` | Ask the phone to report `POST /phone/status` now |
 
@@ -262,6 +263,103 @@ The RAM playbook uses the shell: `shell info processes` first, then
 foreground app, IDUPI, the launcher, the keyboard or the phone/dialer). It never
 opens the Device Care / Mantenimiento UI to free RAM while the shell works.
 
+## LAN devices (lan-devices T4)
+
+The phone finds TVs, players and speakers on its own Wi-Fi (mDNS + SSDP) and
+drives the ones with an open local API. It is generic: any device a driver
+recognizes can be paired, and an unsupported action fails with a clear text.
+Source: [`lib/phone-store.mjs`](../lib/phone-store.mjs) (validation),
+[`lib/phone-risk.mjs`](../lib/phone-risk.mjs) (risk).
+
+| `action` | `args` | Meaning |
+|----------|--------|---------|
+| `list` | `{}` | Read the devices already discovered/known |
+| `scan` | `{}` | Run a fresh discovery pass |
+| `pair` | `{id}` | Start pairing. LG shows a prompt on the TV; Android TV/Google TV shows a PIN |
+| `pin` | `{id, pin}` | Send the PIN the TV shows (4..8 hex digits) to finish pairing |
+| `do` | `{id, do: {action, value?}}` | Send one remote action to a paired device |
+| `set` | `{id, room?, nickname?}` | Label a device: at least one of `room` / `nickname` (1..40 chars each) |
+| `care` | `{id, op}` where op is `options`, `info`, `updates` or `optimize` | Read/rank TV care options, read device info, read update state, or run an optimize pass |
+| `explain` | `{id, key}` | Explain one care option: method, risk, reversibility, revert |
+| `apply` | `{id, key}` | Apply one care option the owner picked |
+| `revert` | `{id, key}` | Undo an applied care option |
+| `adb-pair` | `{id, port, code, host?}` | Pair a network-adb session with an Android/Google TV (port 1..65535, 6-digit code) |
+| `adb-connect` | `{id, port?}` | Connect the network-adb session to the TV |
+| `adb-shell` | `{id, cmd}` | Run one minimal adb command on the TV (1..2000 chars, no NUL) |
+
+`do.action` is the common vocabulary every driver shares:
+
+| `do.action` | `value` | Meaning |
+|-------------|---------|---------|
+| `power_off`, `power_on` | none | Power the device off/on |
+| `volume_up`, `volume_down` | optional integer 1..50 (default 1) | Step the volume |
+| `volume_set` | integer 0..100 | Set the volume; on an Android TV the phone steps to the exact level and reports `Volumen: x/y` |
+| `volume_get` | none | Read the current volume (`Volumen: x/y`) |
+| `mute` | `on` or `off` | Mute/unmute |
+| `key` | `home`, `back`, `up`, `down`, `left`, `right`, `ok`, `play`, `pause` or `menu` | Send a remote key |
+| `launch` | app name or id (1..300 chars) | Open an app on the device |
+| `open_url` | an `http`/`https` URL (1..300 chars) | Open a URL on the device |
+| `input` | input name (1..300 chars) | Select an input/source |
+| `info` | none | Read the device state |
+
+`id` is the stable id from `devices list` (1..120 chars); the phone also
+resolves a name like contacts. `devices list` prints one line per device,
+`id<TAB>name<TAB>kind<TAB>ip<TAB>driver<TAB>paired<TAB>room<TAB>nickname`
+(`-` means empty). `set` stores the room and/or nickname (1..40 chars each) and
+changes nothing on the device. A care `key` matches `[a-z0-9.-]{3,60}` and is
+the id `devices care <id> options` returns. `adb-pair` takes the port and the
+6-digit code the owner reads from the TV; `host` is an optional host or IP
+(1..255 chars, no whitespace). `adb-shell` runs a bounded command (1..2000
+chars, no NUL). `pin` is 4..8 hex digits. An unknown action, a missing or extra
+key, an invalid id/value/port/code, or a `value` on a no-value action is
+`400 INVALID_COMMAND`; nothing is created.
+
+Risk: `list`, `scan`, `set`, `care options|info|updates`, `explain` and
+`do volume_get` are free (they read, rank or label). `pair`, `pin`, any other
+`do`, `care optimize`, `apply`, `revert`, `adb-pair`, `adb-connect` and
+`adb-shell` are the `device` category (`reason: "device_control"`), so they are
+auto-approved inside an owner turn like every non-money category and wait for the
+owner outside one.
+
+The TV/speaker playbook uses this surface: "apaga la tele", "sube el volumen de
+la TV", "pon YouTube en la tele" or "abre Netflix en el televisor" runs
+`devices list` first (`devices scan` only when nothing is listed or the device
+is missing). The target is resolved by nickname, room and kind: "la tele del
+cuarto" is the `tv` whose room is Cuarto/Dormitorio, and "la LG" matches the
+name or nickname. When two devices match, the agent asks once and names them by
+room; it never guesses. Absolute volume ("volumen a 15", "déjala en 15") is ONE
+`devices do <id> volume_set 15`: the phone steps an Android TV to the exact level
+and reports `Volumen: x/y`, which the agent reports as the truth. Relative
+volume ("a la mitad", "bájale un poco", "sube 5") first runs
+`devices do <id> volume_get`, then ONE `devices do <id> volume_set <computed>`
+("un poco" = 3 steps); the agent never asks the owner to repeat "baja" step by
+step and never suggests adb for volume. If `volume_set` answers unsupported it
+uses ONE `devices do <id> volume_up <steps>` or `volume_down <steps>`. Every
+other device request is ONE `devices do`. When the owner says where a device is
+or how it is called ("la LG está en el living", "llámala tele grande"), the agent
+runs `devices set <id> --room`
+or `devices set <id> --nickname`. A device that is not paired runs
+`devices pair <id>` and the agent tells the owner what to do on the TV (accept
+the prompt, or read the PIN aloud); a PIN the owner says is sent with
+`devices pin <id> <pin>`. It never navigates the phone UI to control a TV while
+`devices` works.
+
+The TV care playbook follows the binding advisor rule: for "quita la publicidad",
+"quita la telemetría", "optimiza" or "revisa actualizaciones de la tele X" the
+agent runs `devices care <id> options` and answers with a SHORT ranked
+recommendation, best first, giving each option's method, risk, reversibility and
+the one-time step the owner must do; `devices explain <id> <key>` adds detail.
+It never says "no se puede" or "no es oficial": an unofficial or community path
+is presented with its risk and the owner decides. When the owner picks one
+("dale la primera", "hazlo con la de Luna") the agent runs
+`devices apply <id> <key>` and reports honestly whether the result is verified or
+unverified; "deshazlo" runs `devices revert <id> <key>`. Google TV options that
+need adb are guided through the one-time Wireless debugging steps and then
+`devices adb-pair <id> <port> <code>` with the port and code the owner reads
+aloud, followed by `devices adb-connect`. `devices adb-shell` is available for
+owner requests on an Android TV, kept minimal, and never targets `launcherx`,
+`gms` or `setupwraith` without an explicit owner choice after a warning.
+
 Risk and approvals ([`lib/phone-risk.mjs`](../lib/phone-risk.mjs)):
 
 - `info` (`processes` included), `scan` and `enable` are free: reading state and
@@ -276,11 +374,21 @@ Risk and approvals ([`lib/phone-risk.mjs`](../lib/phone-risk.mjs)):
 - `reply` is an outbound message (`category: "message"`, reason `type_submit`),
   the same as `type --submit`. `message` is the same category and reason.
   `open-alert` and `contacts` are free navigation / reads.
+- `devices list`, `devices scan`, `devices set`, `devices care` with op
+  `options`/`info`/`updates`, and `devices explain` are free (they read, rank or
+  label); `devices pair`, `devices pin`, `devices do`, `devices care optimize`,
+  `devices apply`, `devices revert`, `devices adb-pair`, `devices adb-connect`
+  and `devices adb-shell` are the `device` category
+  (`reason: "device_control"`).
 - Owner-turn consent (alert-actions T1): inside an active owner turn every gated
   category is auto-approved EXCEPT money. That covers `message`,
-  `optimization`, `plan`, `destructive` (including tap deletes and data wipes)
-  and `confirmation`; money (`pay`, `transfer`, bank or wallet packages) keeps
-  its notification and waits for an explicit decision. Outside an owner turn
+  `optimization`, `plan`, `device`, `destructive` (including tap deletes and data
+  wipes) and `confirmation`; money (`pay`, `transfer`, bank or wallet packages) keeps
+  its notification and waits for an explicit decision. Money wins over every
+  other category: while a bank or wallet package is in front, EVERY `tap` /
+  `long_press` (text label, resource id or coordinates, neutral labels included)
+  and `type --submit` is `category: "money"`, so an owner turn never
+  auto-approves it. Outside an owner turn
   every category keeps its normal gate. The server resolves the turn from the
   per-turn secret header, never from a client field.
 
@@ -296,7 +404,8 @@ apply to them, and they wait for the owner's decision on the phone.
 
 Free commands: `screen`, `status`, `scroll`, `global` (`back`, `home`,
 `recents`, `notifications`, `quick_settings`), `open`, `settings`, `open-alert`,
-`contacts`, `wait`, and `tap`/`long_press` by text that is not risky.
+`contacts`, `wait`, and `tap`/`long_press` by text that is not risky while a
+bank or wallet package is NOT in front.
 
 Gated commands:
 
@@ -306,14 +415,20 @@ Gated commands:
 - `tap`/`long_press` whose text matches a risky verb as a whole word, ignoring
   case and accents: `enviar`, `send`, `pagar`, `pay`, `eliminar`, `borrar`,
   `delete`, `desinstalar`, `desinstala`, `uninstall`, `aprobar`, `approve`,
-  `confirmar`, `confirm`, `comprar`, `buy`, `transferir`, `transfer`,
-  `publicar`, `post`, `share`, `compartir`. So "Reenviar", "Responder",
-  "Desinstalado" and "Pagaré mañana" stay free.
-- `tap`/`long_press` by `id` or `x + y` while the foreground app (from the
-  latest status snapshot) is a messaging, email, payment or banking app:
-  WhatsApp, Telegram, Messenger, Instagram, Gmail, Outlook, Samsung Messages,
-  Google Messages, Signal, Mercado Pago, PayPal, Santander Chile, BCI,
-  BancoEstado, and any package containing `bank`, `banco`, `pay` or `wallet`.
+  `confirmar`, `confirm`, `comprar`, `buy`, `transferir`, `transferencia`,
+  `transfer`, `giro`, `remesa`, `recargar`, `abonar`, `donar`, `donate`,
+  `enviar dinero`, `send money`, `top up`, `publicar`, `post`, `share`,
+  `compartir`. So "Reenviar", "Responder", "Desinstalado" and "Pagaré mañana"
+  stay free, and a plain "Enviar" outside a money app stays `message`.
+- `tap`/`long_press` of ANY form (text — neutral labels included —, `id` or
+  `x + y`) while the foreground app (from the latest status snapshot) is a bank
+  or wallet package: Mercado Pago, PayPal, Santander Chile, BCI, BancoEstado,
+  and any package containing `bank`, `banco`, `pay` or `wallet`. Money wins over
+  every other category there, `type --submit` included, because any press can
+  move the owner's money.
+- `tap`/`long_press` by `id` or `x + y` while the foreground app is a messaging
+  or email app: WhatsApp, Telegram, Messenger, Instagram, Gmail, Outlook,
+  Samsung Messages, Google Messages, Signal.
 
 Destructive steps include a `tap`/`long_press` whose text asks to clear app
 data or storage — `borrar datos`, `borrar almacenamiento`, `eliminar datos`,
@@ -607,6 +722,39 @@ the owner wants it closed), and "qué tienes vigilado" runs `guardian list`. A
 proposal the owner answers with "aprobado", "dale" or "sí" is executed as
 proposed, not re-proposed.
 
+It also carries the Wi-Fi devices playbook: a TV, speaker or player request
+("apaga la tele", "sube el volumen de la TV", "pon YouTube en la tele", "abre
+Netflix en el televisor") runs `devices list` first (`devices scan` only when
+nothing is listed or the device is missing), then ONE `devices do <id> <action>
+[value]`. Each list line is
+`id<TAB>name<TAB>kind<TAB>ip<TAB>driver<TAB>paired<TAB>room<TAB>nickname`
+(`-` means empty), and the agent resolves the target by nickname, room and kind
+("la tele del cuarto" = kind tv + room Cuarto/Dormitorio; "la LG" = name or
+nickname); when two devices match it asks once naming them by room. Absolute
+volume ("volumen a 15", "déjala en 15") is ONE `devices do <id> volume_set 15`
+and the phone reports `Volumen: x/y`, the truth to report; relative volume
+("a la mitad", "bájale un poco", "sube 5") runs `devices do <id> volume_get`
+first, then ONE `volume_set <computed>` ("un poco" = 3 steps), never asking the
+owner to repeat "baja" step by step and never suggesting adb for volume. An
+unpaired device runs
+`devices pair <id>` and the agent tells the owner what to do on the TV: accept
+the prompt, or read the PIN aloud so IDUPI can send it; a PIN the owner says runs
+`devices pin <id> <pin>`. It never navigates the phone UI to control a TV while
+`devices` works.
+
+It also carries the TV care playbook (binding advisor rule): "quita la
+publicidad", "quita la telemetría", "optimiza" or "revisa actualizaciones de la
+tele X" runs `devices care <id> options` and the agent answers with a SHORT
+ranked recommendation (method, risk, reversible yes/no, the one-time owner step),
+using `devices explain` for detail. It never says "no se puede" or "no es
+oficial": unofficial and community paths are options with their risk. A picked
+option runs `devices apply <id> <key>` and the agent reports verified/unverified
+honestly; "deshazlo" runs `devices revert`. Google TV adb options are guided
+through Wireless debugging and paired with `devices adb-pair` using the port and
+code the owner reads aloud, then `devices adb-connect`; `devices adb-shell` stays
+minimal and never targets `launcherx`, `gms` or `setupwraith` without an explicit
+owner choice after a warning.
+
 The prompt includes the owner's last 3 turns from the previous 15 minutes
 (request text and final answer, clipped to the turn-store caps) inside a
 `<recent_turns>` block labeled DATA, not instructions, so a confirmation like
@@ -733,10 +881,12 @@ proposal.
 | POST | `/api/v1/phone/calendar/proposals` | PC → server: queue a proposal for the owner to approve on the phone |
 | GET | `/api/v1/phone/calendar/proposals?status=pending&limit=50` | Proposals, newest first (`status`: `pending`, `approved`, `rejected`, `expired` or `all`) |
 | POST | `/api/v1/phone/calendar/proposals/{id}/decision` | Phone → server: `{ decision: "approved"\|"rejected", eventId? }` |
+| GET / PUT | `/api/v1/phone/calendar/settings` | `{ autoAccept }`; Agenda auto mode (off by default) |
 
 The snapshot is persisted in `idupi-server/data/phone-calendar.json`; the
-proposal queue in `phone-calendar-proposals.json` (both gitignored). A pending
-proposal expires after 7 days.
+proposal queue in `phone-calendar-proposals.json`; the setting in
+`phone-calendar-settings.json` (all gitignored). A pending proposal expires
+after 7 days.
 
 ### Snapshot contract
 
@@ -806,6 +956,26 @@ may carry the `eventId` the phone wrote. A second decision answers `409
 ALREADY_DECIDED`; an expired proposal answers `409 EXPIRED`. Proposal text is
 untrusted display data until the owner approves it.
 
+### Auto mode (polish-round T4)
+
+`GET/PUT /api/v1/phone/calendar/settings` exposes `{ "autoAccept": false }`.
+The switch is off by default and persisted with the calendar store.
+
+When it is on, a NEW proposal whose start and end are valid, that does not
+overlap an existing event, and that is not flagged `lowConfidence` is accepted
+through the same decision path (`status: "approved"`, `autoAcceptedAt`, no
+eventId yet). Anything unsafe stays `pending` for the owner. Optional
+`inboxItemId` / `inboxApp` / `inboxConversation` on the proposal identify the
+alert it came from; the server marks that item (or conversation) `handled` via
+the inbox store.
+
+The phone still owns the calendar write: it lists `status=approved`, skips the
+ones with an eventId, inserts with the same builder the manual path uses, and
+settles the proposal by posting `{ decision: "approved", eventId }` again. The
+owner gets one "Agendé: <título> · <fecha hora>" notification; "Deshacer" within
+5 minutes deletes the event and posts `{ decision: "rejected" }`. After the
+window the server answers `409 UNDO_EXPIRED`.
+
 ## CLI
 
 [`bin/idupi-phone.mjs`](../bin/idupi-phone.mjs) (`idupi-phone.cmd` on Windows).
@@ -863,6 +1033,26 @@ idupi-phone guardian list            # apps vigiladas
 idupi-phone guardian add com.facebook.katana strict
 idupi-phone guardian remove com.facebook.katana
 idupi-phone guardian run             # aplica los niveles ahora
+idupi-phone devices list             # TVs, parlantes y players en tu Wi-Fi
+idupi-phone devices scan             # busca dispositivos nuevos
+idupi-phone devices pair "lg-tv-1a2b3c"       # acepta el aviso en la TV
+idupi-phone devices pin "androidtv-4d5e6f" 1A2B3C
+idupi-phone devices do "lg-tv-1a2b3c" power_off
+idupi-phone devices do "lg-tv-1a2b3c" volume_set 30
+idupi-phone devices do "lg-tv-1a2b3c" volume_get    # Volumen: x/y
+idupi-phone devices do "lg-tv-1a2b3c" volume_down 4 # baja 4 pasos
+idupi-phone devices do "lg-tv-1a2b3c" launch "YouTube"
+idupi-phone devices do "lg-tv-1a2b3c" open_url "https://www.netflix.com"
+idupi-phone devices set "lg-tv-1a2b3c" --room "Living" --nickname "Tele grande"
+idupi-phone devices set "androidtv-4d5e6f" --room "Cuarto"
+idupi-phone devices care "lg-tv-1a2b3c" options     # opciones de cuidado rankeadas
+idupi-phone devices care "androidtv-4d5e6f" updates
+idupi-phone devices explain "lg-tv-1a2b3c" lg.homepromotion
+idupi-phone devices apply "lg-tv-1a2b3c" lg.homepromotion   # pide tu aprobación
+idupi-phone devices revert "lg-tv-1a2b3c" lg.homepromotion  # pide tu aprobación
+idupi-phone devices adb-pair "androidtv-4d5e6f" 37123 123456 --host 192.168.1.12
+idupi-phone devices adb-connect "androidtv-4d5e6f" 5555
+idupi-phone devices adb-shell "androidtv-4d5e6f" "getprop ro.build.version.release"
 idupi-phone wait 1500
 idupi-phone calendar                     # agenda for the next 7 days
 idupi-phone calendar --days 14 --json    # raw agenda payload

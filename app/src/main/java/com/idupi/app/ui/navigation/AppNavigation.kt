@@ -1,5 +1,9 @@
 package com.idupi.app.ui.navigation
 
+import androidx.compose.foundation.verticalScroll
+
+import androidx.compose.foundation.rememberScrollState
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +36,7 @@ enum class Screen(val title: String) {
     WELCOME("Bienvenido"),
     CONNECTION("Conexión"),
     DASHBOARD("Dashboard"),
+    HOME("Hogar"),
     ALERTS("Alertas"),
     AGENDA("Agenda"),
     HEALTH("Salud"),
@@ -74,6 +79,7 @@ fun AppNavigation() {
     val deliveriesViewModel: DeliveriesViewModel = viewModel()
     val dashboardViewModel: DashboardViewModel = viewModel()
     val phoneDashboardViewModel: PhoneDashboardViewModel = viewModel()
+    val homeViewModel: HomeViewModel = viewModel()
 
     // Drawer badge = open high-importance inbox items (phone-inbox T5). The
     // ViewModel publishes this while Alertas polls, so the badge is live.
@@ -98,12 +104,42 @@ fun AppNavigation() {
     // shown via a single shared snackbar, instead of wiring it in each screen.
     val snackbarHostState = remember { SnackbarHostState() }
     ObserveViewModelError(mainViewModel.errorMessage, snackbarHostState, mainViewModel::clearError)
-    ObserveViewModelError(connectionViewModel.errorMessage, snackbarHostState, connectionViewModel::clearError)
-    ObserveViewModelError(alertsViewModel.errorMessage, snackbarHostState, alertsViewModel::clearError)
-    ObserveViewModelError(projectsViewModel.errorMessage, snackbarHostState, projectsViewModel::clearError)
-    ObserveViewModelError(terminalsViewModel.errorMessage, snackbarHostState, terminalsViewModel::clearError)
-    ObserveViewModelError(consoleViewModel.errorMessage, snackbarHostState, consoleViewModel::clearError)
-    ObserveViewModelError(deliveriesViewModel.errorMessage, snackbarHostState, deliveriesViewModel::clearError)
+    ObserveViewModelError(
+        connectionViewModel.errorMessage,
+        snackbarHostState,
+        connectionViewModel::clearError,
+        visible = currentScreen == Screen.CONNECTION,
+    )
+    ObserveViewModelError(
+        alertsViewModel.errorMessage,
+        snackbarHostState,
+        alertsViewModel::clearError,
+        visible = currentScreen == Screen.ALERTS,
+    )
+    ObserveViewModelError(
+        projectsViewModel.errorMessage,
+        snackbarHostState,
+        projectsViewModel::clearError,
+        visible = currentScreen == Screen.PROJECTS,
+    )
+    ObserveViewModelError(
+        terminalsViewModel.errorMessage,
+        snackbarHostState,
+        terminalsViewModel::clearError,
+        visible = currentScreen == Screen.TERMINALS,
+    )
+    ObserveViewModelError(
+        consoleViewModel.errorMessage,
+        snackbarHostState,
+        consoleViewModel::clearError,
+        visible = currentScreen == Screen.CONSOLE,
+    )
+    ObserveViewModelError(
+        deliveriesViewModel.errorMessage,
+        snackbarHostState,
+        deliveriesViewModel::clearError,
+        visible = currentScreen == Screen.DELIVERIES,
+    )
 
     // Manejo de BackButton del sistema
     androidx.activity.compose.BackHandler(enabled = drawerState.isOpen || currentScreen != Screen.TERMINALS) {
@@ -170,13 +206,13 @@ fun AppNavigation() {
                                 drawerContentColor = TextPrimary,
                                 modifier = Modifier.width(300.dp)
                             ) {
-                                Spacer(modifier = Modifier.height(20.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(20.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
                                         text = "IDUPI",
@@ -217,6 +253,7 @@ fun AppNavigation() {
                                     Screen.DELIVERIES to Icons.Default.FileDownload,
                                     Screen.CONSOLE to Icons.Default.List,
                                     Screen.DASHBOARD to Icons.Default.Dashboard,
+                                    Screen.HOME to Icons.Default.Home,
                                     Screen.PROJECTS to Icons.Default.Folder,
                                     Screen.ALERTS to Icons.Default.Notifications,
                                     Screen.AGENDA to Icons.Default.CalendarMonth,
@@ -225,6 +262,14 @@ fun AppNavigation() {
                                     Screen.SETTINGS to Icons.Default.Settings
                                 )
 
+                                // The destination list scrolls: with Hogar added, Ajustes
+                                // fell below the screen on a 6.8" phone at the owner's
+                                // font size and the drawer could not reach it.
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
                                 navItems.forEach { (screen, icon) ->
                                     val isSelected = targetScreen == screen
                                     val itemTextClr = if (isSelected) PrimaryIndigo else TextPrimary
@@ -258,14 +303,13 @@ fun AppNavigation() {
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                                     )
                                 }
-
-                                Spacer(modifier = Modifier.weight(1f))
+                                }
 
                                 Text(
                                     text = "IDUPI v${com.idupi.app.BuildConfig.VERSION_NAME}",
                                     color = TextSecondary.copy(alpha = 0.5f),
                                     style = AppTypography.labelSmall,
-                                    modifier = Modifier.padding(20.dp)
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                                 )
                             }
                         }
@@ -275,6 +319,10 @@ fun AppNavigation() {
                                 mainViewModel = mainViewModel,
                                 viewModel = dashboardViewModel,
                                 phoneViewModel = phoneDashboardViewModel,
+                                onMenuClick = { scope.launch { drawerState.open() } }
+                            )
+                            Screen.HOME -> HomeScreen(
+                                viewModel = homeViewModel,
                                 onMenuClick = { scope.launch { drawerState.open() } }
                             )
                             Screen.TERMINALS -> TerminalsScreen(
@@ -329,7 +377,8 @@ fun AppNavigation() {
                                 onMenuClick = { scope.launch { drawerState.open() } },
                                 onNavigateToConnection = { navigateTo(Screen.CONNECTION) },
                                 onNavigateToWelcome = { navigateTo(Screen.WELCOME) },
-                                onNavigateToCommands = { navigateTo(Screen.COMMANDS) }
+                                onNavigateToCommands = { navigateTo(Screen.COMMANDS) },
+                                onNavigateToHome = { navigateTo(Screen.HOME) }
                             )
                             Screen.COMMANDS -> CommandsScreen(
                                 onBack = { currentScreen = Screen.SETTINGS }
@@ -372,21 +421,28 @@ fun AppNavigation() {
 }
 
 /**
- * Observes a ViewModel's error stream and shows it as a snackbar once,
- * clearing it afterward so it does not re-show on recomposition.
- * Centralizes error display so screens do not each wire their own snackbar.
+ * Observes a ViewModel's error stream and shows it only while its own screen
+ * is visible (polish round T7). Navigating away cancels the snackbar and
+ * clears the error, so a 401 raised by Proyectos no longer follows the owner
+ * into Hogar or Ajustes.
  */
 @Composable
 private fun ObserveViewModelError(
     errorMessage: StateFlow<String?>,
     snackbarHostState: SnackbarHostState,
-    onShown: () -> Unit
+    onShown: () -> Unit,
+    visible: Boolean = true,
 ) {
     val error by errorMessage.collectAsState()
-    LaunchedEffect(error) {
-        val message = error
-        if (message != null) {
+    LaunchedEffect(error, visible) {
+        val message = error ?: return@LaunchedEffect
+        if (!visible) {
+            onShown()
+            return@LaunchedEffect
+        }
+        try {
             snackbarHostState.showSnackbar(message = message)
+        } finally {
             onShown()
         }
     }

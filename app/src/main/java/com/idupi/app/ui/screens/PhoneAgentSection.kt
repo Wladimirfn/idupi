@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.Button
@@ -96,7 +97,7 @@ import com.idupi.app.viewmodel.PhoneGuardianState
  * the single place that knows how the phone-side permissions are granted.
  */
 @Composable
-fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
+fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel, onOpenHome: () -> Unit) {
     val statusEnabled by viewModel.phoneStatusEnabled.collectAsState()
     val controlEnabled by viewModel.phoneControlEnabled.collectAsState()
     val bubbleEnabled by viewModel.phoneBubbleEnabled.collectAsState()
@@ -145,6 +146,7 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
     // suggestions for this phone each time the section appears.
     LaunchedEffect(Unit) { viewModel.refreshGuardian() }
 
+
     val phoneStatePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> phoneStateGranted = granted }
@@ -159,6 +161,7 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
     val contactsPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> contactsGranted = granted }
+
 
     val openAccessibilitySettings = {
         runCatching {
@@ -235,6 +238,23 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel) {
             onRunNow = viewModel::runGuardianNow,
             onDismissMessage = viewModel::clearGuardianMessage,
         )
+
+        TextButton(
+            onClick = onOpenHome,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(
+                Icons.Default.Home,
+                contentDescription = null,
+                tint = PrimaryIndigo,
+            )
+            Spacer(modifier = Modifier.width(AppSpacing.sm))
+            Text(
+                "Los dispositivos de tu Wi-Fi ahora están en Hogar.",
+                style = AppTypography.bodySmall,
+                color = PrimaryIndigo,
+            )
+        }
 
         // Empty state stays hidden: the card only exists when something needs
         // the owner (or a decision just left a message).

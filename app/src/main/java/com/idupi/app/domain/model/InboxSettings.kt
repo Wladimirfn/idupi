@@ -30,6 +30,12 @@ data class InboxSettings(
      */
     val silencedConversations: Set<String> = emptySet(),
     /**
+     * When each silenced conversation was added (epoch millis). Entries from
+     * older builds without a timestamp read as 0 and render "desde antes";
+     * the next write migrates them to that moment.
+     */
+    val silencedSince: Map<String, Long> = emptyMap(),
+    /**
      * Remove captured notifications from the phone shade (alerts-flow A1).
      * A capture leaves the shade only after the PC accepted the upload, so an
      * offline phone keeps it visible. Default ON: IDUPI's single silent

@@ -18,6 +18,17 @@
          Ajustes requests it. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
 
+    <!-- LAN devices (lan-devices T1): NsdManager mDNS discovery, the SSDP
+         multicast lock and the UPnP/LG sockets. NEARBY_WIFI_DEVICES is the
+         Android 13+ permission NsdManager needs on a real device; the
+         neverForLocation flag keeps the request out of the location group. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="33" />
+
     <!-- In-bubble dictation (phone-bubble T11): the overlay owns a
          SpeechRecognizer directly, so IDUPI records the microphone itself.
          A transparent activity requests it once; Ajustes asks when the owner
@@ -49,7 +60,24 @@
     <uses-permission android:name="android.permission.health.READ_SLEEP" />
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
     <uses-permission android:name="android.permission.health.READ_WEIGHT" />
+    <uses-permission android:name="android.permission.health.WRITE_WEIGHT" />
     <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION" />
+    <!-- Xiaomi S200 scale (polish round T6): passive MiBeacon listening.
+         Android 12+ uses the nearby-devices permissions; BLUETOOTH_SCAN is
+         declared neverForLocation so the request stays out of the location
+         group. Android 10-11 still gates BLE scans behind fine location. -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="31" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" tools:targetApi="31" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="30" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+
     <!-- Additional access (Android 14+): the 3 h report runs while the app is
          in the background. It is requested with the rest but not counted as a
          record permission, because older Health Connect builds cannot grant
@@ -309,6 +337,13 @@
              target this component explicitly, so it stays unexported. -->
         <receiver
             android:name="com.idupi.app.data.inbox.InboxStackActionReceiver"
+            android:exported="false" />
+
+        <!-- polish-round T4: "Deshacer" on the "Agendé" notice removes the
+             auto-accepted event and rejects the proposal. Explicit and
+             unexported; only IDUPI's own notification PendingIntent reaches it. -->
+        <receiver
+            android:name="com.idupi.app.data.calendar.CalendarUndoReceiver"
             android:exported="false" />
 
         <!-- Phone bubble dictation (phone-bubble T5). Fallback only since T11:

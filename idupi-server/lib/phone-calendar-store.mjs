@@ -49,8 +49,12 @@ export const MAX_PROPOSAL_SOURCE_CHARS = 100;
 export const DEFAULT_PROPOSAL_LIST_LIMIT = 50;
 export const MAX_PROPOSAL_LIST_LIMIT = 200;
 
+// polish-round T4: an auto-accepted proposal can be undone for five minutes.
+export const AUTO_ACCEPT_UNDO_MS = 5 * 60 * 1000;
+
 const SNAPSHOT_FILE = "phone-calendar.json";
 const PROPOSALS_FILE = "phone-calendar-proposals.json";
+const SETTINGS_FILE = "phone-calendar-settings.json";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -433,6 +437,7 @@ export function createPhoneCalendarStore({
 
     const snapshotFile = join(dataDir, SNAPSHOT_FILE);
     const proposalsFile = join(dataDir, PROPOSALS_FILE);
+    const settingsFile = join(dataDir, SETTINGS_FILE);
     const ttl = Number.isFinite(proposalTtlMs) && proposalTtlMs > 0
         ? proposalTtlMs
         : DEFAULT_PROPOSAL_TTL_MS;
@@ -441,6 +446,8 @@ export function createPhoneCalendarStore({
     let snapshot = null;
     /** @type {object[]} insertion order: oldest first */
     const proposals = [];
+    /** polish-round T4: off by default; persisted with the calendar store. */
+    let settings = { autoAccept: false };
 
     let tempCounter = 0;
 
@@ -504,6 +511,23 @@ export function createPhoneCalendarStore({
         );
     }
 
+    function persistSettings() {
+        atomicWrite(
+            settingsFile,
+            JSON.stringify({ version: 1, autoAccept: settings.autoAccept }, null, 2) + "\n",
+        );
+    }
+
+    function loadSettings() {
+        const parsed = readJsonFile(settingsFile);
+        if (!parsed) return;
+        if (typeof parsed.autoAccept === "boolean") {
+            settings = { autoAccept: parsed.autoAccept };
+        } else {
+            log?.warn?.("[calendar] settings inválidos, se ignoran");
+        }
+    }
+
     function loadSnapshot() {
         const parsed = readJsonFile(snapshotFile);
         if (!parsed) return;
@@ -532,6 +556,13 @@ export function createPhoneCalendarStore({
         if (!PROPOSAL_STATUSES.includes(candidate.status)) return false;
         if (parseInstant(candidate.start) === null) return false;
         return typeof candidate.title === "string";
+    }
+
+    function cloneProposal(proposal) {
+        return {
+            ...proposal,
+            conflicts: proposal.conflicts.map((entry) => ({ ...entry })),
+        };
     }
 
     /**
@@ -693,6 +724,14 @@ export function createPhoneCalendarStore({
             typeof input.calendarId !== "string") {
             throw typedError("INVALID_PROPOSAL", "calendarId must be a string");
         }
+        // Optional link to the alert this proposal came from, so an automatic
+        // accept can close it through the inbox store.
+        for (const field of ["inboxItemId", "inboxApp", "inboxConversation"]) {
+            if (input[field] !== undefined && input[field] !== null &&
+                typeof input[field] !== "string") {
+                throw typedError("INVALID_PROPOSAL", `${field} must be a string`);
+            }
+        }
 
         const createdAt = clockIso();
         const start = new Date(startMs).toISOString();
@@ -715,10 +754,34 @@ export function createPhoneCalendarStore({
             createdAt,
             updatedAt: createdAt,
             expiresAt: new Date(Date.parse(createdAt) + ttl).toISOString(),
+            inboxItemId: input.inboxItemId
+                ? clip(input.inboxItemId.trim(), MAX_ID_CHARS)
+                : null,
+            inboxApp: input.inboxApp
+                ? singleLine(input.inboxApp, MAX_PROPOSAL_SOURCE_CHARS)
+                : null,
+            inboxConversation: input.inboxConversation
+                ? clip(input.inboxConversation.trim(), MAX_ID_CHARS)
+                : null,
         };
         proposals.push(proposal);
-        persistProposals();
-        return { ...proposal, conflicts: proposal.conflicts.map((entry) => ({ ...entry })) };
+        // polish-round T4: when auto mode is on, accept a safe proposal through
+        // the same decision path the phone uses. A missing/invalid date or a
+        // conflict (and an explicit low-confidence flag, when a caller sends
+        // one) keeps it pending for the owner.
+        const startValid = parseInstant(proposal.start) !== null;
+        const endValid = parseInstant(proposal.end) !== null;
+        const safe = startValid && endValid &&
+            parseInstant(proposal.end) > parseInstant(proposal.start) &&
+            proposal.conflicts.length === 0 &&
+            input.lowConfidence !== true;
+        if (settings.autoAccept && safe) {
+            proposal.autoAcceptedAt = createdAt;
+            decideProposal(proposal.id, { decision: "approved" });
+        } else {
+            persistProposals();
+        }
+        return cloneProposal(proposal);
     }
 
     /** Newest first. `status` filters one state; omitted/"all" returns all. */
@@ -742,22 +805,22 @@ export function createPhoneCalendarStore({
                 return delta !== 0 ? delta : b.index - a.index;
             })
             .slice(0, safeLimit)
-            .map(({ proposal }) => ({
-                ...proposal,
-                conflicts: proposal.conflicts.map((entry) => ({ ...entry })),
-            }));
+            .map(({ proposal }) => cloneProposal(proposal));
     }
 
     /**
      * Phone reports its decision after writing (or after the owner rejected).
      * Only a pending proposal can be decided; an expired one answers 409.
+     *
+     * polish-round T4: an auto-accepted proposal is already `approved` with
+     * `autoAcceptedAt` and no `eventId`. The phone settles it through this same
+     * route when it writes the event, and can undo it (reject) for
+     * [AUTO_ACCEPT_UNDO_MS].
      */
     function decideProposal(id, { decision, eventId = null } = {}) {
         expireProposals();
         const proposal = proposals.find((candidate) => candidate.id === id);
         if (!proposal) return { ok: false, reason: "not_found" };
-        if (proposal.status === "expired") return { ok: false, reason: "expired" };
-        if (proposal.status !== "pending") return { ok: false, reason: "already_decided" };
         if (decision !== "approved" && decision !== "rejected") {
             throw typedError("INVALID_DECISION", "decision must be approved or rejected");
         }
@@ -767,20 +830,60 @@ export function createPhoneCalendarStore({
             }
         }
 
+        if (proposal.status === "approved" && proposal.autoAcceptedAt) {
+            if (decision === "rejected") {
+                const acceptedMs = Date.parse(proposal.autoAcceptedAt);
+                if (!Number.isFinite(acceptedMs) ||
+                    clockMs() - acceptedMs > AUTO_ACCEPT_UNDO_MS) {
+                    return { ok: false, reason: "undo_expired" };
+                }
+                proposal.status = "rejected";
+                proposal.eventId = null;
+                proposal.updatedAt = clockIso();
+                persistProposals();
+                return { ok: true, proposal: cloneProposal(proposal) };
+            }
+            if (!eventId) return { ok: false, reason: "already_decided" };
+            proposal.eventId = clip(eventId.trim(), MAX_ID_CHARS);
+            proposal.updatedAt = clockIso();
+            persistProposals();
+            return { ok: true, proposal: cloneProposal(proposal) };
+        }
+
+        if (proposal.status === "expired") return { ok: false, reason: "expired" };
+        if (proposal.status !== "pending") return { ok: false, reason: "already_decided" };
+
         proposal.status = decision === "approved" ? "approved" : "rejected";
         proposal.eventId = decision === "approved" && eventId
             ? clip(eventId.trim(), MAX_ID_CHARS)
             : null;
         proposal.updatedAt = clockIso();
         persistProposals();
-        return {
-            ok: true,
-            proposal: { ...proposal, conflicts: proposal.conflicts.map((entry) => ({ ...entry })) },
-        };
+        return { ok: true, proposal: cloneProposal(proposal) };
+    }
+
+    /** Auto mode switch, persisted next to the snapshot and the proposals. */
+    function getSettings() {
+        return { autoAccept: settings.autoAccept };
+    }
+
+    function updateSettings(patch = {}) {
+        if (!isPlainObject(patch)) {
+            throw typedError("INVALID_SETTINGS", "body must be a JSON object");
+        }
+        if ("autoAccept" in patch) {
+            if (typeof patch.autoAccept !== "boolean") {
+                throw typedError("INVALID_SETTINGS", "autoAccept must be a boolean");
+            }
+            settings = { ...settings, autoAccept: patch.autoAccept };
+            persistSettings();
+        }
+        return getSettings();
     }
 
     loadSnapshot();
     loadProposals();
+    loadSettings();
     expireProposals();
 
     return {
@@ -791,5 +894,7 @@ export function createPhoneCalendarStore({
         createProposal,
         listProposals,
         decideProposal,
+        getSettings,
+        updateSettings,
     };
 }

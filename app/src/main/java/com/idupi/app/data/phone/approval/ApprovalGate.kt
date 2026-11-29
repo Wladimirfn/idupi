@@ -192,6 +192,25 @@ object ApprovalGate {
     }
 
     /**
+     * Checks a `devices` command (lan-devices T1), whose risk category is
+     * `device`. Only the owner's own turn (or a manual grant given on this
+     * phone) authorizes pairing or controlling a LAN device; `list` and `scan`
+     * never reach this gate.
+     */
+    suspend fun checkDevice(
+        approval: CommandApproval?,
+        ledger: ApprovalLedger,
+        nowMillis: Long,
+    ): ApprovalGateResult {
+        if (approval == null) return ApprovalGateResult.Refused(APPROVAL_REQUIRED)
+
+        acceptOwnerRequest(approval, ledger, nowMillis)
+        ledger.consume(approval.approvalId, nowMillis)
+            ?: return ApprovalGateResult.Refused(NOT_GRANTED_ON_PHONE)
+        return ApprovalGateResult.Allowed
+    }
+
+    /**
      * Checks a `reply` command (alert actions T2), whose risk category is
      * `message`. Composing is not a path the phone processes; sending through
      * the notification's reply action needs the owner's grant exactly like a

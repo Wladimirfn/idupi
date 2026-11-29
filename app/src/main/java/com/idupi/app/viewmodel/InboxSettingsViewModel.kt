@@ -3,14 +3,20 @@ package com.idupi.app.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.idupi.app.IduPiApp
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.inbox.AndroidInstalledApps
+import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.inbox.InboxCaptureController
 import com.idupi.app.data.inbox.InboxCaptureGateway
 import com.idupi.app.data.inbox.InboxCaptureState
 import com.idupi.app.data.inbox.InboxScanResult
+import com.idupi.app.data.inbox.InboxSession
 import com.idupi.app.data.inbox.InstalledAppInventory
 import com.idupi.app.data.inbox.InstalledAppsSource
+import com.idupi.app.data.inbox.chat.ChatTitleStore
+import com.idupi.app.data.inbox.chat.RecentConversation
+import com.idupi.app.data.inbox.chat.RecentConversations
 import com.idupi.app.data.inbox.quiet.QuietChannelController
 import com.idupi.app.data.inbox.quiet.QuietChannelManager
 import com.idupi.app.data.inbox.quiet.QuietChannelState
@@ -119,6 +125,17 @@ class InboxSettingsViewModel(
     private val captureGateway: InboxCaptureGateway = InboxCaptureController,
     private val installedAppsSource: InstalledAppsSource = AndroidInstalledApps,
     private val quietController: QuietChannelController = QuietChannelManager,
+    /**
+     * Recent conversations offered by "Agregar chat" (polish round T1). The
+     * durable title store covers captures from past processes; the in-memory
+     * session covers this one. Injected so the picker data is testable.
+     */
+    private val recentConversationSource: () -> List<RecentConversation> = {
+        RecentConversations.merge(
+            titles = ChatTitleStore(IduPiApp.instance).records(),
+            session = InboxSession.all(),
+        )
+    },
 ) : ViewModel() {
 
     private val client get() = clientSource.client
@@ -423,8 +440,18 @@ class InboxSettingsViewModel(
             settingsRepository.setInboxSilencedConversations(
                 if (silenced) current + conversationKey else current - conversationKey
             )
+            // Same rule as the Alertas card: silencing also removes a row that
+            // the bubble may already be showing.
+            if (silenced) InboxAlertHost.removeConversation(conversationKey)
         }
     }
+
+    /**
+     * Conversations "Agregar chat" offers (polish round T1): app label and chat
+     * title, newest first, including what this process captured. The screen
+     * hides the ones already silenced.
+     */
+    fun recentConversations(): List<RecentConversation> = recentConversationSource()
 
     fun setReminderInterval(minutes: Int) {
         viewModelScope.launch {

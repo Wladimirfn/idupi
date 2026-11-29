@@ -63,6 +63,12 @@ interface SettingsRepository {
      */
     val calendarViewMode: Flow<String>
 
+    /**
+     * Agenda auto mode mirror (polish-round T4). The PC owns the switch; this
+     * cached value keeps the Agenda toggle usable offline. Missing means OFF.
+     */
+    val calendarAutoAccept: Flow<Boolean>
+
     suspend fun setThemeMode(mode: ThemeMode)
 
     suspend fun setThemePreset(preset: ThemePreset)
@@ -115,6 +121,8 @@ interface SettingsRepository {
     suspend fun setCalendarLastUsedId(calendarId: String)
 
     suspend fun setCalendarViewMode(mode: String)
+
+    suspend fun setCalendarAutoAccept(enabled: Boolean)
 }
 
 /** In-memory [SettingsRepository] backed by [MutableStateFlow]s. */
@@ -127,6 +135,7 @@ class InMemorySettingsRepository(
     initialCalendarShareEnabled: Boolean = true,
     initialCalendarLastUsedId: String = "",
     initialCalendarViewMode: String = CalendarViewMode.DEFAULT.storageValue,
+    initialCalendarAutoAccept: Boolean = false,
 ) : SettingsRepository {
 
     private val _themeSettings = MutableStateFlow(initial)
@@ -137,6 +146,7 @@ class InMemorySettingsRepository(
     private val _calendarShareEnabled = MutableStateFlow(initialCalendarShareEnabled)
     private val _calendarLastUsedId = MutableStateFlow(initialCalendarLastUsedId)
     private val _calendarViewMode = MutableStateFlow(initialCalendarViewMode)
+    private val _calendarAutoAccept = MutableStateFlow(initialCalendarAutoAccept)
 
     override val themeSettings: Flow<ThemeSettings> = _themeSettings.asStateFlow()
 
@@ -153,6 +163,8 @@ class InMemorySettingsRepository(
     override val calendarLastUsedId: Flow<String> = _calendarLastUsedId.asStateFlow()
 
     override val calendarViewMode: Flow<String> = _calendarViewMode.asStateFlow()
+
+    override val calendarAutoAccept: Flow<Boolean> = _calendarAutoAccept.asStateFlow()
 
     override suspend fun setThemeMode(mode: ThemeMode) {
         _themeSettings.update { it.copy(mode = mode) }
@@ -193,7 +205,16 @@ class InMemorySettingsRepository(
     }
 
     override suspend fun setInboxSilencedConversations(conversations: Set<String>) {
-        _inboxSettings.update { it.copy(silencedConversations = conversations.toSet()) }
+        _inboxSettings.update {
+            it.copy(
+                silencedConversations = conversations.toSet(),
+                silencedSince = SilencedChats.sinceFor(
+                    conversations,
+                    it.silencedSince,
+                    System.currentTimeMillis(),
+                ),
+            )
+        }
     }
 
     override suspend fun setInboxClearCapturedFromShade(enabled: Boolean) {
@@ -230,5 +251,9 @@ class InMemorySettingsRepository(
 
     override suspend fun setCalendarViewMode(mode: String) {
         _calendarViewMode.value = mode
+    }
+
+    override suspend fun setCalendarAutoAccept(enabled: Boolean) {
+        _calendarAutoAccept.value = enabled
     }
 }

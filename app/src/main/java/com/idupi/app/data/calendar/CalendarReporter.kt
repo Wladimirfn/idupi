@@ -9,6 +9,7 @@ import android.util.Log
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.domain.model.PhoneCalendarProposal
+import com.idupi.app.domain.model.PhoneCalendarProposalStatus
 import com.idupi.app.domain.repository.IduPiClientSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +56,14 @@ class CalendarReporter(
     private val canReport: () -> Boolean,
     private val proposalsProvider: suspend () -> List<PhoneCalendarProposal> = { emptyList() },
     private val onNewProposals: (List<PhoneCalendarProposal>) -> Unit = {},
+    // polish-round T4: auto-accepted proposals still need their phone-side write.
+    private val autoAcceptedProvider: suspend () -> List<PhoneCalendarProposal> = { emptyList() },
+    private val calendarStore: CalendarStore? = null,
+    private val autoAcceptMarkers: CalendarAutoAcceptMarkerStore = MemoryCalendarAutoAcceptMarkerStore(),
+    private val lastUsedCalendarId: suspend () -> String = { "" },
+    private val zoneProvider: () -> java.time.ZoneId = java.time.ZoneId::systemDefault,
+    private val postProposalDecision: suspend (String, String, String?) -> Unit = { _, _, _ -> },
+    private val onAutoAccepted: (PhoneCalendarProposal) -> Unit = {},
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val tickMillis: Long = DEFAULT_TICK_MS,
     private val minIntervalMillis: Long = DEFAULT_MIN_INTERVAL_MS,
@@ -126,6 +135,7 @@ class CalendarReporter(
     private suspend fun tick() {
         if (!isEnabled()) return
         pollProposals()
+        acceptAutoProposals()
         val now = nowMillis()
         val lastAttempt = state.value.lastAttemptAtMillis
         if (lastAttempt == null || now - lastAttempt >= minIntervalMillis) {
@@ -177,6 +187,154 @@ class CalendarReporter(
         }
     }
 
+    /**
+     * polish-round T4: write auto-accepted proposals with the same builder and
+     * insert the manual path uses, settle each one through the existing decision
+     * route, and hand it to the notifier.
+     *
+     * A04: the idempotency guard is a durable proposalId -> eventId marker,
+     * written right after the insert and before the decision post. A failed
+     * post (or a process restart) re-posts the decision with the stored event
+     * id instead of inserting the event twice. An undone marker retries the
+     * reject and never writes the event again.
+     */
+    private suspend fun acceptAutoProposals() {
+        val store = calendarStore ?: return
+        val proposals = try {
+            autoAcceptedProvider()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "auto-accept poll failed: ${e.javaClass.simpleName}")
+            return
+        }
+        pruneAutoAcceptMarkers(proposals)
+        val pending = proposals.filter { CalendarAutoAccept.isEligible(it) }
+        if (pending.isEmpty() || !store.canWrite()) return
+        val calendars = try {
+            store.writableCalendars()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+        if (calendars.isEmpty()) return
+        val lastUsed = try {
+            lastUsedCalendarId()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ""
+        }
+        val zone = zoneProvider()
+        for (proposal in pending) {
+            val marker = autoAcceptMarkers.marker(proposal.id)
+            if (marker != null) {
+                retryAutoAcceptDecision(proposal.id, marker)
+                continue
+            }
+            val values = CalendarAutoAccept.buildValues(
+                proposal,
+                calendars,
+                lastUsed,
+                zone,
+            ) ?: continue
+            val eventId = try {
+                store.insertEvent(values)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            } ?: continue
+            // Durable before the network call: a crash after the insert must
+            // not make the proposal eligible for a second write.
+            autoAcceptMarkers.put(
+                proposal.id,
+                CalendarAutoAcceptMarker(eventId, CalendarAutoAcceptMarkerState.PENDING),
+            )
+            val settled = postAutoAcceptDecision(
+                proposal.id,
+                PhoneCalendarProposalStatus.APPROVED,
+                eventId,
+            )
+            if (settled) {
+                autoAcceptMarkers.put(
+                    proposal.id,
+                    CalendarAutoAcceptMarker(eventId, CalendarAutoAcceptMarkerState.SETTLED),
+                )
+            }
+            try {
+                onAutoAccepted(proposal.copy(eventId = eventId))
+            } catch (e: Exception) {
+                Log.w(TAG, "auto-accept notice failed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /** Retries the network half of a marker without touching the calendar. */
+    private suspend fun retryAutoAcceptDecision(
+        proposalId: String,
+        marker: CalendarAutoAcceptMarker,
+    ) {
+        when (marker.state) {
+            CalendarAutoAcceptMarkerState.PENDING,
+            CalendarAutoAcceptMarkerState.SETTLED,
+            -> {
+                val settled = postAutoAcceptDecision(
+                    proposalId,
+                    PhoneCalendarProposalStatus.APPROVED,
+                    marker.eventId,
+                )
+                if (settled) {
+                    autoAcceptMarkers.put(
+                        proposalId,
+                        marker.copy(state = CalendarAutoAcceptMarkerState.SETTLED),
+                    )
+                }
+            }
+
+            CalendarAutoAcceptMarkerState.UNDONE -> {
+                val rejected = postAutoAcceptDecision(
+                    proposalId,
+                    PhoneCalendarProposalStatus.REJECTED,
+                    null,
+                )
+                if (rejected) autoAcceptMarkers.remove(proposalId)
+            }
+        }
+    }
+
+    private suspend fun postAutoAcceptDecision(
+        proposalId: String,
+        decision: String,
+        eventId: String?,
+    ): Boolean = try {
+        postProposalDecision(proposalId, decision, eventId)
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "auto-accept decision failed: ${e.javaClass.simpleName}")
+        false
+    }
+
+    /**
+     * Drops markers the PC already reflects: the proposal carries the event id
+     * (the decision landed) or it is no longer approved (the reject landed, it
+     * expired, or the PC forgot it). Both leave nothing to guard.
+     */
+    private fun pruneAutoAcceptMarkers(proposals: List<PhoneCalendarProposal>) {
+        val current = autoAcceptMarkers.markers()
+        if (current.isEmpty()) return
+        val approved = proposals.associateBy { it.id }
+        for (proposalId in current.keys) {
+            val proposal = approved[proposalId]
+            if (proposal == null || !proposal.eventId.isNullOrBlank()) {
+                autoAcceptMarkers.remove(proposalId)
+            }
+        }
+    }
+
     companion object {
         private const val TAG = "CalendarReporter"
 
@@ -221,6 +379,7 @@ object CalendarReporting {
         val appContext = context.applicationContext
         val store = AndroidCalendarStore(appContext)
         val notifier = CalendarNotifier(appContext)
+        val autoAcceptMarkers = SharedPreferencesCalendarAutoAcceptMarkerStore(appContext)
         val current = reporter ?: CalendarReporter(
             clientSource = IduPiClientProvider,
             snapshotProvider = { store.readSnapshot(System.currentTimeMillis()) },
@@ -232,6 +391,20 @@ object CalendarReporting {
                 ).proposals
             },
             onNewProposals = { proposals -> proposals.forEach(notifier::showNewProposal) },
+            // Every APPROVED proposal: the reporter filters what to insert and
+            // prunes markers the PC already settled.
+            autoAcceptedProvider = {
+                IduPiClientProvider.client.getPhoneCalendarProposals(
+                    status = PhoneCalendarProposalStatus.APPROVED,
+                ).proposals
+            },
+            calendarStore = store,
+            autoAcceptMarkers = autoAcceptMarkers,
+            lastUsedCalendarId = { SettingsProvider.repository.calendarLastUsedId.first() },
+            postProposalDecision = { id, decision, eventId ->
+                IduPiClientProvider.client.decidePhoneCalendarProposal(id, decision, eventId)
+            },
+            onAutoAccepted = { proposal -> notifier.showAutoAccepted(proposal) },
             state = state,
         ).also { reporter = it }
         current.start(scope)

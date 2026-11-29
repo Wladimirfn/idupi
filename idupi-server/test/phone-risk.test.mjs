@@ -487,6 +487,55 @@ test("guardian list is free and its changes are optimization (phone-guardian T3)
     );
 });
 
+test("devices list/scan are free and pair/pin/do are the device category (lan-devices T4)", () => {
+    // `set` only labels a device, so it stays free too (home-control T3).
+    for (const args of [
+        { action: "list" },
+        { action: "scan" },
+        { action: "set", id: "dev1", room: "Living" },
+        { action: "set", id: "dev1", nickname: "Tele grande" },
+        // home-control T9: care reads/ranks and explain only read.
+        { action: "care", id: "dev1", op: "options" },
+        { action: "care", id: "dev1", op: "info" },
+        { action: "care", id: "dev1", op: "updates" },
+        { action: "explain", id: "dev1", key: "lg.homepromotion" },
+        // `volume_get` reads the level; nothing changes.
+        { action: "do", id: "dev1", do: { action: "volume_get" } },
+    ]) {
+        const verdict = classifyCommand({ type: "devices", args });
+        assert.equal(verdict.gated, false, JSON.stringify(args));
+        assert.equal(verdict.reason, "free", JSON.stringify(args));
+    }
+
+    for (const args of [
+        { action: "pair", id: "dev1" },
+        { action: "pin", id: "dev1", pin: "1A2B3C" },
+        { action: "do", id: "dev1", do: { action: "power_off" } },
+        { action: "do", id: "dev1", do: { action: "volume_set", value: "15" } },
+        { action: "do", id: "dev1", do: { action: "volume_up", value: "5" } },
+        { action: "do", id: "dev1", do: { action: "volume_down", value: "4" } },
+        // `care optimize` and the apply/revert/adb actions change the device.
+        { action: "care", id: "dev1", op: "optimize" },
+        { action: "apply", id: "dev1", key: "lg.homepromotion" },
+        { action: "revert", id: "dev1", key: "lg.homepromotion" },
+        { action: "adb-pair", id: "dev1", port: 37123, code: "123456" },
+        { action: "adb-connect", id: "dev1" },
+        { action: "adb-shell", id: "dev1", cmd: "getprop ro.build.version.release" },
+    ]) {
+        const verdict = classifyCommand({ type: "devices", args });
+        assert.equal(verdict.gated, true, JSON.stringify(args));
+        assert.equal(verdict.category, "device", JSON.stringify(args));
+        assert.equal(verdict.reason, RISK_REASONS.deviceControl, JSON.stringify(args));
+        assert.equal(verdict.target, "dev1", JSON.stringify(args));
+    }
+
+    // An unknown action never invents a gate.
+    assert.equal(
+        classifyCommand({ type: "devices", args: { action: "exec" } }).gated,
+        false,
+    );
+});
+
 test("shell disable and uninstall are destructive with their own reason", () => {
     for (const action of ["disable", "uninstall"]) {
         const verdict = classifyCommand({
@@ -539,4 +588,149 @@ test("an unknown shell action never invents a gate", () => {
     const verdict = classifyCommand({ type: "shell", args: { action: "exec" } });
     assert.equal(verdict.gated, false);
     assert.equal(verdict.reason, "free");
+});
+
+// --- money foreground wins over every text category (phase 2, F1) ---------
+
+const MONEY_APP = "cl.bancoestado.app";
+
+test("a tap on risky text inside a money app is money, not its text category", () => {
+    // "Enviar" and "Confirmar" would be message/confirmation outside a bank;
+    // inside one they leave the account, so money wins.
+    const send = classifyCommand(
+        { type: "tap", args: { text: "Enviar" } },
+        { foregroundPackage: MONEY_APP },
+    );
+    assert.deepEqual(send, {
+        gated: true,
+        reason: RISK_REASONS.riskyText,
+        target: "Enviar",
+        category: "money",
+    });
+
+    const confirm = classifyCommand(
+        { type: "long_press", args: { text: "Confirmar" } },
+        { foregroundPackage: MONEY_APP },
+    );
+    assert.equal(confirm.gated, true);
+    assert.equal(confirm.reason, RISK_REASONS.riskyText);
+    assert.equal(confirm.target, "Confirmar");
+    assert.equal(confirm.category, "money");
+});
+
+test("a neutral text tap inside a money app is gated as money", () => {
+    for (const type of ["tap", "long_press"]) {
+        for (const text of ["Continuar", "Aceptar", "Siguiente"]) {
+            const verdict = classifyCommand(
+                { type, args: { text } },
+                { foregroundPackage: MONEY_APP },
+            );
+            // A label exists, so the reason stays the text one and the phone
+            // can say which node it is asking about.
+            assert.deepEqual(
+                verdict,
+                {
+                    gated: true,
+                    reason: RISK_REASONS.riskyText,
+                    target: text,
+                    category: "money",
+                },
+                `${type} "${text}"`,
+            );
+        }
+    }
+});
+
+test("id and coordinate taps inside a money app are money", () => {
+    const byId = classifyCommand(
+        { type: "tap", args: { id: "cl.bancoestado.app:id/pay" } },
+        { foregroundPackage: MONEY_APP },
+    );
+    assert.deepEqual(byId, {
+        gated: true,
+        reason: RISK_REASONS.sensitiveApp,
+        target: "cl.bancoestado.app:id/pay",
+        category: "money",
+    });
+
+    const byXY = classifyCommand(
+        { type: "long_press", args: { x: 540, y: 1800 } },
+        { foregroundPackage: MONEY_APP },
+    );
+    assert.deepEqual(byXY, {
+        gated: true,
+        reason: RISK_REASONS.sensitiveApp,
+        target: "540,1800",
+        category: "money",
+    });
+});
+
+test("a data wipe inside a money app is money, not destructive", () => {
+    const verdict = classifyCommand(
+        { type: "tap", args: { text: "Borrar datos" } },
+        { foregroundPackage: MONEY_APP },
+    );
+    assert.equal(verdict.gated, true);
+    assert.equal(verdict.reason, RISK_REASONS.riskyText);
+    assert.equal(verdict.target, "Borrar datos");
+    assert.equal(verdict.category, "money");
+});
+
+test("type with submit inside a money app is money; composing stays free", () => {
+    const submit = classifyCommand(
+        { type: "type", args: { text: "10000", submit: true } },
+        { foregroundPackage: MONEY_APP },
+    );
+    assert.deepEqual(submit, {
+        gated: true,
+        reason: RISK_REASONS.typeSubmit,
+        category: "money",
+    });
+
+    const composing = classifyCommand(
+        { type: "type", args: { text: "10000" } },
+        { foregroundPackage: MONEY_APP },
+    );
+    assert.equal(composing.gated, false);
+});
+
+test("plain send stays a message outside money apps", () => {
+    for (const foregroundPackage of [null, "com.whatsapp", "com.android.settings"]) {
+        const verdict = classifyCommand(
+            { type: "tap", args: { text: "Enviar" } },
+            { foregroundPackage },
+        );
+        assert.equal(verdict.category, "message", String(foregroundPackage));
+    }
+    // WhatsApp is sensitive but not money: "Continuar" stays free there.
+    assert.equal(
+        classifyCommand(
+            { type: "tap", args: { text: "Continuar" } },
+            { foregroundPackage: "com.whatsapp" },
+        ).gated,
+        false,
+    );
+});
+
+test("send-money phrases are money even without a foreground app", () => {
+    const phrases = [
+        "Enviar dinero",
+        "Transferencia",
+        "Giro",
+        "Remesa",
+        "Recargar",
+        "Abonar",
+        "Donar",
+        "Send money",
+        "Top up",
+        "Donate",
+    ];
+    for (const text of phrases) {
+        assert.equal(riskyTextCategory(text), "money", `"${text}" should be money`);
+        assert.equal(
+            classifyCommand({ type: "tap", args: { text } }).category,
+            "money",
+            `"${text}" tap should be money`,
+        );
+    }
 });

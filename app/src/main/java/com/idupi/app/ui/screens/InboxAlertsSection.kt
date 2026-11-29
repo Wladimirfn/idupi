@@ -3,6 +3,7 @@ package com.idupi.app.ui.screens
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,6 +68,8 @@ import com.idupi.app.data.inbox.InstalledApp
 import com.idupi.app.data.inbox.isInboxListenerEnabled
 import com.idupi.app.data.inbox.notificationListenerSettingsIntent
 import com.idupi.app.data.inbox.quiet.QuietChannelState
+import com.idupi.app.data.settings.SilencedChats
+import com.idupi.app.data.inbox.chat.RecentConversation
 import com.idupi.app.data.inbox.requestInboxListenerRebind
 import com.idupi.app.domain.model.InboxImportance
 import com.idupi.app.domain.model.InboxSettings
@@ -623,14 +626,31 @@ internal fun SilencedChatsScreen(
     onBack: () -> Unit,
 ) {
     val settings by viewModel.inboxSettings.collectAsState()
+    var pickerOpen by rememberSaveable { mutableStateOf(false) }
+    // Recents are read when the picker opens (and again after every add/remove),
+    // so the list never shows a chat that is already silenced.
+    val recent = remember(pickerOpen, settings.silencedConversations) {
+        if (!pickerOpen) {
+            emptyList()
+        } else {
+            viewModel.recentConversations()
+                .filterNot { it.conversationKey in settings.silencedConversations }
+        }
+    }
 
     SettingsSubScreen("Chats silenciados por IDUPI", onBack = onBack) {
         SettingsSection {
             SilencedChatsCard(
-                silenced = settings.silencedConversations,
+                settings = settings,
+                recent = recent,
+                pickerOpen = pickerOpen,
+                onTogglePicker = { pickerOpen = !pickerOpen },
+                onAdd = { conversationKey ->
+                    viewModel.setConversationSilenced(conversationKey, silenced = true)
+                },
                 onRemove = { conversationKey ->
                     viewModel.setConversationSilenced(conversationKey, silenced = false)
-                }
+                },
             )
         }
     }
@@ -775,15 +795,21 @@ private fun AppFollowRow(
 }
 
 /**
- * Chats silenced inside IDUPI (inbox-management T4). The hint is the whole
- * contract: IDUPI can only read a chat the source app does not mute, so the
- * owner un-mutes it there and marks it here. Removing a row restores the
+ * Chats silenced inside IDUPI (inbox-management T4, polish round T1). The
+ * hint is the whole contract: IDUPI can only read a chat the source app does
+ * not mute, so the owner un-mutes it there and marks it here. Each row shows
+ * the app, the chat and when it was silenced; "Agregar chat" picks one from
+ * the conversations the phone already captured. Removing a row restores the
  * notifications on the next capture.
  */
 @Composable
 private fun SilencedChatsCard(
-    silenced: Set<String>,
-    onRemove: (String) -> Unit
+    settings: InboxSettings,
+    recent: List<RecentConversation>,
+    pickerOpen: Boolean,
+    onTogglePicker: () -> Unit,
+    onAdd: (String) -> Unit,
+    onRemove: (String) -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -803,9 +829,11 @@ private fun SilencedChatsCard(
                 style = AppTypography.bodySmall,
                 color = TextSecondary
             )
+            val silenced = settings.silencedConversations
             if (silenced.isEmpty()) {
                 Text(
-                    text = "No hay chats silenciados",
+                    text = "Todavía no hay chats silenciados. Silencia uno desde los tres puntos " +
+                        "de una alerta o agrégalo aquí con «Agregar chat».",
                     style = AppTypography.bodySmall,
                     color = TextSecondary
                 )
@@ -817,12 +845,20 @@ private fun SilencedChatsCard(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = silencedConversationLabel(conversationKey),
-                                style = AppTypography.bodySmall,
-                                color = TextPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = silencedConversationLabel(conversationKey),
+                                    style = AppTypography.bodySmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = SilencedChats.sinceLine(
+                                        settings.silencedSince[conversationKey] ?: 0L
+                                    ),
+                                    style = AppTypography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
                             TextButton(onClick = { onRemove(conversationKey) }) {
                                 Text(
                                     text = "Quitar",
@@ -832,6 +868,55 @@ private fun SilencedChatsCard(
                             }
                         }
                     }
+            }
+
+            TextButton(
+                onClick = onTogglePicker,
+                contentPadding = PaddingValues(horizontal = AppSpacing.xs)
+            ) {
+                Text(
+                    text = if (pickerOpen) "Cerrar" else "Agregar chat",
+                    style = AppTypography.labelSmall,
+                    color = PrimaryIndigo
+                )
+            }
+            if (pickerOpen) {
+                if (recent.isEmpty()) {
+                    Text(
+                        text = "No hay conversaciones recientes para agregar. Silencia un chat " +
+                            "desde una alerta o espera a que IDUPI capture uno.",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary
+                    )
+                } else {
+                    recent.forEach { conversation ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onAdd(conversation.conversationKey) }
+                                .padding(vertical = AppSpacing.xs),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${conversation.appLabel} · ${conversation.title}",
+                                    style = AppTypography.bodySmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Toca para silenciarlo",
+                                    style = AppTypography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Text(
+                                text = "+",
+                                style = AppTypography.bodyLarge,
+                                color = PrimaryIndigo
+                            )
+                        }
+                    }
+                }
             }
         }
     }
