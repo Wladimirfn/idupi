@@ -57,7 +57,7 @@ Wi-Fi ones generically, Salud reads any supported Xiaomi scale, without the PC.
       (power, mode, fan_level, brightness, get <sensor>, action), CLI, risk
       labels, phone-agent prompt rules (one command per request, mode values
       from the device's value-list). Targeted tests only.
-- [ ] T8 App (owner 2026-11-28 21:20, live 2.03): "mejora las cosas más
+- [x] T8 App (owner 2026-11-28 21:20, live 2.03): "mejora las cosas más
       que decir Cuenta Xiaomi, que sea Cuentas y que dentro irán todas las
       cuentas que tenga para conectar"; the owner signs in to Xiaomi with
       Google, and 2.03 says Xiaomi asks for a verification IDUPI cannot
@@ -149,6 +149,40 @@ normalize and forward exactly them, and nothing else.
   computed ("grasa corporal: próximamente"). S800 (51E2) is detected and
   captured only.
 
+T8 (accounts hub and WebView sign-in):
+
+- Google is the whole problem: Xiaomi's password form can end in an identity
+  verification, and Google refuses OAuth inside WebViews
+  (`disallowed_useragent`). The primary route is therefore Xiaomi's own login
+  page in an in-app WebView: whatever Xiaomi asks (password, Google, SMS/email
+  code, captcha) is completed there, and IDUPI only reads the `passToken` and
+  `userId` cookies for `account.xiaomi.com`. Google navigations are intercepted
+  before they load; "Continuar en el navegador" starts the QR session and opens
+  its `loginUrl` in a Custom Tab while the app keeps polling `lp` (that long poll
+  is server-side, so the browser login completes it). "Intentar aquí de todos
+  modos" reloads with a desktop UA and is labeled as risky because Google may
+  still block it.
+- The passToken chain needs no password: `serviceLogin?sid=xiaomiio&_json=true`
+  with the WebView cookies (plus `deviceId` when set) returns `ssecurity` and
+  `location`; following `location` sets `serviceToken`; the existing eight-region
+  scan and import run unchanged. The WebView's cookies and storage are cleared
+  when the sheet closes, and the session is dropped after the scan.
+- The old email-ticket chain was removed. Any `notificationUrl` or unmodelled
+  challenge now opens in the WebView (identity list URLs included), and the
+  passToken route finishes afterwards; no route ends with "IDUPI no puede
+  completar". Password + captcha remain a secondary form.
+- Diagnostics use tag `IdupiXiaomi`: step names, WebView host+path without the
+  query string (it can carry challenge contexts), cookie presence yes/no,
+  serviceLogin status + Xiaomi code, location followed, per-region device
+  count, QR poll state and challenge type. The sanitizer and a log-capture test
+  pin that cookies, tokens, ssecurity, emails and query strings never print.
+- Ajustes > Cuentas is a provider-row hub (Xiaomi today; the row model and
+  actions take the provider kind so Google/Microsoft is one row later). A row is
+  "Conectada" when it has imported devices or keys, shows the device/key counts
+  and the last import date from a non-secret SharedPreferences store; Quitar
+  clears the device store, the key store and that date. The last import is
+  recorded on a successful cloud/extractor import and on a manual key save.
+
 ## Checks
 
 - App: `./gradlew :app:testDebugUnitTest :app:assembleRelease`.
@@ -163,3 +197,4 @@ normalize and forward exactly them, and nothing else.
 | T2 | d4056b8, 3d693da, 7c1ee98, a092763, a0a3d8d | miIO: codec pinned to the research vector (key `6e83…`, iv `6f43…`, header, MD5 checksum; the document's 96-byte packet is double-padded — see Findings), hello, stamp + elapsed, 2 retries, 2 s timeout, typed failures (unreachable, token rejected, -32601, device code), rediscovery by hello broadcast, token never logged. Spec: released URN list + per-URN instance cached in `filesDir` for 30 days, refetch on an unknown siid/piid, offline cache; mapper by URN slug (power, mode, fan level, brightness, target/color temperature, six sensors, reset-filter/toggle) with vendor namespaces as extras. Fixtures: released mb5, lamp4, cuco cp1 and za2 AC. Hogar: Wi-Fi devices as `kind=xiaomi` rows with the same room/nickname labels, a spec-built card (switch, chips, sliders, sensors with units, actions), read-back after every set, "Solo por la nube (próximamente)" when hello does not answer (zero key included). Phone: `devices list` 10 columns (kind xiaomi, model, room, controls with mode values), `devices do` power/mode/fan_level/brightness/target_temperature/action, `devices get <id> [sensor]`, parser wired to the server's current args. 67 new unit tests (codec, client, spec cache, mapper, commands, parser, home rows, no-secrets). `:app:testDebugUnitTest` 2086 ok, 0 failures; `:app:assembleRelease` ok. |
 | T3 | c322890 | Salud "Pesa Xiaomi": one 60 s low-latency scan for 0x181D, 0x181B and FE95 that stops on a stable reading. Parsers: Mi Smart Scale (kg/lb/jin flags, stabilized, removed), Body Composition (impedance, lb/jin), S200 0x4E16, S400/S400 Pro 0x6E16 with the 3 s two-packet assembler and the 0/0x7FF no-weight sentinels, S800 51E2 captured only (see Findings for the verified field order). Model auto-detect; per-MAC key first, default key second; missing/wrong key matched against imported `blt.` devices by MAC with a name-only message. Card shows the detected model, weight, lb note, impedance (card-only, Health Connect has no type), heart rate and "grasa corporal: próximamente", with confirm-then-save to `WeightRecord` and the optional single-sample `HeartRateRecord`. Keys and full MACs never logged; the capture shows only the MAC suffix. 32 new unit tests (per-family fixtures, stable/removed/lb/jin, impedance, S400 packets + timeout + sentinels, model detection, key selection, imported match). `:app:testDebugUnitTest` 2118 ok, 0 failures; `:app:assembleRelease` ok. T4 stays open. |
 | T5 | f447e78 | Server: `devices` normalizer accepts `get {id, sensor?}` (sensor `^[A-Za-z0-9._-]{2,40}$`, refused on any other action) and the six `do` values — `power on|off`, `mode`/`fan_level` `^\d{1,3}$`, `brightness` 1..100, `target_temperature` 16..32, `action` `^[a-z0-9_-]{2,40}$` — rejecting unknown keys/values like the rest of the surface. Risk: `get` is free; every new `do` keeps the `device` category (`device_control`), auto-approved in an owner turn, money untouched. CLI: `devices get <id> [sensor]`, the six `do` forms with help text, and `formatDeviceList` pads an older 8-column phone to the 10 columns. Prompt: documents the 10 columns and `kind=xiaomi`, resolves "el purificador"/room/nickname, sends the NUMBER from `controls` for mode, one `devices do` per request, `devices get` before state questions, neutral Spanish with the exact label; TV rules intact. Docs updated. `node --test test/phone-store.test.mjs test/phone-risk.test.mjs test/idupi-phone-cli.test.mjs test/phone-agent.test.mjs test/phone-routes.test.mjs`: 194 pass, 0 fail. |
+| T8 | 04564b6, 140f0b9, b5fdf95 | Ajustes > Cuentas: provider-row hub (Xiaomi today) with Conectada/No conectada, device + BLE key counts, last import date (`XiaomiAccountMetaStore`, SharedPreferences, non-secret), Conectar / Volver a importar / Quitar; Quitar clears both encrypted stores and the date. Xiaomi detail: primary "Iniciar sesión en Xiaomi" opens `account.xiaomi.com/pass/serviceLogin?sid=xiaomiio&_locale=es_ES` in an in-app WebView (JS + cookies on, file/content access off), polls `passToken`/`userId` on page finish and while open, then calls `serviceLogin?_json=true` with the cookies (+`deviceId`), strips `&&&START&&&`, follows `location` for `serviceToken`, runs the existing region scan and import; cookies, web storage and form data are cleared when the sheet closes. Google is intercepted before it loads (`disallowed_useragent`): "Continuar en el navegador" starts the QR session and opens its `loginUrl` in a Custom Tab while `lp` keeps polling; "Intentar aquí de todos modos" retries with a desktop UA. `notificationUrl`/unmodelled challenges open in the same WebView (the old email-ticket chain was removed) so no route ends with "IDUPI no puede completar". Diagnostics tag `IdupiXiaomi`: host+path only, cookie presence, serviceLogin status/code, location followed, per-region counts, QR poll state, challenge type; the sanitizer test pins that queries and cookie values never log. Tests: 16 new (cookie parsing, passToken success/code/missing ssecurity, Google decision, challenge routing, hub state, redaction) + updated login tests. `:app:testDebugUnitTest` 2134 ok, 0 failures; `:app:assembleRelease` ok. Installed on the phone: versionCode 105 / `2.04-cuentas` (`adb install -r` Success). |
