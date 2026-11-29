@@ -21,6 +21,7 @@ import {
     formatCalendarProposals,
     formatCommandList,
     formatCommandResult,
+    formatDeviceList,
     formatDuration,
     formatHealthAdb,
     formatHealthDigest,
@@ -747,6 +748,113 @@ test("parseArgs handles the devices surface (lan-devices T4)", () => {
         assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
         assert.ok(parseArgs(argv).error, JSON.stringify(argv));
     }
+});
+
+test("parseArgs handles devices get and the Xiaomi do actions (T5)", () => {
+    assert.deepEqual(parseArgs(["devices", "get", "xiaomi:1"]), {
+        command: "devices",
+        action: "get",
+        id: "xiaomi:1",
+    });
+    assert.deepEqual(parseArgs(["devices", "get", "xiaomi:1", "humidity"]), {
+        command: "devices",
+        action: "get",
+        id: "xiaomi:1",
+        sensor: "humidity",
+    });
+    assert.deepEqual(actionFor(parseArgs(["devices", "get", "xiaomi:1"])), {
+        type: "devices",
+        args: { action: "get", id: "xiaomi:1" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["devices", "get", "xiaomi:1", "relative-humidity"])), {
+        type: "devices",
+        args: { action: "get", id: "xiaomi:1", sensor: "relative-humidity" },
+    });
+
+    const validDo = {
+        power: ["on", "off"],
+        mode: ["0", "1", "12"],
+        fan_level: ["0", "3"],
+        brightness: ["1", "100"],
+        target_temperature: ["16", "24", "32"],
+        action: ["toggle", "reset-filter-life", "set_mode"],
+    };
+    for (const [doAction, values] of Object.entries(validDo)) {
+        for (const value of values) {
+            assert.deepEqual(parseArgs(["devices", "do", "xiaomi:1", doAction, value]), {
+                command: "devices",
+                action: "do",
+                id: "xiaomi:1",
+                do: { action: doAction, value },
+            });
+        }
+    }
+    assert.deepEqual(
+        actionFor(parseArgs(["devices", "do", "xiaomi:1", "mode", "1"])),
+        {
+            type: "devices",
+            args: { action: "do", id: "xiaomi:1", do: { action: "mode", value: "1" } },
+        },
+    );
+
+    for (const argv of [
+        ["devices", "get"],
+        ["devices", "get", ""],
+        ["devices", "get", "xiaomi:1", "a"],
+        ["devices", "get", "xiaomi:1", "relative humidity"],
+        ["devices", "get", "xiaomi:1", "x".repeat(41)],
+        ["devices", "get", "xiaomi:1", "humidity", "extra"],
+        ["devices", "do", "xiaomi:1", "power"],
+        ["devices", "do", "xiaomi:1", "power", "maybe"],
+        ["devices", "do", "xiaomi:1", "mode"],
+        ["devices", "do", "xiaomi:1", "mode", "abc"],
+        ["devices", "do", "xiaomi:1", "mode", "1234"],
+        ["devices", "do", "xiaomi:1", "fan_level", "1.5"],
+        ["devices", "do", "xiaomi:1", "brightness", "0"],
+        ["devices", "do", "xiaomi:1", "brightness", "101"],
+        ["devices", "do", "xiaomi:1", "target_temperature", "15"],
+        ["devices", "do", "xiaomi:1", "target_temperature", "33"],
+        ["devices", "do", "xiaomi:1", "action", "a"],
+        ["devices", "do", "xiaomi:1", "action", "UPPER"],
+        ["devices", "do", "xiaomi:1", "action", "reset filter"],
+    ]) {
+        const parsed = parseArgs(argv);
+        assert.equal(parsed.command, "help", JSON.stringify(argv));
+        assert.ok(parsed.error, JSON.stringify(argv));
+    }
+
+    // The help/usage surface mentions the new Xiaomi actions.
+    const usage = parseArgs(["devices"]).error;
+    assert.match(usage, /devices get <id> \[sensor\]/);
+    for (const doAction of [
+        "power", "mode", "fan_level", "brightness", "target_temperature", "action",
+    ]) {
+        assert.ok(usage.includes(doAction), doAction);
+    }
+});
+
+test("formatDeviceList keeps the 10 columns and tolerates older 8-column phones (T5)", () => {
+    const ten = [
+        "xiaomi:1\tPurificador\txiaomi\t192.168.1.20\txiaomi-miio\t0\tLiving\tPurificador grande\t" +
+            "zhimi.airp.mb5\tpower=on|off;mode=0:Automático,1:Dormir;sensors=temperature,filter-life-level",
+        "lg-tv-1a2b3c\tTele grande\ttv\t192.168.1.30\tlg-webos\t1\tLiving\t-\tOLED55\tvolume,power",
+    ].join("\n");
+    assert.equal(formatDeviceList(ten), ten);
+
+    // An older phone sends only the 8 columns: model and controls read as "-".
+    const eight = "lg-tv-1a2b3c\tTele grande\ttv\t192.168.1.30\tlg-webos\t1\tLiving\t-";
+    assert.equal(
+        formatDeviceList(eight),
+        eight + "\t-\t-",
+    );
+
+    // Blank lines are dropped; a row with fewer than 8 fields is left alone.
+    assert.equal(
+        formatDeviceList("\n" + eight + "\n\n"),
+        eight + "\t-\t-",
+    );
+    assert.equal(formatDeviceList(""), "");
+    assert.equal(formatDeviceList(null), "");
 });
 
 test("parseArgs handles reply and open-alert (alert-actions T1)", () => {

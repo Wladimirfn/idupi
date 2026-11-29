@@ -323,6 +323,10 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
         if (action === "explain") {
             return { gated: false, reason: "free" };
         }
+        if (action === "get") {
+            // Xiaomi sensors (T5): reading sensor values changes nothing.
+            return { gated: false, reason: "free" };
+        }
         if (action === "do") {
             // `devices do volume_get` only reads the current level.
             const doAction = args.do && typeof args.do === "object" ? args.do.action : null;

@@ -140,6 +140,7 @@ export const GUARDIAN_LEVELS = ["none", "background", "strict", "stop"];
 export const DEVICE_ACTIONS = [
     "list",
     "scan",
+    "get",
     "pair",
     "pin",
     "do",
@@ -165,6 +166,13 @@ export const DEVICE_DO_ACTIONS = [
     "open_url",
     "input",
     "info",
+    // Xiaomi rows (T5): the same `do` envelope carries the MiOT vocabulary.
+    "power",
+    "mode",
+    "fan_level",
+    "brightness",
+    "target_temperature",
+    "action",
 ];
 // `do` actions that require a value; the rest must not carry one unless they
 // are in the optional list below.
@@ -175,6 +183,12 @@ export const DEVICE_DO_VALUE_ACTIONS = [
     "launch",
     "open_url",
     "input",
+    "power",
+    "mode",
+    "fan_level",
+    "brightness",
+    "target_temperature",
+    "action",
 ];
 // Volume steps are optional: `volume_down 4` steps four times, `volume_down`
 // keeps the single-step form. `volume_get` reads only and takes no value.
@@ -205,6 +219,14 @@ export const MAX_DEVICE_LABEL_CHARS = 40;
 // network-adb session the phone owns. The key grammar keeps option ids simple.
 export const DEVICE_CARE_OPS = ["options", "info", "updates", "optimize"];
 export const DEVICE_KEY_PATTERN = /^[a-z0-9.\-]{3,60}$/;
+// Xiaomi rows (T5): `get` reads one device, optionally one sensor key; `do`
+// takes the MiOT vocabulary with a value drawn from the device's own spec.
+export const DEVICE_SENSOR_PATTERN = /^[A-Za-z0-9._-]{2,40}$/;
+export const DEVICE_ACTION_SLUG_PATTERN = /^[a-z0-9_-]{2,40}$/;
+export const DEVICE_BRIGHTNESS_MIN = 1;
+export const DEVICE_BRIGHTNESS_MAX = 100;
+export const DEVICE_TARGET_TEMPERATURE_MIN = 16;
+export const DEVICE_TARGET_TEMPERATURE_MAX = 32;
 // A host or IP with no whitespace/NUL; the phone resolves what it needs.
 export const DEVICE_HOST_PATTERN = /^[^\s\0]{1,255}$/;
 // Android TV / Google TV Wireless debugging pairing code.
@@ -601,6 +623,62 @@ function normalizeDeviceValue(action, value) {
                 throw typedError("INVALID_COMMAND", "value must be an http or https URL");
             }
             return text;
+        case "power":
+            // Xiaomi (T5): on/off in the same nested `do` envelope. The
+            // `power_on`/`power_off` aliases stay valid with no value.
+            if (text !== "on" && text !== "off") {
+                throw typedError("INVALID_COMMAND", "value must be one of: on, off");
+            }
+            return text;
+        case "mode":
+            // The number the device's value-list carries; a label is only for
+            // speaking. The phone resolves it against the spec.
+            if (!/^\d{1,3}$/.test(text)) {
+                throw typedError("INVALID_COMMAND", "value must be a mode number from the device value-list");
+            }
+            return text;
+        case "fan_level":
+            if (!/^\d{1,3}$/.test(text)) {
+                throw typedError("INVALID_COMMAND", "value must be an integer");
+            }
+            return text;
+        case "brightness": {
+            const brightness = /^\d{1,3}$/.test(text) ? Number(text) : Number.NaN;
+            if (
+                !Number.isInteger(brightness) ||
+                brightness < DEVICE_BRIGHTNESS_MIN ||
+                brightness > DEVICE_BRIGHTNESS_MAX
+            ) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    `value must be an integer between ${DEVICE_BRIGHTNESS_MIN} and ${DEVICE_BRIGHTNESS_MAX}`,
+                );
+            }
+            return text;
+        }
+        case "target_temperature": {
+            const temperature = /^\d{1,2}$/.test(text) ? Number(text) : Number.NaN;
+            if (
+                !Number.isInteger(temperature) ||
+                temperature < DEVICE_TARGET_TEMPERATURE_MIN ||
+                temperature > DEVICE_TARGET_TEMPERATURE_MAX
+            ) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    `value must be an integer between ${DEVICE_TARGET_TEMPERATURE_MIN} and ${DEVICE_TARGET_TEMPERATURE_MAX}`,
+                );
+            }
+            return text;
+        }
+        case "action":
+            // A spec slug from `controls` (`actions=toggle,reset-filter-life`).
+            if (!DEVICE_ACTION_SLUG_PATTERN.test(text)) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    "value must be 2 to 40 chars of a-z, 0-9, dash or underscore",
+                );
+            }
+            return text;
         default:
             // launch / input: a bounded label the driver resolves (app name,
             // app id or an input name).
@@ -887,7 +965,7 @@ export function normalizeCommandArgs(type, rawArgs) {
             // exactly its own keys.
             rejectUnknownArgs(args, [
                 "action", "id", "pin", "do", "room", "nickname",
-                "op", "key", "host", "port", "code", "cmd",
+                "op", "key", "host", "port", "code", "cmd", "sensor",
             ]);
             if (!DEVICE_ACTIONS.includes(args.action)) {
                 throw typedError(
@@ -901,6 +979,25 @@ export function normalizeCommandArgs(type, rawArgs) {
             }
             const id = requireString(args.id, "id", MAX_DEVICE_ID_CHARS);
             switch (args.action) {
+                case "get": {
+                    // Xiaomi sensors (T5): read one device, optionally one
+                    // sensor key. Read-only, so no value and no other keys.
+                    rejectUnknownArgs(args, ["action", "id", "sensor"]);
+                    const normalized = { action: "get", id };
+                    if (args.sensor !== undefined) {
+                        if (
+                            typeof args.sensor !== "string" ||
+                            !DEVICE_SENSOR_PATTERN.test(args.sensor)
+                        ) {
+                            throw typedError(
+                                "INVALID_COMMAND",
+                                "sensor must be 2 to 40 chars of letters, digits, dot, dash or underscore",
+                            );
+                        }
+                        normalized.sensor = args.sensor;
+                    }
+                    return normalized;
+                }
                 case "pair":
                     rejectUnknownArgs(args, ["action", "id"]);
                     return { action: "pair", id };

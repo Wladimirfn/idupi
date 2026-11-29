@@ -15,8 +15,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { HOST, resolvePort, resolveToken } from "../lib/term-cli.mjs";
 import { validateHostPort } from "../lib/adb-connection.mjs";
 import {
+    DEVICE_ACTION_SLUG_PATTERN,
     DEVICE_ACTIONS,
     DEVICE_ADB_CODE_PATTERN,
+    DEVICE_BRIGHTNESS_MAX,
+    DEVICE_BRIGHTNESS_MIN,
     DEVICE_CARE_OPS,
     DEVICE_DO_ACTIONS,
     DEVICE_DO_OPTIONAL_VALUE_ACTIONS,
@@ -27,6 +30,9 @@ import {
     DEVICE_PIN_PATTERN,
     DEVICE_PORT_MAX,
     DEVICE_PORT_MIN,
+    DEVICE_SENSOR_PATTERN,
+    DEVICE_TARGET_TEMPERATURE_MAX,
+    DEVICE_TARGET_TEMPERATURE_MIN,
     DEVICE_URL_PATTERN,
     GUARDIAN_ACTIONS,
     GUARDIAN_LEVELS,
@@ -98,8 +104,10 @@ Uso:
   idupi-phone guardian remove <paquete>
                                         Quita una app de la lista de vigiladas
   idupi-phone guardian run              Aplica ahora los niveles de la lista
-  idupi-phone devices list              Dispositivos de tu Wi-Fi (TVs, parlantes, players)
+  idupi-phone devices list              Dispositivos de tu Wi-Fi y Xiaomi (TVs, parlantes, players, luces)
   idupi-phone devices scan              Busca dispositivos nuevos en la Wi-Fi
+  idupi-phone devices get <id> [sensor]
+                                        Lee los sensores de un equipo Xiaomi (uno o todos)
   idupi-phone devices pair <id>         Vincula un dispositivo (acepta el aviso en la TV)
   idupi-phone devices pin <id> <pin>    Envía el PIN que muestra la TV (Android TV / Google TV)
   idupi-phone devices do <id> <acción> [valor]
@@ -107,7 +115,10 @@ Uso:
                                         volume_get, volume_up [pasos 1-50], volume_down [pasos 1-50],
                                         volume_set <0-100>, mute <on|off>,
                                         key <home|back|up|down|left|right|ok|play|pause|menu>,
-                                        launch <app>, open_url <url>, input <nombre>, info
+                                        launch <app>, open_url <url>, input <nombre>, info;
+                                        en equipos Xiaomi: power <on|off>, mode <n>,
+                                        fan_level <n>, brightness <1-100>,
+                                        target_temperature <16-32>, action <orden>
   idupi-phone devices set <id> [--room <sala>] [--nickname <nombre>]
                                         Etiqueta un dispositivo con su sala y/o nombre
   idupi-phone devices care <id> <options|info|updates|optimize>
@@ -375,6 +386,7 @@ const GUARDIAN_USAGE =
 
 const DEVICES_USAGE =
     "Uso: idupi-phone devices list | idupi-phone devices scan | " +
+    "idupi-phone devices get <id> [sensor] | " +
     "idupi-phone devices pair <id> | " +
     "idupi-phone devices pin <id> <pin> | " +
     "idupi-phone devices do <id> <" + DEVICE_DO_ACTIONS.join("|") + "> [valor] | " +
@@ -517,6 +529,23 @@ function isValidDeviceValue(action, value) {
             return DEVICE_KEYS.includes(value);
         case "open_url":
             return DEVICE_URL_PATTERN.test(value);
+        case "power":
+            return value === "on" || value === "off";
+        case "mode":
+            // A mode number from the device's value-list.
+            return /^\d{1,3}$/.test(value);
+        case "fan_level":
+            return /^\d{1,3}$/.test(value);
+        case "brightness":
+            return /^\d{1,3}$/.test(value) &&
+                Number(value) >= DEVICE_BRIGHTNESS_MIN &&
+                Number(value) <= DEVICE_BRIGHTNESS_MAX;
+        case "target_temperature":
+            return /^\d{1,2}$/.test(value) &&
+                Number(value) >= DEVICE_TARGET_TEMPERATURE_MIN &&
+                Number(value) <= DEVICE_TARGET_TEMPERATURE_MAX;
+        case "action":
+            return DEVICE_ACTION_SLUG_PATTERN.test(value);
         default:
             // launch / input: any bounded label.
             return true;
@@ -563,6 +592,18 @@ function parseDevicesArgs(rest) {
         const id = deviceId(tail[0]);
         if (id === null) return fail();
         return { command: "devices", action: "pair", id };
+    }
+    if (action === "get") {
+        // get <id> [sensor]: the optional sensor is one 2..40 char key.
+        if (tail.length < 1 || tail.length > 2) return fail();
+        const id = deviceId(tail[0]);
+        if (id === null) return fail();
+        const parsed = { command: "devices", action: "get", id };
+        if (tail.length === 2) {
+            if (!DEVICE_SENSOR_PATTERN.test(tail[1])) return fail();
+            parsed.sensor = tail[1];
+        }
+        return parsed;
     }
     if (action === "pin") {
         if (tail.length !== 2) return fail();
@@ -1233,6 +1274,30 @@ export function formatCommandResult(command) {
         default:
             return `${NO_RESPONSE} (estado: ${command.state || "desconocido"})`;
     }
+}
+
+/**
+ * Normalizes the `result.text` of a `devices list`/`scan` command.
+ *
+ * The current phone sends 10 tab columns
+ * (`id, name, kind, ip, driver, paired, room, nickname, model, controls`).
+ * Older phones send only the first 8; the missing model/controls become `-`
+ * so the number of columns is stable for the agent either way. Blank lines are
+ * dropped; a row with fewer than 8 fields is left exactly as the phone sent it.
+ */
+export function formatDeviceList(text) {
+    if (typeof text !== "string" || text.length === 0) return "";
+    const rows = [];
+    for (const line of text.split(/\r?\n/)) {
+        if (line.trim().length === 0) continue;
+        const fields = line.split("\t");
+        if (fields.length === 8) {
+            rows.push(line + "\t-\t-");
+        } else {
+            rows.push(line);
+        }
+    }
+    return rows.join("\n");
 }
 
 /** Recent-command log from GET /api/v1/phone/commands. */
@@ -2257,6 +2322,7 @@ export function actionFor(parsed) {
         case "devices": {
             const args = { action: parsed.action };
             if (parsed.id) args.id = parsed.id;
+            if (parsed.sensor) args.sensor = parsed.sensor;
             if (parsed.pin) args.pin = parsed.pin;
             if (parsed.room) args.room = parsed.room;
             if (parsed.nickname) args.nickname = parsed.nickname;
@@ -2376,6 +2442,18 @@ async function main() {
         }
         writeOut(text.endsWith("\n") ? text : text + "\n");
         return;
+    }
+
+    if (parsed.command === "devices" && (parsed.action === "list" || parsed.action === "scan")) {
+        // Normalize the device table so an older 8-column phone still reads as
+        // the 10 columns the agent expects (T5).
+        const text = finished.result && typeof finished.result === "object"
+            ? finished.result.text
+            : null;
+        if (typeof text === "string" && text.length > 0) {
+            writeOut(formatDeviceList(text) + "\n");
+            return;
+        }
     }
 
     writeOut(formatCommandResult(finished) + "\n");

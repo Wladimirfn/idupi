@@ -65,7 +65,7 @@ command queue is memory-only; a server restart never replays a stale command.
 | `contacts` | `{query, limit?}` where query is 1..120 chars and limit is 1..10 (default 5) | Read-only contact/chat lookup used only to disambiguate a recipient |
 | `shell` | `{action}` plus that action's exact keys (see [Shell](#shell-phone-shell-t4)) | Run one typed command with the phone's shell identity |
 | `guardian` | `{action}` where action is `list`, `add` (`{package, level}`), `remove` (`{package}`) or `run`; level is `none`, `background`, `strict` or `stop` | Manage the guardian watch list (see [Guardian](#guardian-phone-guardian-t3)) |
-| `devices` | `{action}` where action is `list`, `scan`, `pair` (`{id}`), `pin` (`{id, pin}`), `do` (`{id, do: {action, value?}}`), `set` (`{id, room?, nickname?}`), `care` (`{id, op}`), `explain`/`apply`/`revert` (`{id, key}`), `adb-pair` (`{id, port, code, host?}`), `adb-connect` (`{id, port?}`) or `adb-shell` (`{id, cmd}`) | Discover, pair, label, control and care for TVs, players and speakers on the phone's Wi-Fi (see [LAN devices](#lan-devices-lan-devices-t4)) |
+| `devices` | `{action}` where action is `list`, `scan`, `get` (`{id, sensor?}`), `pair` (`{id}`), `pin` (`{id, pin}`), `do` (`{id, do: {action, value?}}`), `set` (`{id, room?, nickname?}`), `care` (`{id, op}`), `explain`/`apply`/`revert` (`{id, key}`), `adb-pair` (`{id, port, code, host?}`), `adb-connect` (`{id, port?}`) or `adb-shell` (`{id, cmd}`) | Discover, pair, label, read and control TVs, players, speakers and Xiaomi devices on the phone's Wi-Fi (see [LAN devices](#lan-devices-lan-devices-t4)) |
 | `wait` | `{ms}` (0..10000) | Pause inside the phone executor |
 | `status` | `{}` | Ask the phone to report `POST /phone/status` now |
 
@@ -275,6 +275,7 @@ Source: [`lib/phone-store.mjs`](../lib/phone-store.mjs) (validation),
 |----------|--------|---------|
 | `list` | `{}` | Read the devices already discovered/known |
 | `scan` | `{}` | Run a fresh discovery pass |
+| `get` | `{id, sensor?}` | Xiaomi: read sensor values. `sensor` is optional (`^[A-Za-z0-9._-]{2,40}$`); omit it to read every sensor |
 | `pair` | `{id}` | Start pairing. LG shows a prompt on the TV; Android TV/Google TV shows a PIN |
 | `pin` | `{id, pin}` | Send the PIN the TV shows (4..8 hex digits) to finish pairing |
 | `do` | `{id, do: {action, value?}}` | Send one remote action to a paired device |
@@ -302,24 +303,44 @@ Source: [`lib/phone-store.mjs`](../lib/phone-store.mjs) (validation),
 | `input` | input name (1..300 chars) | Select an input/source |
 | `info` | none | Read the device state |
 
+Xiaomi rows (`kind=xiaomi`) add six more `do.action` values with a required
+`value`; the phone resolves each against the device's MiOT spec and fails with a
+clear text when the model lacks that control:
+
+| `do.action` | `value` | Meaning |
+|-------------|---------|---------|
+| `power` | `on` or `off` | Power the device on/off (the aliases `power_on`/`power_off` still work) |
+| `mode` | a number from the device value-list (`^\d{1,3}$`) | Set the mode; the label in `controls` is only for speaking |
+| `fan_level` | an integer (`^\d{1,3}$`) | Set the fan level |
+| `brightness` | an integer 1..100 | Set the brightness on a lamp |
+| `target_temperature` | an integer 16..32 | Set the target temperature in °C |
+| `action` | a spec slug (`^[a-z0-9_-]{2,40}$`) | Run one device action, for example `toggle` or `reset-filter-life` |
+
 `id` is the stable id from `devices list` (1..120 chars); the phone also
-resolves a name like contacts. `devices list` prints one line per device,
-`id<TAB>name<TAB>kind<TAB>ip<TAB>driver<TAB>paired<TAB>room<TAB>nickname`
-(`-` means empty). `set` stores the room and/or nickname (1..40 chars each) and
-changes nothing on the device. A care `key` matches `[a-z0-9.-]{3,60}` and is
-the id `devices care <id> options` returns. `adb-pair` takes the port and the
-6-digit code the owner reads from the TV; `host` is an optional host or IP
-(1..255 chars, no whitespace). `adb-shell` runs a bounded command (1..2000
-chars, no NUL). `pin` is 4..8 hex digits. An unknown action, a missing or extra
-key, an invalid id/value/port/code, or a `value` on a no-value action is
+resolves a name like contacts. `devices list` prints one line per device with
+**10 tab columns**,
+`id<TAB>name<TAB>kind<TAB>ip<TAB>driver<TAB>paired<TAB>room<TAB>nickname<TAB>model<TAB>controls`
+(`-` means empty); the CLI pads an older phone's 8-column rows with `-` for
+model and controls. Xiaomi rows use `kind=xiaomi`, `driver=xiaomi-miio`,
+`paired=0` when there is no local key, and `controls` like
+`power=on|off;mode=0:Automático,1:Dormir,2:Favorito;fan_level=1:Nivel 1,...;sensors=temperature,relative-humidity,pm2.5-density,filter-life-level;actions=toggle,reset-filter-life`.
+`set` stores the room and/or nickname (1..40 chars each) and changes nothing on
+the device. A care `key` matches `[a-z0-9.-]{3,60}` and is the id
+`devices care <id> options` returns. `adb-pair` takes the port and the 6-digit
+code the owner reads from the TV; `host` is an optional host or IP (1..255
+chars, no whitespace). `adb-shell` runs a bounded command (1..2000 chars, no
+NUL). `pin` is 4..8 hex digits. `sensor` is only accepted by `get`; any other
+action carrying one is refused. An unknown action, a missing or extra key, an
+invalid id/value/port/code/sensor/mode, or a `value` on a no-value action is
 `400 INVALID_COMMAND`; nothing is created.
 
-Risk: `list`, `scan`, `set`, `care options|info|updates`, `explain` and
+Risk: `list`, `scan`, `get`, `set`, `care options|info|updates`, `explain` and
 `do volume_get` are free (they read, rank or label). `pair`, `pin`, any other
 `do`, `care optimize`, `apply`, `revert`, `adb-pair`, `adb-connect` and
 `adb-shell` are the `device` category (`reason: "device_control"`), so they are
 auto-approved inside an owner turn like every non-money category and wait for the
-owner outside one.
+owner outside one. Every Xiaomi `do` (power, mode, fan_level, brightness,
+target_temperature, action) keeps that same `device` category.
 
 The TV/speaker playbook uses this surface: "apaga la tele", "sube el volumen de
 la TV", "pon YouTube en la tele" or "abre Netflix en el televisor" runs
@@ -343,6 +364,19 @@ or `devices set <id> --nickname`. A device that is not paired runs
 the prompt, or read the PIN aloud); a PIN the owner says is sent with
 `devices pin <id> <pin>`. It never navigates the phone UI to control a TV while
 `devices` works.
+
+The Xiaomi playbook (kind xiaomi): "prende el purificador", "ponlo en modo
+noche", "sube el ventilador" run `devices list` first and resolve the target by
+nickname, room and kind ("el purificador" = the `kind=xiaomi` air purifier row).
+The agent reads that row's `controls` and sends ONE
+`devices do <id> <action> <value>` with the NUMBER from the value-list: "modo
+noche" is the mode whose label means sleep/night (for example
+`devices do <id> mode 1`), never the label text. For a state question ("¿cómo
+está el aire?", "¿cuánto le queda al filtro?") it runs
+`devices get <id> [sensor]` and answers from its output in neutral Spanish,
+naming the exact label and unit the device reported; it never invents a reading.
+A `paired=0` Xiaomi row has no local key, so the agent says the device can only
+be controlled from its own app for now.
 
 The TV care playbook follows the binding advisor rule: for "quita la publicidad",
 "quita la telemetría", "optimiza" or "revisa actualizaciones de la tele X" the
@@ -1033,8 +1067,16 @@ idupi-phone guardian list            # apps vigiladas
 idupi-phone guardian add com.facebook.katana strict
 idupi-phone guardian remove com.facebook.katana
 idupi-phone guardian run             # aplica los niveles ahora
-idupi-phone devices list             # TVs, parlantes y players en tu Wi-Fi
+idupi-phone devices list             # TVs, parlantes, players y equipos Xiaomi
 idupi-phone devices scan             # busca dispositivos nuevos
+idupi-phone devices get "xiaomi:1"                       # todos los sensores
+idupi-phone devices get "xiaomi:1" filter-life-level     # un sensor
+idupi-phone devices do "xiaomi:1" power on               # enciende un purificador
+idupi-phone devices do "xiaomi:1" mode 1                 # modo por número de la lista
+idupi-phone devices do "xiaomi:1" fan_level 3
+idupi-phone devices do "xiaomi:1" brightness 80
+idupi-phone devices do "xiaomi:1" target_temperature 24
+idupi-phone devices do "xiaomi:1" action reset-filter-life
 idupi-phone devices pair "lg-tv-1a2b3c"       # acepta el aviso en la TV
 idupi-phone devices pin "androidtv-4d5e6f" 1A2B3C
 idupi-phone devices do "lg-tv-1a2b3c" power_off

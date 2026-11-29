@@ -1669,6 +1669,142 @@ test("devices validates its closed surface (lan-devices T4)", () => {
     }
 });
 
+test("devices get takes an optional sensor and only get accepts one (T5)", () => {
+    assert.deepEqual(normalizeCommandArgs("devices", { action: "get", id: "xiaomi:1" }), {
+        action: "get",
+        id: "xiaomi:1",
+    });
+    for (const sensor of ["humidity", "pm2.5-density", "filter-life-level", "temperature"]) {
+        assert.deepEqual(
+            normalizeCommandArgs("devices", { action: "get", id: "xiaomi:1", sensor }),
+            { action: "get", id: "xiaomi:1", sensor },
+        );
+    }
+
+    // The sensor key is 2..40 chars of letters, digits, dot, dash or underscore.
+    for (const sensor of ["a", "x".repeat(41), "temperatura del aire", "pm2.5/now", ""]) {
+        assert.throws(
+            () => normalizeCommandArgs("devices", { action: "get", id: "xiaomi:1", sensor }),
+            (err) => err.code === "INVALID_COMMAND",
+            `sensor ${JSON.stringify(sensor)} should be rejected`,
+        );
+    }
+    assert.throws(
+        () => normalizeCommandArgs("devices", { action: "get", id: "xiaomi:1", sensor: 42 }),
+        (err) => err.code === "INVALID_COMMAND",
+    );
+    assert.throws(
+        () => normalizeCommandArgs("devices", { action: "get" }),
+        (err) => err.code === "INVALID_COMMAND",
+    );
+
+    // Any other action carrying a sensor is refused.
+    for (const args of [
+        { action: "list", sensor: "humidity" },
+        { action: "scan", sensor: "humidity" },
+        { action: "pair", id: "dev1", sensor: "humidity" },
+        { action: "set", id: "dev1", room: "Living", sensor: "humidity" },
+        {
+            action: "do",
+            id: "dev1",
+            do: { action: "power", value: "on" },
+            sensor: "humidity",
+        },
+    ]) {
+        assert.throws(
+            () => normalizeCommandArgs("devices", args),
+            (err) => err.code === "INVALID_COMMAND",
+            JSON.stringify(args),
+        );
+    }
+});
+
+test("devices do accepts the Xiaomi value actions (T5)", () => {
+    const doCommand = (action, value) =>
+        normalizeCommandArgs("devices", {
+            action: "do",
+            id: "xiaomi:1",
+            do: { action, value },
+        });
+
+    for (const power of ["on", "off"]) {
+        assert.deepEqual(doCommand("power", power), {
+            action: "do",
+            id: "xiaomi:1",
+            do: { action: "power", value: power },
+        });
+    }
+    for (const mode of ["0", "3", "12"]) {
+        assert.deepEqual(doCommand("mode", mode), {
+            action: "do",
+            id: "xiaomi:1",
+            do: { action: "mode", value: mode },
+        });
+    }
+    for (const level of ["0", "1", "3"]) {
+        assert.deepEqual(doCommand("fan_level", level), {
+            action: "do",
+            id: "xiaomi:1",
+            do: { action: "fan_level", value: level },
+        });
+    }
+    for (const brightness of ["1", "50", "100"]) {
+        assert.deepEqual(doCommand("brightness", brightness), {
+            action: "do",
+            id: "xiaomi:1",
+            do: { action: "brightness", value: brightness },
+        });
+    }
+    for (const temperature of ["16", "24", "32"]) {
+        assert.deepEqual(doCommand("target_temperature", temperature), {
+            action: "do",
+            id: "xiaomi:1",
+            do: { action: "target_temperature", value: temperature },
+        });
+    }
+    for (const slug of ["toggle", "reset-filter-life", "set_mode", "reset_filter"]) {
+        assert.deepEqual(doCommand("action", slug), {
+            action: "do",
+            id: "xiaomi:1",
+            do: { action: "action", value: slug },
+        });
+    }
+
+    const invalid = [
+        ["power", "maybe"],
+        ["power", "true"],
+        ["power", undefined],
+        ["mode", "abc"],
+        ["mode", "1234"],
+        ["mode", "1.5"],
+        ["mode", undefined],
+        ["fan_level", "abc"],
+        ["fan_level", "1.5"],
+        ["fan_level", "-1"],
+        ["fan_level", undefined],
+        ["brightness", "0"],
+        ["brightness", "101"],
+        ["brightness", "abc"],
+        ["brightness", undefined],
+        ["target_temperature", "15"],
+        ["target_temperature", "33"],
+        ["target_temperature", "abc"],
+        ["target_temperature", undefined],
+        ["action", "a"],
+        ["action", "UPPER"],
+        ["action", "reset filter"],
+        ["action", "x".repeat(41)],
+        ["action", undefined],
+    ];
+    for (const [action, value] of invalid) {
+        assert.throws(
+            () => doCommand(action, value),
+            (err) => err.code === "INVALID_COMMAND",
+            `${action} ${JSON.stringify(value)} should be rejected`,
+        );
+    }
+});
+
 test("devices pair/pin/do are device-category gates and list/scan are free", async (t) => {
     const dir = await makeDir(t);
     const clock = makeClock();
@@ -1741,6 +1877,54 @@ test("devices pair/pin/do are device-category gates and list/scan are free", asy
     assert.equal(auto.state, "pending");
     assert.equal(auto.args.approvalCategory, "device");
     assert.equal(approvals.getApproval(auto.approvalId).state, "approved");
+});
+
+test("devices get is free and a Xiaomi do is gated then auto-approved in a turn (T5)", async (t) => {
+    const dir = await makeDir(t);
+    const clock = makeClock();
+    const { store, approvals } = approvalHarness(dir, clock);
+
+    // `get` reads sensors: free, delivered at once.
+    for (const args of [
+        { action: "get", id: "xiaomi:1" },
+        { action: "get", id: "xiaomi:1", sensor: "relative-humidity" },
+    ]) {
+        const created = store.createCommand({ type: "devices", args });
+        assert.equal(created.state, "pending", JSON.stringify(args));
+        assert.equal(created.approvalId, undefined, JSON.stringify(args));
+    }
+
+    // Every Xiaomi do action waits for the owner outside a turn...
+    const gated = [
+        { action: "power", value: "on" },
+        { action: "mode", value: "1" },
+        { action: "fan_level", value: "3" },
+        { action: "brightness", value: "100" },
+        { action: "target_temperature", value: "24" },
+        { action: "action", value: "reset-filter-life" },
+    ];
+    for (const doAction of gated) {
+        const created = store.createCommand({
+            type: "devices",
+            args: { action: "do", id: "xiaomi:1", do: doAction },
+        });
+        assert.equal(created.state, "awaiting_approval", JSON.stringify(doAction));
+        assert.equal(created.approvalReason, "device_control", JSON.stringify(doAction));
+        assert.equal(created.approvalTarget, "xiaomi:1", JSON.stringify(doAction));
+        assert.equal(approvals.getApproval(created.approvalId).state, "pending");
+    }
+
+    // ...and is auto-approved inside an owner turn, money rules untouched.
+    for (const doAction of gated) {
+        const auto = store.createCommand({
+            type: "devices",
+            args: { action: "do", id: "xiaomi:1", do: doAction },
+            ownerTurnId: OWNER_TURN,
+        });
+        assert.equal(auto.state, "pending", JSON.stringify(doAction));
+        assert.equal(auto.args.approvalCategory, "device", JSON.stringify(doAction));
+        assert.equal(approvals.getApproval(auto.approvalId).state, "approved");
+    }
 });
 
 test("shell refuses the protected packages for stop, background, disable and uninstall", () => {
