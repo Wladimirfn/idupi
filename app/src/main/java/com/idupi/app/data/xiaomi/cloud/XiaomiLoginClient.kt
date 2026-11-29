@@ -372,7 +372,11 @@ data class QrChallenge(
     val loginUrl: String,
     val longPollUrl: String,
     val timeoutMillis: Long,
-)
+) {
+    /** Both URLs carry the long-poll credential: never print them. */
+    override fun toString(): String =
+        "QrChallenge(imageBytes=${image.size}, timeoutMillis=$timeoutMillis)"
+}
 
 sealed interface LoginResult {
     data class Success(val session: XiaomiSession) : LoginResult

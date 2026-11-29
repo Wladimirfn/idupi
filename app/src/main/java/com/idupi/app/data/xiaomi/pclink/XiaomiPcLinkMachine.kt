@@ -28,6 +28,10 @@ enum class XiaomiPcLinkPhase {
             "expired" -> EXPIRED
             else -> null
         }
+
+        /** A diagnostic name: only a known phase is printed, never the raw state. */
+        fun logName(state: String): String =
+            fromWire(state)?.name?.lowercase(Locale.ROOT) ?: "unknown"
     }
 }
 

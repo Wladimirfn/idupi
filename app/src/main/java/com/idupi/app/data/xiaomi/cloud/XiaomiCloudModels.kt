@@ -58,6 +58,11 @@ data class XiaomiDeviceCandidate(
     val hasKey: Boolean get() = !beaconKey.isNullOrBlank()
     val hasToken: Boolean get() = token.isNotBlank()
 
+    /** Token and BLE key are credentials: never print them. */
+    override fun toString(): String =
+        "XiaomiDeviceCandidate(did=$did, name=$name, model=$model, " +
+            "hasToken=$hasToken, hasKey=$hasKey)"
+
     fun toStored(): XiaomiStoredDevice = XiaomiStoredDevice(
         did = did,
         name = name,

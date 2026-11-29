@@ -134,7 +134,7 @@ class XiaomiPcLinkClient(
         requireSuccess(response)
         val status = decode<XiaomiPcLinkStatus>(response.body)
         log(
-            "pc_link status state=${status.state.ifBlank { "unknown" }} " +
+            "pc_link status state=${XiaomiPcLinkPhase.logName(status.state)} " +
                 "regions=${status.regionsDone}/${status.regionsTotal} " +
                 "devices=${status.deviceCount}",
         )

@@ -20,7 +20,11 @@ data class XiaomiStoredDevice(
     val token: String,
     val home: String,
     val room: String? = null,
-)
+) {
+    /** The device token is a credential: never print it. */
+    override fun toString(): String =
+        "XiaomiStoredDevice(did=$did, name=$name, model=$model, hasToken=${token.isNotBlank()})"
+}
 
 /**
  * Encrypted device list imported from a linked account or the extractor text.

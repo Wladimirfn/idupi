@@ -409,7 +409,7 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
             updatePcLink(updated)
             if (updated.phase != lastPhase) {
                 XiaomiDiag.pcLinkState(
-                    state = status.state,
+                    state = XiaomiPcLinkPhase.logName(status.state),
                     regionsDone = updated.regionsDone,
                     regionsTotal = updated.regionsTotal,
                     deviceCount = updated.deviceCount,

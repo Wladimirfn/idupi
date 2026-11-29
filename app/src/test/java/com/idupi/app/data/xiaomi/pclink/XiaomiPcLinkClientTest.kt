@@ -339,6 +339,52 @@ class XiaomiPcLinkClientTest {
     }
 
     @Test
+    fun `the server state is reduced to a known phase before logging`() = runTest {
+        val lines = mutableListOf<String>()
+        val previous = com.idupi.app.data.xiaomi.cloud.XiaomiLog.sink
+        com.idupi.app.data.xiaomi.cloud.XiaomiLog.sink = { tag, message -> lines += "$tag $message" }
+        val secret = "SECRET-STATE-1234"
+        try {
+            val transport = FakeTransport { _, _, _ ->
+                XiaomiPcLinkResponse(
+                    200,
+                    """{"linkId":"link-1","state":"scanning\n$secret","regionsDone":0,""" +
+                        """"regionsTotal":8,"deviceCount":0}""",
+                )
+            }
+            XiaomiPcLinkClient(transport).status("link-1")
+        } finally {
+            com.idupi.app.data.xiaomi.cloud.XiaomiLog.sink = previous
+        }
+
+        assertTrue(lines.any { it.contains("pc_link status") })
+        assertTrue(lines.any { it.contains("state=unknown") })
+        assertFalse(lines.any { it.contains(secret) })
+        assertFalse(lines.any { it.contains("\n") })
+    }
+
+    @Test
+    fun `a known server state logs its enum name only`() = runTest {
+        val lines = mutableListOf<String>()
+        val previous = com.idupi.app.data.xiaomi.cloud.XiaomiLog.sink
+        com.idupi.app.data.xiaomi.cloud.XiaomiLog.sink = { tag, message -> lines += "$tag $message" }
+        try {
+            val transport = FakeTransport { _, _, _ ->
+                XiaomiPcLinkResponse(
+                    200,
+                    """{"linkId":"link-1","state":"NEEDS_CAPTCHA","regionsDone":0,""" +
+                        """"regionsTotal":8,"deviceCount":0}""",
+                )
+            }
+            XiaomiPcLinkClient(transport).status("link-1")
+        } finally {
+            com.idupi.app.data.xiaomi.cloud.XiaomiLog.sink = previous
+        }
+
+        assertTrue(lines.any { it.contains("state=needs_captcha") })
+    }
+
+    @Test
     fun `errors map to user messages without any url`() {
         assertEquals(
             "Ese enlace ya se usó o venció. Empieza de nuevo.",
