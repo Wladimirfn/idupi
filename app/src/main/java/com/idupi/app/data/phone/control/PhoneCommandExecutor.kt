@@ -65,8 +65,10 @@ import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxItem
 import java.net.URLEncoder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -1090,7 +1092,9 @@ class PhoneCommandExecutor(
                 if (device.kind != LanKind.XIAOMI) {
                     return CommandOutcome.failure("«${device.name}» no reporta sensores.")
                 }
-                val result = xiaomi.sensors(device.id, command.sensor)
+                val result = withContext(Dispatchers.IO) {
+                    xiaomi.sensors(device.id, command.sensor)
+                }
                 Log.i(LAN_TAG, "get device=${device.id} ok=${result.ok}")
                 if (result.ok) {
                     CommandOutcome.success(buildJsonObject { put("text", result.text) })
@@ -1228,7 +1232,9 @@ class PhoneCommandExecutor(
                 )
                 if (device.kind == LanKind.XIAOMI) {
                     val action = command.doAction ?: return CommandOutcome.failure("falta la acción")
-                    val result = xiaomi.doAction(device.id, action, command.doValue)
+                    val result = withContext(Dispatchers.IO) {
+                        xiaomi.doAction(device.id, action, command.doValue)
+                    }
                     Log.i(LAN_TAG, "do device=${device.id} action=$action ok=${result.ok}")
                     return if (result.ok) {
                         CommandOutcome.success(buildJsonObject { put("text", result.text) })
@@ -1272,8 +1278,10 @@ class PhoneCommandExecutor(
      */
     private suspend fun xiaomiControls(devices: List<LanDevice>): Map<String, String> {
         if (devices.none { it.kind == LanKind.XIAOMI }) return emptyMap()
-        return runCatching { xiaomi.rows().associate { it.lanId to it.controls } }
-            .getOrDefault(emptyMap())
+        return withContext(Dispatchers.IO) {
+            runCatching { xiaomi.rows().associate { it.lanId to it.controls } }
+                .getOrDefault(emptyMap())
+        }
     }
 
     private fun careOutcome(result: CareResult): CommandOutcome =
