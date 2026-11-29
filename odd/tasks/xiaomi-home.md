@@ -57,6 +57,31 @@ Wi-Fi ones generically, Salud reads any supported Xiaomi scale, without the PC.
       (power, mode, fan_level, brightness, get <sensor>, action), CLI, risk
       labels, phone-agent prompt rules (one command per request, mode values
       from the device's value-list). Targeted tests only.
+- [ ] T8 App (owner 2026-11-28 21:20, live 2.03): "mejora las cosas más
+      que decir Cuenta Xiaomi, que sea Cuentas y que dentro irán todas las
+      cuentas que tenga para conectar"; the owner signs in to Xiaomi with
+      Google, and 2.03 says Xiaomi asks for a verification IDUPI cannot
+      complete; "que el sistema lo haga solito". (a) Ajustes -> "Cuentas" hub
+      (Xiaomi now, room for Google/others later, each row with status,
+      linked devices count, Quitar). (b) Xiaomi sign-in that works for
+      Google-created accounts and any verification: primary = "Iniciar
+      sesión" opens Xiaomi's own login page in an in-app WebView
+      (`account.xiaomi.com/pass/serviceLogin?sid=xiaomiio`), the user
+      completes whatever Xiaomi asks (Google, SMS/email code, captcha); on
+      success read the `passToken` + `userId` cookies, call
+      `serviceLogin?sid=xiaomiio&_json=true` with them to get `ssecurity` +
+      `location`, follow `location` for `serviceToken`, run the device scan,
+      then clear the WebView cookies. Google refuses sign-in inside WebViews
+      (`disallowed_useragent`): when the Google button is used, hand that
+      step to a Custom Tab / browser via the QR-session `loginUrl` and keep
+      polling `lp` (the QR long-poll is server-side, so a browser login
+      completes it), or offer the WebView with a browser user agent as a
+      labeled alternative (advisor rule: risk = Google may block it).
+      `notificationUrl` / identity challenges open in the same WebView
+      instead of failing. (c) Non-secret step diagnostics (step name, HTTP
+      status, Xiaomi `code`, challenge type) in logcat tag `IdupiXiaomi` so
+      the next failure is visible. Tests: cookie extraction, passToken ->
+      ssecurity flow with mocked responses, challenge routing, hub UI state.
 - [ ] T6 Live: owner links the account from the phone, purifier controlled
       from Hogar and by voice, scale read from Salud; device matrix run.
 - [ ] T7 (optional, owner decision later) Cloud control for cloud-only and
