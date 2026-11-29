@@ -38,7 +38,7 @@ Wi-Fi ones generically, Salud reads any supported Xiaomi scale, without the PC.
       (migrate the single S200 key). Tests: signing/RC4/nonce vectors,
       mocked login/challenge/device responses, extractor-text parser, no
       secrets in logs.
-- [ ] T2 App: `data/xiaomi/miio/`: miio codec (byte-exact vector), UDP
+- [x] T2 App: `data/xiaomi/miio/`: miio codec (byte-exact vector), UDP
       client (hello, stamp, retries, timeouts), MiOT spec fetch + cache +
       URN mapper (power, mode, fan level, brightness, target temp, sensors,
       filter life, actions), local/cloud-only detection. Hogar shows Xiaomi
@@ -60,6 +60,47 @@ Wi-Fi ones generically, Salud reads any supported Xiaomi scale, without the PC.
 - [ ] T7 (optional, owner decision later) Cloud control for cloud-only and
       gateway devices: opt-in stored session in Keystore, re-login on 403.
 
+## Server contract for T5 (`devices` with Xiaomi rows)
+
+T2 already parses and executes these forms on the phone; the server must
+normalize and forward exactly them, and nothing else.
+
+- `devices list` text is now **10 tab columns**:
+  `id, name, kind, ip, driver, paired, room, nickname, model, controls`.
+  Xiaomi rows: `kind=xiaomi`, `driver=xiaomi-miio`, `paired=0` when the
+  device has no local key, and `controls` like
+  `power=on|off;mode=0:Automático,1:Dormir,2:Favorito,3:Manual;fan_level=1:Nivel 1,...;sensors=temperature,relative-humidity,pm2.5-density,filter-life-level;actions=toggle,reset-filter-life`.
+  `-` means empty. `lib/phone-agent.mjs:406` still documents 8 columns.
+- New action `get`: `{action:"get", id, sensor?}`.
+  - `sensor` is optional, `^[A-Za-z0-9._-]{2,40}$`; omit it to read every
+    sensor. Any other action carrying `sensor` is refused.
+  - Read-only: no approval, like `list`.
+- `do` gains six actions inside the existing nested object:
+  - `power` with required value `on|off`;
+  - `mode` with a required value-list number (`^\d{1,3}$`);
+  - `fan_level` with a required integer;
+  - `brightness` with a required integer (`^\d{1,3}$`, 1..100 on a lamp);
+  - `target_temperature` with a required integer (`^\d{1,2}$`, 16..32 °C);
+  - `action` with a required spec slug (`^[a-z0-9.-]{3,60}$`).
+  `power_on`/`power_off` stay valid for Xiaomi rows too. Every `do` keeps
+  the existing `device` approval category.
+- `bin/idupi-phone.mjs`: add `devices get <id> [sensor]`, add `get` to
+  `DEVICE_ACTIONS`, the six value actions with their validators to
+  `DEVICE_DO_VALUE_ACTIONS`, and update the help text.
+- `lib/phone-agent.mjs`: document the 10 columns; say that `kind=xiaomi`
+  rows are controlled with these `do` actions; mode/fan values are the
+  numbers in `controls` (the labels are only for speaking).
+
+## Findings
+
+- Research §2 vector: the documented 96-byte packet has PKCS#7 applied
+  **twice**. Its ciphertext decrypts with the documented key/iv to the JSON,
+  the 0x00 and six 0x06 bytes, then one full 0x10 block; python-miio and the
+  devices use one pass (80-byte packet for the same inputs). T2 pins key, iv,
+  header and the MD5 checksum formula against the document, and pins the
+  corrected packet plus the double padding so it cannot come back silently.
+  `MiioCodecTest` is the reference.
+
 ## Checks
 
 - App: `./gradlew :app:testDebugUnitTest :app:assembleRelease`.
@@ -71,3 +112,4 @@ Wi-Fi ones generically, Salud reads any supported Xiaomi scale, without the PC.
 | Task | Commit | Checks |
 |------|--------|--------|
 | T1 | c66c5ce, f49eebe, 571c1c5, ce06b92 | Stores: AES-256-GCM Keystore blobs in `noBackupFilesDir`; device list `(did, name, model, mac, ip, token, home, room=null)`; per-MAC BLE keys; the single S200 bindkey migrates as the default key and the S200 card now reads it. Cloud: signed RC4 client with the research nonce vector, `rc4_hash__`/`signature` order, drop-1024 RC4 and response decryption; gethome, `get_device_cnt` shared homes, `home_device_list`, `blt_get_beaconkey`; all 8 regions with progress. Login: QR primary (in-app image plus browser link, server timeout) and password/captcha/87001/email-ticket secondary; session dropped after the scan, never persisted or logged. Ajustes > Cuenta Xiaomi: checkboxes (name, model, Wi-Fi/Bluetooth, key/token), extractor-text parser, manual key, Quitar; MIT notice at `app/src/main/assets/third_party_notices.txt`. 33 new unit tests (vectors, mocked login, parser, migration, no-secrets log capture). `:app:testDebugUnitTest` 2019 ok, 0 failures; `:app:assembleRelease` ok. |
+| T2 | d4056b8, 3d693da, 7c1ee98, a092763 | miIO: codec pinned to the research vector (key `6e83…`, iv `6f43…`, header, MD5 checksum; the document's 96-byte packet is double-padded — see Findings), hello, stamp + elapsed, 2 retries, 2 s timeout, typed failures (unreachable, token rejected, -32601, device code), rediscovery by hello broadcast, token never logged. Spec: released URN list + per-URN instance cached in `filesDir` for 30 days, refetch on an unknown siid/piid, offline cache; mapper by URN slug (power, mode, fan level, brightness, target/color temperature, six sensors, reset-filter/toggle) with vendor namespaces as extras. Fixtures: released mb5, lamp4, cuco cp1 and za2 AC. Hogar: Wi-Fi devices as `kind=xiaomi` rows with the same room/nickname labels, a spec-built card (switch, chips, sliders, sensors with units, actions), read-back after every set, "Solo por la nube (próximamente)" when hello does not answer (zero key included). Phone: `devices list` 10 columns (kind xiaomi, model, room, controls with mode values), `devices do` power/mode/fan_level/brightness/target_temperature/action, `devices get <id> [sensor]`, parser wired to the server's current args. 67 new unit tests (codec, client, spec cache, mapper, commands, parser, home rows, no-secrets). `:app:testDebugUnitTest` 2086 ok, 0 failures; `:app:assembleRelease` ok. |
