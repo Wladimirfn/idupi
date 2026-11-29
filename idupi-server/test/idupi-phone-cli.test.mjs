@@ -21,6 +21,7 @@ import {
     formatCalendarProposals,
     formatCommandList,
     formatCommandResult,
+    formatDeviceList,
     formatDuration,
     formatHealthAdb,
     formatHealthDigest,
@@ -30,8 +31,10 @@ import {
     formatHealthSummary,
     formatPhoneStatus,
     formatProposalCreated,
+    formatXiaomiLink,
     parseArgs,
     turnGrantHeader,
+    xiaomiLinkInstructions,
 } from "../bin/idupi-phone.mjs";
 
 test("parseArgs handles status, screen and their --json flag", () => {
@@ -747,6 +750,220 @@ test("parseArgs handles the devices surface (lan-devices T4)", () => {
         assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
         assert.ok(parseArgs(argv).error, JSON.stringify(argv));
     }
+});
+
+test("parseArgs handles devices get and the Xiaomi do actions (T5)", () => {
+    assert.deepEqual(parseArgs(["devices", "get", "xiaomi:1"]), {
+        command: "devices",
+        action: "get",
+        id: "xiaomi:1",
+    });
+    assert.deepEqual(parseArgs(["devices", "get", "xiaomi:1", "humidity"]), {
+        command: "devices",
+        action: "get",
+        id: "xiaomi:1",
+        sensor: "humidity",
+    });
+    assert.deepEqual(actionFor(parseArgs(["devices", "get", "xiaomi:1"])), {
+        type: "devices",
+        args: { action: "get", id: "xiaomi:1" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["devices", "get", "xiaomi:1", "relative-humidity"])), {
+        type: "devices",
+        args: { action: "get", id: "xiaomi:1", sensor: "relative-humidity" },
+    });
+
+    const validDo = {
+        power: ["on", "off"],
+        mode: ["0", "1", "12"],
+        fan_level: ["0", "3"],
+        brightness: ["1", "100"],
+        target_temperature: ["16", "24", "32"],
+        action: ["toggle", "reset-filter-life", "set_mode"],
+    };
+    for (const [doAction, values] of Object.entries(validDo)) {
+        for (const value of values) {
+            assert.deepEqual(parseArgs(["devices", "do", "xiaomi:1", doAction, value]), {
+                command: "devices",
+                action: "do",
+                id: "xiaomi:1",
+                do: { action: doAction, value },
+            });
+        }
+    }
+    assert.deepEqual(
+        actionFor(parseArgs(["devices", "do", "xiaomi:1", "mode", "1"])),
+        {
+            type: "devices",
+            args: { action: "do", id: "xiaomi:1", do: { action: "mode", value: "1" } },
+        },
+    );
+
+    for (const argv of [
+        ["devices", "get"],
+        ["devices", "get", ""],
+        ["devices", "get", "xiaomi:1", "a"],
+        ["devices", "get", "xiaomi:1", "relative humidity"],
+        ["devices", "get", "xiaomi:1", "x".repeat(41)],
+        ["devices", "get", "xiaomi:1", "humidity", "extra"],
+        ["devices", "do", "xiaomi:1", "power"],
+        ["devices", "do", "xiaomi:1", "power", "maybe"],
+        ["devices", "do", "xiaomi:1", "mode"],
+        ["devices", "do", "xiaomi:1", "mode", "abc"],
+        ["devices", "do", "xiaomi:1", "mode", "1234"],
+        ["devices", "do", "xiaomi:1", "fan_level", "1.5"],
+        ["devices", "do", "xiaomi:1", "brightness", "0"],
+        ["devices", "do", "xiaomi:1", "brightness", "101"],
+        ["devices", "do", "xiaomi:1", "target_temperature", "15"],
+        ["devices", "do", "xiaomi:1", "target_temperature", "33"],
+        ["devices", "do", "xiaomi:1", "action", "a"],
+        ["devices", "do", "xiaomi:1", "action", "UPPER"],
+        ["devices", "do", "xiaomi:1", "action", "reset filter"],
+    ]) {
+        const parsed = parseArgs(argv);
+        assert.equal(parsed.command, "help", JSON.stringify(argv));
+        assert.ok(parsed.error, JSON.stringify(argv));
+    }
+
+    // The help/usage surface mentions the new Xiaomi actions.
+    const usage = parseArgs(["devices"]).error;
+    assert.match(usage, /devices get <id> \[sensor\]/);
+    for (const doAction of [
+        "power", "mode", "fan_level", "brightness", "target_temperature", "action",
+    ]) {
+        assert.ok(usage.includes(doAction), doAction);
+    }
+});
+
+test("parseArgs handles the Xiaomi account link (T9)", () => {
+    assert.deepEqual(parseArgs(["xiaomi", "link"]), { command: "xiaomi", action: "link" });
+    assert.deepEqual(parseArgs(["xiaomi", "status"]), {
+        command: "xiaomi",
+        action: "status",
+        json: false,
+    });
+    assert.deepEqual(parseArgs(["xiaomi", "status", "--json"]), {
+        command: "xiaomi",
+        action: "status",
+        json: true,
+    });
+    for (const argv of [
+        ["xiaomi"],
+        ["xiaomi", "link", "extra"],
+        ["xiaomi", "connect"],
+        ["xiaomi", "status", "--nope"],
+    ]) {
+        const parsed = parseArgs(argv);
+        assert.equal(parsed.command, "help", argv.join(" "));
+        assert.ok(parsed.error, argv.join(" "));
+    }
+
+    // A subcommand is required; the usage hint names the command it belongs to.
+    assert.match(parseArgs(["xiaomi"]).error, /xiaomi/i);
+});
+
+test("formatXiaomiLink prints states and the device count, never a secret", () => {
+    const waiting = formatXiaomiLink({
+        linkId: "xln-abc123def456",
+        state: "waiting",
+        regionsDone: 0,
+        regionsTotal: 8,
+        deviceCount: 0,
+        expiresAt: "2026-11-29T12:10:00.000Z",
+    });
+    assert.match(waiting, /Esperando/);
+    assert.match(waiting, /0\/8/);
+
+    const scanning = formatXiaomiLink({
+        linkId: "xln-abc123def456",
+        state: "scanning",
+        regionsDone: 3,
+        regionsTotal: 8,
+        deviceCount: 1,
+    });
+    assert.match(scanning, /3\/8/);
+
+    const ready = formatXiaomiLink({
+        linkId: "xln-abc123def456",
+        state: "ready",
+        regionsDone: 8,
+        regionsTotal: 8,
+        deviceCount: 4,
+    });
+    assert.match(ready, /4 dispositivos|4 devices/);
+
+    const failed = formatXiaomiLink({
+        linkId: "xln-abc123def456",
+        state: "failed",
+        regionsDone: 0,
+        regionsTotal: 8,
+        deviceCount: 0,
+        error: "El código QR venció. Genera uno nuevo.",
+    });
+    assert.match(failed, /El código QR venció/);
+
+    const expired = formatXiaomiLink({
+        linkId: "xln-abc123def456",
+        state: "expired",
+        regionsDone: 8,
+        regionsTotal: 8,
+        deviceCount: 0,
+    });
+    assert.match(expired, /venci/i);
+
+    // A device count is all the CLI ever prints about the payload.
+    const readyText = JSON.stringify(ready);
+    for (const secret of ["token", "beaconkey", "ssecurity", "serviceToken"]) {
+        assert.equal(readyText.includes(secret), false, secret);
+    }
+});
+
+test("xiaomi link starts a password link and sends the owner to the phone", () => {
+    // The CLI POSTs no body, so the routes start the password method: there is
+    // no QR loginUrl to print, and the owner must finish on the phone.
+    const instructions = xiaomiLinkInstructions();
+    assert.match(instructions, /teléfono/);
+    assert.match(instructions, /usuario y clave/);
+    assert.match(instructions, /Esta PC no recibe la clave/);
+    assert.equal(instructions.includes("http"), false, "no URL is printed");
+
+    // needs_credentials is a live state the poll must wait through, with its own
+    // Spanish line instead of the raw state key or an undefined label.
+    const waiting = formatXiaomiLink({
+        linkId: "xln-abc123def456",
+        method: "password",
+        state: "needs_credentials",
+        regionsDone: 0,
+        regionsTotal: 8,
+        deviceCount: 0,
+    });
+    assert.match(waiting, /teléfono/);
+    assert.equal(waiting.includes("needs_credentials"), false);
+    assert.equal(waiting.includes("undefined"), false);
+});
+
+test("formatDeviceList keeps the 10 columns and tolerates older 8-column phones (T5)", () => {
+    const ten = [
+        "xiaomi:1\tPurificador\txiaomi\t192.168.1.20\txiaomi-miio\t0\tLiving\tPurificador grande\t" +
+            "zhimi.airp.mb5\tpower=on|off;mode=0:Automático,1:Dormir;sensors=temperature,filter-life-level",
+        "lg-tv-1a2b3c\tTele grande\ttv\t192.168.1.30\tlg-webos\t1\tLiving\t-\tOLED55\tvolume,power",
+    ].join("\n");
+    assert.equal(formatDeviceList(ten), ten);
+
+    // An older phone sends only the 8 columns: model and controls read as "-".
+    const eight = "lg-tv-1a2b3c\tTele grande\ttv\t192.168.1.30\tlg-webos\t1\tLiving\t-";
+    assert.equal(
+        formatDeviceList(eight),
+        eight + "\t-\t-",
+    );
+
+    // Blank lines are dropped; a row with fewer than 8 fields is left alone.
+    assert.equal(
+        formatDeviceList("\n" + eight + "\n\n"),
+        eight + "\t-\t-",
+    );
+    assert.equal(formatDeviceList(""), "");
+    assert.equal(formatDeviceList(null), "");
 });
 
 test("parseArgs handles reply and open-alert (alert-actions T1)", () => {

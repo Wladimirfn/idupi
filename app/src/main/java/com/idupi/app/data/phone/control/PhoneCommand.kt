@@ -126,6 +126,8 @@ sealed interface PhoneCommand {
         val code: String? = null,
         /** `adb-shell`: one shell command on the TV. */
         val cmd: String? = null,
+        /** `get`: sensor key (`temperature`, `humidity`...), null for all. */
+        val sensor: String? = null,
         val approval: CommandApproval? = null,
     ) : PhoneCommand
 

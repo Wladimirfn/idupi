@@ -47,6 +47,19 @@ class MiBeaconCryptoTest {
     }
 
     @Test
+    fun `a plaintext S200 measurement is refused`() {
+        // A plaintext 0x4E16 object is an injected reading: the S200 always
+        // encrypts it, so it must never reach a measurement.
+        val plaintext = hex(
+            "7051" + "4c04" + "2a" +
+                "ffeeddccbbaa" + "00" +
+                "164e0901511800008a1b1169",
+        )
+
+        assertNull(MiBeaconCrypto.read(plaintext, address, bindkey))
+    }
+
+    @Test
     fun `the weight object decodes profile weight and timestamp`() {
         val payload = hex("164e0901511800008a1b1169")
 

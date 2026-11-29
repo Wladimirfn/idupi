@@ -335,4 +335,68 @@ class DevicesCommandParserTest {
         assertEquals("apr-1", command.approval?.approvalId)
         assertEquals("device", command.approval?.category)
     }
+
+    @Test
+    fun `get takes an id and an optional sensor key`() {
+        val all = devices(""""action":"get","id":"xiaomi:305419896"""")
+        assertEquals("get", all.action)
+        assertEquals("xiaomi:305419896", all.deviceId)
+        assertNull(all.sensor)
+
+        val one = devices(""""action":"get","id":"xiaomi:1","sensor":"humidity"""")
+        assertEquals("humidity", one.sensor)
+
+        assertEquals(
+            "falta el id",
+            invalid("""{"id":"phc-1","type":"devices","args":{"action":"get"}}""").error,
+        )
+        assertEquals(
+            "sensor inválido",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"get","id":"xiaomi:1","sensor":"a"}}""").error,
+        )
+        assertEquals(
+            "sensor inválido",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"get","id":"xiaomi:1","sensor":"temperatura del aire"}}""").error,
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"get","id":"xiaomi:1","room":"Living"}}""").error,
+        )
+    }
+
+    @Test
+    fun `a sensor is only accepted by get`() {
+        assertEquals(
+            "argumento no permitido",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"list","sensor":"humidity"}}""").error,
+        )
+        assertEquals(
+            "argumento no permitido",
+            invalid("""{"id":"phc-1","type":"devices","args":""" +
+                """{"action":"do","id":"x","do":{"action":"power"},"sensor":"humidity"}}""").error,
+        )
+    }
+
+    @Test
+    fun `the Xiaomi actions ride the existing do shape`() {
+        for (action in listOf(
+            "power",
+            "mode",
+            "fan_level",
+            "brightness",
+            "target_temperature",
+            "action",
+        )) {
+            val command = devices(
+                """"action":"do","id":"xiaomi:1","do":{"action":"$action","value":"2"}"""
+            )
+            assertEquals("do", command.action)
+            assertEquals(action, command.doAction)
+            assertEquals("2", command.doValue)
+        }
+    }
 }

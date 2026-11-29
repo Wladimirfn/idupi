@@ -536,6 +536,38 @@ test("devices list/scan are free and pair/pin/do are the device category (lan-de
     );
 });
 
+test("devices get is free and every Xiaomi do keeps the device category (T5)", () => {
+    // Reading sensors changes nothing, like list/scan.
+    for (const args of [
+        { action: "get", id: "xiaomi:1" },
+        { action: "get", id: "xiaomi:1", sensor: "relative-humidity" },
+    ]) {
+        const verdict = classifyCommand({ type: "devices", args });
+        assert.equal(verdict.gated, false, JSON.stringify(args));
+        assert.equal(verdict.reason, "free", JSON.stringify(args));
+    }
+
+    // Every new Xiaomi do action keeps the existing device approval category:
+    // auto-approved inside an owner turn, waiting outside one.
+    for (const doAction of [
+        "power",
+        "mode",
+        "fan_level",
+        "brightness",
+        "target_temperature",
+        "action",
+    ]) {
+        const verdict = classifyCommand({
+            type: "devices",
+            args: { action: "do", id: "xiaomi:1", do: { action: doAction, value: "1" } },
+        });
+        assert.equal(verdict.gated, true, doAction);
+        assert.equal(verdict.category, "device", doAction);
+        assert.equal(verdict.reason, RISK_REASONS.deviceControl, doAction);
+        assert.equal(verdict.target, "xiaomi:1", doAction);
+    }
+});
+
 test("shell disable and uninstall are destructive with their own reason", () => {
     for (const action of ["disable", "uninstall"]) {
         const verdict = classifyCommand({

@@ -38,9 +38,17 @@ import com.idupi.app.data.lan.care.CareNeed
 import com.idupi.app.data.lan.care.CareOption
 import com.idupi.app.data.lan.care.CareRisk
 import com.idupi.app.data.lan.wireName
+import com.idupi.app.data.xiaomi.miio.MiotControl
+import com.idupi.app.data.xiaomi.miio.MiotControlKind
+import com.idupi.app.data.xiaomi.miio.MiotOption
+import com.idupi.app.data.xiaomi.miio.MiotRange
+import com.idupi.app.data.xiaomi.miio.MiotValues
+import com.idupi.app.data.xiaomi.miio.XiaomiDeviceController
 import com.idupi.app.viewmodel.HomeRemoteState
 import com.idupi.app.viewmodel.HomeSheetState
 import com.idupi.app.viewmodel.HomeViewModel
+import com.idupi.app.viewmodel.XiaomiControlValue
+import com.idupi.app.viewmodel.XiaomiSheetState
 import com.idupi.app.ui.theme.AppShapes
 import com.idupi.app.ui.theme.AppSpacing
 import com.idupi.app.ui.theme.AppTypography
@@ -52,6 +60,8 @@ import com.idupi.app.ui.theme.StatusConnected
 import com.idupi.app.ui.theme.StatusError
 import com.idupi.app.ui.theme.TextPrimary
 import com.idupi.app.ui.theme.TextSecondary
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Hogar (home-control T2): every Wi-Fi device with its room, nickname and
@@ -177,6 +187,7 @@ fun HomeScreen(
             } else {
                 HomeDeviceList(
                     groups = ui.groups,
+                    cloudOnly = ui.xiaomiCloudOnly,
                     onOpen = viewModel::open,
                     modifier = Modifier.weight(1f),
                 )
@@ -191,6 +202,7 @@ fun HomeScreen(
 @Composable
 private fun HomeDeviceList(
     groups: List<HomeGroup>,
+    cloudOnly: Set<String>,
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -209,15 +221,20 @@ private fun HomeDeviceList(
                 )
             }
             items(group.devices, key = { it.device.id }) { home ->
-                HomeDeviceRow(home, onOpen = { onOpen(home.device.id) })
+                HomeDeviceRow(
+                    home = home,
+                    cloudOnly = home.device.id in cloudOnly,
+                    onOpen = { onOpen(home.device.id) },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun HomeDeviceRow(home: HomeDevice, onOpen: () -> Unit) {
-    val status = homeStatus(home.device)
+private fun HomeDeviceRow(home: HomeDevice, cloudOnly: Boolean, onOpen: () -> Unit) {
+    val status = homeStatus(home.device, cloudOnly)
+    val isXiaomi = home.device.kind == LanKind.XIAOMI
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -234,7 +251,11 @@ private fun HomeDeviceRow(home: HomeDevice, onOpen: () -> Unit) {
             Icon(
                 lanKindIcon(home.device.kind),
                 contentDescription = null,
-                tint = if (status == "vinculado") StatusConnected else TextSecondary,
+                tint = when {
+                    isXiaomi -> PrimaryIndigo
+                    status == "vinculado" -> StatusConnected
+                    else -> TextSecondary
+                },
                 modifier = Modifier.size(28.dp),
             )
             Spacer(modifier = Modifier.width(AppSpacing.md))
@@ -247,7 +268,12 @@ private fun HomeDeviceRow(home: HomeDevice, onOpen: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${home.room ?: "Sin habitación"} · ${home.device.ip}",
+                    text = "${home.room ?: "Sin habitación"} · " +
+                        if (isXiaomi) {
+                            home.device.model ?: "Xiaomi"
+                        } else {
+                            home.device.ip
+                        },
                     style = AppTypography.bodySmall,
                     color = TextSecondary,
                 )
@@ -256,8 +282,8 @@ private fun HomeDeviceRow(home: HomeDevice, onOpen: () -> Unit) {
                 text = status,
                 style = AppTypography.bodySmall,
                 color = when (status) {
-                    "vinculado" -> StatusConnected
-                    "sin control" -> TextSecondary
+                    "vinculado", "Xiaomi" -> StatusConnected
+                    "sin control", "solo nube" -> TextSecondary
                     else -> StatusError
                 },
             )
@@ -272,7 +298,9 @@ private fun HomeDeviceRow(home: HomeDevice, onOpen: () -> Unit) {
     }
 }
 
-private fun homeStatus(device: LanDevice): String = when {
+private fun homeStatus(device: LanDevice, cloudOnly: Boolean): String = when {
+    device.kind == LanKind.XIAOMI && (cloudOnly || !device.paired) -> "solo nube"
+    device.kind == LanKind.XIAOMI -> "Xiaomi"
     device.driver == null -> "sin control"
     device.paired -> "vinculado"
     else -> "sin vincular"
@@ -301,6 +329,10 @@ private fun HomeSheetHost(viewModel: HomeViewModel) {
             onRevertCare = viewModel::revertCare,
             onAdbPair = { port, code -> viewModel.pairAdb(port, code) },
             onAdbConnect = viewModel::connectAdb,
+            onRefreshXiaomi = viewModel::refreshXiaomi,
+            onToggleXiaomiPower = viewModel::toggleXiaomiPower,
+            onSetXiaomi = viewModel::setXiaomi,
+            onRunXiaomiAction = viewModel::runXiaomiAction,
         )
     }
 }
@@ -318,6 +350,10 @@ private fun HomeDeviceSheet(
     onRevertCare: (String) -> Unit,
     onAdbPair: (Int, String) -> Unit,
     onAdbConnect: (Int?) -> Unit,
+    onRefreshXiaomi: () -> Unit,
+    onToggleXiaomiPower: (MiotControl, Boolean) -> Unit,
+    onSetXiaomi: (MiotControl, JsonElement) -> Unit,
+    onRunXiaomiAction: (MiotControl) -> Unit,
 ) {
     var newRoomDialog by remember { mutableStateOf(false) }
     var explainKey by remember(sheet.device.device.id) { mutableStateOf<String?>(null) }
@@ -345,130 +381,145 @@ private fun HomeDeviceSheet(
                     color = TextPrimary,
                 )
                 Text(
-                    "${sheet.device.device.ip} · ${driverLabel(sheet.driverId, sheet.driverUntested)}",
+                    if (sheet.xiaomi != null) {
+                        "Xiaomi · ${sheet.xiaomi.model}"
+                    } else {
+                            "${sheet.device.device.ip} · " +
+                                driverLabel(sheet.driverId, sheet.driverUntested)
+                        },
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                }
+            }
+
+            HomeRemoteStatus(sheet)
+
+            var nickname by remember(sheet.device.device.id, sheet.nickname) {
+                mutableStateOf(sheet.nickname.orEmpty())
+            }
+            OutlinedTextField(
+                value = nickname,
+                onValueChange = { if (it.length <= 40) nickname = it },
+                label = { Text("Apodo", style = AppTypography.bodySmall) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            TextButton(
+                onClick = { onSetNickname(nickname) },
+                enabled = nickname.isNotBlank() && nickname != sheet.nickname,
+            ) {
+                Text("Guardar apodo", style = AppTypography.bodySmall, color = PrimaryIndigo)
+            }
+
+            Text("Habitación", style = AppTypography.titleSmall, color = TextSecondary)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                item {
+                    FilterChip(
+                        selected = sheet.room == null,
+                        onClick = { onSetRoom(null) },
+                        label = { Text("Sin habitación", style = AppTypography.bodySmall) },
+                    )
+                }
+                items(sheet.rooms, key = { "room-$it" }) { room ->
+                    FilterChip(
+                        selected = sheet.room == room,
+                        onClick = { onSetRoom(room) },
+                        label = { Text(room, style = AppTypography.bodySmall) },
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = false,
+                        onClick = { newRoomDialog = true },
+                        label = { Text("Nueva habitación", style = AppTypography.bodySmall) },
+                    )
+                }
+            }
+
+            if (sheet.xiaomi != null) {
+                XiaomiCard(
+                    state = sheet.xiaomi,
+                    onRefresh = onRefreshXiaomi,
+                    onTogglePower = onToggleXiaomiPower,
+                    onSet = onSetXiaomi,
+                    onAction = onRunXiaomiAction,
+                )
+            } else {
+            when {
+                sheet.driverId == null -> Text(
+                    "Este equipo está en tu Wi-Fi, pero IDUPI todavía no tiene control para él.",
                     style = AppTypography.bodySmall,
                     color = TextSecondary,
                 )
-            }
-        }
-
-        HomeRemoteStatus(sheet)
-
-        var nickname by remember(sheet.device.device.id, sheet.nickname) {
-            mutableStateOf(sheet.nickname.orEmpty())
-        }
-        OutlinedTextField(
-            value = nickname,
-            onValueChange = { if (it.length <= 40) nickname = it },
-            label = { Text("Apodo", style = AppTypography.bodySmall) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        TextButton(
-            onClick = { onSetNickname(nickname) },
-            enabled = nickname.isNotBlank() && nickname != sheet.nickname,
-        ) {
-            Text("Guardar apodo", style = AppTypography.bodySmall, color = PrimaryIndigo)
-        }
-
-        Text("Habitación", style = AppTypography.titleSmall, color = TextSecondary)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
-            item {
-                FilterChip(
-                    selected = sheet.room == null,
-                    onClick = { onSetRoom(null) },
-                    label = { Text("Sin habitación", style = AppTypography.bodySmall) },
-                )
-            }
-            items(sheet.rooms, key = { "room-$it" }) { room ->
-                FilterChip(
-                    selected = sheet.room == room,
-                    onClick = { onSetRoom(room) },
-                    label = { Text(room, style = AppTypography.bodySmall) },
-                )
-            }
-            item {
-                FilterChip(
-                    selected = false,
-                    onClick = { newRoomDialog = true },
-                    label = { Text("Nueva habitación", style = AppTypography.bodySmall) },
-                )
-            }
-        }
-
-        when {
-            sheet.driverId == null -> Text(
-                "Este equipo está en tu Wi-Fi, pero IDUPI todavía no tiene control para él.",
-                style = AppTypography.bodySmall,
-                color = TextSecondary,
-            )
-            sheet.requiresPairing && !sheet.device.device.paired -> {
-                Button(
-                    onClick = onPair,
-                    enabled = !sheet.pairing,
-                    shape = AppShapes.button,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryIndigo,
-                        contentColor = SlateBg,
-                    ),
-                ) {
-                    Text(
-                        if (sheet.pairing) "Vinculando…" else "Vincular",
-                        style = AppTypography.bodySmall,
-                    )
-                }
-                if (sheet.pinRequired) {
-                    var pin by remember(sheet.device.device.id) { mutableStateOf("") }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+                sheet.requiresPairing && !sheet.device.device.paired -> {
+                    Button(
+                        onClick = onPair,
+                        enabled = !sheet.pairing,
+                        shape = AppShapes.button,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PrimaryIndigo,
+                            contentColor = SlateBg,
+                        ),
                     ) {
-                        OutlinedTextField(
-                            value = pin,
-                            onValueChange = { raw ->
-                                pin = raw.filter {
-                                    it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
-                                }.uppercase().take(8)
-                            },
-                            label = { Text("PIN", style = AppTypography.bodySmall) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
+                        Text(
+                            if (sheet.pairing) "Vinculando…" else "Vincular",
+                            style = AppTypography.bodySmall,
                         )
-                        TextButton(
-                            onClick = { onPinSubmit(pin) },
-                            enabled = pin.length in 4..8 && !sheet.pinSubmitting,
+                    }
+                    if (sheet.pinRequired) {
+                        var pin by remember(sheet.device.device.id) { mutableStateOf("") }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
                         ) {
-                            Text(
-                                if (sheet.pinSubmitting) "Enviando…" else "Enviar PIN",
-                                style = AppTypography.bodySmall,
-                                color = PrimaryIndigo,
+                            OutlinedTextField(
+                                value = pin,
+                                onValueChange = { raw ->
+                                    pin = raw.filter {
+                                        it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
+                                    }.uppercase().take(8)
+                                },
+                                label = { Text("PIN", style = AppTypography.bodySmall) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
                             )
+                            TextButton(
+                                onClick = { onPinSubmit(pin) },
+                                enabled = pin.length in 4..8 && !sheet.pinSubmitting,
+                            ) {
+                                Text(
+                                    if (sheet.pinSubmitting) "Enviando…" else "Enviar PIN",
+                                    style = AppTypography.bodySmall,
+                                    color = PrimaryIndigo,
+                                )
+                            }
                         }
                     }
                 }
+                else -> Text(
+                    "Vinculado",
+                    style = AppTypography.bodySmall,
+                    color = StatusConnected,
+                )
             }
-            else -> Text(
-                "Vinculado",
-                style = AppTypography.bodySmall,
-                color = StatusConnected,
-            )
-        }
 
-        if (sheet.driverId != null) {
-            HomeRemote(
-                sheet = sheet,
-                enabled = sheet.device.device.paired || !sheet.requiresPairing,
-                onRun = onRun,
-            )
-        }
+            if (sheet.driverId != null) {
+                HomeRemote(
+                    sheet = sheet,
+                    enabled = sheet.device.device.paired || !sheet.requiresPairing,
+                    onRun = onRun,
+                )
+            }
 
-        if (sheet.careOptions.isNotEmpty()) {
-            Divider(color = SlateBorder)
-            CareSection(
-                options = sheet.careOptions,
-                onOpen = { option -> explainKey = option.key },
-            )
+            if (sheet.careOptions.isNotEmpty()) {
+                Divider(color = SlateBorder)
+                CareSection(
+                    options = sheet.careOptions,
+                    onOpen = { option -> explainKey = option.key },
+                )
+            }
         }
     }
 
@@ -491,6 +542,228 @@ private fun HomeDeviceSheet(
             onAdbPair = onAdbPair,
             onAdbConnect = onAdbConnect,
             onDismiss = { explainKey = null },
+        )
+    }
+}
+
+/**
+ * The auto-built Xiaomi card (T2): switch, value-list chips, range sliders,
+ * sensor rows and spec actions. Everything comes from the MiOT spec; no model
+ * is hardcoded here.
+ */
+@Composable
+private fun XiaomiCard(
+    state: XiaomiSheetState,
+    onRefresh: () -> Unit,
+    onTogglePower: (MiotControl, Boolean) -> Unit,
+    onSet: (MiotControl, JsonElement) -> Unit,
+    onAction: (MiotControl) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(modifier = Modifier.weight(1f)) {
+                if (state.loading) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            color = PrimaryIndigo,
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(modifier = Modifier.width(AppSpacing.sm))
+                        Text(
+                            "Leyendo el equipo…",
+                            style = AppTypography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                } else {
+                    Text(
+                        state.message.takeIf { !state.cloudOnly }.orEmpty()
+                            .ifBlank { if (state.local) "En tu Wi-Fi" else " " },
+                        style = AppTypography.bodySmall,
+                        color = if (state.failed) StatusError else TextSecondary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            TextButton(
+                onClick = onRefresh,
+                enabled = !state.loading && state.busyKey == null,
+            ) {
+                Text("Actualizar", style = AppTypography.bodySmall, color = PrimaryIndigo)
+            }
+        }
+
+        if (state.cloudOnly) {
+            Text(
+                XiaomiDeviceController.CLOUD_ONLY,
+                style = AppTypography.bodyLarge,
+                color = TextPrimary,
+            )
+            Text(
+                "Este equipo no respondió en tu Wi-Fi. El control por la nube llega más " +
+                    "adelante; mientras tanto puedes seguir usándolo desde la app de Xiaomi.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary,
+            )
+            return@Column
+        }
+
+        val device = state.device ?: return@Column
+        val enabled = !state.loading && state.busyKey == null
+
+        device.control(MiotControlKind.POWER)?.let { control ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(control.label, style = AppTypography.bodySmall, color = TextPrimary)
+                    Text(
+                        state.valueOf(control)?.text ?: "-",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                }
+                Switch(
+                    checked = state.isOn(control),
+                    onCheckedChange = { onTogglePower(control, it) },
+                    enabled = enabled && control.writable,
+                )
+            }
+        }
+
+        device.control(MiotControlKind.MODE)?.let { control ->
+            XiaomiControl(control, state, enabled, onSet)
+        }
+        device.control(MiotControlKind.FAN_LEVEL)?.let { control ->
+            XiaomiControl(control, state, enabled, onSet)
+        }
+        device.control(MiotControlKind.BRIGHTNESS)?.let { control ->
+            XiaomiControl(control, state, enabled, onSet)
+        }
+        device.control(MiotControlKind.TARGET_TEMPERATURE)?.let { control ->
+            XiaomiControl(control, state, enabled, onSet)
+        }
+        device.control(MiotControlKind.COLOR_TEMPERATURE)?.let { control ->
+            XiaomiControl(control, state, enabled, onSet)
+        }
+
+        val sensors = device.sensors.filter { state.values.containsKey(it.propertyKey) }
+        if (sensors.isNotEmpty()) {
+            Divider(color = SlateBorder)
+            Text("Sensores", style = AppTypography.titleSmall, color = TextSecondary)
+            sensors.forEach { control ->
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        control.label,
+                        style = AppTypography.bodySmall,
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        state.valueOf(control)?.text ?: "-",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                }
+            }
+        }
+
+        if (device.actions.isNotEmpty()) {
+            Divider(color = SlateBorder)
+            Text("Órdenes", style = AppTypography.titleSmall, color = TextSecondary)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                items(device.actions, key = { "xiaomi-action-${it.slug}" }) { control ->
+                    OutlinedButton(onClick = { onAction(control) }, enabled = enabled) {
+                        Text(control.label, style = AppTypography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        if (device.extras.isNotEmpty()) {
+            Text(
+                "Extras del fabricante: " + device.extras.joinToString(", ") { it.slug },
+                style = AppTypography.bodySmall,
+                color = TextSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** Chips for a value-list control, or a slider when the spec declares a range. */
+@Composable
+private fun XiaomiControl(
+    control: MiotControl,
+    state: XiaomiSheetState,
+    enabled: Boolean,
+    onSet: (MiotControl, JsonElement) -> Unit,
+) {
+    Text(control.label, style = AppTypography.titleSmall, color = TextSecondary)
+    if (control.options.isNotEmpty()) {
+        XiaomiOptions(control, state.selectedOption(control), enabled) { option ->
+            onSet(control, JsonPrimitive(option.value))
+        }
+    } else if (control.range != null) {
+        XiaomiRange(control, state.number(control), enabled) { value ->
+            MiotValues.forRange(control, value)?.let { onSet(control, it) }
+        }
+    } else {
+        Text(
+            state.valueOf(control)?.text ?: "-",
+            style = AppTypography.bodySmall,
+            color = TextSecondary,
+        )
+    }
+}
+
+@Composable
+private fun XiaomiOptions(
+    control: MiotControl,
+    selected: Long?,
+    enabled: Boolean,
+    onSelect: (MiotOption) -> Unit,
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+        items(control.options, key = { "${control.key}-${it.value}" }) { option ->
+            FilterChip(
+                selected = selected == option.value,
+                onClick = { onSelect(option) },
+                enabled = enabled,
+                label = { Text(option.label, style = AppTypography.bodySmall) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun XiaomiRange(
+    control: MiotControl,
+    value: Double?,
+    enabled: Boolean,
+    onSet: (Double) -> Unit,
+) {
+    val range = control.range ?: return
+    var pending by remember(control.propertyKey, value) {
+        mutableFloatStateOf((value ?: range.min).toFloat())
+    }
+    val unit = MiotValues.unitValue(control)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            MiotValues.formatNumber(pending.toDouble()) + (unit?.let { " $it" } ?: ""),
+            style = AppTypography.bodySmall,
+            color = TextSecondary,
+            modifier = Modifier.width(76.dp),
+        )
+        Slider(
+            value = pending,
+            onValueChange = { pending = it },
+            valueRange = range.min.toFloat()..range.max.toFloat(),
+            steps = range.sliderSteps(),
+            enabled = enabled && control.writable,
+            onValueChangeFinished = { onSet(pending.toDouble()) },
+            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -1053,5 +1326,6 @@ private fun lanKindIcon(kind: LanKind) = when (kind) {
     LanKind.SPEAKER -> Icons.Default.Speaker
     LanKind.ROUTER -> Icons.Default.Router
     LanKind.COMPUTER -> Icons.Default.Computer
+    LanKind.XIAOMI -> Icons.Default.DevicesOther
     LanKind.OTHER -> Icons.Default.DevicesOther
 }

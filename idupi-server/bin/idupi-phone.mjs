@@ -15,8 +15,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { HOST, resolvePort, resolveToken } from "../lib/term-cli.mjs";
 import { validateHostPort } from "../lib/adb-connection.mjs";
 import {
+    DEVICE_ACTION_SLUG_PATTERN,
     DEVICE_ACTIONS,
     DEVICE_ADB_CODE_PATTERN,
+    DEVICE_BRIGHTNESS_MAX,
+    DEVICE_BRIGHTNESS_MIN,
     DEVICE_CARE_OPS,
     DEVICE_DO_ACTIONS,
     DEVICE_DO_OPTIONAL_VALUE_ACTIONS,
@@ -27,6 +30,9 @@ import {
     DEVICE_PIN_PATTERN,
     DEVICE_PORT_MAX,
     DEVICE_PORT_MIN,
+    DEVICE_SENSOR_PATTERN,
+    DEVICE_TARGET_TEMPERATURE_MAX,
+    DEVICE_TARGET_TEMPERATURE_MIN,
     DEVICE_URL_PATTERN,
     GUARDIAN_ACTIONS,
     GUARDIAN_LEVELS,
@@ -98,8 +104,10 @@ Uso:
   idupi-phone guardian remove <paquete>
                                         Quita una app de la lista de vigiladas
   idupi-phone guardian run              Aplica ahora los niveles de la lista
-  idupi-phone devices list              Dispositivos de tu Wi-Fi (TVs, parlantes, players)
+  idupi-phone devices list              Dispositivos de tu Wi-Fi y Xiaomi (TVs, parlantes, players, luces)
   idupi-phone devices scan              Busca dispositivos nuevos en la Wi-Fi
+  idupi-phone devices get <id> [sensor]
+                                        Lee los sensores de un equipo Xiaomi (uno o todos)
   idupi-phone devices pair <id>         Vincula un dispositivo (acepta el aviso en la TV)
   idupi-phone devices pin <id> <pin>    Envía el PIN que muestra la TV (Android TV / Google TV)
   idupi-phone devices do <id> <acción> [valor]
@@ -107,7 +115,10 @@ Uso:
                                         volume_get, volume_up [pasos 1-50], volume_down [pasos 1-50],
                                         volume_set <0-100>, mute <on|off>,
                                         key <home|back|up|down|left|right|ok|play|pause|menu>,
-                                        launch <app>, open_url <url>, input <nombre>, info
+                                        launch <app>, open_url <url>, input <nombre>, info;
+                                        en equipos Xiaomi: power <on|off>, mode <n>,
+                                        fan_level <n>, brightness <1-100>,
+                                        target_temperature <16-32>, action <orden>
   idupi-phone devices set <id> [--room <sala>] [--nickname <nombre>]
                                         Etiqueta un dispositivo con su sala y/o nombre
   idupi-phone devices care <id> <options|info|updates|optimize>
@@ -143,6 +154,10 @@ Uso:
                                         Estado y emparejamiento de ADB inalámbrico
   idupi-phone log                       Últimos comandos
   idupi-phone approvals [--json]        Aprobaciones pendientes en el teléfono
+  idupi-phone xiaomi link               Vincula tu cuenta Xiaomi con ayuda de la PC
+                                        (abre el enlace en el teléfono; nunca imprime
+                                        tokens ni claves)
+  idupi-phone xiaomi status [--json]    Estado del enlace Xiaomi en curso
   idupi-phone help                      Muestra esta ayuda
 
 El control debe estar activo en la app: permiso de accesibilidad e interruptor
@@ -334,6 +349,7 @@ export function parseArgs(argv = []) {
 
     if (head === "calendar") return parseCalendarArgs(rest);
     if (head === "health") return parseHealthArgs(rest);
+    if (head === "xiaomi") return parseXiaomiArgs(rest);
 
     if (Object.prototype.hasOwnProperty.call(GLOBAL_SHORTCUTS, head)) {
         if (rest.length > 0) {
@@ -375,6 +391,7 @@ const GUARDIAN_USAGE =
 
 const DEVICES_USAGE =
     "Uso: idupi-phone devices list | idupi-phone devices scan | " +
+    "idupi-phone devices get <id> [sensor] | " +
     "idupi-phone devices pair <id> | " +
     "idupi-phone devices pin <id> <pin> | " +
     "idupi-phone devices do <id> <" + DEVICE_DO_ACTIONS.join("|") + "> [valor] | " +
@@ -517,6 +534,23 @@ function isValidDeviceValue(action, value) {
             return DEVICE_KEYS.includes(value);
         case "open_url":
             return DEVICE_URL_PATTERN.test(value);
+        case "power":
+            return value === "on" || value === "off";
+        case "mode":
+            // A mode number from the device's value-list.
+            return /^\d{1,3}$/.test(value);
+        case "fan_level":
+            return /^\d{1,3}$/.test(value);
+        case "brightness":
+            return /^\d{1,3}$/.test(value) &&
+                Number(value) >= DEVICE_BRIGHTNESS_MIN &&
+                Number(value) <= DEVICE_BRIGHTNESS_MAX;
+        case "target_temperature":
+            return /^\d{1,2}$/.test(value) &&
+                Number(value) >= DEVICE_TARGET_TEMPERATURE_MIN &&
+                Number(value) <= DEVICE_TARGET_TEMPERATURE_MAX;
+        case "action":
+            return DEVICE_ACTION_SLUG_PATTERN.test(value);
         default:
             // launch / input: any bounded label.
             return true;
@@ -563,6 +597,18 @@ function parseDevicesArgs(rest) {
         const id = deviceId(tail[0]);
         if (id === null) return fail();
         return { command: "devices", action: "pair", id };
+    }
+    if (action === "get") {
+        // get <id> [sensor]: the optional sensor is one 2..40 char key.
+        if (tail.length < 1 || tail.length > 2) return fail();
+        const id = deviceId(tail[0]);
+        if (id === null) return fail();
+        const parsed = { command: "devices", action: "get", id };
+        if (tail.length === 2) {
+            if (!DEVICE_SENSOR_PATTERN.test(tail[1])) return fail();
+            parsed.sensor = tail[1];
+        }
+        return parsed;
     }
     if (action === "pin") {
         if (tail.length !== 2) return fail();
@@ -1020,6 +1066,30 @@ function parseHealthAdbArgs(tail) {
     return { command: "help", error: HEALTH_USAGE };
 }
 
+const XIAOMI_USAGE = "Uso: idupi-phone xiaomi link | idupi-phone xiaomi status [--json]";
+
+/**
+ * `xiaomi link` starts a PC-assisted account link; `xiaomi status` reports the
+ * one in flight. Neither prints a token or a key: `link` prints the URL the
+ * phone must open and then polls the state until it is ready/failed.
+ */
+function parseXiaomiArgs(rest) {
+    const args = Array.isArray(rest) ? rest : [];
+    const [action, ...tail] = args;
+    if (action === "link") {
+        if (tail.length > 0) return { command: "help", error: XIAOMI_USAGE };
+        return { command: "xiaomi", action: "link" };
+    }
+    if (action === "status") {
+        if (tail.length === 0) return { command: "xiaomi", action: "status", json: false };
+        if (tail.length === 1 && tail[0] === "--json") {
+            return { command: "xiaomi", action: "status", json: true };
+        }
+        return { command: "help", error: XIAOMI_USAGE };
+    }
+    return { command: "help", error: XIAOMI_USAGE };
+}
+
 // --- pure formatting -------------------------------------------------------
 
 /** One decimal, binary units. Invalid input degrades to "?". */
@@ -1235,6 +1305,30 @@ export function formatCommandResult(command) {
     }
 }
 
+/**
+ * Normalizes the `result.text` of a `devices list`/`scan` command.
+ *
+ * The current phone sends 10 tab columns
+ * (`id, name, kind, ip, driver, paired, room, nickname, model, controls`).
+ * Older phones send only the first 8; the missing model/controls become `-`
+ * so the number of columns is stable for the agent either way. Blank lines are
+ * dropped; a row with fewer than 8 fields is left exactly as the phone sent it.
+ */
+export function formatDeviceList(text) {
+    if (typeof text !== "string" || text.length === 0) return "";
+    const rows = [];
+    for (const line of text.split(/\r?\n/)) {
+        if (line.trim().length === 0) continue;
+        const fields = line.split("\t");
+        if (fields.length === 8) {
+            rows.push(line + "\t-\t-");
+        } else {
+            rows.push(line);
+        }
+    }
+    return rows.join("\n");
+}
+
 /** Recent-command log from GET /api/v1/phone/commands. */
 export function formatCommandList(commands) {
     if (!Array.isArray(commands) || commands.length === 0) return "No hay comandos.";
@@ -1341,6 +1435,58 @@ export function formatApprovals(payload, nowMs = Date.now()) {
         );
     }
     return lines.join("\n");
+}
+
+// --- Xiaomi link formatting (T9) -------------------------------------------
+
+const XIAOMI_STATE_LABELS = {
+    // A password link asks the phone to sign in; there is no URL to open on
+    // the PC side, so the CLI tells the owner to finish on the phone.
+    needs_credentials: "Esperando que escribas tu cuenta Xiaomi en el teléfono",
+    needs_code: "Esperando el código de verificación en el teléfono",
+    needs_captcha: "Esperando que resuelvas el captcha en el teléfono",
+    waiting: "Esperando que abras el enlace en el teléfono",
+    scanning: "Buscando tus dispositivos en Xiaomi",
+    ready: "Listo",
+    failed: "Falló",
+    expired: "El enlace venció",
+    claimed: "Los dispositivos ya se reclamaron",
+};
+
+/** The two lines `xiaomi link` prints before it starts polling. */
+export function xiaomiLinkInstructions() {
+    return (
+        "Vinculación de tu cuenta Xiaomi iniciada.\n" +
+        "Complétala en el teléfono: abre Ajustes > Cuentas > Xiaomi (o el aviso de IDUPI) " +
+        "y escribe tu usuario y clave ahí. Esta PC no recibe la clave.\n"
+    );
+}
+
+/**
+ * One-line status of a Xiaomi link. It reads only the state fields the status
+ * endpoint returns; a token, beaconkey or login URL never reaches this text.
+ */
+export function formatXiaomiLink(link) {
+    const value = link && typeof link === "object" ? link : {};
+    const state = String(value.state ?? "");
+    const label = XIAOMI_STATE_LABELS[state] || state || "Desconocido";
+    const done = Number.isInteger(value.regionsDone) ? value.regionsDone : 0;
+    const total = Number.isInteger(value.regionsTotal) ? value.regionsTotal : 0;
+    const count = Number.isInteger(value.deviceCount) ? value.deviceCount : 0;
+    const table = total > 0 ? `Regiones ${done}/${total}` : "";
+
+    if (state === "ready" || state === "claimed") {
+        const devices = count === 1 ? "1 dispositivo" : `${count} dispositivos`;
+        return `${label}: ${devices}.`;
+    }
+    if (state === "failed") {
+        const detail = typeof value.error === "string" && value.error ? value.error : "sin detalle";
+        return `${label}: ${detail}`;
+    }
+    if (state === "expired") {
+        return `${label}. Inicia la vinculación de nuevo.`;
+    }
+    return table ? `${label} (${table}).` : `${label}.`;
 }
 
 // --- calendar formatting (phone-calendar, T1) ------------------------------
@@ -2213,6 +2359,100 @@ async function runHealth(parsed) {
     fail("Comando de salud no reconocido.");
 }
 
+// --- Xiaomi link API calls (T9) -------------------------------------------
+
+const XIAOMI_POLL_INTERVAL_MS = 1_500;
+// The link TTL is 10 min; the CLI budget is a little longer so the last poll
+// always observes the terminal state instead of cutting off early.
+const XIAOMI_LINK_BUDGET_MS = 11 * 60 * 1000;
+
+/**
+ * Calls one Xiaomi link route. Never prints or logs a body that could carry a
+ * token: `link` and `status` only ever JSON-stringify the parsed status, whose
+ * shape has no secrets.
+ */
+async function xiaomiRequest(method, path, body) {
+    let res;
+    try {
+        res = await apiRequest(method, path, body, HTTP_TIMEOUT_MS);
+    } catch {
+        fail(serverUnreachable());
+    }
+    if (res.status === 401) fail(TOKEN_REJECTED);
+    return res;
+}
+
+async function fetchXiaomiStatus(id) {
+    const res = await xiaomiRequest("GET", `/api/v1/xiaomi/link/${encodeURIComponent(id)}`);
+    if (res.status === 404) fail("El enlace Xiaomi ya no existe en el servidor.");
+    if (res.status !== 200) fail(`IDUPI respondió HTTP ${res.status}.`);
+    if (!res.json || typeof res.json !== "object") {
+        fail("IDUPI devolvió una respuesta inesperada.");
+    }
+    return res.json;
+}
+
+async function runXiaomi(parsed) {
+    if (parsed.action === "status") {
+        const active = await xiaomiRequest("GET", "/api/v1/xiaomi/link/active");
+        if (active.status === 404) {
+            if (parsed.json) {
+                writeOut(JSON.stringify({ state: "none" }, null, 2) + "\n");
+            } else {
+                writeOut("No hay un enlace Xiaomi en curso.\n");
+            }
+            return;
+        }
+        if (active.status !== 200 || !active.json || typeof active.json !== "object") {
+            fail(`IDUPI respondió HTTP ${active.status}.`);
+        }
+        if (parsed.json) {
+            writeOut(JSON.stringify(active.json, null, 2) + "\n");
+            return;
+        }
+        writeOut(formatXiaomiLink(active.json) + "\n");
+        return;
+    }
+
+    if (parsed.action === "link") {
+        // `xiaomi link` starts a PASSWORD link: the phone signs in Xiaomi Home
+        // on the phone and posts the credentials to /credentials. There is no
+        // QR URL to print, so the CLI never reads `loginUrl` here (it POSTs no
+        // body, and the routes default to the password method).
+        const created = await xiaomiRequest("POST", "/api/v1/xiaomi/link");
+        if (created.status !== 201 || !created.json?.linkId) {
+            const detail = created.json && typeof created.json.error === "string"
+                ? `: ${created.json.error}`
+                : "";
+            fail(`No se pudo iniciar la vinculación (HTTP ${created.status})${detail}.`);
+        }
+        writeOut(xiaomiLinkInstructions());
+        writeOut("Esperando el inicio de sesión y la búsqueda de dispositivos...\n");
+
+        const deadline = Date.now() + XIAOMI_LINK_BUDGET_MS;
+        for (;;) {
+            const status = await fetchXiaomiStatus(created.json.linkId);
+            if (status.state === "ready") {
+                writeOut(formatXiaomiLink(status) + "\n");
+                writeOut("En el teléfono, entra en Ajustes > Cuentas > Xiaomi y toca Importar.\n");
+                return;
+            }
+            if (status.state === "failed") {
+                fail(formatXiaomiLink(status));
+            }
+            if (status.state === "expired" || status.state === "claimed") {
+                fail(formatXiaomiLink(status));
+            }
+            if (Date.now() >= deadline) {
+                fail("El enlace Xiaomi no terminó a tiempo. Inténtalo de nuevo.");
+            }
+            await sleep(XIAOMI_POLL_INTERVAL_MS);
+        }
+    }
+
+    fail("Comando de Xiaomi no reconocido.");
+}
+
 /**
  * Maps a parsed CLI command to the queue type and args. Pure so the CLI tests
  * cover the wire shape the agent's `settings` calls produce (T7).
@@ -2257,6 +2497,7 @@ export function actionFor(parsed) {
         case "devices": {
             const args = { action: parsed.action };
             if (parsed.id) args.id = parsed.id;
+            if (parsed.sensor) args.sensor = parsed.sensor;
             if (parsed.pin) args.pin = parsed.pin;
             if (parsed.room) args.room = parsed.room;
             if (parsed.nickname) args.nickname = parsed.nickname;
@@ -2354,6 +2595,11 @@ async function main() {
         return;
     }
 
+    if (parsed.command === "xiaomi") {
+        await runXiaomi(parsed);
+        return;
+    }
+
     const action = actionFor(parsed);
     if (!action) fail("Comando no reconocido.");
 
@@ -2376,6 +2622,18 @@ async function main() {
         }
         writeOut(text.endsWith("\n") ? text : text + "\n");
         return;
+    }
+
+    if (parsed.command === "devices" && (parsed.action === "list" || parsed.action === "scan")) {
+        // Normalize the device table so an older 8-column phone still reads as
+        // the 10 columns the agent expects (T5).
+        const text = finished.result && typeof finished.result === "object"
+            ? finished.result.text
+            : null;
+        if (typeof text === "string" && text.length > 0) {
+            writeOut(formatDeviceList(text) + "\n");
+            return;
+        }
     }
 
     writeOut(formatCommandResult(finished) + "\n");

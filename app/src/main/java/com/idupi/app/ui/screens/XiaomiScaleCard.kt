@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -58,9 +59,11 @@ import com.idupi.app.viewmodel.XiaomiScaleViewModel
 import java.util.Locale
 
 /**
- * "Pesa Xiaomi S200" (polish round T6): a passive MiBeacon listen flow with a
- * redacted capture sheet, an optional bindkey and a WeightRecord write only
- * after the owner confirms the reading against the scale display.
+ * "Pesa Xiaomi" (T3): one passive listen flow for every supported family
+ * (Mi Smart Scale, Body Composition, S200, S400/S400 Pro) with a redacted
+ * capture sheet, the per-MAC imported keys and a confirm-then-save weight.
+ *
+ * The card never shows a full MAC and never shows a key.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,7 +71,8 @@ fun XiaomiScaleCard(viewModel: XiaomiScaleViewModel) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var bindkeyInput by rememberSaveable { mutableStateOf("") }
+    // The bindkey is a secret: remember (never saveable) and clear after save.
+    var bindkeyInput by remember { mutableStateOf("") }
     var framesOpen by rememberSaveable { mutableStateOf(false) }
 
     val bluetoothPermission = rememberLauncherForActivityResult(
@@ -101,15 +105,15 @@ fun XiaomiScaleCard(viewModel: XiaomiScaleViewModel) {
                 .padding(AppSpacing.cardPadding),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
         ) {
-            Text("Pesa Xiaomi S200", style = AppTypography.titleMedium, color = TextPrimary)
+            Text("Pesa Xiaomi", style = AppTypography.titleMedium, color = TextPrimary)
             Text(
-                text = "Escucha los anuncios de la pesa mientras te pesas. IDUPI no se " +
-                    "conecta a ella: solo lee lo que transmite.",
+                text = "Escucha los anuncios de tu pesa Xiaomi mientras te pesas. " +
+                    "IDUPI no se conecta a ella: solo lee lo que transmite.",
                 style = AppTypography.bodySmall,
                 color = TextSecondary,
             )
 
-            if (state.hasBindkey) {
+            if (state.hasDefaultKey) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
@@ -145,7 +149,10 @@ fun XiaomiScaleCard(viewModel: XiaomiScaleViewModel) {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 TextButton(
-                    onClick = { viewModel.saveBindkey(bindkeyInput) },
+                    onClick = {
+                        viewModel.saveBindkey(bindkeyInput)
+                        bindkeyInput = ""
+                    },
                     contentPadding = PaddingValues(horizontal = AppSpacing.xs),
                 ) {
                     Text(
@@ -155,8 +162,27 @@ fun XiaomiScaleCard(viewModel: XiaomiScaleViewModel) {
                     )
                 }
             }
+            if (state.macKeys > 0) {
+                Text(
+                    text = "Claves importadas por MAC: ${state.macKeys}. Se usan antes que " +
+                        "el bindkey guardado.",
+                    style = AppTypography.labelSmall,
+                    color = TextSecondary,
+                )
+            }
             state.bindkeyMessage?.let { message ->
                 Text(message, style = AppTypography.labelSmall, color = TextSecondary)
+            }
+
+            state.detectedModel?.let { model ->
+                Text(
+                    text = "Modelo detectado: $model",
+                    style = AppTypography.bodySmall,
+                    color = PrimaryIndigo,
+                )
+            }
+            state.detectedNote?.let { note ->
+                Text(note, style = AppTypography.labelSmall, color = TextSecondary)
             }
 
             Row(
@@ -218,9 +244,45 @@ fun XiaomiScaleCard(viewModel: XiaomiScaleViewModel) {
                     style = AppTypography.metricHeadline,
                     color = TextPrimary,
                 )
+                measurement.unitNote?.let { unit ->
+                    Text(
+                        text = "La pesa lo mostró en libras: $unit",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                }
                 Text(
-                    text = "Perfil ${measurement.profile} · confirma contra la pantalla de la pesa.",
+                    text = buildString {
+                        append(measurement.family.displayName)
+                        measurement.profile?.let { append(" · perfil $it") }
+                        append(" · confirma contra la pantalla de la pesa")
+                    },
                     style = AppTypography.bodySmall,
+                    color = TextSecondary,
+                )
+                measurement.impedanceOhms?.let { ohms ->
+                    Text(
+                        text = "Impedancia: ${formatOhms(ohms)} Ω" + if (
+                            ScaleHealth.IMPEDANCE_RECORD_SUPPORTED
+                        ) {
+                            ""
+                        } else {
+                            " · solo en esta tarjeta (Health Connect no la guarda)"
+                        },
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                }
+                measurement.heartRateBpm?.let { bpm ->
+                    Text(
+                        text = "Pulso: $bpm lpm",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                }
+                Text(
+                    text = "Grasa corporal: próximamente",
+                    style = AppTypography.labelSmall,
                     color = TextSecondary,
                 )
                 Row(
@@ -229,7 +291,7 @@ fun XiaomiScaleCard(viewModel: XiaomiScaleViewModel) {
                 ) {
                     Button(
                         onClick = {
-                            healthPermission.launch(setOf(ScaleHealth.WEIGHT_WRITE_PERMISSION))
+                            healthPermission.launch(viewModel.requiredHealthPermissions())
                         },
                         enabled = state.healthConnectAvailable && !state.isSaving,
                         shape = AppShapes.button,
@@ -238,7 +300,10 @@ fun XiaomiScaleCard(viewModel: XiaomiScaleViewModel) {
                             contentColor = Color.White,
                         ),
                     ) {
-                        Text("Guardar en Salud", style = AppTypography.bodySmall)
+                        Text(
+                            text = if (state.isSaving) "Guardando…" else "Guardar en Salud",
+                            style = AppTypography.bodySmall,
+                        )
                     }
                     OutlinedButton(
                         onClick = viewModel::discardMeasurement,
@@ -334,8 +399,13 @@ private fun ScaleFramesSheet(
 private fun ScaleFrameRow(index: Int, frame: ScaleFrameRecord) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = "#${index + 1} · 0x${"%04X".format(frame.productId)} · " +
-                "fc 0x${"%04X".format(frame.frameControl)} · c=${frame.counter} · " +
+            text = "#${index + 1} · ${frame.source} · " +
+                (if (frame.source == "FE95") {
+                    "0x${"%04X".format(frame.productId)} · " +
+                        "fc 0x${"%04X".format(frame.frameControl)} · c=${frame.counter} · "
+                } else {
+                    ""
+                }) +
                 "${frame.length} B",
             style = AppTypography.labelSmall,
             color = TextPrimary,
@@ -357,3 +427,6 @@ private fun ScaleFrameRow(index: Int, frame: ScaleFrameRecord) {
 
 private fun formatScaleWeight(weightKg: Double): String =
     String.format(Locale.getDefault(), "%.2f", weightKg)
+
+private fun formatOhms(ohms: Double): String =
+    String.format(Locale.getDefault(), "%.1f", ohms)

@@ -21,6 +21,10 @@ enum class LanKind(val wire: String, val label: String) {
     @SerialName("computer")
     COMPUTER("computer", "Computadora"),
 
+    /** Imported Xiaomi Wi-Fi appliance controlled over miIO (T2). */
+    @SerialName("xiaomi")
+    XIAOMI("xiaomi", "Xiaomi"),
+
     @SerialName("other")
     OTHER("other", "Otro"),
     ;

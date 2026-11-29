@@ -314,7 +314,7 @@ object CommandParser {
                     args,
                     setOf(
                         "action", "id", "pin", "do", "room", "nickname",
-                        "op", "key", "host", "port", "code", "cmd",
+                        "op", "key", "host", "port", "code", "cmd", "sensor",
                     ) + APPROVAL_ARG_KEYS,
                 )?.let { return invalid(id, type, it) }
                 val action = args.string("action")?.takeIf { it.isNotBlank() }
@@ -330,6 +330,13 @@ object CommandParser {
                 val port = args.int("port") ?: args.string("port")?.toIntOrNull()
                 val code = args.string("code")?.trim()?.takeIf { it.isNotEmpty() }
                 val cmd = args.string("cmd")?.trim()?.takeIf { it.isNotEmpty() }
+                val sensor = args.string("sensor")?.trim()?.takeIf { it.isNotEmpty() }
+                if (sensor != null && !SENSOR_PATTERN.matches(sensor)) {
+                    return invalid(id, type, "sensor inválido")
+                }
+                if (action != "get" && sensor != null) {
+                    return invalid(id, type, "argumento no permitido")
+                }
                 val careAction = action in setOf(
                     "care", "explain", "apply", "revert",
                     "adb-pair", "adb-connect", "adb-shell",
@@ -464,6 +471,29 @@ object CommandParser {
                                 action,
                                 deviceId = target,
                                 cmd = command,
+                                approval = approval,
+                            )
+                        )
+                    }
+                    "get" -> {
+                        // Xiaomi sensors (T2): one device and an optional sensor key.
+                        val target = deviceId ?: return invalid(id, type, "falta el id")
+                        if (target.length > MAX_DEVICE_ID_CHARS) {
+                            return invalid(id, type, "id demasiado largo")
+                        }
+                        if (pin != null || doElement != null || room != null ||
+                            nickname != null || op != null || careKey != null ||
+                            host != null || port != null || code != null || cmd != null
+                        ) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Devices(
+                                id,
+                                expiresAt,
+                                action,
+                                deviceId = target,
+                                sensor = sensor,
                                 approval = approval,
                             )
                         )
@@ -977,6 +1007,7 @@ object CommandParser {
     private val PIN_PATTERN = Regex("^[0-9A-Fa-f]{4,8}$")
     private val ADB_CODE_PATTERN = Regex("^[0-9]{6}$")
     private val CARE_KEY_PATTERN = Regex("^[A-Za-z0-9._-]{1,80}$")
+    private val SENSOR_PATTERN = Regex("^[A-Za-z0-9._-]{2,40}$")
     private const val MAX_CONVERSATION_KEY_CHARS = 400
     private const val MAX_ALERT_ID_CHARS = 400
     private const val MAX_RECIPIENT_CHARS = 200

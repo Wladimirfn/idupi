@@ -13,6 +13,12 @@ data class WeightReading(
     val timestampSeconds: Long,
 )
 
+/** One object of a decrypted MiBeacon TLV payload. */
+data class MiObject(
+    val id: Int,
+    val data: ByteArray,
+)
+
 /**
  * MiBeacon v4/v5 AES-CCM decoding (polish round T6), following
  * `xiaomi-ble`'s `_decrypt_mibeacon_v4_v5` exactly:
@@ -45,13 +51,11 @@ object MiBeaconCrypto {
     ): WeightReading? {
         val header = MiBeacon.header(serviceData, address) ?: return null
         if (!header.hasObject) return null
+        // 0x4E16 is an encrypted object; a plaintext one is injected.
+        if (!header.encrypted) return null
 
-        val payload = if (header.encrypted) {
-            val key = bindkey?.takeIf { it.size == BINDKEY_BYTES } ?: return null
-            decrypt(serviceData, header, key) ?: return null
-        } else {
-            serviceData.copyOfRange(header.offset, serviceData.size)
-        }
+        val key = bindkey?.takeIf { it.size == BINDKEY_BYTES } ?: return null
+        val payload = decrypt(serviceData, header, key) ?: return null
         return decodeWeight(payload)
     }
 
@@ -92,29 +96,38 @@ object MiBeaconCrypto {
         }
     }
 
-    /** Walks the TLV payload and decodes the first 0x4E16 object. */
-    fun decodeWeight(payload: ByteArray): WeightReading? {
+    /**
+     * Walks the TLV payload and returns every complete object. A truncated
+     * trailing object is left out; callers that assemble fragments feed the
+     * returned object data only.
+     */
+    fun objects(payload: ByteArray): List<MiObject> {
+        val result = mutableListOf<MiObject>()
         var offset = 0
         while (payload.size >= offset + 3) {
             val objectId = MiBeacon.u16(payload, offset)
             val length = payload[offset + 2].toInt() and 0xFF
             val start = offset + 3
-            if (payload.size < start + length) return null
-            if (objectId == MiBeacon.OBJECT_WEIGHT && length == 9) {
-                val profile = payload[start].toInt() and 0xFF
-                val rawWeight = u32(payload, start + 1)
-                val timestamp = u32(payload, start + 5)
-                if (rawWeight > 0L) {
-                    return WeightReading(
-                        profile = profile,
-                        weightKg = rawWeight / 100.0,
-                        timestampSeconds = timestamp,
-                    )
-                }
-            }
+            if (payload.size < start + length) break
+            result += MiObject(objectId, payload.copyOfRange(start, start + length))
             offset = start + length
         }
-        return null
+        return result
+    }
+
+    /** Walks the TLV payload and decodes the first 0x4E16 object. */
+    fun decodeWeight(payload: ByteArray): WeightReading? {
+        val data = objects(payload)
+            .firstOrNull { it.id == MiBeacon.OBJECT_WEIGHT && it.data.size == 9 }
+            ?.data ?: return null
+        val profile = data[0].toInt() and 0xFF
+        val rawWeight = u32(data, 1)
+        if (rawWeight <= 0L) return null
+        return WeightReading(
+            profile = profile,
+            weightKg = rawWeight / 100.0,
+            timestampSeconds = u32(data, 5),
+        )
     }
 
     /** Stable Health Connect id for one S200 measurement. */

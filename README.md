@@ -14,6 +14,9 @@ En resumen:
 - **Terminales compartidas**: la misma sesión en el teléfono, en el navegador de la PC y en `idupi-term`.
 - **Entregas**: `idupi-push archivo.apk` en la PC → notificación en el teléfono → instalación con un toque.
 - **Dashboard y Procesos**: CPU, RAM, GPU, temperaturas, potencia, discos y todos los procesos de la PC.
+- **Hogar**: encuentra las teles y equipos de tu WiFi (LG webOS, Google/Android TV, Roku, Samsung) y los controla desde el teléfono: control remoto, volumen exacto, habitaciones y limpieza de publicidad.
+- **Xiaomi**: vincula tu cuenta una vez y controla purificadores, enchufes, ampolletas y otros equipos Xiaomi; la Pesa Xiaomi anota tu peso en Health Connect.
+- **Asistente del teléfono**: la burbuja responde alertas, envía mensajes, cuida la RAM del teléfono y ejecuta lo que le pides por voz.
 
 ## 📸 Capturas
 
@@ -31,8 +34,13 @@ En resumen:
   <img src="docs/assets/screenshots/remoto.jpg" width="160" alt="Pantalla remota" />
   <img src="docs/assets/screenshots/ajustes.jpg" width="160" alt="Ajustes" />
 </p>
+<p align="center">
+  <img src="docs/assets/screenshots/hogar.jpg" width="160" alt="Hogar" />
+  <img src="docs/assets/screenshots/control.jpg" width="160" alt="Control remoto de la tele" />
+  <img src="docs/assets/screenshots/xiaomi.jpg" width="160" alt="Vincular Xiaomi" />
+</p>
 
-<sub>Capturas reales de la versión 1.49. Los datos personales (rutas, nombre del equipo, IP y eventos de la agenda) están difuminados.</sub>
+<sub>Capturas reales de las versiones 1.49 y 2.05. Los datos personales (rutas, nombre del equipo, IPs, peso y eventos de la agenda) están difuminados.</sub>
 
 ## Requisitos
 
@@ -112,20 +120,21 @@ En la app:
 
 ## La app, pantalla por pantalla
 
-La app abre en **Terminales**; el resto de las pantallas se abren desde el menú lateral. El orden del menú es: Terminales, Entregas, Procesos, Dashboard, Proyectos, Alertas, Agenda, Salud, Escritorio Remoto y Ajustes.
+La app abre en **Terminales**; el resto de las pantallas se abren desde el menú lateral. El orden del menú es: Terminales, Entregas, Procesos, Dashboard, Hogar, Proyectos, Alertas, Agenda, Salud, Escritorio Remoto y Ajustes.
 
 | Pantalla | Qué hace |
 |----------|----------|
 | **Terminales** | Lista las terminales PTY vivas, crea nuevas y abre una a pantalla completa. |
-| **Entregas** | Muestra los APKs publicados desde la PC, con progreso de descarga e instalación. |
+| **Entregas** | Recibe cualquier archivo publicado desde la PC (APK, PDF, imágenes, video, zip): lo descarga, verifica y lo abre o instala. |
 | **Procesos** | Lista todos los procesos de la PC con búsqueda, filtros y opción de finalizar. |
 | **Dashboard** | Salud del PC en vivo: uso de CPU, RAM, GPU, temperaturas, potencia y discos. |
+| **Hogar** | Equipos de tu WiFi por habitación: control remoto de teles, volumen, cuidado de la tele y equipos Xiaomi con controles automáticos. |
 | **Proyectos** | Proyectos registrados en el servidor: activar, agregar y navegar archivos. |
 | **Alertas** | Mensajes de WhatsApp, correo y otras apps, con importancia, resumen y respuesta sugerida. |
 | **Agenda** | Calendario del teléfono (Google, Outlook, Samsung) en vista de lista, semana o mes, y propuestas del PC. |
-| **Salud** | Datos de salud y bienestar digital del día, tendencias de 7 días y resumen con IA. |
+| **Salud** | Datos de salud y bienestar digital del día, tendencias de 7 días, resumen con IA y la Pesa Xiaomi. |
 | **Escritorio Remoto** | Vista de la pantalla de la PC, trackpad, teclado, portapapeles y monitores. |
-| **Ajustes** | Conexión, tema, Alertas, asistente del teléfono, calendario, salud y comandos de la PC. |
+| **Ajustes** | Conexión, tema, Alertas, asistente del teléfono, calendario, salud, Cuentas (Xiaomi) y comandos de la PC. |
 
 ### Terminales
 
@@ -139,7 +148,7 @@ Cada terminal es un PTY real en la PC (ConPTY), no una consola simulada. Eso per
 
 ### Entregas
 
-`idupi-push archivo.apk` en la PC registra el APK, lo copia a `idupi-server/deliveries/` y lo publica para el teléfono. La app muestra una notificación **"APK lista"**; al tocarla se descarga el archivo, se verifica su SHA-256 y se abre el instalador.
+`idupi-push archivo` en la PC registra el archivo (APK, PDF, imagen, video, zip…), lo copia a `idupi-server/deliveries/` y lo publica para el teléfono. La app muestra una notificación; al tocarla se descarga el archivo, se verifica su SHA-256 y se guarda en `Descargas/IDUPI`. Los APK abren el instalador y el resto se abre o se comparte.
 
 Android siempre pide confirmación para instalar apps de origen desconocido: la instalación con un toque no omite ese paso. Se conservan las 10 entregas más recientes.
 
@@ -164,6 +173,14 @@ Lista todos los procesos del sistema, no solo los que administra el servidor. In
 - **Agenda**: calendarios del teléfono, eventos desde las alertas y propuestas del PC que se guardan solo si las apruebas.
 - **Salud**: Health Connect, bienestar digital y Huawei Health leído desde la PC. Ver la [Guía](docs/GUIA-CONFIGURACION.md#6-salud-y-bienestar).
 - **Escritorio Remoto**: monitores, vista en vivo, trackpad, entrada de teclado, portapapeles y ajuste de calidad.
+
+### Hogar y cuentas
+
+- **Hogar** busca los equipos de tu WiFi (mDNS y SSDP) y los ordena por habitación, con apodos. Controla teles **LG webOS**, **Google/Android TV** (Remote v2 con PIN), **Roku** y **Samsung** (estos dos sin probar aún en equipos reales): encendido, navegación, apps, volumen exacto y silencio.
+- **Cuidado de la tele**: opciones ordenadas por riesgo para quitar publicidad, desactivar Live Plus y limpiar el inicio, siempre con forma de revertir. IDUPI recomienda; tú decides.
+- **Cuentas → Xiaomi**: con **"Vincular con ayuda del PC"** escribes tu usuario y clave de Xiaomi en el teléfono, la PC ejecuta el [Xiaomi Cloud Tokens Extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor) oficial (hash verificado) y el teléfono importa tus equipos. La clave solo vive en memoria durante el inicio de sesión; las llaves de los equipos quedan cifradas en el teléfono. También puedes pegar el resultado del extractor o una llave a mano.
+- Los equipos Xiaomi WiFi se controlan **directo en tu red** (miio): los controles se arman solos desde la ficha MiOT de cada modelo (encendido, modos, ventilador, sensores, filtro). La **Pesa Xiaomi** lee Mi Scale, Body Composition, S200 y S400 por Bluetooth y guarda el peso en Health Connect cuando lo confirmas.
+- Todo esto también funciona por voz desde la burbuja: *"sube el volumen de la tele del cuarto a 30"*, *"pon el purificador en modo noche"*.
 
 ### Ajustes
 
@@ -238,6 +255,8 @@ Detalles, hashes y proceso de actualización: [`idupi-server/docs/sensors.md`](i
 - **Token fuera de la app**: la WebView de la terminal recibe los bytes por HTTP desde Kotlin; el token nunca llega al JavaScript de la página.
 - **Instalaciones verificadas**: las entregas se comprueban con SHA-256 antes de instalar; Android siempre pide confirmación para el sideload.
 - **Procesos protegidos**: finalizar procesos críticos del sistema está bloqueado en el servidor.
+- **Dinero siempre con aprobación**: cualquier toque o envío dentro de una app de banco o billetera espera tu aprobación por notificación, aunque se lo pidas al asistente.
+- **Cuentas sin claves guardadas**: la clave de Xiaomi nunca se guarda ni se registra; solo las llaves de tus equipos, cifradas con el Keystore de Android.
 - **Entrada remota opcional**: `IDUPI_REMOTE_INPUT=0` desactiva mouse y teclado remotos sin afectar la vista de pantalla.
 
 Política de privacidad completa: [`PRIVACY.md`](PRIVACY.md).

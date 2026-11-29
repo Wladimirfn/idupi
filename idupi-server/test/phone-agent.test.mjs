@@ -393,8 +393,64 @@ test("the prompt teaches the Wi-Fi devices playbook (lan-devices T4)", () => {
     // The allowlisted surface lists the new command and its actions.
     assert.match(
         prompt,
-        /devices \[list\|scan\|pair\|pin\|do\|set\|care\|explain\|apply\|revert\|adb-pair\|adb-connect\|adb-shell\]/,
+        /devices \[list\|scan\|get\|pair\|pin\|do\|set\|care\|explain\|apply\|revert\|adb-pair\|adb-connect\|adb-shell\]/,
     );
+});
+
+test("the prompt teaches the Xiaomi devices rules (T5)", () => {
+    const prompt = buildPhonePrompt({ text: "apaga el purificador", cliPath: CLI });
+
+    // The 10 columns are documented, and Xiaomi rows are identified by kind.
+    assert.match(
+        prompt,
+        /id<TAB>name<TAB>kind<TAB>ip<TAB>driver<TAB>paired<TAB>room<TAB>nickname<TAB>model<TAB>controls/,
+    );
+    assert.match(prompt, /kind=xiaomi/);
+    // Resolve the spoken device through list, room and nickname.
+    assert.match(prompt, /"el purificador"/);
+    // Read `controls` and send the NUMBER for mode, never the label.
+    assert.match(prompt, /controls/);
+    assert.match(prompt, /"modo noche"/);
+    assert.match(prompt, /send the number|NUMBER/);
+    // One `devices do` per request, and `devices get` before answering.
+    assert.match(prompt, /ONE `devices do`/);
+    assert.match(prompt, /`devices get <id> \[sensor\]`/);
+    assert.match(prompt, /"¿cómo está el aire\?"/);
+    assert.match(prompt, /"¿cuánto le queda al filtro\?"/);
+    // Neutral Spanish with the exact label from the device.
+    assert.match(prompt, /neutral|exact label/);
+
+    // The allowlisted surface lists get and the Xiaomi actions.
+    assert.match(
+        prompt,
+        /devices \[list\|scan\|get\|pair\|pin\|do\|set\|care\|explain\|apply\|revert\|adb-pair\|adb-connect\|adb-shell\]/,
+    );
+
+    // The existing TV rules stay intact.
+    assert.match(prompt, /Wi-Fi devices playbook/);
+    assert.match(prompt, /Never navigate the phone UI to control a TV/);
+    assert.match(prompt, /TV care playbook \(advisor rule, binding\)/);
+});
+
+test("the prompt teaches the PC-assisted account link (T9)", () => {
+    const prompt = buildPhonePrompt({ text: "vincula mi cuenta Xiaomi", cliPath: CLI });
+
+    // The account-link playbook names the exact trigger phrases.
+    assert.match(prompt, /Xiaomi account link playbook/);
+    assert.match(prompt, /"vincula mi cuenta Xiaomi"/);
+    assert.match(prompt, /"conecta Xiaomi"/);
+    // The agent runs the one CLI command, tells the owner to open the link on
+    // the phone, then waits and reports the count.
+    assert.match(prompt, /run `xiaomi link`/);
+    assert.match(prompt, /open the link that arrives on the phone/i);
+    assert.match(prompt, /wait .*ready/i);
+    assert.match(prompt, /report the device count|how many devices/i);
+    // It is owner-only, so it runs in the owner's turn like any non-money step.
+    assert.match(prompt, /owner-only/);
+    // The allowlist lists the new command.
+    assert.match(prompt, /xiaomi \[link\|status\]/);
+    // The link is not printed as a secret and no credentials are ever handled.
+    assert.match(prompt, /never print|does not print|no secrets/i);
 });
 
 test("recent turns are selected by window, count and current id", () => {

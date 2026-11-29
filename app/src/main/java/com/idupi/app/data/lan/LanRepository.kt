@@ -6,6 +6,7 @@ import com.idupi.app.data.lan.care.LanCareService
 import com.idupi.app.data.lan.lg.LgWebOsDriver
 import com.idupi.app.data.lan.roku.RokuEcpDriver
 import com.idupi.app.data.lan.samsung.SamsungTizenDriver
+import com.idupi.app.data.xiaomi.home.XiaomiHomeCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -17,7 +18,17 @@ import kotlinx.coroutines.withContext
  * Drivers are registered here. Android TV Remote v2 (T2) plugs into
  * [LanDriverRegistry] without touching the command or the UI.
  */
-class LanRepository private constructor(context: Context) {
+class LanRepository private constructor(
+    context: Context,
+    /**
+     * Home devices that live outside LAN discovery: imported Xiaomi Wi-Fi
+     * appliances (T2). They share the registry, the room/nickname labels and
+     * the `devices` matcher, so Hogar has one list.
+     */
+    private val extraDevices: () -> List<LanDevice> = {
+        XiaomiHomeCatalog(context).lanDevices()
+    },
+) {
 
     private val appContext = context.applicationContext
     private val store = LanDeviceStore(appContext)
@@ -45,7 +56,8 @@ class LanRepository private constructor(context: Context) {
             )
         }
         if (refreshed != stored) store.save(refreshed)
-        return sorted(refreshed)
+        val extras = extraDevices().filter { extra -> refreshed.none { it.id == extra.id } }
+        return sorted(refreshed + extras)
     }
 
     /** Scans the Wi-Fi, merges into the last-known list and returns it. */
@@ -134,16 +146,33 @@ class LanRepository private constructor(context: Context) {
         return driver.execute(device, action)
     }
 
-    /** The list the `devices` command prints, one row per line. */
-    fun wireLines(devices: List<LanDevice>): String = devices.joinToString("\n") { device ->
-        listOf(
-            device.id,
-            device.name,
-            device.kind.wire,
-            device.ip,
-            device.driver ?: "-",
-            if (device.paired) "1" else "0",
-        ).joinToString("\t")
+    /**
+     * The list the `devices` command prints, one row per line:
+     * `id, name, kind, ip, driver, paired, room, nickname, model, controls`.
+     * `-` means empty. [controlsById] adds the Xiaomi control vocabulary the
+     * agent may send; LAN rows fall back to the driver capabilities.
+     */
+    fun wireLines(
+        devices: List<LanDevice>,
+        controlsById: Map<String, String> = emptyMap(),
+    ): String {
+        val state = homeStore.load()
+        return devices.joinToString("\n") { device ->
+            val entry = state.devices[device.id]
+            listOf(
+                device.id,
+                device.name,
+                device.kind.wire,
+                device.ip,
+                device.driver ?: "-",
+                if (device.paired) "1" else "0",
+                entry?.room ?: "-",
+                entry?.nickname ?: "-",
+                device.model ?: "-",
+                controlsById[device.id]
+                    ?: device.capabilities.joinToString(",").ifEmpty { "-" },
+            ).joinToString("\t")
+        }
     }
 
     companion object {
@@ -172,6 +201,7 @@ private fun kindOrder(kind: LanKind): Int = when (kind) {
     LanKind.PLAYER -> 1
     LanKind.SPEAKER -> 2
     LanKind.ROUTER -> 3
-    LanKind.COMPUTER -> 4
-    LanKind.OTHER -> 5
+    LanKind.XIAOMI -> 4
+    LanKind.COMPUTER -> 5
+    LanKind.OTHER -> 6
 }

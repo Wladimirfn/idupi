@@ -91,6 +91,19 @@ import { createPhoneAgentTurnStore } from "./lib/phone-agent-turns.mjs";
 import { createPhoneAgentRoutes } from "./lib/phone-agent-routes.mjs";
 import { createPhoneTurnGrants } from "./lib/phone-turn-grants.mjs";
 import { createPhoneAgentRunner } from "./lib/phone-agent.mjs";
+// PC-assisted Xiaomi account link (odd/tasks/xiaomi-home.md, T9): the primary
+// route is the official extractor driven on the PC (engine A), with the native
+// password/QR port as the fallback (engine B). The phone supplies the
+// credentials, code or captcha answers over the authenticated API; the tokens
+// live only in memory (10 min TTL).
+import { createXiaomiCloud } from "./lib/xiaomi-cloud.mjs";
+import { createXiaomiLinkRoutes } from "./lib/xiaomi-link-routes.mjs";
+import { createExtractorEngine } from "./lib/xiaomi-extractor.mjs";
+import {
+    createNativePasswordEngine,
+    createPasswordEngineChain,
+    createQrEngine,
+} from "./lib/xiaomi-link-engine.mjs";
 // Phone calendar (phone-calendar, T1): the phone's calendar snapshot, conflict
 // and free-slot math, and the PC proposal queue the owner approves on the
 // phone. Times are UTC; day boundaries use the phone's reported offset.
@@ -1410,6 +1423,35 @@ const phoneStore = createPhoneStore({
 // steps (phone-bubble, T13); money and destructive ones still wait.
 const phoneTurnGrants = createPhoneTurnGrants();
 const handlePhoneRoute = createPhoneRoutes({ store: phoneStore, turnGrants: phoneTurnGrants });
+// Xiaomi account link (T9): one active link. The primary engine is the
+// official extractor driven on this PC; the native port is the fallback and
+// the QR engine stays available with {method:"qr"}. Results live in memory
+// only; a new link cancels the old.
+const xiaomiDataDir = fileURLToPath(new URL("./data", import.meta.url));
+const handleXiaomiLinkRoute = createXiaomiLinkRoutes({
+    createEngine: ({ method }) => {
+        const log = {
+            info: (line) => console.log(line),
+            warn: (line) => console.warn(line),
+        };
+        if (method === "qr") return createQrEngine({ cloud: createXiaomiCloud({ log }) });
+        return createPasswordEngineChain({
+            createPrimary: () => createExtractorEngine({ dataDir: xiaomiDataDir, log }),
+            createFallback: () => createNativePasswordEngine({
+                createCloud: () => createXiaomiCloud({ log }),
+                log,
+            }),
+            log,
+        });
+    },
+    // Only states and counts: lib/xiaomi-cloud.mjs, lib/xiaomi-extractor.mjs and
+    // the routes own the rule that no credential, token, beaconkey, ssecurity or
+    // serviceToken is ever logged.
+    log: {
+        info: (line) => console.log(line),
+        warn: (line) => console.warn(line),
+    },
+});
 // polish-round T4: an auto-accepted proposal closes the alert it came from.
 // The inbox store already exists here; an unknown or already-closed item is a
 // no-op for the proposal.
@@ -3568,6 +3610,9 @@ const handleRequest = async (req, res) => {
     if (await handlePhoneCalendarRoute(req, res, pathname)) return;
     // Phone agent status and command queue (lib/phone-routes.mjs).
     if (await handlePhoneRoute(req, res, pathname)) return;
+    // Xiaomi account link: POST /link, GET /link/active, GET/DELETE /link/:id,
+    // POST /link/:id/claim (lib/xiaomi-link-routes.mjs). Behind the same token.
+    if (await handleXiaomiLinkRoute(req, res, pathname)) return;
     // Phone health: samples, summary, sources, refresh jobs and the ADB link
     // (lib/health-routes.mjs). Mounted after the phone agent because the
     // /health subtree has no overlap with it.

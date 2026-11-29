@@ -69,6 +69,7 @@ fun AppNavigation() {
     val phoneShellViewModel: PhoneShellViewModel = viewModel()
     val calendarSettingsViewModel: CalendarSettingsViewModel = viewModel()
     val healthSettingsViewModel: HealthSettingsViewModel = viewModel()
+    val xiaomiAccountViewModel: XiaomiAccountViewModel = viewModel()
     val healthSaludViewModel: HealthSaludViewModel = viewModel()
     val calendarViewModel: CalendarViewModel = viewModel()
     val projectsViewModel: ProjectsViewModel = viewModel()
@@ -374,6 +375,7 @@ fun AppNavigation() {
                                 phoneShellViewModel = phoneShellViewModel,
                                 calendarViewModel = calendarSettingsViewModel,
                                 healthViewModel = healthSettingsViewModel,
+                                xiaomiViewModel = xiaomiAccountViewModel,
                                 onMenuClick = { scope.launch { drawerState.open() } },
                                 onNavigateToConnection = { navigateTo(Screen.CONNECTION) },
                                 onNavigateToWelcome = { navigateTo(Screen.WELCOME) },
