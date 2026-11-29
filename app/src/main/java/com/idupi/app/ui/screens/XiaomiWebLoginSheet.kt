@@ -67,6 +67,7 @@ internal fun XiaomiWebLoginSheet(
     onCookies: (XiaomiWebLoginCookies) -> Unit,
     onBrowserLogin: () -> Unit,
     onDismiss: () -> Unit,
+    seedCookies: Map<String, String> = emptyMap(),
 ) {
     val context = LocalContext.current
     var webView by remember { mutableStateOf<WebView?>(null) }
@@ -185,6 +186,14 @@ internal fun XiaomiWebLoginSheet(
                             }
                         }
                         webChromeClient = WebChromeClient()
+                        // The verification page Xiaomi returns needs the cookie
+                        // the password attempt obtained; it stays in memory and
+                        // the whole jar is cleared when the sheet closes.
+                        for ((name, value) in seedCookies) {
+                            CookieManager.getInstance()
+                                .setCookie(XIAOMI_ACCOUNT, "$name=$value")
+                        }
+                        CookieManager.getInstance().flush()
                         loadUrl(initialUrl)
                         webView = this
                     }

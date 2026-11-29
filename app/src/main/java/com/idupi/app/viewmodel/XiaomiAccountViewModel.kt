@@ -47,6 +47,7 @@ enum class XiaomiAccountStage {
 data class XiaomiWebLoginRequest(
     val url: String,
     val challengeType: XiaomiWebChallengeType,
+    val ickCookie: String? = null,
 )
 
 /**
@@ -326,7 +327,11 @@ class XiaomiAccountViewModel(application: Application) : AndroidViewModel(applic
                 _state.update {
                     it.copy(
                         stage = XiaomiAccountStage.IDLE,
-                        webLoginRequest = XiaomiWebLoginRequest(result.url, result.type),
+                        webLoginRequest = XiaomiWebLoginRequest(
+                            url = result.url,
+                            challengeType = result.type,
+                            ickCookie = result.ickCookie,
+                        ),
                         busy = false,
                         message = null,
                         error = false,

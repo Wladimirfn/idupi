@@ -199,6 +199,8 @@ class XiaomiWebLoginTest {
             }
         }
 
+        transport.cookies["ick"] = "ICK-COOKIE"
+
         val result = XiaomiLoginClient(transport)
             .loginWithPassword("owner@example.com", "secret-password")
 
@@ -206,6 +208,7 @@ class XiaomiWebLoginTest {
         val challenge = result as PasswordLoginResult.WebChallengeRequired
         assertEquals(notificationUrl, challenge.url)
         assertEquals(XiaomiWebChallengeType.NOTIFICATION, challenge.type)
+        assertEquals("ICK-COOKIE", challenge.ickCookie)
     }
 
     @Test

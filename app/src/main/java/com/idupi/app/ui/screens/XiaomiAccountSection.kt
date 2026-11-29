@@ -82,9 +82,11 @@ fun XiaomiAccountSection(
     var manualKey by remember { mutableStateOf("") }
     var webLoginOpen by rememberSaveable { mutableStateOf(false) }
     var webLoginUrl by rememberSaveable { mutableStateOf(XiaomiWebNavigationPolicy.LOGIN_URL) }
+    var webLoginSeedCookies by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
-    fun openWebLogin(url: String) {
+    fun openWebLogin(url: String, seed: Map<String, String> = emptyMap()) {
         webLoginUrl = url
+        webLoginSeedCookies = seed
         webLoginOpen = true
     }
 
@@ -97,7 +99,10 @@ fun XiaomiAccountSection(
 
     LaunchedEffect(state.webLoginRequest) {
         val request = state.webLoginRequest ?: return@LaunchedEffect
-        openWebLogin(request.url)
+        openWebLogin(
+            url = request.url,
+            seed = request.ickCookie?.let { mapOf("ick" to it) }.orEmpty(),
+        )
         viewModel.consumeWebLoginRequest()
     }
 
@@ -412,6 +417,7 @@ fun XiaomiAccountSection(
     if (webLoginOpen) {
         XiaomiWebLoginSheet(
             initialUrl = webLoginUrl,
+            seedCookies = webLoginSeedCookies,
             onCookies = { cookies ->
                 webLoginOpen = false
                 viewModel.startPassTokenLogin(

@@ -264,8 +264,9 @@ class XiaomiLoginClient(
         if (notificationUrl != null) {
             XiaomiDiag.challenge(XiaomiWebChallengeType.NOTIFICATION)
             return PasswordLoginResult.WebChallengeRequired(
-                notificationUrl,
-                XiaomiWebChallengeType.NOTIFICATION,
+                url = notificationUrl,
+                type = XiaomiWebChallengeType.NOTIFICATION,
+                ickCookie = transport.cookie("ick"),
             )
         }
 
@@ -393,6 +394,8 @@ sealed interface PasswordLoginResult {
     data class WebChallengeRequired(
         val url: String,
         val type: XiaomiWebChallengeType,
+        /** Cookie from the password attempt the verification page reads; never logged. */
+        val ickCookie: String? = null,
     ) : PasswordLoginResult
 
     data class Failure(val message: String) : PasswordLoginResult
