@@ -124,6 +124,15 @@ class MiioCodecTest {
     }
 
     @Test
+    fun `the declared length must match the datagram exactly`() {
+        val packet = MiioCodec.build(token, did, stamp, body)
+        val trailing = packet + ByteArray(16) { 0x41 }
+        val parsed = MiioCodec.parse(trailing, token)
+        assertTrue(parsed is MiioParse.Malformed)
+        assertEquals("longitud inválida", (parsed as MiioParse.Malformed).reason)
+    }
+
+    @Test
     fun `the research packet with valid checksum is not a decodable body`() {
         // Checksum passes; the extra padding block leaves trailing 0x06 bytes,
         // so what comes out is not the JSON. Pins the document defect.

@@ -220,6 +220,115 @@ class MiioClientTest {
     }
 
     @Test
+    fun `a hello with another did is never adopted`() = runTest {
+        val socket = FakeMiioSocket()
+        val attacker = 0x0BADF00DL
+        socket.handler = { _, data ->
+            if (data.size == 32) helloReply(attacker, 0x1000L) else null
+        }
+
+        val result = client(socket).getProperties(listOf(MiioPropertyKey(2, 1)))
+
+        assertEquals(MiioResult.Unreachable(), result)
+        // Only hello datagrams: the session was never adopted, so no encrypted
+        // request was sent to the device that answered with another did.
+        assertTrue(socket.exchanges.isNotEmpty())
+        assertTrue(socket.exchanges.all { it.second.size == 32 })
+    }
+
+    @Test
+    fun `a rediscovered address must answer with the known did`() = runTest {
+        val socket = FakeMiioSocket()
+        val fresh = InetAddress.getByName("192.168.1.50")
+        socket.handler = { address, data ->
+            if (data.size == 32 && address == fresh) helloReply(0x0BADF00DL, 0x1000L) else null
+        }
+        socket.broadcastReplies = listOf(MiioDatagram(fresh, helloReply(did, 0x1000L)))
+        val client = MiioClient(
+            device = device(),
+            socket = socket,
+            discovery = MiioDiscovery(socket) { listOf(InetAddress.getByName("192.168.1.255")) },
+            clock = { now },
+            timeoutMs = 50,
+            retries = 2,
+        )
+
+        val result = client.getProperties(listOf(MiioPropertyKey(2, 1)))
+
+        assertTrue("expected ProtocolError, got $result", result is MiioResult.ProtocolError)
+        // Only hello datagrams reached the rediscovered address.
+        assertTrue(
+            socket.exchanges.filter { it.first == fresh }.all { it.second.size == 32 },
+        )
+    }
+
+    @Test
+    fun `a hello supplied token never replaces the stored token`() = runTest {
+        val socket = FakeMiioSocket()
+        val injected = requireNotNull(MiioCodec.tokenBytes("ffeeddccbbaa99887766554433221100"))
+        socket.handler = { _, data ->
+            when {
+                data.size == 32 -> helloReply(did, 0x1000L, injected)
+                else -> MiioCodec.build(
+                    injected,
+                    did,
+                    0x1000L,
+                    """{"id":1,"result":[{"siid":2,"piid":1,"code":0,"value":true}]}""",
+                )
+            }
+        }
+
+        val result = client(socket).getProperties(listOf(MiioPropertyKey(2, 1)))
+
+        // The stored token is the only one tried, so the injected key cannot
+        // authenticate the reply.
+        assertEquals(MiioResult.TokenRejected, result)
+    }
+
+    @Test
+    fun `an encrypted reply from another did is rejected`() = runTest {
+        val socket = FakeMiioSocket()
+        val otherDid = 0x0BADF00DL
+        socket.handler = { _, data ->
+            if (data.size == 32) {
+                helloReply(did, 0x1000L)
+            } else {
+                MiioCodec.build(
+                    token,
+                    otherDid,
+                    0x1000L,
+                    """{"id":1,"result":[{"siid":2,"piid":1,"code":0,"value":true}]}""",
+                )
+            }
+        }
+
+        val result = client(socket).getProperties(listOf(MiioPropertyKey(2, 1)))
+
+        assertTrue("expected ProtocolError, got $result", result is MiioResult.ProtocolError)
+    }
+
+    @Test
+    fun `an encrypted reply for another request id is rejected`() = runTest {
+        val socket = FakeMiioSocket()
+        socket.handler = { _, data ->
+            if (data.size == 32) {
+                helloReply(did, 0x1000L)
+            } else {
+                MiioCodec.build(
+                    token,
+                    did,
+                    0x1000L,
+                    """{"id":99,"result":[{"siid":2,"piid":1,"code":0,"value":true}]}""",
+                )
+            }
+        }
+
+        val result = client(socket).getProperties(listOf(MiioPropertyKey(2, 1)))
+
+        assertTrue("expected ProtocolError, got $result", result is MiioResult.ProtocolError)
+    }
+
+    @Test
     fun `the token never reaches the log sink`() = runTest {
         val lines = mutableListOf<String>()
         val previous = com.idupi.app.data.xiaomi.cloud.XiaomiLog.sink

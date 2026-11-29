@@ -101,7 +101,8 @@ object MiioCodec {
         if (packet.size < HEADER_BYTES) return MiioParse.Malformed("paquete corto")
         if (readU16(packet, 0) != MAGIC) return MiioParse.Malformed("magic inválido")
         val length = readU16(packet, 2)
-        if (length < HEADER_BYTES || length > packet.size) {
+        // The header owns the datagram: a trailing byte is not a longer packet.
+        if (length != packet.size) {
             return MiioParse.Malformed("longitud inválida")
         }
         if (length == HELLO_RESPONSE_BYTES) return MiioParse.Malformed("respuesta sin cuerpo")

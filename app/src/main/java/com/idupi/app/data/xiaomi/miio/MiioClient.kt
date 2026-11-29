@@ -282,15 +282,30 @@ class MiioClient(
                     continue
                 }
                 is MiioParse.Ok -> {
+                    // The reply belongs to this session and this request: the
+                    // did must be the one hello bound, and the JSON-RPC id must
+                    // be the one just sent. An injected or replayed reply is a
+                    // protocol error and never advances the stamp.
+                    if (parsed.did != session.did) {
+                        XiaomiLog.info(TAG, "$method reply did mismatch")
+                        last = MiioResult.ProtocolError("respuesta de otro dispositivo")
+                        continue
+                    }
+                    val root = runCatching {
+                        JSON.parseToJsonElement(parsed.body) as? JsonObject
+                    }.getOrNull() ?: return MiioResult.ProtocolError("json inválido")
+                    val replyId = (root["id"] as? JsonPrimitive)?.intOrNull
+                    if (replyId != nextRequestId) {
+                        XiaomiLog.info(TAG, "$method reply id mismatch")
+                        last = MiioResult.ProtocolError("respuesta de otra solicitud")
+                        continue
+                    }
                     this.session = Session(
                         did = session.did,
                         stamp = parsed.stamp,
                         atMillis = clock(),
                         token = token,
                     )
-                    val root = runCatching {
-                        JSON.parseToJsonElement(parsed.body) as? JsonObject
-                    }.getOrNull() ?: return MiioResult.ProtocolError("json inválido")
                     XiaomiLog.info(TAG, "$method ok")
                     return MiioResult.Ok(root)
                 }
@@ -339,7 +354,16 @@ class MiioClient(
         val reply = socket.exchange(target, PORT, MiioCodec.hello(), timeoutMs)
             ?: return MiioResult.Unreachable()
         val info = MiioCodec.parseHello(reply) ?: return MiioResult.ProtocolError("hello inválido")
-        val token = info.token ?: storedToken
+        // hello binds the session to the identity the store already knows; a
+        // different did is another device answering, never this one.
+        val expectedDid = knownDid
+        if (expectedDid != null && info.did != expectedDid) {
+            XiaomiLog.info(TAG, "hello did mismatch")
+            return MiioResult.ProtocolError("hello de otro dispositivo")
+        }
+        // A provisioned device keeps its stored token; only a tokenless
+        // (unprovisioned) hello may hand one out.
+        val token = storedToken ?: info.token
         session = Session(info.did, info.stamp, clock(), token)
         // The did and whether a token is known; never the token itself.
         XiaomiLog.info(TAG, "hello did=${info.did} token=${token != null}")
