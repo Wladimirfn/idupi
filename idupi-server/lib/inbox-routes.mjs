@@ -15,6 +15,9 @@ import {
     EFFORTS,
     INTERACTION_UNSUPPORTED_MESSAGE,
     MAX_INTERACTION_INSTRUCTION_CHARS,
+    MAX_SUGGESTED_REPLY_CHARS,
+    buildReformulateReplyPrompt,
+    parseReformulateResult,
     supportsReadOnlyInteraction,
 } from "./inbox-agent.mjs";
 import {
@@ -23,6 +26,7 @@ import {
     ITEM_ID_PATTERN,
     MAX_APP_LABEL_CHARS,
     MAX_STACK_ITEMS,
+    conversationMatchKey,
     isValidAppId,
 } from "./inbox-store.mjs";
 import {
@@ -264,11 +268,11 @@ export function createInboxRoutes({
         : DEFAULT_STACK_DEBOUNCE_MS;
 
     function stackKey(app, conversation) {
-        return `${app}\u0000${conversation}`;
+        return conversationMatchKey(app, conversation);
     }
 
     function scheduleStackAnalysis(item) {
-        if (!item || item.isGroup === true) return;
+        if (!item) return;
         const key = stackKey(item.app, item.conversation);
         const pending = stackTimers.get(key);
         if (pending) clearTimeout(pending);
@@ -332,6 +336,20 @@ export function createInboxRoutes({
                         });
                     } catch {
                         // One entry failing to settle must not undo the stack.
+                    }
+                }
+                // Drop any STALE cached digest so itemWithDigest never masks
+                // the freshly analyzed stack summary or updated suggestedReply,
+                // while preserving a fresh digest that already matches this stack.
+                if (digestStore) {
+                    try {
+                        const cached = digestStore.get(app, conversation);
+                        const currentHash = digestInputHash(selectDigestItems(stack));
+                        if (cached && cached.inputHash !== currentHash) {
+                            digestStore.remove(app, conversation);
+                        }
+                    } catch {
+                        // Stale digest removal is best-effort.
                     }
                 }
                 // alerts-flow A4: a ready high technical alert with no work on
@@ -496,10 +514,10 @@ export function createInboxRoutes({
         }
 
         if (stored.created) {
-            // A digest-only item and a group item are already "ready"; the
-            // per-message agent is skipped on purpose (the conversation digest
-            // runs on demand or on the group timer).
-            if (input.digestOnly !== true && input.isGroup !== true) {
+            // Only explicitly silenced conversations (`digestOnly`) skip the
+            // debounced stack analysis; both 1:1 chats and non-silenced groups
+            // batch bursts and auto-update summaries and suggestions with context.
+            if (input.digestOnly !== true) {
                 scheduleStackAnalysis(stored.item);
             }
             sendJson(res, 202, { item: stored.item });
@@ -922,6 +940,107 @@ export function createInboxRoutes({
                 PROMOTIONS_SCOPE,
             ),
         });
+    }
+
+    // Per-conversation lock so double-swiping reformulate never spawns parallel CLIs.
+    const reformulatingKeys = new Set();
+
+    async function postReformulateReply(req, res) {
+        const body = await readDigestBody(req, res);
+        if (!body) return;
+
+        let app;
+        let conversation;
+        try {
+            app = requiredApp(body);
+            conversation = requiredConversation(body);
+        } catch (err) {
+            sendError(res, 400, err.message, err.code || "INVALID_MESSAGE");
+            return;
+        }
+
+        const currentReply = typeof body.currentReply === "string"
+            ? body.currentReply.trim().slice(0, MAX_SUGGESTED_REPLY_CHARS)
+            : "";
+        if (currentReply.length === 0) {
+            sendError(res, 400, "currentReply is required", "INVALID_REPLY");
+            return;
+        }
+        const previousReplies = Array.isArray(body.previousReplies)
+            ? body.previousReplies
+                .filter((entry) => typeof entry === "string")
+                .map((entry) => entry.trim().slice(0, MAX_SUGGESTED_REPLY_CHARS))
+                .filter((entry) => entry.length > 0)
+                .slice(0, 5)
+            : [];
+
+        const lockKey = stackKey(app, conversation);
+        if (reformulatingKeys.has(lockKey)) {
+            sendError(res, 409, "reformulation already in progress", "REFORMULATE_IN_PROGRESS");
+            return;
+        }
+
+        const messages = typeof store.recentByConversation === "function"
+            ? store.recentByConversation(app, conversation, MAX_STACK_ITEMS)
+            : store.openByConversation(app, conversation, MAX_STACK_ITEMS);
+        const latest = messages[messages.length - 1] ?? null;
+        const styleSamples = styleStore ? styleStore.forPrompt(app, conversation) : [];
+        const config = store.getConfig();
+
+        reformulatingKeys.add(lockKey);
+        try {
+            let result;
+            if (typeof runner?.runReformulate === "function") {
+                result = await runner.runReformulate(config, {
+                    app,
+                    appLabel: latest?.appLabel ?? "",
+                    conversation,
+                    messages,
+                    currentReply,
+                    previousReplies,
+                    styleSamples,
+                    isGroup: messages.some((entry) => entry?.isGroup === true),
+                });
+            } else if (typeof runner?.runPrompt === "function") {
+                const prompt = buildReformulateReplyPrompt({
+                    app,
+                    appLabel: latest?.appLabel ?? "",
+                    conversation,
+                    messages,
+                    currentReply,
+                    previousReplies,
+                    styleSamples,
+                    isGroup: messages.some((entry) => entry?.isGroup === true),
+                });
+                const stdout = await runner.runPrompt(config, prompt);
+                result = parseReformulateResult(config.agent, stdout);
+            } else {
+                sendError(res, 503, "reformulate is not configured", "REFORMULATE_UNAVAILABLE");
+                return;
+            }
+
+            const suggestedReply = String(result?.suggestedReply ?? "").trim();
+            if (!suggestedReply) {
+                sendError(res, 502, "agent returned an empty reply", "REFORMULATE_FAILED");
+                return;
+            }
+
+            // Keep the newest open item in sync when the conversation is still open.
+            const open = store.openByConversation(app, conversation, MAX_STACK_ITEMS);
+            const newestOpen = open[open.length - 1];
+            if (newestOpen) {
+                try {
+                    store.update(newestOpen.id, { suggestedReply, updatedAt: stamp() });
+                } catch {
+                    // Best-effort sync; returning the reformulated reply still succeeds.
+                }
+            }
+            sendJson(res, 200, { suggestedReply });
+        } catch (err) {
+            sendError(res, 502, shortError(err), "REFORMULATE_FAILED");
+        } finally {
+            reformulatingKeys.delete(lockKey);
+        }
     }
 
     async function postConversationState(req, res) {
@@ -1898,6 +2017,16 @@ export function createInboxRoutes({
                 return true;
             }
             methodNotAllowed(res, "GET, HEAD, POST");
+            return true;
+        }
+
+        // POST /inbox/reply/reformulate: generate an alternative suggested reply.
+        if (parts.length === 2 && parts[0] === "reply" && parts[1] === "reformulate") {
+            if (req.method !== "POST") {
+                methodNotAllowed(res, "POST");
+                return true;
+            }
+            await postReformulateReply(req, res);
             return true;
         }
 

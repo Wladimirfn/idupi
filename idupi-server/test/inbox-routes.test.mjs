@@ -286,16 +286,17 @@ test("the analysis queue never runs two agent processes at once", async (t) => {
     await waitReady(base, second.body.item.id);
 });
 
-test("isGroup is validated and a group item skips the per-message run", async (t) => {
-    let perMessageRuns = 0;
+test("isGroup is validated and non-silenced group chats run debounced stack analysis while silenced groups skip", async (t) => {
+    const stackRuns = [];
     const runner = {
-        run: async () => {
-            perMessageRuns += 1;
+        run: async () => ({ ...RESULT }),
+        runStack: async (config, input) => {
+            stackRuns.push(input);
             return { ...RESULT };
         },
         runPrompt: async () => JSON.stringify(DIGEST_RESULT),
     };
-    const { base } = await startHarness(t, { runner });
+    const { base } = await startHarness(t, { runner, stackDebounceMs: 30 });
 
     const invalid = await postJson(base, "/api/v1/inbox/messages", {
         ...message({ notificationKey: "bad-group" }),
@@ -304,22 +305,67 @@ test("isGroup is validated and a group item skips the per-message run", async (t
     assert.equal(invalid.status, 400);
     assert.equal((await invalid.json()).code, "INVALID_MESSAGE");
 
-    const { res, body } = await postMessage(base, { isGroup: true, notificationKey: "group-1" });
-    assert.equal(res.status, 202);
-    assert.equal(body.item.isGroup, true);
-    assert.equal(body.item.status, "ready");
-    assert.equal(body.item.importance, "low");
-    assert.equal(body.item.category, "Grupo");
-    assert.equal(body.item.state, "open");
+    const first = (await postMessage(base, { isGroup: true, conversation: "Equipo", text: "uno", notificationKey: "group-1" })).body.item;
+    const second = (await postMessage(base, { isGroup: true, conversation: "\u200EEquipo (2 mensajes)", text: "dos", notificationKey: "group-1" })).body.item;
+    assert.equal(first.isGroup, true);
+    assert.equal(first.status, "analyzing");
+    assert.equal(first.category, "Grupo");
+    assert.equal(second.conversation, "Equipo");
 
-    await sleep(30);
-    assert.equal(perMessageRuns, 0, "groups never run the per-message classifier");
+    await waitReady(base, second.id);
+    assert.equal(stackRuns.length, 1, "burst of group messages runs one debounced stack analysis");
+    assert.equal(stackRuns[0].stack.length, 2);
+
+    const silenced = (await postMessage(base, { isGroup: true, digestOnly: true, conversation: "Silenciado", notificationKey: "group-sil" })).body.item;
+    assert.equal(silenced.status, "ready");
+    await sleep(50);
+    assert.equal(stackRuns.length, 1, "silenced groups still skip stack analysis");
 
     const listed = await (await fetch(base + "/api/v1/inbox")).json();
-    const item = listed.items.find((entry) => entry.id === body.item.id);
+    const item = listed.items.find((entry) => entry.id === second.id);
     assert.equal(item.isGroup, true);
-    assert.equal(item.stackCount, 1);
-    assert.equal(item.digestSummary, undefined, "no digest yet");
+    assert.equal(item.stackCount, 2);
+    assert.equal(item.suggestedReply, RESULT.suggestedReply);
+});
+
+test("POST /api/v1/inbox/reply/reformulate returns a fresh reply even after the chat is handled", async (t) => {
+    const reformulateCalls = [];
+    const runner = {
+        run: async () => ({ ...RESULT }),
+        runStack: async () => ({ ...RESULT }),
+        runPrompt: async () => JSON.stringify(DIGEST_RESULT),
+        async runReformulate(config, input) {
+            reformulateCalls.push(input);
+            return { suggestedReply: "Dale, apenas termine paso por ahí." };
+        },
+    };
+    const { base } = await startHarness(t, { runner, stackDebounceMs: 20 });
+
+    const created = (await postMessage(base, { conversation: "Ana", text: "¿Pasas hoy?", notificationKey: "ref-1" })).body.item;
+    await waitReady(base, created.id);
+    await postJson(base, "/api/v1/inbox/conversation/state", { app: "whatsapp", conversation: "Ana", state: "handled" });
+
+    const res = await postJson(base, "/api/v1/inbox/reply/reformulate", {
+        app: "whatsapp",
+        conversation: "Ana",
+        currentReply: "Sí, paso hoy.",
+        previousReplies: ["Voy hoy."],
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.suggestedReply, "Dale, apenas termine paso por ahí.");
+    assert.equal(reformulateCalls.length, 1);
+    assert.equal(reformulateCalls[0].messages.length, 1);
+    assert.equal(reformulateCalls[0].currentReply, "Sí, paso hoy.");
+    assert.deepEqual(reformulateCalls[0].previousReplies, ["Voy hoy."]);
+
+    const bad = await postJson(base, "/api/v1/inbox/reply/reformulate", {
+        app: "whatsapp",
+        conversation: "Ana",
+        currentReply: "   ",
+    });
+    assert.equal(bad.status, 400);
+    assert.equal((await bad.json()).code, "INVALID_REPLY");
 });
 
 test("a burst is debounced and only the newest item runs with the whole stack", async (t) => {

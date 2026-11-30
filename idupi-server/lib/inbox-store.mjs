@@ -90,6 +90,37 @@ const MAX_ERROR_CHARS = 300;
 const MAX_CONFIG_MODEL_CHARS = 200;
 const MAX_RELATED_ITEMS = 5;
 
+const BIDI_MARKS = /[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+const SPECIAL_SPACES = /[\u00A0\u2007\u202F]/g;
+const TRAILING_COUNT_PATTERN =
+    /\s*\(\s*\d+\+?\s+(?:mensajes?(?:\s+nuevos?)?|messages?(?:\s+new)?|nuevos?\s+mensajes?|new\s+messages?|sin\s+leer|unread|notificaciones?|notifications?)\s*\)\s*$/i;
+
+/**
+ * Strips Unicode bidi markers and trailing unread counters ("Grupo (3 mensajes)")
+ * so repeated notifications of one chat or group always share one stack key.
+ */
+export function normalizeConversationName(value) {
+    let text = String(value ?? "")
+        .replace(BIDI_MARKS, "")
+        .replace(SPECIAL_SPACES, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    while (text.length > 0) {
+        const stripped = text.replace(TRAILING_COUNT_PATTERN, "").trim();
+        if (stripped === text) break;
+        text = stripped;
+    }
+    return text;
+}
+
+/** Case-insensitive stack key for matching conversations across messages. */
+export function conversationMatchKey(app, conversation) {
+    const cleanApp = String(app ?? "").trim().toLowerCase();
+    const cleanConversation = (normalizeConversationName(conversation) || String(conversation ?? "").trim())
+        .toLowerCase();
+    return `${cleanApp}\u0000${cleanConversation}`;
+}
+
 function clone(value) {
     return value && typeof value === "object" ? { ...value } : value;
 }
@@ -444,14 +475,15 @@ export function createInboxStore({
         // notify-flow T1: a group conversation does the same and stays open and
         // visible; the group digest timer summarizes it every N minutes.
         const isGroup = input.isGroup === true;
-        const digestOnly = input.digestOnly === true || isGroup;
+        const digestOnly = input.digestOnly === true;
+        const normalizedConversation = normalizeConversationName(input.conversation) || String(input.conversation ?? "");
         const item = {
             id: `inb-${randomBytes(6).toString("hex")}`,
             app,
             appLabel: singleLine(input.appLabel, MAX_APP_LABEL_CHARS),
             packageName: clip(input.packageName, MAX_FIELD_CHARS),
             sender: clip(input.sender, MAX_FIELD_CHARS),
-            conversation: clip(input.conversation, MAX_FIELD_CHARS),
+            conversation: clip(normalizedConversation, MAX_FIELD_CHARS),
             text,
             postedAt: toIso(input.postedAt, receivedAt),
             receivedAt,
@@ -506,7 +538,7 @@ export function createInboxStore({
         const openStacks = new Map();
         for (const item of items) {
             if (item.state !== "open") continue;
-            const key = `${item.app}\u0000${item.conversation}`;
+            const key = conversationMatchKey(item.app, item.conversation);
             openStacks.set(key, (openStacks.get(key) ?? 0) + 1);
         }
         return items
@@ -518,7 +550,7 @@ export function createInboxStore({
             .slice(0, safeLimit)
             .map(({ item }) => ({
                 ...clone(item),
-                stackCount: openStacks.get(`${item.app}\u0000${item.conversation}`) ?? 0,
+                stackCount: openStacks.get(conversationMatchKey(item.app, item.conversation)) ?? 0,
             }));
     }
 
@@ -529,14 +561,14 @@ export function createInboxStore({
     function related(item, limit = 5) {
         if (!item) return [];
         const cutoff = Date.parse(item.receivedAt);
+        const targetKey = conversationMatchKey(item.app, item.conversation);
         const safeLimit = Number.isInteger(limit) && limit > 0
             ? Math.min(limit, MAX_RELATED_ITEMS)
             : MAX_RELATED_ITEMS;
         return items
             .filter((candidate) => (
                 candidate.id !== item.id &&
-                candidate.app === item.app &&
-                candidate.conversation === item.conversation &&
+                conversationMatchKey(candidate.app, candidate.conversation) === targetKey &&
                 Date.parse(candidate.receivedAt) <= cutoff
             ))
             .sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt))
@@ -550,12 +582,31 @@ export function createInboxStore({
      */
     function openByConversation(app, conversation, limit = 200) {
         const safeLimit = Number.isInteger(limit) && limit > 0 ? limit : 200;
+        const targetKey = conversationMatchKey(app, conversation);
         return items
             .filter((item) => (
                 item.state === "open" &&
-                item.app === app &&
-                item.conversation === conversation
+                conversationMatchKey(item.app, item.conversation) === targetKey
             ))
+            .sort((a, b) => Date.parse(a.receivedAt) - Date.parse(b.receivedAt))
+            .slice(-safeLimit)
+            .map((item) => clone(item));
+    }
+
+    /**
+     * Recent items of one conversation (open or recently handled), oldest first.
+     * Used when reformulating a suggested reply after the owner already opened
+     * the chat and closed the alert.
+     */
+    function recentByConversation(app, conversation, limit = MAX_STACK_ITEMS) {
+        const safeLimit = Number.isInteger(limit) && limit > 0 ? limit : MAX_STACK_ITEMS;
+        const targetKey = conversationMatchKey(app, conversation);
+        const matched = items.filter((item) => (
+            conversationMatchKey(item.app, item.conversation) === targetKey
+        ));
+        const active = matched.filter((item) => item.state !== "dismissed");
+        const source = active.length > 0 ? active : matched;
+        return source
             .sort((a, b) => Date.parse(a.receivedAt) - Date.parse(b.receivedAt))
             .slice(-safeLimit)
             .map((item) => clone(item));
@@ -572,9 +623,13 @@ export function createInboxStore({
         const grouped = new Map();
         for (const item of items) {
             if (item.state !== "open" || item.isGroup !== true) continue;
-            const key = `${item.app}\u0000${item.conversation}`;
+            const key = conversationMatchKey(item.app, item.conversation);
             if (!grouped.has(key)) {
-                grouped.set(key, { app: item.app, conversation: item.conversation, items: [] });
+                grouped.set(key, {
+                    app: item.app,
+                    conversation: normalizeConversationName(item.conversation) || item.conversation,
+                    items: [],
+                });
             }
             grouped.get(key).items.push(item);
         }
@@ -596,9 +651,13 @@ export function createInboxStore({
     function closeConversation(app, conversation, state, updatedAt) {
         if (!CLOSED_STATES.includes(state)) throw new Error("invalid state");
         const stamp = toIso(updatedAt, clock());
+        const targetKey = conversationMatchKey(app, conversation);
         const closed = [];
         for (const item of items) {
-            if (item.state !== "open" || item.app !== app || item.conversation !== conversation) {
+            if (
+                item.state !== "open" ||
+                conversationMatchKey(item.app, item.conversation) !== targetKey
+            ) {
                 continue;
             }
             item.state = state;
@@ -753,6 +812,7 @@ export function createInboxStore({
         list,
         related,
         openByConversation,
+        recentByConversation,
         openGroupConversations,
         closeConversation,
         openPromotions,
