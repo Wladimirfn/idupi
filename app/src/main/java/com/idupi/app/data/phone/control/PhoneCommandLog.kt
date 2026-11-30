@@ -71,6 +71,7 @@ object PhoneCommandSummaries {
         is PhoneCommand.Guardian -> "guardian"
         is PhoneCommand.Devices -> "devices"
         is PhoneCommand.Shell -> "shell"
+        is PhoneCommand.SystemControl -> "system"
         is PhoneCommand.Wait -> "wait"
         is PhoneCommand.ReportStatus -> "status"
     }
@@ -98,6 +99,15 @@ object PhoneCommandSummaries {
                 .joinToString(" ")
                 .take(MAX_TEXT_CHARS)
         is PhoneCommand.Shell -> command.operation.summary().take(MAX_TEXT_CHARS)
+        is PhoneCommand.SystemControl -> when (command.action) {
+            SystemAction.OPEN_URL -> "open-url"
+            SystemAction.VOLUME -> listOfNotNull("volume", command.stream, command.value)
+                .joinToString(" ")
+                .take(MAX_TEXT_CHARS)
+            else -> listOfNotNull(command.action.wire, command.value)
+                .joinToString(" ")
+                .take(MAX_TEXT_CHARS)
+        }
         is PhoneCommand.Wait -> "${command.millis} ms"
         is PhoneCommand.ReportStatus -> "estado"
     }

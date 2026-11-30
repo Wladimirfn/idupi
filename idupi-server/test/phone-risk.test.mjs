@@ -766,3 +766,35 @@ test("send-money phrases are money even without a foreground app", () => {
         );
     }
 });
+
+test("system state and open-url are free while hardware/system toggles are device-gated", () => {
+    for (const args of [
+        { action: "state" },
+        { action: "open-url", value: "https://maps.google.com/?q=Santiago" },
+    ]) {
+        const verdict = classifyCommand({ type: "system", args });
+        assert.equal(verdict.gated, false, JSON.stringify(args));
+        assert.equal(verdict.reason, "free");
+    }
+    for (const args of [
+        { action: "torch", value: "on" },
+        { action: "volume", stream: "media", value: "60" },
+        { action: "ringer", value: "vibrate" },
+        { action: "media", value: "play_pause" },
+        { action: "wifi", value: "on" },
+        { action: "bluetooth", value: "off" },
+        { action: "brightness", value: "auto" },
+        { action: "dnd", value: "priority" },
+        { action: "power-saver", value: "on" },
+        { action: "rotation", value: "off" },
+        { action: "dark-mode", value: "on" },
+        { action: "alarm", value: "07:30" },
+        { action: "timer", value: "300" },
+    ]) {
+        const verdict = classifyCommand({ type: "system", args });
+        assert.equal(verdict.gated, true, JSON.stringify(args));
+        assert.equal(verdict.category, "device", JSON.stringify(args));
+        assert.equal(verdict.reason, RISK_REASONS.deviceControl, JSON.stringify(args));
+        assert.equal(verdict.target, args.action);
+    }
+});

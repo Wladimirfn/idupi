@@ -1840,3 +1840,113 @@ test("a rejected or expired approval prints a clear Spanish result", () => {
         "El teléfono falló: no node matched",
     );
 });
+
+test("parseArgs handles the direct system device-control surface", () => {
+    assert.deepEqual(parseArgs(["system", "state"]), { command: "system", action: "state" });
+    assert.deepEqual(parseArgs(["system", "torch", "on"]), {
+        command: "system",
+        action: "torch",
+        value: "on",
+    });
+    assert.deepEqual(parseArgs(["system", "volume", "media", "60"]), {
+        command: "system",
+        action: "volume",
+        stream: "media",
+        value: "60",
+    });
+    assert.deepEqual(parseArgs(["system", "volume", "ring", "mute"]), {
+        command: "system",
+        action: "volume",
+        stream: "ring",
+        value: "mute",
+    });
+    assert.deepEqual(parseArgs(["system", "ringer", "vibrate"]), {
+        command: "system",
+        action: "ringer",
+        value: "vibrate",
+    });
+    assert.deepEqual(parseArgs(["system", "media", "play_pause"]), {
+        command: "system",
+        action: "media",
+        value: "play_pause",
+    });
+    assert.deepEqual(parseArgs(["system", "open-url", "https://maps.google.com/?q=cafe"]), {
+        command: "system",
+        action: "open-url",
+        value: "https://maps.google.com/?q=cafe",
+    });
+    assert.deepEqual(parseArgs(["system", "alarm", "07:30", "--label", "Despertar", "temprano"]), {
+        command: "system",
+        action: "alarm",
+        value: "07:30",
+        label: "Despertar temprano",
+    });
+    assert.deepEqual(parseArgs(["system", "timer", "300", "--label", "Pasta"]), {
+        command: "system",
+        action: "timer",
+        value: "300",
+        label: "Pasta",
+    });
+    assert.deepEqual(parseArgs(["system", "alarm", "07:30"]), {
+        command: "system",
+        action: "alarm",
+        value: "07:30",
+    });
+    assert.deepEqual(parseArgs(["system", "brightness", "auto"]), {
+        command: "system",
+        action: "brightness",
+        value: "auto",
+    });
+    assert.deepEqual(parseArgs(["system", "wifi", "off"]), {
+        command: "system",
+        action: "wifi",
+        value: "off",
+    });
+    assert.deepEqual(parseArgs(["system", "dnd", "priority"]), {
+        command: "system",
+        action: "dnd",
+        value: "priority",
+    });
+    assert.deepEqual(parseArgs(["system", "dark-mode", "auto"]), {
+        command: "system",
+        action: "dark-mode",
+        value: "auto",
+    });
+
+    assert.deepEqual(actionFor(parseArgs(["system", "volume", "media", "45"])), {
+        type: "system",
+        args: { action: "volume", stream: "media", value: "45" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["system", "alarm", "07:30", "--label", "Gym"])), {
+        type: "system",
+        args: { action: "alarm", value: "07:30", label: "Gym" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["system", "state"])), {
+        type: "system",
+        args: { action: "state" },
+    });
+
+    for (const argv of [
+        ["system"],
+        ["system", "unknown"],
+        ["system", "state", "extra"],
+        ["system", "torch"],
+        ["system", "torch", "blink"],
+        ["system", "volume", "media"],
+        ["system", "volume", "system", "50"],
+        ["system", "volume", "media", "150"],
+        ["system", "ringer", "loud"],
+        ["system", "media", "rewind"],
+        ["system", "open-url", "javascript:alert(1)"],
+        ["system", "open-url", "content://sms/inbox"],
+        ["system", "alarm", "25:00"],
+        ["system", "timer", "0"],
+        ["system", "wifi", "maybe"],
+        ["system", "brightness", "101"],
+        ["system", "dnd", "silent"],
+        ["system", "dark-mode", "midnight"],
+    ]) {
+        assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
+        assert.ok(parseArgs(argv).error, JSON.stringify(argv));
+    }
+});

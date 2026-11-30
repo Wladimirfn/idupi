@@ -245,6 +245,7 @@ object CommandParser {
                 )
             }
             "shell" -> shellCommand(id, expiresAt, args, approval)
+            "system" -> systemCommand(id, expiresAt, args, approval)
             "guardian" -> {
                 // phone-guardian T2: the app owns the watch list and the pass.
                 unknownArg(args, setOf("action", "package", "level") + APPROVAL_ARG_KEYS)
@@ -629,6 +630,36 @@ object CommandParser {
             null -> invalid(id, type, "falta el tipo de comando")
             else -> invalid(id, type, "tipo desconocido")
         }
+    }
+
+    private fun systemCommand(
+        id: String,
+        expiresAt: String?,
+        args: JsonObject,
+        approval: CommandApproval?,
+    ): CommandParseResult {
+        unknownArg(args, setOf("action", "value", "stream", "label") + APPROVAL_ARG_KEYS)
+            ?.let { return invalid(id, "system", it) }
+        val actionWire = args.string("action")?.takeIf { it.isNotBlank() }
+            ?: return invalid(id, "system", "falta la acción")
+        val action = SystemAction.fromWire(actionWire)
+            ?: return invalid(id, "system", "acción del sistema inválida")
+        val value = args.string("value")?.takeIf { it.isNotBlank() }
+        val stream = args.string("stream")?.takeIf { it.isNotBlank() }
+        val label = args.string("label")?.takeIf { it.isNotBlank() }
+        PhoneSystemRules.validate(action, value, stream, label)
+            ?.let { return invalid(id, "system", it) }
+        return CommandParseResult.Valid(
+            PhoneCommand.SystemControl(
+                id = id,
+                expiresAt = expiresAt,
+                action = action,
+                value = value,
+                stream = stream,
+                label = label,
+                approval = approval,
+            )
+        )
     }
 
     /**

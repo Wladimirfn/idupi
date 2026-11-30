@@ -59,6 +59,7 @@ export const COMMAND_TYPES = [
     "open",
     "settings",
     "shell",
+    "system",
     "reply",
     "open-alert",
     "message",
@@ -129,6 +130,40 @@ export const SHELL_STANDBY_BUCKETS = [
 // `free-ram` optionally force-stops a list of heavy background packages after
 // `am kill-all`; the list is bounded so one command stays small.
 export const SHELL_MAX_FREE_RAM_PACKAGES = 20;
+
+// Direct phone system controls: native Android APIs + typed shell toggles so
+// the agent never has to tap through Quick Settings or Settings UI.
+export const SYSTEM_ACTIONS = [
+    "state",
+    "torch",
+    "volume",
+    "ringer",
+    "media",
+    "open-url",
+    "alarm",
+    "timer",
+    "wifi",
+    "bluetooth",
+    "brightness",
+    "dnd",
+    "power-saver",
+    "rotation",
+    "dark-mode",
+];
+export const SYSTEM_VOLUME_STREAMS = ["media", "ring", "alarm", "notification", "call"];
+export const SYSTEM_VOLUME_KEYWORDS = ["up", "down", "mute", "unmute"];
+export const SYSTEM_TORCH_VALUES = ["on", "off", "toggle"];
+export const SYSTEM_RINGER_VALUES = ["normal", "vibrate", "silent"];
+export const SYSTEM_MEDIA_VALUES = ["play", "pause", "play_pause", "next", "previous", "stop"];
+export const SYSTEM_TOGGLE_VALUES = ["on", "off"];
+export const SYSTEM_DARK_MODE_VALUES = ["on", "off", "auto"];
+export const SYSTEM_DND_VALUES = ["on", "off", "priority", "alarms"];
+export const SYSTEM_URL_PATTERN = /^(?:https?:\/\/|geo:|mailto:)\S+$/i;
+export const SYSTEM_ALARM_PATTERN = /^([01]?[0-9]|2[0-3]):([0-5][0-9])$/;
+export const MAX_SYSTEM_URL_CHARS = 2048;
+export const MAX_SYSTEM_LABEL_CHARS = 80;
+export const MIN_SYSTEM_TIMER_SECONDS = 1;
+export const MAX_SYSTEM_TIMER_SECONDS = 86_400;
 
 // Guardian watch list: levels are additive, never disable/uninstall.
 export const GUARDIAN_ACTIONS = ["list", "add", "remove", "run"];
@@ -758,6 +793,118 @@ function requireAdbPairingCode(value) {
     return value;
 }
 
+function normalizeSystemArgs(args) {
+    rejectUnknownArgs(args, ["action", "value", "stream", "label"]);
+    const action = typeof args.action === "string" ? args.action : "";
+    if (!SYSTEM_ACTIONS.includes(action)) {
+        throw typedError("INVALID_COMMAND", "system.action must be one of: " + SYSTEM_ACTIONS.join(", "));
+    }
+    const rawValue = args.value === undefined || args.value === null ? null : String(args.value);
+    const rawStream = args.stream === undefined || args.stream === null ? null : String(args.stream);
+    const rawLabel = args.label === undefined || args.label === null ? null : String(args.label).trim();
+
+    if (rawLabel !== null && action !== "alarm" && action !== "timer") {
+        throw typedError("INVALID_COMMAND", "label is only allowed for system alarm or timer");
+    }
+    if (rawLabel !== null && (rawLabel.length === 0 || rawLabel.length > MAX_SYSTEM_LABEL_CHARS)) {
+        throw typedError("INVALID_COMMAND", `label must be 1..${MAX_SYSTEM_LABEL_CHARS} chars`);
+    }
+    if (rawStream !== null && action !== "volume") {
+        throw typedError("INVALID_COMMAND", "stream is only allowed for system volume");
+    }
+
+    switch (action) {
+        case "state":
+            if (rawValue !== null) throw typedError("INVALID_COMMAND", "system state takes no value");
+            return { action };
+        case "torch":
+            if (!SYSTEM_TORCH_VALUES.includes(rawValue)) {
+                throw typedError("INVALID_COMMAND", "torch value must be on, off or toggle");
+            }
+            return { action, value: rawValue };
+        case "volume": {
+            if (!SYSTEM_VOLUME_STREAMS.includes(rawStream)) {
+                throw typedError("INVALID_COMMAND", "volume stream must be one of: " + SYSTEM_VOLUME_STREAMS.join(", "));
+            }
+            const isPercent = typeof rawValue === "string" && /^\d{1,3}$/.test(rawValue) &&
+                Number(rawValue) >= 0 && Number(rawValue) <= 100;
+            if (!isPercent && !SYSTEM_VOLUME_KEYWORDS.includes(rawValue)) {
+                throw typedError("INVALID_COMMAND", "volume value must be 0..100, up, down, mute or unmute");
+            }
+            return { action, stream: rawStream, value: isPercent ? String(Number(rawValue)) : rawValue };
+        }
+        case "ringer":
+            if (!SYSTEM_RINGER_VALUES.includes(rawValue)) {
+                throw typedError("INVALID_COMMAND", "ringer value must be normal, vibrate or silent");
+            }
+            return { action, value: rawValue };
+        case "media":
+            if (!SYSTEM_MEDIA_VALUES.includes(rawValue)) {
+                throw typedError("INVALID_COMMAND", "media value must be one of: " + SYSTEM_MEDIA_VALUES.join(", "));
+            }
+            return { action, value: rawValue };
+        case "open-url":
+            if (
+                typeof rawValue !== "string" ||
+                rawValue.length === 0 ||
+                rawValue.length > MAX_SYSTEM_URL_CHARS ||
+                /[\s\x00-\x1f\x7f]/.test(rawValue) ||
+                !SYSTEM_URL_PATTERN.test(rawValue)
+            ) {
+                throw typedError("INVALID_COMMAND", "open-url requires a safe https, http, geo or mailto URL");
+            }
+            return { action, value: rawValue };
+        case "alarm": {
+            if (typeof rawValue !== "string" || !SYSTEM_ALARM_PATTERN.test(rawValue)) {
+                throw typedError("INVALID_COMMAND", "alarm value must be HH:MM (00:00..23:59)");
+            }
+            const out = { action, value: rawValue };
+            if (rawLabel) out.label = rawLabel;
+            return out;
+        }
+        case "timer": {
+            if (typeof rawValue !== "string" || !/^\d{1,6}$/.test(rawValue)) {
+                throw typedError("INVALID_COMMAND", "timer value must be integer seconds (1..86400)");
+            }
+            const sec = Number(rawValue);
+            if (!Number.isInteger(sec) || sec < MIN_SYSTEM_TIMER_SECONDS || sec > MAX_SYSTEM_TIMER_SECONDS) {
+                throw typedError("INVALID_COMMAND", "timer value must be 1..86400 seconds");
+            }
+            const out = { action, value: String(sec) };
+            if (rawLabel) out.label = rawLabel;
+            return out;
+        }
+        case "wifi":
+        case "bluetooth":
+        case "power-saver":
+        case "rotation":
+            if (!SYSTEM_TOGGLE_VALUES.includes(rawValue)) {
+                throw typedError("INVALID_COMMAND", `${action} value must be on or off`);
+            }
+            return { action, value: rawValue };
+        case "dark-mode":
+            if (!SYSTEM_DARK_MODE_VALUES.includes(rawValue)) {
+                throw typedError("INVALID_COMMAND", "dark-mode value must be on, off or auto");
+            }
+            return { action, value: rawValue };
+        case "dnd":
+            if (!SYSTEM_DND_VALUES.includes(rawValue)) {
+                throw typedError("INVALID_COMMAND", "dnd value must be on, off, priority or alarms");
+            }
+            return { action, value: rawValue };
+        case "brightness": {
+            const isPercent = typeof rawValue === "string" && /^\d{1,3}$/.test(rawValue) &&
+                Number(rawValue) >= 0 && Number(rawValue) <= 100;
+            if (rawValue !== "auto" && !isPercent) {
+                throw typedError("INVALID_COMMAND", "brightness value must be 0..100 or auto");
+            }
+            return { action, value: isPercent ? String(Number(rawValue)) : "auto" };
+        }
+        default:
+            throw typedError("INVALID_COMMAND", "unsupported system action");
+    }
+}
+
 /** Validates one command type and returns the normalized args. */
 export function normalizeCommandArgs(type, rawArgs) {
     if (!COMMAND_TYPES.includes(type)) {
@@ -837,6 +984,8 @@ export function normalizeCommandArgs(type, rawArgs) {
         case "shell":
             // A typed command surface, not a free-form shell (phone-shell T4).
             return normalizeShellArgs(args);
+        case "system":
+            return normalizeSystemArgs(args);
         case "reply": {
             // alert-actions T1: answer a captured conversation through its
             // quick-reply action. The conversation key is the Android

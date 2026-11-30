@@ -85,6 +85,28 @@ class ShellBridgeClient private constructor(private val appContext: Context) {
         bundle.toResult()
     }
 
+    /** Reads live system toggles (wifi, bluetooth, brightness, dnd, power-saver, rotation, dark-mode). */
+    suspend fun systemState(): Result<BridgeResult> = resultOf {
+        val extras = Bundle().apply {
+            putString(EXTRA_ACTION, ACTION_SYSTEM_STATE)
+        }
+        val bundle = call(BRIDGE_URI, METHOD_SHELL, null, extras, DEFAULT_TIMEOUT_MS)
+            ?: throw BridgeUnavailableException()
+        bundle.toResult()
+    }
+
+    /** Applies one validated system toggle via the typed helper allowlist. */
+    suspend fun systemSet(target: String, value: String): Result<BridgeResult> = resultOf {
+        val extras = Bundle().apply {
+            putString(EXTRA_ACTION, ACTION_SYSTEM_SET)
+            putString(EXTRA_SYSTEM_TARGET, target)
+            putString(EXTRA_SYSTEM_VALUE, value)
+        }
+        val bundle = call(BRIDGE_URI, METHOD_SHELL, null, extras, DEFAULT_TIMEOUT_MS)
+            ?: throw BridgeUnavailableException()
+        bundle.toResult()
+    }
+
     /**
      * Lists another app's notification channels through the helper (T7a).
      *
@@ -212,6 +234,8 @@ class ShellBridgeClient private constructor(private val appContext: Context) {
 
         private const val ACTION_CHANNELS = "channels"
         private const val ACTION_CHANNEL_IMPORTANCE = "channel-importance"
+        private const val ACTION_SYSTEM_STATE = "system-state"
+        private const val ACTION_SYSTEM_SET = "system-set"
 
         private const val EXTRA_ACTION = "action"
         private const val EXTRA_PACKAGE = "package"
@@ -221,6 +245,8 @@ class ShellBridgeClient private constructor(private val appContext: Context) {
         private const val EXTRA_IMPORTANCE = "importance"
         private const val EXTRA_PACKAGES = "packages"
         private const val EXTRA_BUCKET = "bucket"
+        private const val EXTRA_SYSTEM_TARGET = "systemTarget"
+        private const val EXTRA_SYSTEM_VALUE = "systemValue"
 
         private const val EXTRA_OK = "ok"
         private const val EXTRA_TEXT = "text"

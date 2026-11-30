@@ -996,3 +996,69 @@ test("the default timeout is ten minutes and the step budget is forty", () => {
     assert.equal(DEFAULT_PHONE_TURN_TIMEOUT_MS, 10 * 60 * 1000);
     assert.equal(MAX_PHONE_CLI_CALLS, 40);
 });
+
+test("the prompt prioritizes direct system controls over quick-settings UI tapping", () => {
+    const prompt = buildPhonePrompt({ text: "prende la linterna", cliPath: CLI });
+    assert.match(prompt, /system \[state\|torch\|volume\|ringer\|media\|open-url\|alarm\|timer\|wifi\|bluetooth\|brightness\|dnd\|power-saver\|rotation\|dark-mode\]/);
+    assert.match(prompt, /NEVER open `quick-settings` or Settings UI for any of these/);
+    assert.match(prompt, /system torch on\|off\|toggle/);
+});
+
+test("repeating the exact same mutating tap four times aborts with PHONE_TURN_STUCK_LOOP", { timeout: 5_000 }, async () => {
+    const frames = [
+        toolUseFrame(`node ${CLI} tap "Linterna"`),
+        toolUseFrame(`node ${CLI} tap "Linterna"`),
+        toolUseFrame(`node ${CLI} tap "Linterna"`),
+        toolUseFrame(`node ${CLI} tap "Linterna"`),
+    ];
+    const deps = fakeSpawn({ stdout: frameLines(frames), autoClose: false });
+    const { runner } = makeRunner(deps, { timeoutMs: 1_000 });
+
+    await assert.rejects(
+        runner.runPhoneTurn({ agent: "claude", model: MODEL, effort: "low" }, { text: "prende la linterna" }),
+        (error) => {
+            assert.equal(error.code, "PHONE_TURN_STUCK_LOOP");
+            assert.match(error.message, /repitiendo el mismo paso/i);
+            return true;
+        },
+    );
+    assert.deepEqual(deps.calls[0].child.signals, ["SIGTERM"]);
+});
+
+test("repeating the same mutating tap interleaved with passive screen/wait checks still aborts", { timeout: 5_000 }, async () => {
+    const frames = [
+        toolUseFrame(`node ${CLI} tap "Guardar"`),
+        toolUseFrame(`node ${CLI} screen`),
+        toolUseFrame(`node ${CLI} tap "Guardar"`),
+        toolUseFrame(`node ${CLI} wait 500`),
+        toolUseFrame(`node ${CLI} tap "Guardar"`),
+        toolUseFrame(`node ${CLI} system state`),
+        toolUseFrame(`node ${CLI} tap "Guardar"`),
+    ];
+    const deps = fakeSpawn({ stdout: frameLines(frames), autoClose: false });
+    const { runner } = makeRunner(deps, { timeoutMs: 1_000 });
+
+    await assert.rejects(
+        runner.runPhoneTurn({ agent: "claude", model: MODEL, effort: "low" }, { text: "guarda" }),
+        (error) => error.code === "PHONE_TURN_STUCK_LOOP",
+    );
+});
+
+test("repeated read-only system state polls do not trip PHONE_TURN_STUCK_LOOP", { timeout: 5_000 }, async () => {
+    const frames = [
+        toolUseFrame(`node ${CLI} system state`),
+        toolUseFrame(`node ${CLI} system state`),
+        toolUseFrame(`node ${CLI} system state`),
+        toolUseFrame(`node ${CLI} system state`),
+        toolUseFrame(`node ${CLI} system state`),
+        resultFrame("Brillo al 60%."),
+    ];
+    const deps = fakeSpawn({ stdout: frameLines(frames), exitCode: 0 });
+    const { runner } = makeRunner(deps, { timeoutMs: 1_000 });
+
+    const answer = await runner.runPhoneTurn(
+        { agent: "claude", model: MODEL, effort: "low" },
+        { text: "revisa el estado" },
+    );
+    assert.equal(answer, "Brillo al 60%.");
+});

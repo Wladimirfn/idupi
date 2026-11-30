@@ -183,6 +183,22 @@ sealed interface PhoneCommand {
         val approval: CommandApproval? = null,
     ) : PhoneCommand
 
+    /**
+     * Direct phone system control (native Android APIs + typed shell toggles)
+     * so the agent toggles flashlight, volume, media, brightness, Wi-Fi,
+     * Bluetooth, DND, alarms, timers, and safe URLs in ONE step instead of
+     * tapping through Quick Settings or Settings UI.
+     */
+    data class SystemControl(
+        override val id: String,
+        override val expiresAt: String?,
+        val action: SystemAction,
+        val value: String? = null,
+        val stream: String? = null,
+        val label: String? = null,
+        val approval: CommandApproval? = null,
+    ) : PhoneCommand
+
     data class Wait(
         override val id: String,
         override val expiresAt: String?,
@@ -230,6 +246,40 @@ sealed interface NodeTarget {
 enum class ScrollDirection { UP, DOWN, LEFT, RIGHT }
 
 enum class GlobalAction { BACK, HOME, RECENTS, NOTIFICATIONS, QUICK_SETTINGS }
+
+/** Fixed allowlist of direct phone system controls (`system <action>`). */
+enum class SystemAction(val wire: String) {
+    STATE("state"),
+    TORCH("torch"),
+    VOLUME("volume"),
+    RINGER("ringer"),
+    MEDIA("media"),
+    OPEN_URL("open-url"),
+    ALARM("alarm"),
+    TIMER("timer"),
+    WIFI("wifi"),
+    BLUETOOTH("bluetooth"),
+    BRIGHTNESS("brightness"),
+    DND("dnd"),
+    POWER_SAVER("power-saver"),
+    ROTATION("rotation"),
+    DARK_MODE("dark-mode"),
+    ;
+
+    val isReadOnlyOrNavigation: Boolean
+        get() = this == STATE || this == OPEN_URL
+
+    val usesShellBridge: Boolean
+        get() = when (this) {
+            WIFI, BLUETOOTH, BRIGHTNESS, DND, POWER_SAVER, ROTATION, DARK_MODE -> true
+            else -> false
+        }
+
+    companion object {
+        fun fromWire(value: String?): SystemAction? =
+            entries.firstOrNull { it.wire == value }
+    }
+}
 
 /**
  * Fixed Settings screens `settings` may open (phone-dashboard T7). The wire
