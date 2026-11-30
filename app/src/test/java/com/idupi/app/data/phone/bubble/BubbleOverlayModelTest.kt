@@ -261,6 +261,30 @@ class BubbleOverlayModelTest {
         )
     }
 
+    @Test
+    fun `anchored panel opens right at the bubble corner on every side of the screen`() {
+        val margin = 12
+        // Top-left bubble -> expands rightward and downward from top-left
+        val topLeft = BubbleOverlayPosition.anchoredPanel(0, 60, 112, 640, 880, 1080, 2200, margin)
+        assertEquals(margin, topLeft.first)
+        assertTrue(topLeft.second <= 60 && topLeft.second + 880 >= 60 + 112)
+
+        // Top-right bubble -> expands leftward and downward from top-right
+        val topRight = BubbleOverlayPosition.anchoredPanel(1080 - 112, 60, 112, 640, 880, 1080, 2200, margin)
+        assertEquals(1080 - 640 - margin, topRight.first)
+        assertTrue(topRight.second <= 60 && topRight.second + 880 >= 60 + 112)
+
+        // Bottom-left bubble -> expands rightward and upward from bottom-left
+        val bottomLeft = BubbleOverlayPosition.anchoredPanel(0, 2200 - 112, 112, 640, 880, 1080, 2200, margin)
+        assertEquals(margin, bottomLeft.first)
+        assertEquals(2200 - 880 - margin, bottomLeft.second)
+
+        // Bottom-right bubble -> expands leftward and upward from bottom-right
+        val bottomRight = BubbleOverlayPosition.anchoredPanel(1080 - 112, 2200 - 112, 112, 640, 880, 1080, 2200, margin)
+        assertEquals(1080 - 640 - margin, bottomRight.first)
+        assertEquals(2200 - 880 - margin, bottomRight.second)
+    }
+
     // --- edge docking (T10) -----------------------------------------------
 
     @Test

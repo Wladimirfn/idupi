@@ -36,6 +36,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
@@ -94,6 +95,7 @@ import com.idupi.app.ui.theme.ThemePalettes
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
@@ -162,6 +164,7 @@ class PhoneBubbleOverlay(
     private val windowManager =
         service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val liquidMotion = BubbleLiquidMotion(service, windowManager)
+    private val liquidPhysics = BubbleLiquidPhysics()
     private val keyguardManager =
         service.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
     private val density = service.resources.displayMetrics.density
@@ -228,9 +231,10 @@ class PhoneBubbleOverlay(
     private var style: BubbleGlassStyle = glassStyleOf(ThemeSettings())
 
     private var pill: View? = null
+    private var pillLiquid: BubbleLiquidFill? = null
     private var mark: ImageView? = null
-    private var highlight: View? = null
     private var badge: TextView? = null
+    private var lastBubbleCueCount = 0
 
     /** Small red dot of an armed suggested reply (alert actions T5). */
     private var suggestionDot: TextView? = null
@@ -1025,7 +1029,7 @@ class PhoneBubbleOverlay(
         if (cardRoot != null) return
         val screen = screenSize()
         val spec = panelSpec(BubblePage.NOTICES, screen)
-        val spot = expandedPosition(spec, screen)
+        val spot = expandedPosition(spec, screen, anchorToBubble = origin != null)
         val rootView = BubbleRootLayout(service).apply {
             onOutsideTouch = { closeNoticesCard() }
             blockPanelTouch = { liquidMotion.opening }
@@ -1072,13 +1076,25 @@ class PhoneBubbleOverlay(
             root?.visibility = View.INVISIBLE
             if (animate) animatePageIn(scroll, BubblePage.NOTICES)
         } else {
-            liquidMotion.open(card, origin) {
-                if (cardRoot === rootView) {
-                    root?.visibility = View.INVISIBLE
-                    applyBlur(layoutParams, expanded = true)
-                    runCatching { windowManager.updateViewLayout(rootView, layoutParams) }
-                }
-            }
+            pillLiquid?.drainForOpen()
+            liquidMotion.open(
+                panel = card,
+                anchor = origin,
+                style = style,
+                cornerRadiusPx = dp(PANEL_CORNER_DP).toFloat(),
+                onProgress = { progress ->
+                    val baseAlpha = if (docked) style.dockedAlpha else 1f
+                    pill?.alpha = baseAlpha * (1f - BubbleLiquidMorph.smoothstep(0.02f, 0.22f, progress))
+                },
+                onSettled = {
+                    pill?.alpha = if (docked) style.dockedAlpha else 1f
+                    if (cardRoot === rootView) {
+                        root?.visibility = View.INVISIBLE
+                        applyBlur(layoutParams, expanded = true)
+                        runCatching { windowManager.updateViewLayout(rootView, layoutParams) }
+                    }
+                },
+            )
         }
         Log.i(SUGGESTION_TAG, "card opened rows=${cueCount()}")
     }
@@ -1156,7 +1172,21 @@ class PhoneBubbleOverlay(
     private fun closeNoticesCard() {
         val notices = cardRoot as? ViewGroup ?: return
         val endSession = noticesOpenedFromChat
-        liquidMotion.close(notices.getChildAt(0), liquidAnchor())
+        liquidPhysics.setTargetFill(BubbleLiquidPhysics.DRAINED_FILL)
+        liquidMotion.close(
+            panel = notices.getChildAt(0),
+            anchor = liquidAnchor(),
+            style = style,
+            cornerRadiusPx = dp(PANEL_CORNER_DP).toFloat(),
+            onProgress = { progress ->
+                val baseAlpha = if (docked) style.dockedAlpha else 1f
+                pill?.alpha = baseAlpha * (1f - BubbleLiquidMorph.smoothstep(0.02f, 0.22f, progress))
+            },
+            onAbsorbed = {
+                pill?.alpha = if (docked) style.dockedAlpha else 1f
+                pillLiquid?.absorbFromClose(cueCount() > 0, chatState.isBusy)
+            },
+        )
         hideNoticesForNavigation()
         renderPill()
         scheduleDock()
@@ -1694,6 +1724,7 @@ class PhoneBubbleOverlay(
         noticesRows = null
         runCatching { windowManager.removeView(view) }
         root?.visibility = View.VISIBLE
+        pill?.alpha = if (liquidMotion.closing) 0f else if (docked) style.dockedAlpha else 1f
     }
 
     /** Removes the cue windows but leaves the state machine where it is. */
@@ -1896,8 +1927,8 @@ class PhoneBubbleOverlay(
         docked = false
         dragging = false
         pill = null
+        pillLiquid = null
         mark = null
-        highlight = null
         badge = null
         suggestionDot = null
         panel = null
@@ -1999,23 +2030,13 @@ class PhoneBubbleOverlay(
 
         // The circle is its own view so the idle animation scales the glass and
         // the mark together while the approval badge stays crisp outside it.
-        val liquid = BubbleLiquidFill(style.circleFill, style.primary, style.circleRim, dp(1).toFloat())
+        val liquid = BubbleLiquidFill(style, dp(1).toFloat(), liquidPhysics)
         val circle = FrameLayout(service).apply {
             background = liquid
             contentDescription = OPEN_DESCRIPTION
             isClickable = false
             layoutParams = FrameLayout.LayoutParams(size, size)
             installDrag(this)
-        }
-        // A soft top sheen: a vertical white gradient clipped to the circle, so
-        // the fill never reads as one flat solid colour.
-        val sheen = View(service).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(style.circleHighlight, 0x00000000),
-            ).apply { shape = GradientDrawable.OVAL }
-            isClickable = false
-            layoutParams = FrameLayout.LayoutParams(size, size)
         }
         val markView = ImageView(service).apply {
             setImageResource(R.drawable.idupi_mark)
@@ -2029,7 +2050,6 @@ class PhoneBubbleOverlay(
                 Gravity.CENTER,
             )
         }
-        circle.addView(sheen)
         circle.addView(markView)
 
         val badgeView = TextView(service).apply {
@@ -2070,8 +2090,8 @@ class PhoneBubbleOverlay(
         container.addView(badgeView)
         container.addView(dotView)
         pill = circle
+        pillLiquid = liquid
         mark = markView
-        highlight = sheen
         badge = badgeView
         suggestionDot = dotView
         panel = null
@@ -2088,28 +2108,40 @@ class PhoneBubbleOverlay(
         voiceLevels = null
         confirmPrompt = null
         confirmButtons = null
-        startIdleAnimation(circle, sheen, liquid)
+        startIdleAnimation(circle, liquid)
     }
 
     /**
-     * Slow breathing scale plus a sheen that follows it (T9). Cheap: one
-     * `ValueAnimator` on the view, cancelled on detach and on every rebuild.
+     * Continuous gentle fluid wave and subtle sinusoidal breathing on the orb.
+     * Single `ValueAnimator`, cancelled on detach and on every rebuild.
      */
-    private fun startIdleAnimation(circle: View, sheen: View, liquid: BubbleLiquidFill) {
+    private fun startIdleAnimation(circle: View, liquid: BubbleLiquidFill) {
         cancelIdleAnimation()
         if (!ValueAnimator.areAnimatorsEnabled()) return
-        idleAnimator = ValueAnimator.ofFloat(IDLE_SCALE_MIN, 1f).apply {
+        var lastTickMs = SystemClock.uptimeMillis()
+        var breathRadians = 0f
+        idleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = IDLE_BREATH_MILLIS
             repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener { animator ->
-                val scale = animator.animatedValue as Float
-                circle.scaleX = scale
-                circle.scaleY = scale
-                val phase = (scale - IDLE_SCALE_MIN) / (1f - IDLE_SCALE_MIN)
-                sheen.alpha = phase * 0.45f + 0.55f
-                if (circle.isShown) liquid.rock(phase)
+            repeatMode = ValueAnimator.RESTART
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                val now = SystemClock.uptimeMillis()
+                val dt = ((now - lastTickMs) / 1000f).coerceIn(0f, 0.05f)
+                lastTickMs = now
+                if (circle.isShown) {
+                    breathRadians = (breathRadians + dt * (2f * PI.toFloat() / 4.2f)) % (2f * PI.toFloat())
+                    val breath = 0.5f + 0.5f * cos(breathRadians)
+                    val scale = IDLE_SCALE_MIN + (1f - IDLE_SCALE_MIN) * breath
+                    circle.scaleX = scale
+                    circle.scaleY = scale
+                    val calmFactor = when {
+                        docked -> 0.55f
+                        chatState.isBusy -> 1.25f
+                        else -> 1f
+                    }
+                    liquid.advance(dt, calmFactor)
+                }
             }
             start()
         }
@@ -2193,8 +2225,8 @@ class PhoneBubbleOverlay(
         messagesContainer = messages
         messagesScroll = scroll
         pill = null
+        pillLiquid = null
         mark = null
-        highlight = null
         badge = null
     }
 
@@ -3514,6 +3546,9 @@ class PhoneBubbleOverlay(
         val touchSlop = ViewConfiguration.get(service).scaledTouchSlop
         var downRawX = 0f
         var downRawY = 0f
+        var lastRawX = 0f
+        var lastRawY = 0f
+        var lastMoveAt = 0L
         var startX = 0
         var startY = 0
         view.setOnTouchListener { _, event ->
@@ -3526,9 +3561,13 @@ class PhoneBubbleOverlay(
                     if (docked) undock(animate = true)
                     downRawX = event.rawX
                     downRawY = event.rawY
+                    lastRawX = event.rawX
+                    lastRawY = event.rawY
+                    lastMoveAt = SystemClock.uptimeMillis()
                     startX = position.first
                     startY = position.second
                     dragging = false
+                    pillLiquid?.splash(0.32f)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -3544,6 +3583,12 @@ class PhoneBubbleOverlay(
                         dismissSuggestion()
                     }
                     if (dragging) {
+                        val now = SystemClock.uptimeMillis()
+                        val dt = ((now - lastMoveAt) / 1000f).coerceIn(0.004f, 0.08f)
+                        pillLiquid?.onDragImpulse(event.rawX - lastRawX, event.rawY - lastRawY, dt)
+                        lastRawX = event.rawX
+                        lastRawY = event.rawY
+                        lastMoveAt = now
                         val screen = screenSize()
                         val spec = currentSpec(screen)
                         position = BubbleOverlayPosition.clamped(
@@ -3562,6 +3607,7 @@ class PhoneBubbleOverlay(
                     if (dragging) {
                         val screen = screenSize()
                         val spec = currentSpec(screen)
+                        val snappedLeft = BubbleOverlayPosition.snapsLeft(position.first, spec.width, screen.first)
                         position = BubbleOverlayPosition.snapped(
                             position.first,
                             position.second,
@@ -3571,7 +3617,9 @@ class PhoneBubbleOverlay(
                             screen.second,
                         )
                         collapsedPosition = position
+                        panelPosition = null
                         applyWindow(spec)
+                        pillLiquid?.onSnapImpact(if (snappedLeft) -1f else 1f)
                         scheduleDock()
                         // A pending suggestion may have been waiting for the drag.
                         onSuggestionAvailable()
@@ -3587,6 +3635,7 @@ class PhoneBubbleOverlay(
     }
 
     private fun expand(fromNotices: Boolean = false) {
+        val origin = if (!fromNotices && mode == BubbleMode.COLLAPSED) liquidAnchor() else null
         liquidMotion.cancel()
         if (fromNotices) {
             hideNoticesForNavigation()
@@ -3598,14 +3647,31 @@ class PhoneBubbleOverlay(
         val screen = screenSize()
         collapsedPosition = position
         val spec = panelSpec(BubblePage.CHAT, screen)
-        position = expandedPosition(spec, screen)
+        position = expandedPosition(spec, screen, anchorToBubble = !fromNotices)
         panelPosition = position
         mode = BubbleMode.EXPANDED
         focusState = BubbleFocusState(expanded = true)
         cancelIdleAnimation()
-        applyWindow(spec)
+        applyWindow(spec, deferBlur = origin != null)
         buildPanel(animate = fromNotices)
         render()
+        if (origin != null) {
+            val chatPanel = panel
+            if (chatPanel != null) {
+                liquidPhysics.setTargetFill(BubbleLiquidPhysics.DRAINED_FILL)
+                liquidMotion.open(
+                    panel = chatPanel,
+                    anchor = origin,
+                    style = style,
+                    cornerRadiusPx = dp(PANEL_CORNER_DP).toFloat(),
+                    onSettled = {
+                        if (mode == BubbleMode.EXPANDED && panel === chatPanel) {
+                            applyWindow(currentSpec(screenSize()))
+                        }
+                    },
+                )
+            }
+        }
         controller.resume()
     }
 
@@ -3615,8 +3681,25 @@ class PhoneBubbleOverlay(
      *   circle while the turn runs and lives on until the owner minimizes it.
      */
     private fun collapse(keepFollowing: Boolean = false, endSession: Boolean = true, animate: Boolean = false) {
-        if (animate && mode == BubbleMode.EXPANDED) {
-            liquidMotion.close(panel, liquidAnchor())
+        val shouldAnimateClose = animate && mode == BubbleMode.EXPANDED
+        if (shouldAnimateClose) {
+            liquidPhysics.setTargetFill(BubbleLiquidPhysics.DRAINED_FILL)
+            liquidMotion.close(
+                panel = panel,
+                anchor = liquidAnchor(),
+                style = style,
+                cornerRadiusPx = dp(PANEL_CORNER_DP).toFloat(),
+                onProgress = { progress ->
+                    val baseAlpha = if (docked) style.dockedAlpha else 1f
+                    pill?.alpha = baseAlpha * (1f - BubbleLiquidMorph.smoothstep(0.02f, 0.22f, progress))
+                },
+                onAbsorbed = {
+                    pill?.alpha = if (docked) style.dockedAlpha else 1f
+                    pillLiquid?.absorbFromClose(cueCount() > 0, chatState.isBusy)
+                },
+            )
+        } else {
+            liquidMotion.cancel()
         }
         // T21/T23: the spoken loop dies with the panel; a routed approval falls
         // back to its notification and the request text stays in the field.
@@ -3906,11 +3989,20 @@ class PhoneBubbleOverlay(
                 }
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
+                private var cancelled = false
+
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    cancelled = true
+                }
+
                 override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (cancelled) return
                     // Keep the logical and the real x in sync when the spring
                     // lands a pixel off.
                     layoutParams.x = if (dockedTarget) dockedX else position.first
-                    circle.alpha = targetAlpha
+                    if (!liquidMotion.opening && !liquidMotion.closing) {
+                        circle.alpha = targetAlpha
+                    }
                     try {
                         windowManager.updateViewLayout(view, layoutParams)
                     } catch (error: Exception) {
@@ -3958,11 +4050,20 @@ class PhoneBubbleOverlay(
             }
         }
         updateBadgePlacement()
-        pill?.alpha = if (docked) style.dockedAlpha else 1f
+        if (!liquidMotion.opening && !liquidMotion.closing) {
+            pill?.alpha = if (docked) style.dockedAlpha else 1f
+        }
         // phone-dashboard T7: while a turn runs the panel is tucked away as the
         // circle. The breathing animation is the "working" cue; the accent mark
         // and the description make the state explicit without new views.
         val working = chatState.isBusy
+        if (count > lastBubbleCueCount) {
+            pillLiquid?.splash(0.56f)
+        }
+        lastBubbleCueCount = count
+        if (!liquidMotion.closing && !liquidMotion.opening) {
+            pillLiquid?.setActivity(count > 0, working)
+        }
         mark?.imageTintList = ColorStateList.valueOf(if (working) style.primary else style.markTint)
         pill?.contentDescription = if (working) {
             BubbleTurnPanel.WORKING_DESCRIPTION
@@ -4052,8 +4153,25 @@ class PhoneBubbleOverlay(
     private fun panelSpec(page: BubblePage, screen: Pair<Int, Int>): BubbleWindowSpec =
         BubbleWindowSpecs.forPage(page, BASE_FLAGS, screen.first, screen.second, density)
 
-    private fun expandedPosition(spec: BubbleWindowSpec, screen: Pair<Int, Int>): Pair<Int, Int> =
-        BubbleOverlayPosition.panel(
+    private fun expandedPosition(
+        spec: BubbleWindowSpec,
+        screen: Pair<Int, Int>,
+        anchorToBubble: Boolean = false,
+    ): Pair<Int, Int> {
+        if (anchorToBubble) {
+            val bubbleSpot = if (mode == BubbleMode.COLLAPSED) position else collapsedPosition
+            return BubbleOverlayPosition.anchoredPanel(
+                bubbleX = bubbleSpot.first,
+                bubbleY = bubbleSpot.second,
+                bubbleSize = pillSize(),
+                width = spec.width,
+                height = spec.height,
+                screenWidth = screen.first,
+                screenHeight = screen.second,
+                marginPx = dp(6),
+            )
+        }
+        return BubbleOverlayPosition.panel(
             rememberedX = panelPosition?.first,
             rememberedY = panelPosition?.second,
             width = spec.width,
@@ -4062,8 +4180,9 @@ class PhoneBubbleOverlay(
             screenHeight = screen.second,
             fallbackY = position.second,
         )
+    }
 
-    private fun applyWindow(spec: BubbleWindowSpec) {
+    private fun applyWindow(spec: BubbleWindowSpec, deferBlur: Boolean = false) {
         val layoutParams = params ?: return
         val effective = if (mode == BubbleMode.EXPANDED) {
             // A released window keeps FLAG_NOT_FOCUSABLE across drags, rotations
@@ -4075,7 +4194,7 @@ class PhoneBubbleOverlay(
         layoutParams.width = effective.width
         layoutParams.height = effective.height
         layoutParams.flags = effective.flags
-        applyBlur(layoutParams)
+        applyBlur(layoutParams, expanded = mode == BubbleMode.EXPANDED && !deferBlur)
         layoutParams.x = windowX(effective)
         layoutParams.y = position.second
         val view = root ?: return
