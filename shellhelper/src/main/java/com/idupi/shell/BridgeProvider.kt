@@ -90,6 +90,8 @@ class BridgeProvider : ContentProvider() {
             },
             packages = extras?.getStringArrayList(EXTRA_PACKAGES),
             bucket = extras?.getString(EXTRA_BUCKET),
+            systemTarget = extras?.getString(EXTRA_SYSTEM_TARGET),
+            systemValue = extras?.getString(EXTRA_SYSTEM_VALUE),
         )
         val request = when (validation) {
             is ShellValidation.Invalid -> return errorBundle(validation.message)
@@ -141,6 +143,8 @@ class BridgeProvider : ContentProvider() {
         const val EXTRA_IMPORTANCE = "importance"
         const val EXTRA_PACKAGES = "packages"
         const val EXTRA_BUCKET = "bucket"
+        const val EXTRA_SYSTEM_TARGET = "systemTarget"
+        const val EXTRA_SYSTEM_VALUE = "systemValue"
 
         const val RESULT_OK = "ok"
         const val RESULT_TEXT = "text"

@@ -388,4 +388,50 @@ class ShellRequestValidatorTest {
             invalid("info", topic = "memory", bucket = "active"),
         )
     }
+
+    @Test
+    fun `system-state and system-set validate fixed targets and bounded values`() {
+        assertEquals(
+            ShellValidation.Valid(ShellRequest(ShellAction.SYSTEM_STATE)),
+            ShellRequestValidator.validate("system-state", null, null, null),
+        )
+        assertEquals(
+            ShellValidation.Invalid("argumento no permitido"),
+            ShellRequestValidator.validate("system-state", "com.whatsapp", null, null),
+        )
+        assertEquals(
+            ShellValidation.Valid(
+                ShellRequest(ShellAction.SYSTEM_SET, systemTarget = ShellSystemTarget.WIFI, systemValue = "on"),
+            ),
+            ShellRequestValidator.validate("system-set", null, null, null, systemTarget = "wifi", systemValue = "on"),
+        )
+        assertEquals(
+            ShellValidation.Valid(
+                ShellRequest(ShellAction.SYSTEM_SET, systemTarget = ShellSystemTarget.BRIGHTNESS, systemValue = "75"),
+            ),
+            ShellRequestValidator.validate("system-set", null, null, null, systemTarget = "brightness", systemValue = "75"),
+        )
+        assertEquals(
+            ShellValidation.Valid(
+                ShellRequest(ShellAction.SYSTEM_SET, systemTarget = ShellSystemTarget.BRIGHTNESS, systemValue = "auto"),
+            ),
+            ShellRequestValidator.validate("system-set", null, null, null, systemTarget = "brightness", systemValue = "auto"),
+        )
+        assertEquals(
+            ShellValidation.Invalid("ajuste del sistema inválido"),
+            ShellRequestValidator.validate("system-set", null, null, null, systemTarget = "reboot", systemValue = "on"),
+        )
+        assertEquals(
+            ShellValidation.Invalid("valor del ajuste inválido"),
+            ShellRequestValidator.validate("system-set", null, null, null, systemTarget = "brightness", systemValue = "150"),
+        )
+        assertEquals(
+            ShellValidation.Invalid("valor del ajuste inválido"),
+            ShellRequestValidator.validate("system-set", null, null, null, systemTarget = "wifi", systemValue = "on; rm -rf /"),
+        )
+        assertEquals(
+            ShellValidation.Invalid("argumento no permitido"),
+            ShellRequestValidator.validate("trim-caches", null, null, null, systemTarget = "wifi", systemValue = "on"),
+        )
+    }
 }
