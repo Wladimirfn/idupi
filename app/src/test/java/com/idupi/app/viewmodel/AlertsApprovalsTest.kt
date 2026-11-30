@@ -3,6 +3,10 @@ package com.idupi.app.viewmodel
 import com.idupi.app.FakeClientSource
 import com.idupi.app.FakeIduPiClient
 import com.idupi.app.MainDispatcherRule
+import com.idupi.app.data.inbox.CapturedMessage
+import com.idupi.app.data.inbox.InboxLocalNoticeState
+import com.idupi.app.data.inbox.InboxLocalNoticeStorage
+import com.idupi.app.data.inbox.InboxLocalNotices
 import com.idupi.app.data.phone.approval.ApprovalCardText
 import com.idupi.app.data.phone.approval.ApprovalDecisionFlow
 import com.idupi.app.data.phone.approval.FileApprovalLedger
@@ -10,6 +14,7 @@ import com.idupi.app.data.phone.approval.PendingApprovalsStore
 import com.idupi.app.data.phone.approval.PhoneApprovalDecider
 import com.idupi.app.data.settings.InMemorySettingsRepository
 import com.idupi.app.domain.model.PhoneApproval
+import com.idupi.app.domain.model.InboxItem
 import com.idupi.app.domain.model.PhoneApprovalCommand
 import com.idupi.app.domain.model.PhoneApprovalDecisionResult
 import com.idupi.app.domain.model.PhoneApprovalReason
@@ -88,6 +93,84 @@ class AlertsApprovalsTest {
         store.replace(listOf(approval()))
 
         assertEquals(listOf("apr-123456789abc"), viewModel.pendingApprovals.value.map { it.id })
+    }
+
+    @Test
+    fun `trash clears promotions and offline notices without deciding any approval`() = runTest {
+        val pending = approval()
+        store.replace(listOf(pending))
+        val local = InboxLocalNotices(object : InboxLocalNoticeStorage {
+            var snapshot = InboxLocalNoticeState()
+            override suspend fun read() = snapshot
+            override suspend fun write(state: InboxLocalNoticeState) {
+                snapshot = state
+            }
+        })
+        val capture = CapturedMessage(
+            app = "whatsapp",
+            packageName = "com.whatsapp",
+            sender = "Example",
+            conversation = "Example",
+            text = "Offline",
+            postedAt = "2026-11-30T12:00:00Z",
+            notificationKey = "sample-clear-all-test",
+        )
+        local.record(capture)
+        fake.inboxItemsToReturn = listOf(
+            InboxItem(id = "promo-clear-all-test", app = "gmail", promotion = true),
+        )
+        val viewModel = AlertsViewModel(
+            clientSource = FakeClientSource(fake),
+            settingsRepository = InMemorySettingsRepository(),
+            approvalsStore = store,
+            localNotices = local,
+        )
+        runCurrent()
+        assertEquals(2, viewModel.items.value.size)
+
+        fake.failWith = IOException("offline")
+        viewModel.clearAllNotices()
+        runCurrent()
+        assertTrue(viewModel.items.value.isEmpty())
+        assertEquals(listOf(pending), viewModel.pendingApprovals.value)
+        assertTrue(cancelled.isEmpty())
+
+        fake.failWith = null
+        local.record(capture.copy(text = "New after clear"))
+        viewModel.refresh()
+        runCurrent()
+        assertEquals(listOf("New after clear"), viewModel.items.value.map { it.text })
+        assertEquals(listOf(pending), viewModel.pendingApprovals.value)
+    }
+
+    @Test
+    fun `a synced conversation handled offline stays dismissed after a stale refresh`() = runTest {
+        val local = InboxLocalNotices(object : InboxLocalNoticeStorage {
+            var snapshot = InboxLocalNoticeState()
+            override suspend fun read() = snapshot
+            override suspend fun write(state: InboxLocalNoticeState) {
+                snapshot = state
+            }
+        })
+        val item = InboxItem(id = "synced-offline-test", app = "whatsapp", conversation = "Example")
+        fake.inboxItemsToReturn = listOf(item)
+        val viewModel = AlertsViewModel(
+            clientSource = FakeClientSource(fake),
+            settingsRepository = InMemorySettingsRepository(),
+            localNotices = local,
+        )
+        runCurrent()
+
+        fake.failWith = IOException("offline")
+        viewModel.markGroupHandled(viewModel.visibleGroups.single())
+        runCurrent()
+        assertTrue(viewModel.items.value.isEmpty())
+        assertTrue(local.load().isDismissed(item))
+
+        fake.failWith = null
+        viewModel.refresh()
+        runCurrent()
+        assertTrue(viewModel.items.value.isEmpty())
     }
 
     @Test
