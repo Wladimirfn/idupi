@@ -225,6 +225,42 @@ object BubbleOverlayPosition {
     )
 
     /**
+     * Places the floating panel anchored right where the bubble sits so the
+     * bubble expands in-place into the window instead of jumping to screen center.
+     *
+     * Horizontally it clings to the bubble's side (left edge if the bubble is on
+     * the left half, right edge if on the right half); vertically it interpolates
+     * smoothly from top-aligned (top of screen) to bottom-aligned (bottom of screen)
+     * so the bubble circle always stays enclosed inside the expanded window.
+     */
+    fun anchoredPanel(
+        bubbleX: Int,
+        bubbleY: Int,
+        bubbleSize: Int,
+        width: Int,
+        height: Int,
+        screenWidth: Int,
+        screenHeight: Int,
+        marginPx: Int = 0,
+    ): Pair<Int, Int> {
+        val margin = marginPx.coerceAtLeast(0)
+        val maxLeft = (screenWidth - width - margin).coerceAtLeast(0)
+        val minLeft = minOf(margin, maxLeft)
+        val rawX = if (snapsLeft(bubbleX, bubbleSize, screenWidth)) {
+            maxOf(minLeft, bubbleX)
+        } else {
+            minOf(maxLeft, bubbleX + bubbleSize - width)
+        }
+
+        val maxBubbleY = (screenHeight - bubbleSize).coerceAtLeast(1)
+        val verticalRatio = (bubbleY.toFloat() / maxBubbleY.toFloat()).coerceIn(0f, 1f)
+        val maxTop = (screenHeight - height - margin).coerceAtLeast(0)
+        val minTop = minOf(margin, maxTop)
+        val rawY = bubbleY + ((bubbleSize - height) * verticalRatio).roundToInt()
+        return rawX.coerceIn(minLeft, maxLeft) to rawY.coerceIn(minTop, maxTop)
+    }
+
+    /**
      * Which vertical edge [x] belongs to. The single predicate behind snapping,
      * docking and undocking, so a dock always returns to the edge it left.
      */
