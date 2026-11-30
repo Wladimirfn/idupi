@@ -3,6 +3,7 @@ package com.idupi.app.data.inbox.quiet
 import android.content.Context
 import android.util.Log
 import com.idupi.app.IduPiApp
+import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.inbox.InboxConversationClosures
 import com.idupi.app.data.inbox.InboxNotifier
 import com.idupi.app.data.phone.shell.PhoneShellStage
@@ -116,6 +117,10 @@ object QuietChannelManager : QuietChannelController {
         reconcile("bridge ready")
     }
 
+    fun onBubbleAvailabilityChanged() {
+        reconcile("bubble availability changed")
+    }
+
     // --- captured post ---------------------------------------------------
 
     /**
@@ -149,7 +154,7 @@ object QuietChannelManager : QuietChannelController {
         fallbackChannelId: String?,
     ) {
         val settings = SettingsProvider.repository.inboxSettings.first()
-        if (!settings.quietAlertsEnabled) return
+        if (!settings.quietAlertsEnabled || !InboxAlertHost.isBubbleRoutingActive()) return
 
         val channelId = ranking?.id ?: fallbackChannelId ?: return
         if (QuietChannelPolicy.isCallChannel(category, channelId, ranking?.name)) return
@@ -201,7 +206,7 @@ object QuietChannelManager : QuietChannelController {
             return
         }
         val result = ShellBridgeClient.get(context)
-            .setChannelImportance(packageName, channelId, QuietChannelPolicy.IMPORTANCE_LOW)
+            .setChannelImportance(packageName, channelId, QuietChannelPolicy.TARGET_IMPORTANCE)
         val update = result.getOrNull()
         if (update?.ok == true) {
             Log.i(TAG, "lowered one channel in $packageName")
@@ -234,7 +239,7 @@ object QuietChannelManager : QuietChannelController {
                 mutex.withLock {
                     val settings = SettingsProvider.repository.inboxSettings.first()
                     when {
-                        settings.quietAlertsEnabled && listenerConnected ->
+                        settings.quietAlertsEnabled && listenerConnected && InboxAlertHost.isBubbleRoutingActive() ->
                             apply(settings.followedApps, reason)
                         // Enabled but not capturing: restore, and still tell the
                         // settings card whether the bridge is available.
@@ -328,7 +333,7 @@ object QuietChannelManager : QuietChannelController {
         val result = client.setChannelImportance(
             packageName,
             channelId,
-            QuietChannelPolicy.IMPORTANCE_LOW,
+            QuietChannelPolicy.TARGET_IMPORTANCE,
         )
         val update = result.getOrNull()
         if (update?.ok == true) return true

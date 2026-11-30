@@ -3,7 +3,11 @@ package com.idupi.app.data.inbox
 import java.util.concurrent.ConcurrentHashMap
 
 /** Stable key for "this conversation in this app", shared by the reply registry and the session. */
-fun inboxConversationKey(app: String, conversation: String): String = "$app|$conversation"
+fun inboxConversationKey(app: String, conversation: String): String {
+    val normalized = InboxConversationNormalizer.cleanConversation(conversation)
+        .ifEmpty { conversation.trim() }
+    return "$app|$normalized"
+}
 
 /**
  * In-memory record of what this process captured (phone-inbox T3), kept for

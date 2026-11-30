@@ -36,12 +36,18 @@ object InboxClosePolicy {
     fun conversationKey(item: InboxItem): String =
         inboxConversationKey(item.app, item.conversation)
 
-    fun itemsToClose(items: List<InboxItem>, conversationKey: String): List<InboxItem> =
-        items.filter {
+    fun itemsToClose(items: List<InboxItem>, conversationKey: String): List<InboxItem> {
+        val target = InboxConversationNormalizer.normalizeCompositeKey(conversationKey)
+        return items.filter {
             it.state == com.idupi.app.domain.model.InboxItemState.OPEN &&
-                conversationKey(it) == conversationKey
+                InboxConversationNormalizer.matchKey(it.app, it.conversation) == target
         }
+    }
 
-    fun remaining(items: List<InboxItem>, conversationKey: String): List<InboxItem> =
-        items.filterNot { conversationKey(it) == conversationKey }
+    fun remaining(items: List<InboxItem>, conversationKey: String): List<InboxItem> {
+        val target = InboxConversationNormalizer.normalizeCompositeKey(conversationKey)
+        return items.filterNot {
+            InboxConversationNormalizer.matchKey(it.app, it.conversation) == target
+        }
+    }
 }
