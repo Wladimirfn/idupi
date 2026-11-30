@@ -10,9 +10,11 @@ import kotlinx.serialization.Serializable
 
 /**
  * "Avisos solo de IDUPI" (notification-flow T7b): IDUPI lowers the source app
- * channels to LOW so the app arrives without sound or heads-up, and IDUPI posts
- * its own audible notice. Calls are never touched.
+ * channels to MIN (1) so Android/Samsung suppresses heads-up, sound, lockscreen
+ * and status-bar icons while still delivering posts to the listener. Calls are
+ * never touched and NONE (0) is never used because it would block capture.
  */
+const val QUIET_MIN_IMPORTANCE = 1
 const val QUIET_LOW_IMPORTANCE = 2
 
 /**
@@ -75,20 +77,22 @@ interface QuietChannelController {
 /**
  * Pure rules for the quiet mode (T7b).
  *
- * Only channels above LOW are lowered, never a call/ringtone channel, and never
+ * Only channels above MIN are lowered, never a call/ringtone channel, and never
  * to NONE: importance 0 would block the listener entirely. The helper already
  * reports the ringtone flag from the channel's AudioAttributes and id/name; the
  * ranking path repeats the call markers because some apps leave the usage unset.
  */
 object QuietChannelPolicy {
 
+    const val IMPORTANCE_MIN = QUIET_MIN_IMPORTANCE
     const val IMPORTANCE_LOW = QUIET_LOW_IMPORTANCE
+    const val TARGET_IMPORTANCE = IMPORTANCE_MIN
     const val CALL_CATEGORY = "call"
 
     private val CALL_MARKERS = listOf("call", "llamada", "voip", "ring")
 
     fun shouldLower(importance: Int, ringtone: Boolean): Boolean =
-        importance > IMPORTANCE_LOW && !ringtone
+        importance > TARGET_IMPORTANCE && !ringtone
 
     fun isCallChannel(category: String?, channelId: String?, channelName: String?): Boolean {
         if (category?.equals(CALL_CATEGORY, ignoreCase = true) == true) return true
@@ -129,7 +133,8 @@ object QuietChannelPolicy {
     fun shouldDropUnrestorable(helperText: String?): Boolean {
         val text = helperText.orEmpty()
         return text.contains("No existe el canal") ||
-            text.contains("No se encontró el paquete")
+            text.contains("No se encontró el paquete") ||
+            text.contains("paquete protegido", ignoreCase = true)
     }
 }
 

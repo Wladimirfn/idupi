@@ -21,10 +21,10 @@ class QuietChannelPolicyTest {
     ) = NotificationChannelInfo(id = id, name = name, importance = importance, ringtone = ringtone)
 
     @Test
-    fun `only channels above LOW are lowered`() {
+    fun `only channels above MIN are lowered`() {
         assertFalse(QuietChannelPolicy.shouldLower(0, ringtone = false))
         assertFalse(QuietChannelPolicy.shouldLower(1, ringtone = false))
-        assertFalse(QuietChannelPolicy.shouldLower(2, ringtone = false))
+        assertTrue(QuietChannelPolicy.shouldLower(2, ringtone = false))
         assertTrue(QuietChannelPolicy.shouldLower(3, ringtone = false))
         assertTrue(QuietChannelPolicy.shouldLower(4, ringtone = false))
         assertTrue(QuietChannelPolicy.shouldLower(5, ringtone = false))
@@ -63,7 +63,7 @@ class QuietChannelPolicyTest {
         )
 
         assertEquals(
-            listOf("default", "high", "max"),
+            listOf("low", "default", "high", "max"),
             QuietChannelPolicy.channelsToLower(channels).map { it.id },
         )
     }
@@ -74,7 +74,11 @@ class QuietChannelPolicyTest {
             QuietChannelRecord("com.whatsapp", "messages", 4),
             QuietChannelPolicy.recordFor("com.whatsapp", channel("messages", importance = 4)),
         )
-        assertNull(QuietChannelPolicy.recordFor("com.whatsapp", channel("low", importance = 2)))
+        assertEquals(
+            QuietChannelRecord("com.whatsapp", "low", 2),
+            QuietChannelPolicy.recordFor("com.whatsapp", channel("low", importance = 2)),
+        )
+        assertNull(QuietChannelPolicy.recordFor("com.whatsapp", channel("min", importance = 1)))
         assertNull(
             QuietChannelPolicy.recordFor(
                 "com.whatsapp",
@@ -124,6 +128,11 @@ class QuietChannelPolicyTest {
         assertTrue(
             QuietChannelPolicy.shouldDropUnrestorable(
                 "No se encontró el paquete com.example.chat."
+            )
+        )
+        assertTrue(
+            QuietChannelPolicy.shouldDropUnrestorable(
+                "paquete protegido"
             )
         )
         assertFalse(

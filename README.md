@@ -17,6 +17,7 @@ En resumen:
 - **Hogar**: encuentra las teles y equipos de tu WiFi (LG webOS, Google/Android TV, Roku, Samsung) y los controla desde el teléfono: control remoto, volumen exacto, habitaciones y limpieza de publicidad.
 - **Xiaomi**: vincula tu cuenta una vez y controla purificadores, enchufes, ampolletas y otros equipos Xiaomi; la Pesa Xiaomi anota tu peso en Health Connect.
 - **Asistente del teléfono**: la burbuja responde alertas, envía mensajes, cuida la RAM del teléfono y ejecuta lo que le pides por voz.
+  Al tocar la burbuja, el panel de **Avisos** se despliega desde el círculo. Al minimizarlo, tocar fuera o abrir **Alertas**, el panel vuelve a la burbuja. Desliza sobre los iconos centrales de la cabecera para cambiar entre **Avisos** y **Chat**, o toca el icono. Desliza una fila de **Avisos** hacia un lado para descartar esa conversación también de **Alertas**; en las tarjetas de respuesta sugerida, desliza a la derecha para descartarla o a la izquierda para pedir una respuesta reformulada. Los mensajes de un mismo contacto o grupo se apilan automáticamente para mantener el contexto al día, y los avisos de las aplicaciones seguidas aparecen aunque la PC o el agente no estén disponibles. Cuando termina el análisis, se añade el resumen y se ordenan por importancia. IDUPI mantiene los canales seguidos en silencio mínimo y no publica copias en la barra de Android; si la burbuja se desactiva, permanece la notificación original.
 
 ## 📸 Capturas
 
@@ -169,7 +170,7 @@ Lista todos los procesos del sistema, no solo los que administra el servidor. In
 ### Proyectos, Alertas, Agenda, Salud y Escritorio Remoto
 
 - **Proyectos**: lista, activación, alta y exploración de archivos de los proyectos registrados en el servidor.
-- **Alertas**: bandeja de mensajes capturados de las notificaciones. Cada uno trae importancia, resumen y respuesta sugerida, y los grupos muestran un resumen de lo no visto. Configuración: [Guía](docs/GUIA-CONFIGURACION.md#3-alertas-whatsapp-correo-y-otras-apps).
+- **Alertas**: bandeja de mensajes capturados de las notificaciones. Cada uno trae importancia, resumen y respuesta sugerida cuando estén disponibles. La papelera junto a **Actualizar** descarta todos los avisos de la bandeja de este teléfono sin borrar los mensajes originales. Las solicitudes de autorización siguen pendientes en **Solicitudes**. Configuración: [Guía](docs/GUIA-CONFIGURACION.md#3-alertas-whatsapp-correo-y-otras-apps).
 - **Agenda**: calendarios del teléfono, eventos desde las alertas y propuestas del PC que se guardan solo si las apruebas.
 - **Salud**: Health Connect, bienestar digital y Huawei Health leído desde la PC. Ver la [Guía](docs/GUIA-CONFIGURACION.md#6-salud-y-bienestar).
 - **Escritorio Remoto**: monitores, vista en vivo, trackpad, entrada de teclado, portapapeles y ajuste de calidad.

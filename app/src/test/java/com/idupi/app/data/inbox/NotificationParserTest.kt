@@ -560,4 +560,50 @@ class NotificationParserTest {
             )
         )
     }
+
+    @Test
+    fun `WhatsApp group updates with bidi mark and count suffix keep the same conversation`() {
+        val first = parse(
+            snapshot(
+                title = "Equipo/Dev",
+                conversationTitle = "Equipo/Dev",
+                isGroup = true,
+                lines = listOf(MessagingLine("Carlos", "Hola")),
+            )
+        )
+        val second = parse(
+            snapshot(
+                title = "\u200EEquipo/Dev (2 mensajes): Ana",
+                conversationTitle = "\u200EEquipo/Dev (2 mensajes)",
+                isGroup = true,
+                lines = listOf(
+                    MessagingLine("Carlos", "Hola"),
+                    MessagingLine("~\u202FAna", "¿Listo?"),
+                ),
+            )
+        )
+
+        requireNotNull(first)
+        requireNotNull(second)
+        assertEquals("Equipo/Dev", first.conversation)
+        assertEquals("Equipo/Dev", second.conversation)
+        assertEquals("~ Ana", second.sender)
+    }
+
+    @Test
+    fun `LinkedIn aggregation conversationTitle falls back to the real sender`() {
+        val captured = parse(
+            snapshot(
+                packageName = "com.linkedin.android",
+                title = "2 mensajes nuevos",
+                conversationTitle = "2 mensajes nuevos",
+                lines = listOf(MessagingLine("María López", "Hola, te escribo por la vacante")),
+            ),
+            followed = setOf("com.linkedin.android"),
+        )
+
+        requireNotNull(captured)
+        assertEquals("María López", captured.conversation)
+        assertEquals("María López", captured.sender)
+    }
 }

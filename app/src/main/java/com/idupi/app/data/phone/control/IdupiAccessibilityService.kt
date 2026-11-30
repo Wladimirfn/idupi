@@ -29,6 +29,7 @@ import com.idupi.app.data.phone.bubble.SuggestionBubbleHost
 import com.idupi.app.data.phone.guardian.GuardianScheduler
 import com.idupi.app.data.inbox.ForegroundAppTracker
 import com.idupi.app.data.inbox.InboxAlertHost
+import com.idupi.app.data.inbox.quiet.QuietChannelManager
 import com.idupi.app.data.phone.tailscale.TailscaleLink
 import com.idupi.app.data.phone.tailscale.TailscaleTimeouts
 import com.idupi.app.data.settings.SettingsProvider
@@ -284,6 +285,7 @@ class IdupiAccessibilityService : AccessibilityService() {
         // unbound; a pending offer is kept for a reconnect or expires.
         SuggestionBubbleHost.detach()
         InboxAlertHost.detach()
+        QuietChannelManager.onBubbleAvailabilityChanged()
         unregisterKeyguardReceiver()
         unregisterNetworkRecovery()
         assistSessionActive.value = false
@@ -308,6 +310,7 @@ class IdupiAccessibilityService : AccessibilityService() {
         AssistDictationHost.detach()
         SuggestionBubbleHost.detach()
         InboxAlertHost.detach()
+        QuietChannelManager.onBubbleAvailabilityChanged()
         unregisterKeyguardReceiver()
         unregisterNetworkRecovery()
         assistSessionActive.value = false

@@ -161,17 +161,20 @@ object NotificationParser {
 
         val preset = InboxApp.fromPackageName(snapshot.packageName)
         val conversation = if (preset?.isMail == true) {
-            snapshot.conversationTitle?.trim().takeUnless { it.isNullOrEmpty() }
-                ?: snapshot.title?.trim().orEmpty()
+            InboxConversationNormalizer.cleanConversation(snapshot.conversationTitle)
+                .takeUnless { it.isEmpty() || InboxConversationNormalizer.isAggregationTitle(it) }
+                ?: InboxConversationNormalizer.cleanConversation(snapshot.title)
         } else {
             val lastLine = snapshot.messagingLines.lastOrNull { !it.text.isNullOrBlank() }
             val text = (lastLine?.text ?: snapshot.bigText ?: snapshot.text)
                 ?.trim().orEmpty()
             // An aggregation row ("3 mensajes nuevos") is a summary of a
             // summary, never a child conversation to open.
-            if (MESSAGING_SUMMARY.matches(text)) return null
-            val groupName = snapshot.conversationTitle?.trim().orEmpty()
-            val title = snapshot.title?.trim().orEmpty()
+            if (MESSAGING_SUMMARY.matches(text) || InboxConversationNormalizer.isAggregationTitle(text)) return null
+            val rawGroupName = InboxConversationNormalizer.cleanConversation(snapshot.conversationTitle)
+            val groupName = if (InboxConversationNormalizer.isAggregationTitle(rawGroupName)) "" else rawGroupName
+            val rawTitle = InboxConversationNormalizer.cleanConversation(snapshot.title)
+            val title = if (InboxConversationNormalizer.isAggregationTitle(rawTitle)) "" else rawTitle
             val lastIsSelf = lastLine != null && isSelfLine(lastLine, snapshot)
             // T10: the owner's own line must keep the real chat: the group
             // name, the other participant or the notification title — never
@@ -179,11 +182,23 @@ object NotificationParser {
             val otherSender = snapshot.messagingLines
                 .lastOrNull { !it.text.isNullOrBlank() && !isSelfLine(it, snapshot) }
                 ?.sender
-                ?.trim()
-                .takeUnless { it.isNullOrEmpty() }
-            val lastSender = lastLine?.sender?.trim().takeUnless { it.isNullOrEmpty() }
+                ?.let(InboxConversationNormalizer::cleanConversation)
+                ?.takeIf { it.isNotEmpty() && !InboxConversationNormalizer.isAggregationTitle(it) }
+            val lastSender = InboxConversationNormalizer.cleanConversation(lastLine?.sender)
+                .takeIf { it.isNotEmpty() && !InboxConversationNormalizer.isAggregationTitle(it) }
+            val strippedGroupTitle = if (snapshot.isGroup && groupName.isEmpty() && title.isNotEmpty() && lastSender != null) {
+                val suffix = ": $lastSender"
+                if (title.endsWith(suffix, ignoreCase = true) && title.length > suffix.length) {
+                    title.dropLast(suffix.length).trim()
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
             when {
                 groupName.isNotEmpty() -> groupName
+                strippedGroupTitle.isNotEmpty() -> strippedGroupTitle
                 lastIsSelf -> otherSender ?: title
                 else -> lastSender ?: title
             }
@@ -232,10 +247,13 @@ object NotificationParser {
                 ?: snapshot.text
             )?.trim().orEmpty()
         if (text.isEmpty()) return null
-        if (MESSAGING_SUMMARY.matches(text)) return null
+        if (MESSAGING_SUMMARY.matches(text) || InboxConversationNormalizer.isAggregationTitle(text)) return null
 
-        val sender = lastLine?.sender?.trim().takeUnless { it.isNullOrEmpty() }
-            ?: snapshot.title?.trim().orEmpty()
+        val sender = InboxConversationNormalizer.cleanText(lastLine?.sender)
+            .takeIf { it.isNotEmpty() }
+            ?: InboxConversationNormalizer.cleanConversation(snapshot.title)
+                .takeUnless(InboxConversationNormalizer::isAggregationTitle)
+                .orEmpty()
         val fromOwner = lastLine != null && isSelfLine(lastLine, snapshot)
 
         return CapturedMessage(
@@ -262,7 +280,7 @@ object NotificationParser {
         conversation: String,
         postedAt: String
     ): CapturedMessage? {
-        val sender = snapshot.title?.trim().orEmpty()
+        val sender = InboxConversationNormalizer.cleanText(snapshot.title)
         val text = (snapshot.bigText ?: snapshot.text)?.trim().orEmpty()
         if (text.isEmpty()) return null
 

@@ -91,11 +91,21 @@ object BubbleWindowSpecs {
     /**
      * `WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH` (0x00040000).
      *
-     * Only the expanded panel asks for it: a touch outside the card must reach
-     * the bubble so it can hide the keyboard and release window focus (T16).
-     * The collapsed pill has nothing to release.
+     * Both expanded pages need it to minimize when tapped outside.
+     * The collapsed pill does not watch the rest of the screen.
      */
     const val FLAG_WATCH_OUTSIDE_TOUCH = 0x00040000
+
+    internal fun forPage(
+        page: BubblePage,
+        baseFlags: Int,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        density: Float,
+    ): BubbleWindowSpec {
+        val panel = forMode(BubbleMode.EXPANDED, baseFlags, screenWidthPx, screenHeightPx, density)
+        return withFocus(panel, focusable = page == BubblePage.CHAT)
+    }
 
     fun forMode(
         mode: BubbleMode,

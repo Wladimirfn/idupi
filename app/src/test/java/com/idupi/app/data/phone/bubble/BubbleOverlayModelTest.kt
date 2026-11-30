@@ -329,6 +329,18 @@ class BubbleOverlayModelTest {
     // --- keyboard and navigation (T16) ------------------------------------
 
     @Test
+    fun `notices and chat use identical expanded dimensions including compact screens`() {
+        for ((width, height) in listOf(1080 to 1920, 520 to 760)) {
+            val chat = BubbleWindowSpecs.forPage(BubblePage.CHAT, 0, width, height, 2f)
+            val notices = BubbleWindowSpecs.forPage(BubblePage.NOTICES, 0, width, height, 2f)
+
+            assertEquals(BubbleWindowSpecs.forMode(BubbleMode.EXPANDED, 0, width, height, 2f), chat)
+            assertEquals(BubbleWindowSpecs.withFocus(chat, focusable = false), notices)
+            assertTrue(notices.flags and BubbleWindowSpecs.FLAG_WATCH_OUTSIDE_TOUCH != 0)
+        }
+    }
+
+    @Test
     fun `the expanded panel watches outside touches`() {
         val collapsed = BubbleWindowSpecs.forMode(BubbleMode.COLLAPSED, 0, 1080, 1920, 2f)
         val expanded = BubbleWindowSpecs.forMode(BubbleMode.EXPANDED, 0, 1080, 1920, 2f)

@@ -9,7 +9,9 @@ import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.inbox.AlertOpener
 import com.idupi.app.data.inbox.InboxConversationGroup
 import com.idupi.app.data.inbox.InboxConversationGroups
-import com.idupi.app.data.inbox.InboxNotifier
+import com.idupi.app.data.inbox.InboxLocalNoticeState
+import com.idupi.app.data.inbox.InboxLocalNotices
+import com.idupi.app.data.inbox.InboxLocalNoticesProvider
 import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.inbox.InboxClosePolicy
 import com.idupi.app.data.inbox.InboxConversationClosures
@@ -18,6 +20,8 @@ import com.idupi.app.data.inbox.InboxReadyReply
 import com.idupi.app.data.inbox.ReadySuggestionPolicy
 import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.inbox.inboxConversationKey
+import com.idupi.app.data.inbox.isLocalNotice
+import com.idupi.app.data.inbox.reconcileSafely
 import com.idupi.app.data.phone.approval.AlertInteractionTurns
 import com.idupi.app.data.phone.approval.ApprovalCardText
 import com.idupi.app.data.phone.approval.ApprovalDecisionFlow
@@ -86,20 +90,8 @@ class AlertsViewModel(
             .getOrDefault(false)
     },
     private val settingsRepository: SettingsRepository = SettingsProvider.repository,
-    private val notifyAgentAnswer: (InboxItem) -> Unit = { item ->
-        // alerts-flow A3: the investigation finished while the owner was away.
-        // Posting is a side effect; a shade that refuses the notification must
-        // never break the polling loop.
-        runCatching { InboxNotifier(IduPiApp.instance).showAgentAnswer(item) }
-            .onFailure { Log.w(TAG, "could not post the agent answer notification") }
-    },
-    private val notifyReadyReply: (List<InboxItem>) -> Unit = { stack ->
-        // alerts-flow A4: a high-importance message arrived with its draft
-        // ready. The whole conversation stack goes into one notification
-        // (notification-flow T2); a refused post must not stop polling.
-        runCatching { InboxNotifier(IduPiApp.instance).showReadyReply(stack) }
-            .onFailure { Log.w(TAG, "could not post the ready reply notification") }
-    },
+    private val notifyAgentAnswer: (InboxItem) -> Unit = { InboxAlertHost.offer(listOf(it)) },
+    private val notifyReadyReply: (List<InboxItem>) -> Unit = { InboxAlertHost.offer(it) },
     private val approvalsStore: PendingApprovalsStore = PhoneApprovals.pendingStore,
     private val approvalDecision: () -> ApprovalDecisionFlow = {
         PhoneApprovals.decisionFlow(IduPiApp.instance)
@@ -107,6 +99,7 @@ class AlertsViewModel(
     private val refreshPendingApprovals: suspend () -> Boolean = {
         PhoneApprovals.refreshPending()
     },
+    private val localNotices: InboxLocalNotices? = InboxLocalNoticesProvider.getOrNull(),
 ) : ViewModel() {
 
     private val client get() = clientSource.client
@@ -139,6 +132,8 @@ class AlertsViewModel(
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+    private val _isClearing = MutableStateFlow(false)
+    val isClearing = _isClearing.asStateFlow()
 
     /** Open high-importance items; shown as the drawer badge. */
     private val _unreadCount = MutableStateFlow(0)
@@ -175,6 +170,7 @@ class AlertsViewModel(
     private val announcedReadyReplies = mutableSetOf<String>()
 
     private var pollingJob: Job? = null
+    private var cachedNoticeIds = emptySet<String>()
 
     /** Items matching the active [filter], derived for the screen. */
     val visibleItems: List<InboxItem>
@@ -185,6 +181,20 @@ class AlertsViewModel(
         get() = InboxConversationGroups.group(visibleItems)
 
     init {
+        localNotices?.let { store ->
+            viewModelScope.launch {
+                try {
+                    store.load()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Log.w(TAG, "local inbox could not be loaded: ${error.javaClass.simpleName}")
+                }
+                store.state.collect { state ->
+                    if (state != null) showLocal(state, _items.value.filterNot { it.id in cachedNoticeIds })
+                }
+            }
+        }
         viewModelScope.launch {
             try {
                 settingsRepository.inboxSettings.collect { settings ->
@@ -237,6 +247,33 @@ class AlertsViewModel(
     /** Manual refresh (top-bar icon); keeps the list while it reloads. */
     fun refresh() {
         load(reportErrors = true, showLoading = _items.value.isEmpty())
+    }
+
+    /** Only dismisses inbox notices on this phone; approvals and source messages are separate. */
+    fun clearAllNotices() {
+        val store = localNotices ?: return
+        if (_isClearing.value) return
+        _isClearing.value = true
+        val snapshot = _items.value + InboxAlertHost.pending()
+        val localAtTap = store.state.value
+        viewModelScope.launch {
+            try {
+                val cleared = if (localAtTap == null) {
+                    store.dismissAll(snapshot)
+                } else {
+                    store.dismiss(snapshot + localAtTap.items)
+                }
+                showLocal(cleared, _items.value)
+                InboxAlertHost.showSaved(cleared, _silencedConversations.value)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "could not clear local inbox: ${error.javaClass.simpleName}")
+                _errorMessage.value = "No se pudieron descartar los avisos."
+            } finally {
+                _isClearing.value = false
+            }
+        }
     }
 
     /**
@@ -358,11 +395,7 @@ class AlertsViewModel(
         val previous = closeConversationOptimistically(item.app, item.conversation)
         viewModelScope.launch {
             try {
-                client.setInboxConversationState(
-                    item.app,
-                    item.conversation,
-                    InboxItemState.HANDLED
-                )
+                markConversationRead(item.app, item.conversation, previous)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -487,6 +520,7 @@ class AlertsViewModel(
         viewModelScope.launch {
             try {
                 client.setInboxPromotionsState(InboxItemState.HANDLED)
+                localNotices?.dismiss(group.items)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -506,11 +540,7 @@ class AlertsViewModel(
         val previous = closeConversationOptimistically(group.app, group.conversation)
         viewModelScope.launch {
             try {
-                client.setInboxConversationState(
-                    group.app,
-                    group.conversation,
-                    InboxItemState.HANDLED
-                )
+                markConversationRead(group.app, group.conversation, previous)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -519,6 +549,14 @@ class AlertsViewModel(
                 _errorMessage.value =
                     "No se pudo marcar la conversación como atendida: ${e.localizedMessage}"
             }
+        }
+    }
+
+    private suspend fun markConversationRead(app: String, conversation: String, previous: List<InboxItem>) {
+        val items = InboxClosePolicy.itemsToClose(previous, inboxConversationKey(app, conversation))
+        localNotices?.dismiss(items)
+        if (items.isEmpty() || items.any { !it.isLocalNotice() }) {
+            client.setInboxConversationState(app, conversation, InboxItemState.HANDLED)
         }
     }
 
@@ -551,11 +589,7 @@ class AlertsViewModel(
                 return@launch
             }
             try {
-                client.setInboxConversationState(
-                    item.app,
-                    item.conversation,
-                    InboxItemState.HANDLED
-                )
+                markConversationRead(item.app, item.conversation, previous)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -594,13 +628,7 @@ class AlertsViewModel(
                 return@launch
             }
             try {
-                // The bulk endpoint only accepts handled|dismissed; a chat the
-                // owner answered leaves the list as handled.
-                client.setInboxConversationState(
-                    group.app,
-                    group.conversation,
-                    InboxItemState.HANDLED
-                )
+                markConversationRead(group.app, group.conversation, previous)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -731,7 +759,9 @@ class AlertsViewModel(
         viewModelScope.launch {
             if (showLoading) _isLoading.value = true
             try {
-                publish(client.getInboxItems(PAGE_SIZE))
+                val remote = client.getInboxItems(PAGE_SIZE)
+                val state = localNotices?.reconcileSafely(remote)
+                if (state == null) publish(remote) else showLocal(state, remote)
                 refreshDigests()
             } catch (e: CancellationException) {
                 throw e
@@ -745,6 +775,11 @@ class AlertsViewModel(
                 if (showLoading) _isLoading.value = false
             }
         }
+    }
+
+    private fun showLocal(state: InboxLocalNoticeState, remote: List<InboxItem>) {
+        cachedNoticeIds = state.items.mapTo(mutableSetOf()) { it.id }
+        publish(state.merge(remote))
     }
 
     /**
@@ -872,7 +907,8 @@ class AlertsViewModel(
         val index = removeOptimistically(item)
         viewModelScope.launch {
             try {
-                client.setInboxItemState(item.id, state)
+                if (!item.isLocalNotice()) client.setInboxItemState(item.id, state)
+                localNotices?.dismiss(listOf(item))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -962,7 +998,10 @@ class AlertsViewModel(
         // even when the owner stays on Alertas.
         items.forEach(AlertInteractionTurns::observe)
         announceFinishedInteractions(_items.value, items)
-        _items.value = items.filter { it.state == InboxItemState.OPEN }
+        val local = localNotices?.state?.value
+        _items.value = items.filter {
+            it.state == InboxItemState.OPEN && local?.isDismissed(it) != true
+        }
         announceReadyReplies(_items.value)
         _unreadCount.value = _items.value.count {
             it.state == InboxItemState.OPEN &&

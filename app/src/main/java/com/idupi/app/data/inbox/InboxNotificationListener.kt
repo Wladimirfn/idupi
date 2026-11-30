@@ -21,7 +21,6 @@ import com.idupi.app.data.phone.approval.AlertInteractionTurns
 import com.idupi.app.data.phone.bubble.SuggestionBubbleHost
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.domain.model.InboxApp
-import com.idupi.app.domain.model.InboxImportance
 import com.idupi.app.domain.model.InboxItem
 import com.idupi.app.domain.model.InboxItemState
 import com.idupi.app.domain.model.InboxItemStatus
@@ -39,6 +38,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -93,6 +93,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
 
     /** Persistent failed-upload queue, app-private and bounded. */
     private val retryRepository by lazy { InboxRetryProvider.get() }
+    private val localNotices by lazy { InboxLocalNoticesProvider.notices }
 
     /**
      * Followed app ids as last observed (phone-inbox T3). Settings changes are
@@ -123,13 +124,19 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     @Volatile
     private var clearCaptured = true
 
-    /**
-     * notification-flow T7b "Avisos solo de IDUPI", as last observed. When on,
-     * a captured post lowers its source channel through the helper and IDUPI
-     * posts its own audible notice.
-     */
+    /** "Avisos solo de IDUPI" toggle as last observed; lowers new channels on capture. */
     @Volatile
     private var quietAlerts = false
+
+    /** Latest captured text per Android notification key for O(1) cancel staleness checks. */
+    private val latestTextByKey = ConcurrentHashMap<String, String>()
+
+    /** Serializes shade cancellation + orphaned group-summary cleanup across sibling posts. */
+    private val shadeCancelMutex = Mutex()
+    private val recentlyCancelledKeys = ConcurrentHashMap<String, Long>()
+
+    /** Debounced fast refresh while freshly uploaded items are analyzing on the server. */
+    private var enrichmentPollJob: Job? = null
 
     /** PackageManager label per package; a launcher label only changes on update. */
     private val appLabels = ConcurrentHashMap<String, String>()
@@ -151,9 +158,6 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
 
     /** Last analysis status seen per item, for the one-shot "important" ping. */
     private val observedStatuses = ConcurrentHashMap<String, String>()
-
-    /** Item ids already announced as analyzed and important. */
-    private val notifiedReady = ConcurrentHashMap.newKeySet<String>()
 
     /** Item ids already handed to the Navi bubble (notification-flow T3). */
     private val announcedBubbleAlerts = ConcurrentHashMap.newKeySet<String>()
@@ -186,6 +190,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         InboxActiveNotifications.attach(this)
         InboxCaptureDiagnostics.onListenerConnected()
         startSettingsWatch()
+        InboxNotifier.clearLegacyInboxPosts(this)
         startReminderLoop()
         // T7b: keep the source apps lowered while capture runs.
         QuietChannelManager.onListenerConnected()
@@ -238,6 +243,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         reason: Int
     ) {
         val key = sbn?.key ?: return
+        latestTextByKey.remove(key)
         // T7b follow-up: our own quiet notice opens the source app through the
         // original content intent, so it never reaches InboxSession. A tap must
         // still close the conversation and offer the suggestion. Checked before
@@ -282,6 +288,8 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         stopReminderLoop()
         pendingHandled.values.forEach { it.cancel() }
         pendingHandled.clear()
+        latestTextByKey.clear()
+        recentlyCancelledKeys.clear()
         scope.cancel()
         super.onDestroy()
     }
@@ -307,54 +315,99 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         InboxSession.remember(captured)
         if (!captured.fromOwner) {
             InboxCaptureDiagnostics.onCaptured(captured.app)
-        }
-        // T7b "Avisos solo de IDUPI": the source app's channel goes silent for
-        // future posts (async, debounced) and IDUPI posts its own audible
-        // notice now. A silenced conversation stays silent end to end.
-        if (quietAlerts && !captured.fromOwner && !silenced) {
-            QuietChannelManager.onCapturedPost(
-                packageName = captured.packageName,
-                category = snapshot.category,
-                ranking = rankingChannelOf(sbn, rankingMap),
-                fallbackChannelId = sbn.notification?.channelId,
-            )
-            postQuietNotice(captured)
-        }
-        // Silence but read: the capture (reply action + session) is registered
-        // and its upload was started above; now the notification leaves the
-        // shade. The reply action stays registered, so "Enviar sugerencia"
-        // still works after the owner opens Alertas. An owner line is never a
-        // silent alert: it follows the normal shade policy.
-        val shadeSilenced = silenced && !captured.fromOwner
-        if (shadeSilenced) cancelCapturedNotification(sbn.key)
-        scope.launch {
-            val outcome = upload(captured)
-            if (outcome == InboxUploadOutcome.ACCEPTED) drainRetries()
-            // alerts-flow A1: a capture the PC accepted leaves the shade when
-            // the owner asked for it; a queued (PC unreachable) or discarded
-            // (PC refused) capture must stay visible.
-            if (!InboxShadePolicy.shouldCancel(outcome, shadeSilenced, clearCaptured)) {
-                return@launch
+            if (captured.notificationKey.isNotBlank()) {
+                latestTextByKey[captured.notificationKey] = captured.text
             }
-            // A silenced conversation was already cancelled before the upload.
-            if (!shadeSilenced) cancelCapturedNotification(sbn.key)
-            if (outcome == InboxUploadOutcome.ACCEPTED) recordClearedCapture()
+            if (quietAlerts) {
+                QuietChannelManager.onCapturedPost(
+                    packageName = captured.packageName,
+                    category = snapshot.category,
+                    ranking = rankingChannelOf(sbn, rankingMap),
+                    fallbackChannelId = sbn.notification?.channelId,
+                )
+            }
+        }
+        val groupKey = sbn.groupKey
+        scope.launch {
+            presentLocally(captured, groupKey)
+            if (upload(captured) == InboxUploadOutcome.ACCEPTED) {
+                drainRetries()
+                if (!captured.fromOwner && !captured.digestOnly) scheduleEnrichmentPoll()
+            }
         }
     }
 
-    /** "This conversation is silenced inside IDUPI", not inside the source app. */
-    private fun isSilenced(message: CapturedMessage): Boolean =
-        inboxConversationKey(message.app, message.conversation) in silencedConversations
+    /** Persist and present the capture before attempting HTTP, even on a cold start. */
+    private suspend fun presentLocally(captured: CapturedMessage, groupKey: String? = null) {
+        if (captured.fromOwner) return
+        try {
+            val saved = localNotices.record(captured)
+            localNotices.state.value?.let { InboxAlertHost.showSaved(it, silencedConversations) }
+            val uploadStaged = saved && enqueueRetry(captured)
+            val silenced = isSilenced(captured)
+            if (InboxShadePolicy.shouldCancel(
+                    saved = uploadStaged,
+                    bubbleCanShow = InboxAlertHost.canDeliver(captured),
+                    clearCaptured = clearCaptured,
+                    silenced = silenced,
+                )
+            ) {
+                // A slower write must not cancel newer text posted under the same Android key.
+                val latest = latestTextByKey[captured.notificationKey]
+                if (latest == null || latest == captured.text) {
+                    shadeCancelMutex.withLock {
+                        val now = System.currentTimeMillis()
+                        recentlyCancelledKeys.entries.removeIf { now - it.value > CANCEL_CACHE_MS }
+                        recentlyCancelledKeys[captured.notificationKey] = now
+                        cancelCapturedNotification(captured.notificationKey)
+                        cancelOrphanedGroupSummary(captured.packageName, groupKey, captured.notificationKey)
+                    }
+                }
+            }
+            // Retire any pre-upgrade IDUPI copy for this conversation.
+            notifier.cancelConversation(inboxConversationKey(captured.app, captured.conversation))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "local inbox capture failed: ${error.javaClass.simpleName}")
+        } finally {
+            latestTextByKey.remove(captured.notificationKey, captured.text)
+        }
+    }
 
-    /**
-     * T7b: the posted notification's channel facts from the ranking, so the
-     * quiet policy needs no bridge call for a channel it can judge here.
-     */
+    /** Removes a leftover FLAG_GROUP_SUMMARY when its last captured child just left the shade. */
+    private fun cancelOrphanedGroupSummary(
+        packageName: String,
+        groupKey: String?,
+        cancelledChildKey: String,
+    ) {
+        if (groupKey.isNullOrBlank() || packageName.isBlank()) return
+        val active = try {
+            activeNotifications
+        } catch (_: Exception) {
+            return
+        } ?: return
+        val sameGroup = active.filter { it != null && it.packageName == packageName && it.groupKey == groupKey }
+        if (sameGroup.isEmpty()) return
+        val remainingChildren = sameGroup.count { post ->
+            val isSummary = ((post.notification?.flags ?: 0) and Notification.FLAG_GROUP_SUMMARY) != 0
+            !isSummary && post.key != cancelledChildKey && !recentlyCancelledKeys.containsKey(post.key)
+        }
+        if (remainingChildren > 0) return
+        sameGroup.forEach { post ->
+            val isSummary = ((post.notification?.flags ?: 0) and Notification.FLAG_GROUP_SUMMARY) != 0
+            if (isSummary && !post.isOngoing) {
+                recentlyCancelledKeys[post.key] = System.currentTimeMillis()
+                cancelCapturedNotification(post.key)
+            }
+        }
+    }
+
+    /** T7b: reads channel facts from Ranking so dynamic channels lower without a list call. */
     private fun rankingChannelOf(
         sbn: StatusBarNotification,
         rankingMap: RankingMap?,
     ): QuietRankingChannel? {
-        // The one-arg accessor is not in every SDK: the out-parameter form is.
         val ranking = Ranking()
         val found = runCatching { rankingMap?.getRanking(sbn.key, ranking) }.getOrNull()
         if (found != true) return null
@@ -369,18 +422,12 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         )
     }
 
-    /**
-     * T7b: IDUPI's own audible notice for a quiet conversation. It opens the
-     * source notification's cached intent, or Alertas when the cache has none.
-     */
-    private fun postQuietNotice(captured: CapturedMessage) {
-        val conversationKey = inboxConversationKey(captured.app, captured.conversation)
-        // A re-post of an already announced message must not ring again.
-        if (!QuietNoticeDedupe.shared.shouldAnnounce(conversationKey, captured.text)) return
-        val contentIntent = ContentIntentRegistry.get(captured.notificationKey)?.contentIntent
-            ?: ContentIntentRegistry.get(conversationKey)?.contentIntent
-        QuietNoticeRegistry.mark(conversationKey)
-        notifier.showQuietCapture(captured, contentIntent)
+    /** "This conversation is silenced inside IDUPI", not inside the source app. */
+    private fun isSilenced(message: CapturedMessage): Boolean {
+        val exact = inboxConversationKey(message.app, message.conversation)
+        val target = InboxConversationNormalizer.matchKey(message.app, message.conversation)
+        return exact in silencedConversations ||
+            silencedConversations.any { InboxConversationNormalizer.normalizeCompositeKey(it) == target }
     }
 
     /** The conversation IDUPI's own quiet notice stands for, from its extras. */
@@ -468,16 +515,6 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         }
     }
 
-    /**
-     * Counts one capture IDUPI just cleared and re-posts the single silent
-     * summary. Best-effort: a missing notification permission only means the
-     * summary is not shown, never that capture stops.
-     */
-    private fun recordClearedCapture() {
-        val count = InboxCaptureSummary.record()
-        InboxNotifier.showCaptureSummary(this, count.total, count.important)
-    }
-
     private fun stopSettingsWatch() {
         settingsJob?.cancel()
         settingsJob = null
@@ -544,7 +581,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
 
         var sent = 0
         var uploadDeferred = false
-        for (raw in captured) {
+        val messages = captured.map { raw ->
             val parsed = raw.withPackageLabel()
             recordChatTitle(parsed)
             // inbox-management T4: the same silence rules as a live post.
@@ -560,18 +597,18 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             }
             InboxSession.remember(message)
             InboxCaptureDiagnostics.onCaptured(message.app)
+            if (message.notificationKey.isNotBlank()) {
+                latestTextByKey[message.notificationKey] = message.text
+            }
+            presentLocally(message, sbnByKey[message.notificationKey]?.groupKey)
+            message
+        }
+        for (message in messages) {
             val outcome = upload(message)
             when (outcome) {
                 InboxUploadOutcome.ACCEPTED -> sent++
                 InboxUploadOutcome.QUEUED -> uploadDeferred = true
                 InboxUploadOutcome.DISCARDED -> Unit
-            }
-            // alerts-flow A1: same rule as a live post -- silenced always
-            // leaves the shade; anything else only when the PC accepted it and
-            // the owner asked for a clean shade.
-            if (InboxShadePolicy.shouldCancel(outcome, silenced, clearCaptured)) {
-                cancelCapturedNotification(message.notificationKey)
-                if (outcome == InboxUploadOutcome.ACCEPTED) recordClearedCapture()
             }
         }
         InboxCaptureDiagnostics.onScanCompleted(captured.size)
@@ -635,9 +672,6 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     /** The connect-time scan must never crash the listener (Android disables it). */
     private suspend fun runInitialScan() {
         try {
-            // Deliver what was queued while the PC was down before reading the
-            // shade; the scan then drains again if it captured anything new.
-            drainRetries()
             scanActiveNow()
         } catch (e: CancellationException) {
             throw e
@@ -670,6 +704,35 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     private fun stopReminderLoop() {
         reminderJob?.cancel()
         reminderJob = null
+        enrichmentPollJob?.cancel()
+        enrichmentPollJob = null
+    }
+
+    /**
+     * Fast follow-up polls right after an upload so the bubble updates shortly
+     * after the server's 15 s stack debounce and AI run finish, instead of
+     * waiting a full 60 s reminder tick.
+     */
+    private fun scheduleEnrichmentPoll() {
+        if (!connected) return
+        enrichmentPollJob?.cancel()
+        enrichmentPollJob = scope.launch {
+            for (waitMs in ENRICHMENT_POLL_DELAYS_MS) {
+                delay(waitMs)
+                if (!connected) return@launch
+                try {
+                    runReminderTick()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "enrichment poll failed: ${e.javaClass.simpleName}")
+                }
+                val hasAnalyzing = localNotices.state.value?.items?.any {
+                    it.state == InboxItemState.OPEN && it.status == InboxItemStatus.ANALYZING
+                } == true
+                if (!hasAnalyzing) return@launch
+            }
+        }
     }
 
     /**
@@ -679,7 +742,10 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     private suspend fun runReminderTick() {
         if (!ensureClientConfigured()) return
         val settings = SettingsProvider.repository.inboxSettings.first()
-        val items = IduPiClientProvider.client.getInboxItems(LIST_LIMIT)
+        val fetched = IduPiClientProvider.client.getInboxItems(LIST_LIMIT)
+        val local = localNotices.reconcileSafely(fetched)
+        local?.let { InboxAlertHost.showSaved(it, silencedConversations) }
+        val items = if (local == null) fetched else fetched.filterNot(local::isDismissed)
         val now = System.currentTimeMillis()
 
         // alert-actions T2: keep the local owner-turn proof in step with the
@@ -690,7 +756,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         notifyNewlyReady(items, settings)
         drainOpenedChats(items, now)
         handleCurrentForegroundChat(items, now)
-        offerAwaitingSuggestions(items, now)
+        offerAwaitingSuggestions(fetched, now)
         executeActions(items, settings, now)
     }
 
@@ -713,26 +779,17 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             }
         )
 
-        // notification-flow T2: one notification per conversation, however
-        // many items of it are due this tick.
-        val stacks = InboxNotificationStack.byConversation(items)
-        val remindedConversations = mutableSetOf<String>()
-
+        fun openItem(id: String): InboxItem? =
+            itemsById[id]?.takeUnless { localNotices.state.value?.isDismissed(it) == true }
         for (action in actions) {
             when (action) {
                 is InboxReminderPolicy.Action.Remind -> {
-                    val item = itemsById[action.itemId] ?: continue
-                    val conversationKey = inboxConversationKey(item.app, item.conversation)
-                    if (remindedConversations.add(conversationKey)) {
-                        val stack = stacks[conversationKey].orEmpty()
-                        if (stack.isNotEmpty()) notifier.showReminder(stack)
-                    }
-                    // Recorded even if the post was ignored (no notification
-                    // permission): otherwise every 60 s tick would retry it.
+                    val item = openItem(action.itemId) ?: continue
+                    InboxAlertHost.offer(listOf(item))
                     reminderState(action.itemId).lastRemindedAtMillis = nowMillis
                 }
                 is InboxReminderPolicy.Action.AutoReply -> {
-                    val item = itemsById[action.itemId] ?: continue
+                    val item = openItem(action.itemId) ?: continue
                     sendAutoReply(item, action.text)
                 }
             }
@@ -776,25 +833,6 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         val previousById = items.associate { item ->
             item.id to observedStatuses.put(item.id, item.status)
         }
-        // notification-flow T2: one post per conversation, with its whole stack.
-        val stacks = InboxNotificationStack.byConversation(items)
-        val postedConversations = mutableSetOf<String>()
-        for (item in items) {
-            if (item.status != InboxItemStatus.READY) continue
-            // Silenced conversations keep this ping only at high importance:
-            // the guard below already limits the ping to high, which is exactly
-            // the exception "silence but read" allows (inbox-management T4).
-            if ((item.stackImportance ?: item.importance) != InboxImportance.HIGH) continue
-            if (item.state != InboxItemState.OPEN) continue
-            if (!notifiedReady.add(item.id)) continue
-            val isNewHere = previousById[item.id] != null || item.id in capturedItemIds
-            if (!isNewHere) continue
-            val conversationKey = inboxConversationKey(item.app, item.conversation)
-            if (!postedConversations.add(conversationKey)) continue
-            val stack = stacks[conversationKey].orEmpty()
-            if (stack.isNotEmpty()) notifier.showImportantReady(stack)
-        }
-
         // notification-flow T3: the bubble has its own level and includes chat
         // messages with a ready reply. Superseded members and repeated offers
         // are filtered by the policy and the host.
@@ -827,7 +865,6 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         val ids = items.mapTo(mutableSetOf()) { it.id }
         reminderStates.keys.retainAll(ids)
         observedStatuses.keys.retainAll(ids)
-        notifiedReady.retainAll(ids)
         announcedBubbleAlerts.retainAll(ids)
     }
 
@@ -961,6 +998,10 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         // T10: the owner's own line is a style sample, not an inbox item.
         if (captured.fromOwner) return uploadOwnerSample(captured)
         try {
+            if (!localNotices.canUpload(captured)) {
+                forgetStagedRetry(captured)
+                return InboxUploadOutcome.DISCARDED
+            }
             val settings = SettingsProvider.repository.inboxSettings.first()
             if (captured.app !in settings.followedApps) {
                 // The owner stopped following the app after the notification
@@ -976,6 +1017,10 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             }
 
             val item = IduPiClientProvider.client.postInboxMessage(captured.toRequest())
+            localNotices.reconcileSafely(listOf(item))?.let {
+                InboxAlertHost.showSaved(it, silencedConversations)
+            }
+            forgetStagedRetry(captured)
             InboxSession.attachItemId(captured.notificationKey, item.id)
             InboxCaptureDiagnostics.onUploadSucceeded()
             return InboxUploadOutcome.ACCEPTED
@@ -985,7 +1030,10 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             val status = InboxUploadRules.statusCodeOf(e)
             Log.w(TAG, "inbox upload failed (${captured.app}): ${e.javaClass.simpleName}")
             InboxCaptureDiagnostics.onUploadFailed(e.javaClass.simpleName)
-            if (InboxUploadRules.isPermanentRejection(status)) return InboxUploadOutcome.DISCARDED
+            if (InboxUploadRules.isPermanentRejection(status)) {
+                forgetStagedRetry(captured)
+                return InboxUploadOutcome.DISCARDED
+            }
             enqueueRetry(captured)
             return InboxUploadOutcome.QUEUED
         }
@@ -1021,15 +1069,27 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         }
     }
 
-    /** Persists a failed capture; dedupe and bounds are the queue's rules. */
-    private suspend fun enqueueRetry(captured: CapturedMessage) {
+    /** Stage before removing the original; a stopped process can still upload on restart. */
+    private suspend fun enqueueRetry(captured: CapturedMessage): Boolean =
         try {
             val entries = retryRepository.enqueue(captured)
             InboxCaptureDiagnostics.onPendingCount(entries.size)
+            entries.any { it.notificationKey == captured.notificationKey && it.text == captured.text }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "could not persist inbox retry: ${e.javaClass.simpleName}")
+            false
+        }
+
+    private suspend fun forgetStagedRetry(captured: CapturedMessage) {
+        try {
+            val remaining = retryRepository.remove(PendingInboxUpload.from(captured, 0))
+            InboxCaptureDiagnostics.onPendingCount(remaining.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "could not remove an inbox retry: ${e.javaClass.simpleName}")
         }
     }
 
@@ -1051,7 +1111,14 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             var sent = 0
             for (entry in batch) {
                 try {
+                    if (!localNotices.canUpload(entry)) {
+                        retryRepository.remove(entry)
+                        continue
+                    }
                     val item = IduPiClientProvider.client.postInboxMessage(entry.toRequest())
+                    localNotices.reconcileSafely(listOf(item))?.let {
+                        InboxAlertHost.showSaved(it, silencedConversations)
+                    }
                     if (entry.notificationKey.isNotBlank()) {
                         InboxSession.attachItemId(entry.notificationKey, item.id)
                     }
@@ -1099,6 +1166,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         entry: InboxSession.Entry,
         offerSuggestion: Boolean,
     ) {
+        dismissLocalConversation(entry.conversationKey)
         try {
             if (!ensureClientConfigured()) return
             val items = IduPiClientProvider.client.getInboxItems(LIST_LIMIT)
@@ -1123,6 +1191,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     /** T9: the owner opened a chat outside IDUPI (accessibility header). */
     private fun onSelfOpened(chat: InboxSelfOpenHost.OpenedChat) {
         scope.launch {
+            dismissLocalConversation(inboxConversationKey(chat.app, chat.conversation))
             try {
                 if (!ensureClientConfigured()) return@launch
                 val items = IduPiClientProvider.client.getInboxItems(LIST_LIMIT)
@@ -1191,6 +1260,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         // PC confirms the bulk close.
         InboxConversationClosures.publish(key)
         InboxAlertHost.removeConversation(key)
+        dismissLocalConversation(key, sameConversation)
         try {
             IduPiClientProvider.client.setInboxConversationState(
                 app,
@@ -1221,6 +1291,16 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
                 packageName = InboxApp.fromId(app)?.packageName.orEmpty(),
                 deadlineMillis = nowMillis + SELF_OPEN_WAIT_MILLIS,
             )
+        }
+    }
+
+    private suspend fun dismissLocalConversation(key: String, observed: List<InboxItem> = emptyList()) {
+        try {
+            localNotices.dismiss(localNotices.conversationItems(key) + observed)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "could not dismiss local conversation: ${error.javaClass.simpleName}")
         }
     }
 
@@ -1276,6 +1356,12 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
 
         /** How often the reminder/auto-reply policy runs while connected. */
         private const val REMINDER_TICK_MS = 60_000L
+
+        /** Fast follow-up cadence after uploads while stack analysis is running. */
+        private val ENRICHMENT_POLL_DELAYS_MS = longArrayOf(18_000L, 14_000L, 18_000L)
+
+        /** Short TTL for sibling child keys cancelled concurrently inside one group. */
+        private const val CANCEL_CACHE_MS = 10_000L
 
         /** T9: wait this long for an analysis that was still running. */
         private const val SELF_OPEN_WAIT_MILLIS = 5 * 60_000L

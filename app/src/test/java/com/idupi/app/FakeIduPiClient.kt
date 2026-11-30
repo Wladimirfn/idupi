@@ -710,6 +710,20 @@ class FakeIduPiClient : IduPiClient {
         return inboxConversationStateResult.closed
     }
 
+    var reformulatedReplyToReturn: String = "Claro, lo vemos hoy."
+    val reformulateRequests = mutableListOf<Triple<String, String, String>>()
+
+    override suspend fun reformulateInboxReply(
+        app: String,
+        conversation: String,
+        currentReply: String,
+        previousReplies: List<String>,
+    ): String {
+        maybeFail()
+        reformulateRequests += Triple(app, conversation, currentReply)
+        return reformulatedReplyToReturn
+    }
+
     // --- Promotions digest and bulk close (alerts-flow A2) ---
 
     /** When set, promotions digest requests/fetches return it. */

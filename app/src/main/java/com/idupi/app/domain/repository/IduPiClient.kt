@@ -177,6 +177,14 @@ interface IduPiClient {
     /** Closes every open item of one chat as `handled` or `dismissed`. */
     suspend fun setInboxConversationState(app: String, conversation: String, state: String): Int
 
+    /** Generates an alternative recommended reply for one conversation. */
+    suspend fun reformulateInboxReply(
+        app: String,
+        conversation: String,
+        currentReply: String,
+        previousReplies: List<String> = emptyList(),
+    ): String
+
     /**
      * Interactuar (alerts-flow A3): hands one owner instruction to the PC agent,
      * which works in [projectId] (or in no project when null) with read-only

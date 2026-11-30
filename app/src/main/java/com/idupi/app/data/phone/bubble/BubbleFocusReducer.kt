@@ -46,12 +46,8 @@ data class BubbleFocusDecision(
 /**
  * Pure decision table for the keyboard and BACK behaviour (T16).
  *
- * The rules, in the owner's words: while typing, BACK first hides the keyboard
- * and releases the field; a second BACK collapses the bubble. A touch outside
- * the panel hides the keyboard and makes the window non-focusable so the app
- * behind and system navigation work again; tapping the field takes focus back
- * and shows the keyboard. The hide-keyboard control behaves like an outside
- * touch because it is the explicit version of the same intent.
+ * BACK hides the keyboard first, then minimizes. An outside tap minimizes
+ * immediately. The hide-keyboard control only releases focus.
  */
 object BubbleFocusReducer {
 
@@ -72,17 +68,9 @@ object BubbleFocusReducer {
                     ),
                     handled = true,
                 )
-                else -> BubbleFocusDecision(
-                    state = BubbleFocusState(expanded = false),
-                    actions = listOf(
-                        BubbleFocusAction.HideKeyboard,
-                        BubbleFocusAction.ClearFieldFocus,
-                        BubbleFocusAction.CollapsePanel,
-                    ),
-                    handled = true,
-                )
+                else -> minimize()
             }
-            BubbleFocusEvent.OUTSIDE_TOUCH -> release(state)
+            BubbleFocusEvent.OUTSIDE_TOUCH -> minimize()
             BubbleFocusEvent.HIDE_KEYBOARD -> release(state)
             BubbleFocusEvent.FIELD_TAPPED -> BubbleFocusDecision(
                 state = state.copy(imeVisible = true, windowFocusable = true),
@@ -95,6 +83,16 @@ object BubbleFocusReducer {
             )
         }
     }
+
+    private fun minimize(): BubbleFocusDecision = BubbleFocusDecision(
+        state = BubbleFocusState(),
+        actions = listOf(
+            BubbleFocusAction.HideKeyboard,
+            BubbleFocusAction.ClearFieldFocus,
+            BubbleFocusAction.CollapsePanel,
+        ),
+        handled = true,
+    )
 
     /** Hides the keyboard and gives the keys back to the system. */
     private fun release(state: BubbleFocusState): BubbleFocusDecision = BubbleFocusDecision(

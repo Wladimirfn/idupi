@@ -50,9 +50,9 @@ object InboxConversationGroups {
     const val PROMOTIONS_KEY = "promotions"
 
     /**
-     * Groups open items by `app|conversation`, newest conversation first.
-     * Items with no parseable timestamp sort last (oldest), so a malformed
-     * date never hides a real message behind it.
+     * Groups open items by normalized `app|conversation`, highest importance
+     * then newest conversation first. Items with no parseable timestamp sort
+     * last (oldest), so a malformed date never hides a real message behind it.
      *
      * Promotions are pulled out of their conversations into one extra group
      * that always comes last (alerts-flow A2): marketing never renders as an
@@ -63,25 +63,30 @@ object InboxConversationGroups {
         val regular = items.filterNot { it.promotion }
         val byKey = LinkedHashMap<String, MutableList<InboxItem>>()
         for (item in regular) {
-            val key = inboxConversationKey(item.app, item.conversation)
+            val key = InboxConversationNormalizer.matchKey(item.app, item.conversation)
             byKey.getOrPut(key) { mutableListOf() }.add(item)
         }
 
         val groups = byKey
-            .map { (key, grouped) ->
+            .values
+            .map { grouped ->
                 val ordered = grouped.sortedByDescending(::newestMillis)
                 val label = ordered.firstOrNull { it.appLabel.isNotBlank() }?.appLabel.orEmpty()
+                val canonicalConversation = InboxConversationNormalizer.cleanConversation(ordered.first().conversation)
+                    .ifEmpty { ordered.first().conversation }
                 InboxConversationGroup(
-                    conversationKey = key,
+                    conversationKey = inboxConversationKey(ordered.first().app, canonicalConversation),
                     app = ordered.first().app,
                     appLabel = label,
-                    conversation = ordered.first().conversation,
+                    conversation = canonicalConversation,
                     items = ordered,
                     newestAtMillis = newestMillis(ordered.first())
                 )
             }
             .sortedWith(
-                compareByDescending<InboxConversationGroup> { it.newestAtMillis }
+                compareByDescending<InboxConversationGroup> {
+                    it.items.maxOf(InboxAlertPolicy::importanceRank)
+                }.thenByDescending { it.newestAtMillis }
                     .thenBy { it.conversationKey }
             )
 
@@ -105,6 +110,9 @@ object InboxConversationGroups {
         parseInstantMillis(item.receivedAt)
             ?: parseInstantMillis(item.postedAt)
             ?: 0L
+
+    internal fun captureMillis(item: InboxItem): Long =
+        parseInstantMillis(item.postedAt) ?: newestMillis(item)
 
     private fun parseInstantMillis(raw: String?): Long? {
         if (raw.isNullOrBlank()) return null

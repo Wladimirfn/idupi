@@ -59,22 +59,21 @@ class BubbleFocusReducerTest {
     }
 
     @Test
-    fun `an outside touch hides the keyboard and releases the window without collapsing`() {
-        val decision = BubbleFocusReducer.reduce(typing, BubbleFocusEvent.OUTSIDE_TOUCH)
+    fun `an outside touch minimizes the panel with or without the keyboard`() {
+        for (state in listOf(typing, BubbleFocusState(expanded = true, windowFocusable = false))) {
+            val decision = BubbleFocusReducer.reduce(state, BubbleFocusEvent.OUTSIDE_TOUCH)
 
-        assertTrue(decision.handled)
-        assertEquals(
-            BubbleFocusState(expanded = true, imeVisible = false, windowFocusable = false),
-            decision.state,
-        )
-        assertEquals(
-            listOf(
-                BubbleFocusAction.HideKeyboard,
-                BubbleFocusAction.ClearFieldFocus,
-                BubbleFocusAction.ReleaseWindowFocus,
-            ),
-            decision.actions,
-        )
+            assertTrue(decision.handled)
+            assertEquals(BubbleFocusState(expanded = false), decision.state)
+            assertEquals(
+                listOf(
+                    BubbleFocusAction.HideKeyboard,
+                    BubbleFocusAction.ClearFieldFocus,
+                    BubbleFocusAction.CollapsePanel,
+                ),
+                decision.actions,
+            )
+        }
     }
 
     @Test
@@ -100,12 +99,13 @@ class BubbleFocusReducerTest {
     }
 
     @Test
-    fun `the hide keyboard control releases focus like an outside touch`() {
+    fun `the hide keyboard control releases focus without minimizing the panel`() {
         val decision = BubbleFocusReducer.reduce(typing, BubbleFocusEvent.HIDE_KEYBOARD)
 
         assertTrue(decision.handled)
         assertFalse(decision.state.imeVisible)
         assertFalse(decision.state.windowFocusable)
+        assertTrue(decision.state.expanded)
         assertTrue(BubbleFocusAction.HideKeyboard in decision.actions)
         assertTrue(BubbleFocusAction.ReleaseWindowFocus in decision.actions)
     }

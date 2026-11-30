@@ -561,24 +561,45 @@ test("a digestOnly item is stored ready, low and categorized Silenciado", async 
     assert.equal(plain.category, "");
 });
 
-test("a group item is stored ready, low and open with category Grupo", async (t) => {
+test("a non-silenced group item enters analyzing with category Grupo, while silenced stays ready", async (t) => {
     const dir = await makeDir(t);
     const store = createInboxStore({ dataDir: dir, log: silentLog, now: tickingClock() });
 
     const { item } = store.add(message({ isGroup: true }));
 
     assert.equal(item.isGroup, true);
-    assert.equal(item.status, "ready");
-    assert.equal(item.importance, "low");
+    assert.equal(item.status, "analyzing");
+    assert.equal(item.importance, null);
     assert.equal(item.category, GROUP_CATEGORY);
     assert.equal(item.state, "open");
     assert.equal(item.supersededBy, null);
+
+    const silenced = store.add(message({ isGroup: true, digestOnly: true, notificationKey: "sil-grp" })).item;
+    assert.equal(silenced.status, "ready");
+    assert.equal(silenced.importance, "low");
 
     const reloaded = createInboxStore({ dataDir: dir, log: silentLog });
     assert.equal(reloaded.get(item.id).isGroup, true);
 
     const plain = store.add(message({ notificationKey: "plain" })).item;
     assert.equal(plain.isGroup, false);
+});
+
+test("WhatsApp group bidi markers and unread counts normalize into one conversation stack", async (t) => {
+    const dir = await makeDir(t);
+    const store = createInboxStore({ dataDir: dir, log: silentLog, now: tickingClock() });
+
+    const first = store.add(message({ conversation: "Equipo/Dev", text: "uno", notificationKey: "g1", isGroup: true })).item;
+    const second = store.add(message({ conversation: "\u200EEquipo/Dev (2 mensajes)", text: "dos", notificationKey: "g1", isGroup: true })).item;
+    const third = store.add(message({ conversation: "\u200EEquipo/Dev (3 mensajes)", text: "tres", notificationKey: "g1", isGroup: true })).item;
+
+    assert.equal(first.conversation, "Equipo/Dev");
+    assert.equal(second.conversation, "Equipo/Dev");
+    assert.equal(third.conversation, "Equipo/Dev");
+    const open = store.openByConversation("whatsapp", "\u200EEquipo/Dev (3 mensajes)");
+    assert.equal(open.length, 3);
+    const listed = store.list({ limit: 10 });
+    assert.equal(listed.find((entry) => entry.id === third.id).stackCount, 3);
 });
 
 test("isGroup and supersededBy are validated on update and survive reload", async (t) => {

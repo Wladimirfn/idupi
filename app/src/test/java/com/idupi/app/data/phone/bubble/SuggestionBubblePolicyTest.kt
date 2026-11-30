@@ -52,21 +52,14 @@ class SuggestionBubblePolicyTest {
     }
 
     @Test
-    fun `a normal tap without the badge leaves the flow unchanged`() {
-        assertEquals(
-            SuggestionBubbleState.CHIP,
-            SuggestionBubbleStateMachine.reduce(
-                SuggestionBubbleState.CHIP,
-                SuggestionBubbleEvent.TAP_BUBBLE,
-            ),
-        )
-        assertEquals(
-            SuggestionBubbleState.ARMED,
-            SuggestionBubbleStateMachine.reduce(
-                SuggestionBubbleState.ARMED,
-                SuggestionBubbleEvent.TAP_BUBBLE,
-            ),
-        )
+    fun `a tap opens the notices card even when there is no badge or pending suggestion`() {
+        for (state in SuggestionBubbleState.entries) {
+            assertEquals(
+                "entry from $state",
+                SuggestionBubbleState.CARD,
+                SuggestionBubbleStateMachine.reduce(state, SuggestionBubbleEvent.TAP_BUBBLE),
+            )
+        }
     }
 
     @Test

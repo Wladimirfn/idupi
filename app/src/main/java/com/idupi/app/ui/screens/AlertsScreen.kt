@@ -72,10 +72,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.idupi.app.data.inbox.InboxCaptureSummary
+import androidx.compose.ui.res.painterResource
+import com.idupi.app.R
 import com.idupi.app.data.inbox.InboxConversationGroup
 import com.idupi.app.data.inbox.InboxConversationGroups
-import com.idupi.app.data.inbox.InboxNotifier
 import com.idupi.app.data.inbox.inboxConversationKey
 import com.idupi.app.data.calendar.CalendarEventBuilder
 import com.idupi.app.data.phone.approval.AppLabels
@@ -137,6 +137,8 @@ fun AlertsScreen(
     val items by viewModel.items.collectAsState()
     val filter by viewModel.filter.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
+    val isClearing by viewModel.isClearing.collectAsState()
+    val errorMessage by viewModel.errorMessage.collectAsState()
     val digests by viewModel.digests.collectAsState()
     val requestingDigests by viewModel.requestingDigests.collectAsState()
     val silencedConversations by viewModel.silencedConversations.collectAsState()
@@ -152,10 +154,16 @@ fun AlertsScreen(
     val pendingApprovals by viewModel.pendingApprovals.collectAsState()
     val decidingApprovals by viewModel.decidingApprovals.collectAsState()
     val approvalMessage by viewModel.approvalMessage.collectAsState()
+    var showApprovals by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(approvalMessage) {
         val message = approvalMessage ?: return@LaunchedEffect
         viewModel.clearApprovalMessage()
         snackbarHostState.showSnackbar(message)
+    }
+    LaunchedEffect(errorMessage) {
+        val message = errorMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        viewModel.clearError()
     }
 
     val visibleItems = remember(items, filter) { AlertsViewModel.filterItems(items, filter) }
@@ -164,11 +172,6 @@ fun AlertsScreen(
     val approvalNowMillis = remember(pendingApprovals) { System.currentTimeMillis() }
 
     DisposableEffect(viewModel) {
-        // Opening Alertas consumes the capture summary (alerts-flow A1): the
-        // owner is looking at the pile, so the silent notification goes away
-        // and the next capture starts counting from zero.
-        InboxCaptureSummary.reset()
-        InboxNotifier.clearCaptureSummary(context)
         viewModel.startPolling()
         onDispose { viewModel.stopPolling() }
     }
@@ -190,8 +193,22 @@ fun AlertsScreen(
                     }
                 },
                 actions = {
+                    if (pendingApprovals.isNotEmpty()) {
+                        TextButton(onClick = { showApprovals = true }) {
+                            Text("Solicitudes (${pendingApprovals.size})", color = TextPrimary)
+                        }
+                    }
                     IconButton(onClick = { viewModel.refresh() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Actualizar", tint = TextPrimary)
+                    }
+                    IconButton(
+                        onClick = viewModel::clearAllNotices,
+                        enabled = items.isNotEmpty() && !isClearing,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_inbox_clear),
+                            contentDescription = "Descartar todos los avisos",
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = SlateCard)
@@ -221,12 +238,12 @@ fun AlertsScreen(
             FilterRow(selected = filter, onSelect = viewModel::setFilter)
 
             when {
-                isLoading && items.isEmpty() && pendingApprovals.isEmpty() -> {
+                isLoading && items.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = PrimaryIndigo)
                     }
                 }
-                groups.isEmpty() && pendingApprovals.isEmpty() -> {
+                groups.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
                             text = emptyMessage(filter),
@@ -240,23 +257,6 @@ fun AlertsScreen(
                         verticalArrangement = Arrangement.spacedBy(AppSpacing.md),
                         contentPadding = PaddingValues(bottom = AppSpacing.xl)
                     ) {
-                        if (pendingApprovals.isNotEmpty()) {
-                            item(key = "pending-approvals-header") {
-                                PendingApprovalsHeader(count = pendingApprovals.size)
-                            }
-                            items(
-                                items = pendingApprovals,
-                                key = { approval -> "approval:${approval.id}" }
-                            ) { approval ->
-                                PendingApprovalCard(
-                                    approval = approval,
-                                    isDeciding = approval.id in decidingApprovals,
-                                    nowMillis = approvalNowMillis,
-                                    onApprove = { viewModel.approveApproval(approval) },
-                                    onReject = { viewModel.rejectApproval(approval) }
-                                )
-                            }
-                        }
                         items(groups, key = { it.conversationKey }) { group ->
                             val silenced = group.conversationKey in silencedConversations
                             val onToggleSilence = {
@@ -436,6 +436,29 @@ fun AlertsScreen(
             },
             onDismiss = { interactingItem = null }
         )
+    }
+    if (showApprovals) {
+        ModalBottomSheet(
+            onDismissRequest = { showApprovals = false },
+            containerColor = SlateBg,
+        ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(AppSpacing.screenPadding),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.md),
+            ) {
+                item { PendingApprovalsHeader(count = pendingApprovals.size) }
+                items(pendingApprovals, key = { it.id }) { approval ->
+                    PendingApprovalCard(
+                        approval = approval,
+                        isDeciding = approval.id in decidingApprovals,
+                        nowMillis = approvalNowMillis,
+                        onApprove = { viewModel.approveApproval(approval) },
+                        onReject = { viewModel.rejectApproval(approval) },
+                    )
+                }
+            }
+        }
     }
 }
 

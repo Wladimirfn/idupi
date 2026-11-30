@@ -37,6 +37,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
+import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -56,11 +57,17 @@ import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.inbox.InboxAlertPolicy
 import com.idupi.app.data.inbox.InboxAlertRow
 import com.idupi.app.data.inbox.InboxAlertRowKind
+import com.idupi.app.data.inbox.InboxCaptureController
 import com.idupi.app.data.inbox.InboxConversationClosures
+import com.idupi.app.data.inbox.InboxConversationNormalizer
+import com.idupi.app.data.inbox.InboxLocalNoticesProvider
 import com.idupi.app.data.inbox.InboxNotifier
 import com.idupi.app.data.inbox.ReadySuggestionPolicy
 import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.inbox.inboxConversationKey
+import com.idupi.app.data.inbox.isLocalNotice
+import com.idupi.app.data.inbox.noticeIdentity
+import com.idupi.app.data.inbox.quiet.QuietChannelManager
 import com.idupi.app.data.phone.approval.AlertAnswerHost
 import com.idupi.app.data.phone.approval.AppLabels
 import com.idupi.app.data.phone.approval.ApprovalNotifier
@@ -154,6 +161,7 @@ class PhoneBubbleOverlay(
 
     private val windowManager =
         service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val liquidMotion = BubbleLiquidMotion(service, windowManager)
     private val keyguardManager =
         service.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
     private val density = service.resources.displayMetrics.density
@@ -209,9 +217,6 @@ class PhoneBubbleOverlay(
     /** A finger is moving the window right now. */
     private var dragging = false
 
-    /** The current touch started on a docked circle, so it must not expand. */
-    private var touchBeganDocked = false
-
     private var chatState = BubbleChatState()
     private var approvalUi = BubbleApprovalUi(
         waitingForApproval = false,
@@ -236,6 +241,9 @@ class PhoneBubbleOverlay(
 
     /** The F1 suggestion currently showing as a row of the Navi card. */
     private var f1Suggestion: SuggestionOffer? = null
+    private var reformulatingSuggestion = false
+    private var reformulateJob: Job? = null
+    private val previousSuggestionReplies = mutableListOf<String>()
 
     /** Alert ids whose chip cue was already presented to the owner. */
     private val shownAlertIds = mutableSetOf<String>()
@@ -243,6 +251,8 @@ class PhoneBubbleOverlay(
     private var wiggleAnimator: ValueAnimator? = null
     private var chipView: View? = null
     private var cardRoot: View? = null
+    private var noticesRows: LinearLayout? = null
+    private var noticesOpenedFromChat = false
 
     /** Pending-offer retry loop and the 60 s expiry watchdog (T5 follow-up). */
     private var pendingRetryJob: Job? = null
@@ -256,6 +266,7 @@ class PhoneBubbleOverlay(
      * be dropped before its own settings are known.
      */
     private var bubbleEnabled = true
+    private var bubbleSettingsLoaded = false
     private var phoneControlEnabled = true
 
     /** Last wait sentence, so the 500 ms loop does not spam the log. */
@@ -386,7 +397,9 @@ class PhoneBubbleOverlay(
             ) { bubble, control -> bubble to control }
                 .collect { (bubble, control) ->
                     bubbleEnabled = bubble
+                    bubbleSettingsLoaded = true
                     phoneControlEnabled = control
+                    updateInboxWindowAvailability()
                     onSuggestionAvailable()
                     onAlertsAvailable()
                 }
@@ -603,6 +616,10 @@ class PhoneBubbleOverlay(
         pendingExpiryJob = null
         lastPendingWait = null
         Log.i(SUGGESTION_TAG, "suggestion consumed package=${offer.packageName}")
+        reformulateJob?.cancel()
+        reformulateJob = null
+        reformulatingSuggestion = false
+        previousSuggestionReplies.clear()
         f1Suggestion = offer
         presentCue(offer.text)
     }
@@ -620,6 +637,7 @@ class PhoneBubbleOverlay(
 
     private fun onAlertsAvailableNow() {
         val alerts = InboxAlertHost.pending()
+        syncActiveSuggestionWithAlerts(alerts)
         if (alerts.isEmpty()) {
             // The listener can drop the last row (handled in Alertas) without a
             // card action; keep the F1 row, badge and temporary session in sync.
@@ -636,12 +654,12 @@ class PhoneBubbleOverlay(
             }
             return
         }
-        val newItem = alerts.firstOrNull { it.id !in shownAlertIds }
+        val newItem = alerts.firstOrNull { it.noticeIdentity() !in shownAlertIds }
         if (newItem != null && cardRoot != null) {
-            shownAlertIds += newItem.id
+            shownAlertIds += newItem.noticeIdentity()
             rebuildBubbleCard()
         } else if (newItem != null && visible && root != null && mode == BubbleMode.COLLAPSED) {
-            shownAlertIds += newItem.id
+            shownAlertIds += newItem.noticeIdentity()
             presentCue(InboxAlertPolicy.chipText(newItem))
         }
         ensureAlertsCue(alerts)
@@ -654,7 +672,26 @@ class PhoneBubbleOverlay(
         }
     }
 
-    /** Requests the temporary session or promotes an existing row to badge. */
+    /** Auto-updates the open F1 suggestion if newer messages in the same chat refreshed it. */
+    private fun syncActiveSuggestionWithAlerts(alerts: List<InboxItem>) {
+        val current = f1Suggestion ?: return
+        if (reformulatingSuggestion || current.conversation.isBlank()) return
+        val targetKey = InboxConversationNormalizer.matchKey(
+            current.app.ifBlank { InboxApp.appIdFor(current.packageName) },
+            current.conversation,
+        )
+        val match = alerts.firstOrNull { item ->
+            InboxConversationNormalizer.matchKey(item.app, item.conversation) == targetKey &&
+                item.stackSuggestedReply.isNotBlank()
+        } ?: return
+        val updated = match.stackSuggestedReply.trim()
+        if (updated.isEmpty() || updated == current.text) return
+        if (previousSuggestionReplies.any { it.equals(updated, ignoreCase = true) }) return
+        f1Suggestion = current.copy(text = updated)
+        if (cardRoot != null) rebuildBubbleCard()
+    }
+
+    /** Passive inbox arrivals never open a temporary bubble while it is disabled. */
     private fun ensureAlertsCue(alerts: List<InboxItem>) {
         if (alerts.isEmpty()) return
         val decision = SuggestionOfferPolicy.gate(
@@ -676,7 +713,7 @@ class PhoneBubbleOverlay(
                     scheduleDock()
                 }
             }
-            SuggestionDecision.RequestTemporarySession -> requestTemporarySuggestionSession()
+            SuggestionDecision.RequestTemporarySession -> Unit
             SuggestionDecision.Wait -> Unit
             is SuggestionDecision.Drop -> Unit
         }
@@ -768,7 +805,11 @@ class PhoneBubbleOverlay(
             Log.i(SUGGESTION_TAG, "temporary session expired")
             dropPending(SuggestionDropReason.EXPIRED)
             hideSuggestionWindows()
-            f1Suggestion = null
+            reformulateJob?.cancel()
+        reformulateJob = null
+        reformulatingSuggestion = false
+        previousSuggestionReplies.clear()
+        f1Suggestion = null
             suggestionText = ""
             suggestionState = SuggestionBubbleState.CONSUMED
             if (mode == BubbleMode.COLLAPSED) renderPill()
@@ -800,16 +841,25 @@ class PhoneBubbleOverlay(
     private fun isKeyguardLocked(): Boolean =
         runCatching { keyguardManager?.isKeyguardLocked == true }.getOrDefault(false)
 
-    /** A tap with the badge up opens only the compact list card, never [expand]. */
-    private fun openSuggestionCard() {
-        if (suggestionState != SuggestionBubbleState.BADGE) return
-        if (cueCount() == 0) return
+    /** Manual entry always starts at Avisos, including the empty state. */
+    private fun openSuggestionCard(fromChat: Boolean = false) {
+        if (!visible || root == null || cardRoot != null) return
+        val origin = if (fromChat) null else liquidAnchor()
+        cancelDock()
+        if (dockAnimator != null) {
+            dockAnimator?.cancel()
+            dockAnimator = null
+            applyWindow(currentSpec(screenSize()))
+        }
+        suggestionJob?.cancel()
+        suggestionJob = null
         suggestionState = SuggestionBubbleStateMachine.reduce(
             suggestionState,
             SuggestionBubbleEvent.TAP_BUBBLE,
         )
         hideChipWindow()
-        showBubbleCard()
+        noticesOpenedFromChat = fromChat
+        showBubbleCard(animate = fromChat, origin = origin)
         renderPill()
     }
 
@@ -823,6 +873,10 @@ class PhoneBubbleOverlay(
     private fun consumeSuggestion() {
         suggestionJob?.cancel()
         suggestionJob = null
+        reformulateJob?.cancel()
+        reformulateJob = null
+        reformulatingSuggestion = false
+        previousSuggestionReplies.clear()
         f1Suggestion = null
         suggestionText = ""
         lastPendingWait = null
@@ -833,6 +887,11 @@ class PhoneBubbleOverlay(
     /** Recomputes the cue after a row left the pending list. */
     private fun refreshCueAfterRemoval() {
         val count = cueCount()
+        if (count == 0 && cardRoot != null && !temporarySuggestionSession) {
+            rebuildBubbleCard()
+            renderPill()
+            return
+        }
         if (count == 0) {
             suggestionState = SuggestionBubbleState.CONSUMED
             suggestionText = ""
@@ -862,6 +921,10 @@ class PhoneBubbleOverlay(
         suggestionJob?.cancel()
         suggestionJob = null
         hideSuggestionWindows()
+        reformulateJob?.cancel()
+        reformulateJob = null
+        reformulatingSuggestion = false
+        previousSuggestionReplies.clear()
         f1Suggestion = null
         suggestionText = ""
         lastPendingWait = null
@@ -958,36 +1021,79 @@ class PhoneBubbleOverlay(
      * outside tap dismisses it while the chat keeps the input focus that
      * "Pegar" needs.
      */
-    private fun showBubbleCard() {
+    private fun showBubbleCard(animate: Boolean = false, origin: LiquidAnchor? = null) {
         if (cardRoot != null) return
+        val screen = screenSize()
+        val spec = panelSpec(BubblePage.NOTICES, screen)
+        val spot = expandedPosition(spec, screen)
+        val rootView = BubbleRootLayout(service).apply {
+            onOutsideTouch = { closeNoticesCard() }
+            blockPanelTouch = { liquidMotion.opening }
+        }
+        val card = createPanelFrame(BubblePage.NOTICES)
+        val rows = LinearLayout(service).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(service).apply {
+            isFillViewport = true
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            addView(
+                rows,
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+        }
+        renderNoticeRows(rows)
+        card.addView(scroll)
+        rootView.addView(card)
+        val layoutParams = WindowManager.LayoutParams(
+            spec.width,
+            spec.height,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            spec.flags,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = spot.first
+            y = spot.second
+        }
+        // Keep the origin sharp while the mesh pulls out of the circle.
+        applyBlur(layoutParams, expanded = origin == null)
+        try {
+            windowManager.addView(rootView, layoutParams)
+        } catch (error: Exception) {
+            Log.w(SUGGESTION_TAG, "card failed: ${error.javaClass.simpleName}")
+            noticesOpenedFromChat = false
+            suggestionState = if (cueCount() > 0) SuggestionBubbleState.BADGE else SuggestionBubbleState.IDLE
+            scheduleDock()
+            return
+        }
+        cardRoot = rootView
+        noticesRows = rows
+        panelPosition = spot
+        if (origin == null) {
+            root?.visibility = View.INVISIBLE
+            if (animate) animatePageIn(scroll, BubblePage.NOTICES)
+        } else {
+            liquidMotion.open(card, origin) {
+                if (cardRoot === rootView) {
+                    root?.visibility = View.INVISIBLE
+                    applyBlur(layoutParams, expanded = true)
+                    runCatching { windowManager.updateViewLayout(rootView, layoutParams) }
+                }
+            }
+        }
+        Log.i(SUGGESTION_TAG, "card opened rows=${cueCount()}")
+    }
+
+    private fun renderNoticeRows(rows: LinearLayout) {
+        rows.removeAllViews()
         val alerts = InboxAlertHost.pending()
         val suggestion = f1Suggestion
-        if (alerts.isEmpty() && suggestion == null) return
-        val screen = screenSize()
-        val maxWidth = SuggestionChipPolicy.layout(screen.first).maxWidthPx
-        val rootView = FrameLayout(service).apply {
-            isClickable = true
-            setOnClickListener { dismissSuggestion() }
-        }
-        val card = LinearLayout(service).apply {
-            orientation = LinearLayout.VERTICAL
-            background = glassSurface(
-                fill = style.panelFill,
-                radiusDp = SUGGESTION_CARD_CORNER_DP,
-                strokeColor = style.panelRim,
-            )
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            isClickable = true
-            elevation = dp(6).toFloat()
-        }
-        card.addView(buildCardHeader())
-
-        val rows = LinearLayout(service).apply { orientation = LinearLayout.VERTICAL }
+        rows.gravity = if (alerts.isEmpty() && suggestion == null) Gravity.CENTER else Gravity.TOP
         alerts.forEachIndexed { index, item ->
             if (index > 0) rows.addView(cardSeparator())
             val row = InboxAlertPolicy.rowOf(
                 item,
                 ReplyActionRegistry.has(inboxConversationKey(item.app, item.conversation)),
+                InboxAlertHost.stackedMessages(inboxConversationKey(item.app, item.conversation)),
             )
             rows.addView(buildAlertCardRow(item, row))
         }
@@ -995,113 +1101,92 @@ class PhoneBubbleOverlay(
             if (alerts.isNotEmpty()) rows.addView(cardSeparator())
             rows.addView(buildSuggestionCardRow(offer))
         }
-        val scroll = ScrollView(service).apply {
-            isFillViewport = false
-            addView(
-                rows,
-                FrameLayout.LayoutParams(
+        if (alerts.isEmpty() && suggestion == null) {
+            rows.addView(TextView(service).apply {
+                text = "No tienes avisos pendientes."
+                setTextColor(style.textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                gravity = Gravity.CENTER
+                setPadding(dp(4), dp(22), dp(4), dp(18))
+                layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            )
+                )
+            })
         }
-        val rowCount = alerts.size + if (suggestion != null) 1 else 0
-        if (rowCount > CARD_VISIBLE_ROWS) {
-            scroll.layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(CARD_VISIBLE_ROWS * CARD_ROW_ESTIMATE_DP),
-            )
-        }
-        card.addView(scroll)
 
-        val openAlertsButton = glassButton("Ver en Alertas") {
-            openAlerts()
-            dismissSuggestion()
-        }
-        openAlertsButton.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(8) }
-        card.addView(openAlertsButton)
-
-        card.measure(
-            View.MeasureSpec.makeMeasureSpec(maxWidth, View.MeasureSpec.AT_MOST),
-            View.MeasureSpec.makeMeasureSpec(screen.second, View.MeasureSpec.AT_MOST),
-        )
-        val width = card.measuredWidth.coerceAtLeast(1)
-        val height = card.measuredHeight.coerceAtLeast(1)
-        val spot = anchoredPosition(width, height)
-        rootView.addView(
-            card,
-            FrameLayout.LayoutParams(width, height).apply {
-                leftMargin = spot.first
-                topMargin = spot.second
-            },
-        )
-        val layoutParams = WindowManager.LayoutParams(
-            screen.first,
-            screen.second,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            BASE_FLAGS or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = 0
-            y = 0
-        }
-        cardRoot = rootView
-        try {
-            windowManager.addView(rootView, layoutParams)
-            Log.i(SUGGESTION_TAG, "card opened rows=$rowCount")
-        } catch (error: Exception) {
-            Log.w(SUGGESTION_TAG, "card failed: ${error.javaClass.simpleName}")
-            cardRoot = null
-        }
     }
 
-    /** Re-renders an open card after a row was handled or a new alert arrived. */
+    /** Alert changes do not replace the window, header or scroll container. */
     private fun rebuildBubbleCard() {
-        val view = cardRoot ?: return
-        cardRoot = null
-        runCatching { windowManager.removeView(view) }
-        if (cueCount() > 0) showBubbleCard()
+        noticesRows?.let(::renderNoticeRows)
     }
 
-    private fun buildCardHeader(): View {
-        val row = LinearLayout(service).apply {
+    private fun buildPageTabs(current: BubblePage): View {
+        val tabs = BubblePageTabs(service, current, style.panelRim, ::switchPage).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            background = glassSurface(style.inputFill, radiusDp = 15, strokeColor = style.glassOutline)
         }
-        val title = TextView(service).apply {
-            text = "Avisos"
-            setTextColor(style.textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTypeface(typeface, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        for (page in BubblePage.entries) {
+            tabs.addView(ImageView(service).apply {
+                val notices = page == BubblePage.NOTICES
+                setImageResource(if (notices) R.drawable.ic_bubble_notices else R.drawable.ic_bubble_chat)
+                contentDescription = if (notices) "Avisos" else "Chat"
+                imageTintList = ColorStateList.valueOf(if (page == current) style.textPrimary else style.textSecondary)
+                scaleType = ImageView.ScaleType.CENTER
+                isSelected = page == current
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(dp(HEADER_ICON_DP), dp(HEADER_ICON_DP))
+                setOnClickListener { tabs.select(page) }
+            })
         }
-        val close = TextView(service).apply {
-            text = "✕"
-            setTextColor(style.textSecondary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            gravity = Gravity.CENTER
-            contentDescription = "Cerrar avisos"
-            setPadding(dp(10), 0, 0, 0)
-            setOnClickListener { dismissSuggestion() }
+        return tabs
+    }
+
+    private fun switchPage(page: BubblePage) {
+        when (page) {
+            BubblePage.CHAT -> if (cardRoot != null) expand(fromNotices = true)
+            BubblePage.NOTICES -> if (mode == BubbleMode.EXPANDED) {
+                collapse(keepFollowing = true, endSession = false)
+                openSuggestionCard(fromChat = true)
+            }
         }
-        row.addView(title)
-        row.addView(close)
-        return row
+    }
+
+    private fun closeNoticesCard() {
+        val notices = cardRoot as? ViewGroup ?: return
+        val endSession = noticesOpenedFromChat
+        liquidMotion.close(notices.getChildAt(0), liquidAnchor())
+        hideNoticesForNavigation()
+        renderPill()
+        scheduleDock()
+        if (endSession) endPanelOnlySession()
+    }
+
+    private fun hideNoticesForNavigation() {
+        hideSuggestionWindows()
+        suggestionState = if (cueCount() > 0) SuggestionBubbleState.BADGE else SuggestionBubbleState.IDLE
+    }
+
+    private fun animatePageIn(view: View, page: BubblePage) {
+        if (!ValueAnimator.areAnimatorsEnabled()) return
+        view.alpha = 0.45f
+        view.translationX = dp(20).toFloat() * if (page == BubblePage.CHAT) 1 else -1
+        view.animate()
+            .alpha(1f)
+            .translationX(0f)
+            .setDuration(220L)
+            .setInterpolator(PathInterpolator(0.2f, 0.8f, 0.2f, 1f))
+            .start()
     }
 
     private fun buildAlertCardRow(item: InboxItem, row: InboxAlertRow): View {
-        val column = LinearLayout(service).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(7), 0, dp(7))
-        }
+        val swipeRow = AlertSwipeRow(
+            context = service,
+            style = style,
+            onDismiss = { dismissAlertFromRow(item) },
+        )
+        val column = swipeRow.content
         val header = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1139,7 +1224,7 @@ class PhoneBubbleOverlay(
                     text = row.summary
                     setTextColor(style.textSecondary)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    maxLines = 3
+                    maxLines = 4
                     ellipsize = TextUtils.TruncateAt.END
                     setPadding(0, dp(2), 0, dp(2))
                 },
@@ -1165,27 +1250,48 @@ class PhoneBubbleOverlay(
             },
         )
         column.addView(actions)
-        return column
+        return swipeRow
     }
 
     private fun buildSuggestionCardRow(offer: SuggestionOffer): View {
-        val column = LinearLayout(service).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(7), 0, dp(7))
+        val swipeRow = AlertSwipeRow(
+            context = service,
+            style = style,
+            onDismiss = { dismissSuggestionRow() },
+            onReformulate = { reformulateSuggestion() },
+            dismissActionLabel = "Descartar sugerencia",
+            reformulateActionLabel = "Reformular sugerencia",
+        ).apply {
+            isSwipeEnabled = !reformulatingSuggestion
         }
+        val column = swipeRow.content
         val preset = offer.app.takeIf { it.isNotBlank() }?.let { appLabelForId(it) }
             ?: offer.packageName
-        column.addView(
+        val header = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
             TextView(service).apply {
                 text = if (preset.isBlank()) "Sugerencia" else "Sugerencia · $preset"
                 setTextColor(style.primary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             },
         )
+        header.addView(
+            TextView(service).apply {
+                text = if (reformulatingSuggestion) "Reformulando…" else "◀ reformular · descartar ▶"
+                setTextColor(if (reformulatingSuggestion) style.primary else style.textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                alpha = if (reformulatingSuggestion) 0.95f else 0.7f
+            },
+        )
+        column.addView(header)
         column.addView(
             TextView(service).apply {
-                text = offer.text
-                setTextColor(style.textPrimary)
+                text = if (reformulatingSuggestion) "Generando una nueva opción…" else offer.text
+                setTextColor(if (reformulatingSuggestion) style.textSecondary else style.textPrimary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 maxLines = 6
                 ellipsize = TextUtils.TruncateAt.END
@@ -1197,14 +1303,77 @@ class PhoneBubbleOverlay(
             gravity = Gravity.END
         }
         actions.addView(
-            cardAction("Copiar", filled = false, enabled = true) { copySuggestion() },
+            cardAction("Copiar", filled = false, enabled = !reformulatingSuggestion) { copySuggestion() },
         )
         actions.addView(
-            cardAction("Pegar", filled = true, enabled = true) { pasteSuggestion() },
+            cardAction("Pegar", filled = true, enabled = !reformulatingSuggestion) { pasteSuggestion() },
         )
         column.addView(actions)
-        return column
+        return swipeRow
     }
+
+    /** Dismisses only the F1 suggestion row (swipe right), preserving remaining alerts. */
+    private fun dismissSuggestionRow() {
+        reformulateJob?.cancel()
+        reformulateJob = null
+        reformulatingSuggestion = false
+        previousSuggestionReplies.clear()
+        f1Suggestion = null
+        suggestionText = ""
+        lastPendingWait = null
+        Log.i(SUGGESTION_TAG, "suggestion row dismissed")
+        refreshCueAfterRemoval()
+    }
+
+    /** Requests an alternative wording for the current recommended reply (swipe left). */
+    private fun reformulateSuggestion() {
+        val offer = f1Suggestion ?: return
+        if (reformulatingSuggestion) return
+        val resolvedApp = offer.app.ifBlank {
+            offer.packageName.takeIf { it.isNotBlank() }?.let(InboxApp::appIdFor).orEmpty()
+        }.ifBlank { "whatsapp" }
+        val resolvedConversation = InboxConversationNormalizer.cleanConversation(offer.conversation)
+            .ifBlank { resolvedApp }
+        reformulatingSuggestion = true
+        rebuildBubbleCard()
+        reformulateJob?.cancel()
+        reformulateJob = scope.launch {
+            try {
+                val fresh = withContext(Dispatchers.IO) {
+                    IduPiClientProvider.configureFromStorage(service)
+                    IduPiClientProvider.client.reformulateInboxReply(
+                        app = resolvedApp,
+                        conversation = resolvedConversation,
+                        currentReply = offer.text,
+                        previousReplies = previousSuggestionReplies.toList(),
+                    )
+                }
+                if (f1Suggestion != offer) return@launch
+                if (fresh.isBlank()) {
+                    Toast.makeText(service, "No se pudo reformular la sugerencia.", Toast.LENGTH_SHORT)
+                        .show()
+                } else {
+                    if (previousSuggestionReplies.none { it.equals(offer.text, ignoreCase = true) }) {
+                        previousSuggestionReplies.add(offer.text)
+                        if (previousSuggestionReplies.size > 5) previousSuggestionReplies.removeAt(0)
+                    }
+                    f1Suggestion = offer.copy(text = fresh)
+                    suggestionText = fresh
+                    Log.i(SUGGESTION_TAG, "suggestion reformulated app=$resolvedApp")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(SUGGESTION_TAG, "suggestion reformulate failed: ${error.javaClass.simpleName}")
+                Toast.makeText(service, "No se pudo reformular la sugerencia.", Toast.LENGTH_SHORT)
+                    .show()
+            } finally {
+                reformulatingSuggestion = false
+                if (cardRoot != null) rebuildBubbleCard()
+            }
+        }
+    }
+
 
     /** Compact glass/filled action used inside the Navi card rows. */
     private fun cardAction(
@@ -1294,8 +1463,9 @@ class PhoneBubbleOverlay(
         }
         clearAlertConversation(key)
         scope.launch {
-            val suggestion = resolveOpenedSuggestion(item)
-            withContext(Dispatchers.IO) { markConversationHandled(item) }
+            val suggestion = withContext(Dispatchers.IO) {
+                markConversationHandled(item, lookUpSuggestion = true)
+            }
             if (suggestion != null) offerOpenedSuggestion(suggestion)
         }
     }
@@ -1329,7 +1499,21 @@ class PhoneBubbleOverlay(
         Log.i(SUGGESTION_TAG, "offer after alert open app=${item.app}")
     }
 
-    private suspend fun markConversationHandled(item: InboxItem) {
+    private suspend fun markConversationHandled(
+        item: InboxItem,
+        lookUpSuggestion: Boolean = false,
+    ): InboxItem? {
+        try {
+            val local = InboxLocalNoticesProvider.notices
+            val captured = local.conversationItems(inboxConversationKey(item.app, item.conversation))
+            local.dismiss(captured + item)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(SUGGESTION_TAG, "local alert could not be handled: ${error.javaClass.simpleName}")
+        }
+        if (item.isLocalNotice()) return null
+        val suggestion = if (lookUpSuggestion) resolveOpenedSuggestion(item) else null
         try {
             IduPiClientProvider.configureFromStorage(service)
             IduPiClientProvider.client.setInboxConversationState(
@@ -1341,6 +1525,45 @@ class PhoneBubbleOverlay(
             throw cancelled
         } catch (error: Exception) {
             Log.w(SUGGESTION_TAG, "alert state update failed app=${item.app}")
+        }
+        return suggestion
+    }
+
+    private val dismissingAlerts = mutableSetOf<String>()
+
+    private fun dismissAlertFromRow(item: InboxItem) {
+        val key = inboxConversationKey(item.app, item.conversation)
+        scope.launch {
+            if (!dismissingAlerts.add(key)) return@launch
+            try {
+                val local = InboxLocalNoticesProvider.notices
+                val captured = local.conversationItems(key)
+                local.dismiss(captured + item)
+                clearAlertConversation(key)
+                if (!item.isLocalNotice()) {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            IduPiClientProvider.configureFromStorage(service)
+                            IduPiClientProvider.client.setInboxConversationState(
+                                item.app,
+                                item.conversation,
+                                InboxItemState.DISMISSED,
+                            )
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Log.w(SUGGESTION_TAG, "remote alert dismissal failed: ${error.javaClass.simpleName}")
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(SUGGESTION_TAG, "alert dismissal failed: ${error.javaClass.simpleName}")
+                Toast.makeText(service, "No se pudo descartar el aviso.", Toast.LENGTH_SHORT).show()
+            } finally {
+                dismissingAlerts.remove(key)
+            }
         }
     }
 
@@ -1366,7 +1589,11 @@ class PhoneBubbleOverlay(
             suggestion.conversation.isNotBlank() &&
             inboxConversationKey(suggestion.app, suggestion.conversation) == conversationKey
         ) {
-            f1Suggestion = null
+            reformulateJob?.cancel()
+        reformulateJob = null
+        reformulatingSuggestion = false
+        previousSuggestionReplies.clear()
+        f1Suggestion = null
         }
         Log.i(SUGGESTION_TAG, "alert cleared pending=${InboxAlertHost.pending().size}")
         refreshCueAfterRemoval()
@@ -1460,9 +1687,13 @@ class PhoneBubbleOverlay(
     }
 
     private fun hideCardWindow() {
+        noticesOpenedFromChat = false
         val view = cardRoot ?: return
         cardRoot = null
+        if (liquidMotion.opening) liquidMotion.cancel()
+        noticesRows = null
         runCatching { windowManager.removeView(view) }
+        root?.visibility = View.VISIBLE
     }
 
     /** Removes the cue windows but leaves the state machine where it is. */
@@ -1481,6 +1712,7 @@ class PhoneBubbleOverlay(
     /** Re-clamps the window after a rotation or a display-size change. */
     fun onConfigurationChanged() {
         if (!visible) return
+        liquidMotion.cancel()
         // The suggestion windows are anchored to the old display; drop them
         // instead of leaving a chip floating at stale coordinates.
         dismissSuggestion()
@@ -1531,6 +1763,8 @@ class PhoneBubbleOverlay(
         BubbleRequestHost.detach()
         AlertAnswerHost.detach()
         SuggestionBubbleHost.detach()
+        InboxAlertHost.setWindowVisible(false)
+        if (InboxAlertHost.setBubbleRoutingActive(false)) QuietChannelManager.onBubbleAvailabilityChanged()
         InboxAlertHost.detach()
         dropPending(SuggestionDropReason.DESTROYED)
         endTemporarySuggestionSession()
@@ -1594,6 +1828,7 @@ class PhoneBubbleOverlay(
             return
         }
         rebuildContent()
+        updateInboxWindowAvailability()
         startCollecting()
         // T23: the approval poll can now hand a messaging approval to the
         // bubble instead of posting a notification.
@@ -1604,6 +1839,11 @@ class PhoneBubbleOverlay(
     }
 
     private fun detach() {
+        InboxAlertHost.setWindowVisible(false)
+        reformulateJob?.cancel()
+        reformulateJob = null
+        reformulatingSuggestion = false
+        liquidMotion.cancel()
         // No new approval may be routed here while the window is going away;
         // an approval already in the loop falls back to the notification below.
         ApprovalVoiceHost.detach()
@@ -1759,12 +1999,9 @@ class PhoneBubbleOverlay(
 
         // The circle is its own view so the idle animation scales the glass and
         // the mark together while the approval badge stays crisp outside it.
+        val liquid = BubbleLiquidFill(style.circleFill, style.primary, style.circleRim, dp(1).toFloat())
         val circle = FrameLayout(service).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(style.circleFill)
-                setStroke(dp(1), style.circleRim)
-            }
+            background = liquid
             contentDescription = OPEN_DESCRIPTION
             isClickable = false
             layoutParams = FrameLayout.LayoutParams(size, size)
@@ -1851,15 +2088,16 @@ class PhoneBubbleOverlay(
         voiceLevels = null
         confirmPrompt = null
         confirmButtons = null
-        startIdleAnimation(circle, sheen)
+        startIdleAnimation(circle, sheen, liquid)
     }
 
     /**
      * Slow breathing scale plus a sheen that follows it (T9). Cheap: one
      * `ValueAnimator` on the view, cancelled on detach and on every rebuild.
      */
-    private fun startIdleAnimation(circle: View, sheen: View) {
+    private fun startIdleAnimation(circle: View, sheen: View, liquid: BubbleLiquidFill) {
         cancelIdleAnimation()
+        if (!ValueAnimator.areAnimatorsEnabled()) return
         idleAnimator = ValueAnimator.ofFloat(IDLE_SCALE_MIN, 1f).apply {
             duration = IDLE_BREATH_MILLIS
             repeatCount = ValueAnimator.INFINITE
@@ -1869,7 +2107,9 @@ class PhoneBubbleOverlay(
                 val scale = animator.animatedValue as Float
                 circle.scaleX = scale
                 circle.scaleY = scale
-                sheen.alpha = (scale - IDLE_SCALE_MIN) / (1f - IDLE_SCALE_MIN) * 0.45f + 0.55f
+                val phase = (scale - IDLE_SCALE_MIN) / (1f - IDLE_SCALE_MIN)
+                sheen.alpha = phase * 0.45f + 0.55f
+                if (circle.isShown) liquid.rock(phase)
             }
             start()
         }
@@ -1898,11 +2138,8 @@ class PhoneBubbleOverlay(
 
     // --- expanded panel ---------------------------------------------------
 
-    private fun buildPanel() {
-        val container = root ?: return
-        container.removeAllViews()
-
-        val card = LinearLayout(service).apply {
+    private fun createPanelFrame(page: BubblePage): LinearLayout =
+        LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = glassSurface(
@@ -1914,10 +2151,20 @@ class PhoneBubbleOverlay(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
+            addView(buildHeader(page))
         }
 
-        card.addView(buildHeader())
-        card.addView(buildApprovalBanner())
+    private fun buildPanel(animate: Boolean = false) {
+        val container = root ?: return
+        container.removeAllViews()
+
+        val card = createPanelFrame(BubblePage.CHAT)
+        val body = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        card.addView(body)
+        body.addView(buildApprovalBanner())
 
         val scroll = ScrollView(service).apply {
             isFillViewport = true
@@ -1932,15 +2179,16 @@ class PhoneBubbleOverlay(
             setPadding(0, dp(6), 0, dp(6))
         }
         scroll.addView(messages)
-        card.addView(scroll)
+        body.addView(scroll)
 
-        card.addView(buildStatusLine())
-        card.addView(buildConfirmPrompt())
-        card.addView(buildConfirmButtons())
-        card.addView(buildRetryButton())
-        card.addView(buildInputRow())
+        body.addView(buildStatusLine())
+        body.addView(buildConfirmPrompt())
+        body.addView(buildConfirmButtons())
+        body.addView(buildRetryButton())
+        body.addView(buildInputRow())
 
         container.addView(card)
+        if (animate) animatePageIn(body, BubblePage.CHAT)
         panel = card
         messagesContainer = messages
         messagesScroll = scroll
@@ -1950,9 +2198,9 @@ class PhoneBubbleOverlay(
         badge = null
     }
 
-    private fun buildHeader(): View {
-        val row = LinearLayout(service).apply {
-            orientation = LinearLayout.HORIZONTAL
+    private fun buildHeader(page: BubblePage): View {
+        val row = FrameLayout(service)
+        val branding = LinearLayout(service).apply {
             gravity = Gravity.CENTER_VERTICAL
         }
         val markView = ImageView(service).apply {
@@ -1968,13 +2216,29 @@ class PhoneBubbleOverlay(
             setTextColor(style.textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setTypeface(typeface, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
-        row.addView(markView)
-        row.addView(title)
-        row.addView(headerIconButton("—", "Minimizar") { collapse() })
-        row.addView(headerIconButton("▤", "Abrir Alertas") { openAlerts() })
-        installPanelDrag(row)
+        branding.addView(markView)
+        branding.addView(title)
+        row.addView(branding, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(HEADER_ICON_DP), Gravity.START or Gravity.CENTER_VERTICAL,
+        ))
+        row.addView(buildPageTabs(page), FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(HEADER_ICON_DP), Gravity.CENTER,
+        ))
+        val minimize = { if (page == BubblePage.NOTICES) closeNoticesCard() else collapse(animate = true) }
+        val actions = LinearLayout(service).apply {
+            addView(headerIconButton("—", "Minimizar", minimize))
+            addView(headerIconButton("▤", "Abrir Alertas") {
+                minimize()
+                openAlerts()
+            })
+        }
+        row.addView(actions, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(HEADER_ICON_DP), Gravity.END or Gravity.CENTER_VERTICAL,
+        ))
+        installPanelDrag(row, page)
         return row
     }
 
@@ -1996,7 +2260,7 @@ class PhoneBubbleOverlay(
         )
         isClickable = true
         setOnClickListener { onClick() }
-        layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(HEADER_ICON_DP), dp(HEADER_ICON_DP)).apply {
             marginStart = dp(6)
         }
     }
@@ -2153,8 +2417,7 @@ class PhoneBubbleOverlay(
                     false
                 }
             }
-            // A tap is the owner asking for the keyboard again after an outside
-            // touch released the window focus (T16). Returning false lets the
+            // The owner can tap the field to restore keyboard focus. Returning false lets the
             // EditText process the same gesture normally.
             setOnTouchListener { _, event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -3187,7 +3450,7 @@ class PhoneBubbleOverlay(
      * them, so dragging can only start on the title, the mark or the empty
      * header space.
      */
-    private fun installPanelDrag(header: View) {
+    private fun installPanelDrag(header: View, page: BubblePage) {
         val touchSlop = ViewConfiguration.get(service).scaledTouchSlop
         var downRawX = 0f
         var downRawY = 0f
@@ -3199,8 +3462,9 @@ class PhoneBubbleOverlay(
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
                     downRawY = event.rawY
-                    startX = position.first
-                    startY = position.second
+                    val start = if (page == BubblePage.NOTICES) panelPosition ?: position else position
+                    startX = start.first
+                    startY = start.second
                     moving = false
                     true
                 }
@@ -3212,8 +3476,8 @@ class PhoneBubbleOverlay(
                     }
                     if (moving) {
                         val screen = screenSize()
-                        val spec = currentSpec(screen)
-                        position = BubbleOverlayPosition.clamped(
+                        val spec = panelSpec(page, screen)
+                        val next = BubbleOverlayPosition.clamped(
                             startX + dx.roundToInt(),
                             startY + dy.roundToInt(),
                             spec.width,
@@ -3221,12 +3485,23 @@ class PhoneBubbleOverlay(
                             screen.first,
                             screen.second,
                         )
-                        applyWindow(spec)
+                        if (page == BubblePage.NOTICES) {
+                            val view = cardRoot ?: return@setOnTouchListener false
+                            val layout = view.layoutParams as? WindowManager.LayoutParams
+                                ?: return@setOnTouchListener false
+                            layout.x = next.first
+                            layout.y = next.second
+                            runCatching { windowManager.updateViewLayout(view, layout) }
+                                .onSuccess { panelPosition = next }
+                        } else {
+                            position = next
+                            applyWindow(spec)
+                        }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (moving) panelPosition = position
+                    if (moving && page == BubblePage.CHAT) panelPosition = position
                     moving = false
                     true
                 }
@@ -3248,7 +3523,6 @@ class PhoneBubbleOverlay(
                     dockJob?.cancel()
                     dockJob = null
                     lastTouchAt = SystemClock.uptimeMillis()
-                    touchBeganDocked = docked
                     if (docked) undock(animate = true)
                     downRawX = event.rawX
                     downRawY = event.rawY
@@ -3301,19 +3575,10 @@ class PhoneBubbleOverlay(
                         scheduleDock()
                         // A pending suggestion may have been waiting for the drag.
                         onSuggestionAvailable()
-                    } else if (event.actionMasked == MotionEvent.ACTION_UP && !touchBeganDocked) {
-                        // A tap on a docked circle only un-docks it; opening the
-                        // panel from a tucked edge would be a surprise.
-                        // T5: with the suggestion dot up, the tap opens the
-                        // compact card instead of the big panel.
-                        if (suggestionState == SuggestionBubbleState.BADGE) {
-                            openSuggestionCard()
-                        } else {
-                            expand()
-                        }
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        openSuggestionCard()
                     }
                     dragging = false
-                    touchBeganDocked = false
                     true
                 }
                 else -> false
@@ -3321,34 +3586,25 @@ class PhoneBubbleOverlay(
         }
     }
 
-    private fun expand() {
-        // T5: opening the panel is a dismissal of the suggestion chip/badge.
-        dismissSuggestion()
+    private fun expand(fromNotices: Boolean = false) {
+        liquidMotion.cancel()
+        if (fromNotices) {
+            hideNoticesForNavigation()
+        } else {
+            // Direct assistant openings retain the original chip dismissal behavior.
+            dismissSuggestion()
+        }
         cancelDock()
         val screen = screenSize()
         collapsedPosition = position
-        val spec = BubbleWindowSpecs.forMode(
-            BubbleMode.EXPANDED,
-            BASE_FLAGS,
-            screen.first,
-            screen.second,
-            density,
-        )
-        position = BubbleOverlayPosition.panel(
-            rememberedX = panelPosition?.first,
-            rememberedY = panelPosition?.second,
-            width = spec.width,
-            height = spec.height,
-            screenWidth = screen.first,
-            screenHeight = screen.second,
-            fallbackY = position.second,
-        )
+        val spec = panelSpec(BubblePage.CHAT, screen)
+        position = expandedPosition(spec, screen)
         panelPosition = position
         mode = BubbleMode.EXPANDED
         focusState = BubbleFocusState(expanded = true)
         cancelIdleAnimation()
         applyWindow(spec)
-        buildPanel()
+        buildPanel(animate = fromNotices)
         render()
         controller.resume()
     }
@@ -3358,7 +3614,10 @@ class PhoneBubbleOverlay(
      *   session-only panel (Dashboard or system assistant) shrinks to the
      *   circle while the turn runs and lives on until the owner minimizes it.
      */
-    private fun collapse(keepFollowing: Boolean = false, endSession: Boolean = true) {
+    private fun collapse(keepFollowing: Boolean = false, endSession: Boolean = true, animate: Boolean = false) {
+        if (animate && mode == BubbleMode.EXPANDED) {
+            liquidMotion.close(panel, liquidAnchor())
+        }
         // T21/T23: the spoken loop dies with the panel; a routed approval falls
         // back to its notification and the request text stays in the field.
         cancelConfirmLoop()
@@ -3400,7 +3659,22 @@ class PhoneBubbleOverlay(
         // close can be shown now; the same for pending Navi alerts.
         onSuggestionAvailable()
         onAlertsAvailable()
-        if (!endSession) return
+        if (endSession) endPanelOnlySession()
+    }
+
+    private fun updateInboxWindowAvailability() {
+        val routingActive = bubbleSettingsLoaded && bubbleEnabled && phoneControlEnabled &&
+            AccessibilityControlState.connected
+        InboxAlertHost.setWindowVisible(routingActive && visible && root != null)
+        if (InboxAlertHost.setBubbleRoutingActive(routingActive)) {
+            QuietChannelManager.onBubbleAvailabilityChanged()
+            if (routingActive) {
+                scope.launch(Dispatchers.IO) { InboxCaptureController.scanNow() }
+            }
+        }
+    }
+
+    private fun endPanelOnlySession() {
         // assistant-key T1: a panel opened by the system assistant lasts for
         // that session. Ending it lets the service gate hide a temporary panel
         // again; with the owner's bubble setting on, the pill simply stays.
@@ -3502,7 +3776,7 @@ class PhoneBubbleOverlay(
             BubbleFocusAction.AcquireWindowFocus -> setWindowFocusable(true)
             BubbleFocusAction.RequestFieldFocus -> input?.requestFocus()
             BubbleFocusAction.ShowKeyboard -> showKeyboard()
-            BubbleFocusAction.CollapsePanel -> collapse()
+            BubbleFocusAction.CollapsePanel -> collapse(animate = true)
         }
     }
 
@@ -3759,6 +4033,36 @@ class PhoneBubbleOverlay(
     private fun currentSpec(screen: Pair<Int, Int>): BubbleWindowSpec =
         BubbleWindowSpecs.forMode(mode, BASE_FLAGS, screen.first, screen.second, density)
 
+    private fun liquidAnchor(): LiquidAnchor {
+        val circle = pill
+        if (circle != null && circle.width > 0 && circle.isAttachedToWindow) {
+            val offset = IntArray(2).also(circle::getLocationOnScreen)
+            val radius = circle.width * circle.scaleX / 2f
+            return LiquidAnchor(offset[0] + radius, offset[1] + radius, radius)
+        }
+        val screen = screenSize()
+        val size = pillSize()
+        val spot = BubbleOverlayPosition.snapped(
+            collapsedPosition.first, collapsedPosition.second, size, size, screen.first, screen.second,
+        )
+        val radius = size / 2f
+        return LiquidAnchor(spot.first + radius, spot.second + radius, radius)
+    }
+
+    private fun panelSpec(page: BubblePage, screen: Pair<Int, Int>): BubbleWindowSpec =
+        BubbleWindowSpecs.forPage(page, BASE_FLAGS, screen.first, screen.second, density)
+
+    private fun expandedPosition(spec: BubbleWindowSpec, screen: Pair<Int, Int>): Pair<Int, Int> =
+        BubbleOverlayPosition.panel(
+            rememberedX = panelPosition?.first,
+            rememberedY = panelPosition?.second,
+            width = spec.width,
+            height = spec.height,
+            screenWidth = screen.first,
+            screenHeight = screen.second,
+            fallbackY = position.second,
+        )
+
     private fun applyWindow(spec: BubbleWindowSpec) {
         val layoutParams = params ?: return
         val effective = if (mode == BubbleMode.EXPANDED) {
@@ -3800,9 +4104,12 @@ class PhoneBubbleOverlay(
      * cross-window blur. The tiny collapsed circle never asks for blur: a
      * translucent fill is enough there and blur on a 56 dp window is not free.
      */
-    private fun applyBlur(layoutParams: WindowManager.LayoutParams) {
+    private fun applyBlur(
+        layoutParams: WindowManager.LayoutParams,
+        expanded: Boolean = mode == BubbleMode.EXPANDED,
+    ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val blur = mode == BubbleMode.EXPANDED && windowManager.isCrossWindowBlurEnabled
+        val blur = expanded && windowManager.isCrossWindowBlurEnabled
         layoutParams.flags = if (blur) {
             layoutParams.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
         } else {
@@ -3913,11 +4220,7 @@ class PhoneBubbleOverlay(
         private const val SUGGESTION_WIGGLE_MILLIS = 400L
         private const val SUGGESTION_CHIP_MILLIS = 3_000L
         private const val SUGGESTION_CHIP_CORNER_DP = 16
-        private const val SUGGESTION_CARD_CORNER_DP = 18
-
-        /** Navi card: rows visible before it scrolls, and their rough height. */
-        private const val CARD_VISIBLE_ROWS = 4
-        private const val CARD_ROW_ESTIMATE_DP = 96
+        private const val HEADER_ICON_DP = 30
 
         /** Peak rotation of the T5 wiggle, in degrees. */
         private const val WIGGLE_DEGREES = 2.5
@@ -3929,7 +4232,7 @@ class PhoneBubbleOverlay(
         private const val HIDE_KEYBOARD_GLYPH = "⌨"
 
         /** Accessible name of the circle when no turn is running. */
-        private const val OPEN_DESCRIPTION = "Abrir la burbuja de IDUPI"
+        private const val OPEN_DESCRIPTION = "Abrir Avisos de IDUPI"
 
         /** Utterance id of the spoken prompt (T21/T23). */
         private const val TTS_UTTERANCE_ID = "idupi-bubble-confirm"
@@ -3949,6 +4252,7 @@ private class BubbleRootLayout(context: Context) : FrameLayout(context) {
 
     var onBack: (() -> Boolean)? = null
     var onOutsideTouch: (() -> Unit)? = null
+    var blockPanelTouch: (() -> Boolean)? = null
 
     private var backConsumed = false
 
@@ -3967,6 +4271,7 @@ private class BubbleRootLayout(context: Context) : FrameLayout(context) {
             onOutsideTouch?.invoke()
             return true
         }
+        if (blockPanelTouch?.invoke() == true) return true
         return super.dispatchTouchEvent(event)
     }
 }
