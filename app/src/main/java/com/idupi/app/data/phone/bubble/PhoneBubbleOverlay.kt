@@ -11,6 +11,9 @@ import android.content.res.ColorStateList
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -332,8 +335,27 @@ class PhoneBubbleOverlay(
     /** Initialization or voice selection failed; the loop skips the speech. */
     private var ttsFailed = false
 
-    /** Prompt waiting for the engine to initialize. */
+    /** Prompt or assistant answer waiting for the engine to initialize. */
     private var pendingSpeech: String? = null
+
+    /** Which bubble flow currently owns the shared TTS engine. */
+    private var ttsMode = BubbleTtsMode.IDLE
+
+    /** Index of the assistant answer currently being spoken aloud, if any. */
+    private var speakingMessageIndex: Int? = null
+
+    /** Open the follow-up microphone once the dictated question finishes speaking. */
+    private var pendingFollowUpAfterTts = false
+
+    /** Monotonic utterance id so stale TTS callbacks never clobber newer speech. */
+    private var ttsUtteranceSeq = 0L
+    private var activeUtteranceId: String? = null
+
+    /** Transient ducking audio focus held while IDUPI speaks aloud. */
+    private var ttsAudioFocusRequest: AudioFocusRequest? = null
+
+    /** Live speaker buttons indexed by message position for zero-flicker toggle updates. */
+    private val speakingMessageButtons = mutableMapOf<Int, ImageView>()
 
     /** Live in-process recognizer; created on first use, destroyed on collapse. */
     private var speech: SpeechRecognizer? = null
@@ -1934,6 +1956,7 @@ class PhoneBubbleOverlay(
         panel = null
         messagesContainer = null
         messagesScroll = null
+        speakingMessageButtons.clear()
         statusLine = null
         approvalBanner = null
         retryButton = null
@@ -1965,7 +1988,7 @@ class PhoneBubbleOverlay(
                 // and opens again when the turn has something to read.
                 applyTurnPanel(previousPhase, state)
                 render()
-                maybeReopenForVoice(previousPhase, state)
+                handleTurnVoiceOutput(previousPhase, state)
                 // T23: an approval that leaves the pending poll was decided by
                 // another surface or expired; the voice loop stops without a
                 // second notification.
@@ -2097,6 +2120,7 @@ class PhoneBubbleOverlay(
         panel = null
         messagesContainer = null
         messagesScroll = null
+        speakingMessageButtons.clear()
         statusLine = null
         approvalBanner = null
         retryButton = null
@@ -2581,6 +2605,7 @@ class PhoneBubbleOverlay(
      * notification); a second tap starts a fresh dictation.
      */
     private fun onMicTapped() {
+        stopTts()
         if (confirmState != BubbleConfirmState.Idle) {
             cancelConfirmLoop()
             return
@@ -3106,6 +3131,7 @@ class PhoneBubbleOverlay(
             postApprovalNotification(approval, stillPending = true)
             return
         }
+        stopTts()
         voiceApproval = approval
         voiceApprovalKind = kind
         // The same poll already replaced the pending list before offering new
@@ -3314,21 +3340,23 @@ class PhoneBubbleOverlay(
     }
 
     /**
-     * Speaks a prompt of the spoken loop (T21/T23). Audio focus is left to
-     * TextToSpeech's own defaults, so the bubble adds no permission and no
-     * focus policy of its own. Initialization is asynchronous: the first prompt
-     * is queued and spoken when the engine is ready, and any failure makes the
-     * loop skip the voice and start listening immediately (the prompt line
-     * stays visible).
+     * Speaks a prompt of the spoken confirmation/approval loop (T21/T23) using
+     * assistant audio attributes and transient ducking focus. Initialization is
+     * asynchronous; any failure falls back immediately so the loop keeps moving.
      */
     private fun speakPrompt(text: String) {
+        speakingMessageIndex = null
+        pendingFollowUpAfterTts = false
+        updateSpeakerButtons()
+        ttsMode = BubbleTtsMode.CONFIRM
         if (ttsFailed) {
+            ttsMode = BubbleTtsMode.IDLE
             dispatchConfirm(BubbleConfirmEvent.TtsUnavailable)
             return
         }
         val engine = tts
         if (engine != null && ttsReady) {
-            speakNow(engine, text)
+            speakNow(engine, text, BubbleTtsMode.CONFIRM)
             return
         }
         pendingSpeech = text
@@ -3338,23 +3366,111 @@ class PhoneBubbleOverlay(
         }
     }
 
+    /**
+     * Speaks an assistant answer aloud (auto-spoken after dictated requests or
+     * triggered manually via the message's speaker button). Never collides with
+     * an active spoken approval loop.
+     */
+    private fun speakAnswer(
+        text: String,
+        messageIndex: Int,
+        followUpAfterTts: Boolean,
+    ) {
+        if (confirmState != BubbleConfirmState.Idle || voiceApproval != null) return
+        ttsMode = BubbleTtsMode.ANSWER
+        speakingMessageIndex = messageIndex
+        pendingFollowUpAfterTts = followUpAfterTts
+        updateSpeakerButtons()
+        if (ttsFailed) {
+            onAnswerSpeechFinished()
+            return
+        }
+        val engine = tts
+        if (engine != null && ttsReady) {
+            speakNow(engine, text, BubbleTtsMode.ANSWER)
+            return
+        }
+        pendingSpeech = text
+        if (engine == null) {
+            tts = TextToSpeech(service) { status -> onTtsInitialized(status) }
+                .also(::installTtsListener)
+        }
+    }
+
+    private fun onMessageSpeakTapped(index: Int, rawText: String) {
+        if (voiceApproval != null || confirmState != BubbleConfirmState.Idle) return
+        when (
+            val decision = BubbleVoicePlaybackPolicy.toggleMessagePlayback(
+                currentMode = ttsMode,
+                currentSpeakingIndex = speakingMessageIndex,
+                tappedIndex = index,
+                messageText = rawText,
+            )
+        ) {
+            BubbleSpeakToggle.Stop -> stopTts()
+            BubbleSpeakToggle.Ignore -> Unit
+            is BubbleSpeakToggle.Speak -> {
+                // Manual playback stops any active dictation so TTS and mic never overlap.
+                abandonVoice(render = true)
+                speakAnswer(
+                    text = decision.speechText,
+                    messageIndex = decision.messageIndex,
+                    followUpAfterTts = false,
+                )
+            }
+        }
+    }
+
     private fun installTtsListener(engine: TextToSpeech) {
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) = Unit
 
             override fun onDone(utteranceId: String?) {
-                // Binder thread: the reducer and every view call run on main.
-                scope.launch { dispatchConfirm(BubbleConfirmEvent.TtsDone) }
+                // Binder thread: every reducer and view call runs on main.
+                scope.launch { onTtsUtteranceFinished(utteranceId, failed = false) }
             }
 
+            @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                scope.launch { dispatchConfirm(BubbleConfirmEvent.TtsUnavailable) }
+                scope.launch { onTtsUtteranceFinished(utteranceId, failed = true) }
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                scope.launch { dispatchConfirm(BubbleConfirmEvent.TtsUnavailable) }
+                scope.launch { onTtsUtteranceFinished(utteranceId, failed = true) }
             }
         })
+    }
+
+    private fun onTtsUtteranceFinished(utteranceId: String?, failed: Boolean) {
+        if (utteranceId == null || utteranceId != activeUtteranceId) return
+        val finishedMode = ttsMode
+        activeUtteranceId = null
+        ttsMode = BubbleTtsMode.IDLE
+        abandonTtsAudioFocus()
+        when (finishedMode) {
+            BubbleTtsMode.CONFIRM -> dispatchConfirm(
+                if (failed) BubbleConfirmEvent.TtsUnavailable else BubbleConfirmEvent.TtsDone,
+            )
+            BubbleTtsMode.ANSWER -> onAnswerSpeechFinished()
+            BubbleTtsMode.IDLE -> Unit
+        }
+    }
+
+    private fun onAnswerSpeechFinished() {
+        val shouldFollowUp = pendingFollowUpAfterTts
+        pendingFollowUpAfterTts = false
+        speakingMessageIndex = null
+        if (ttsMode == BubbleTtsMode.ANSWER) ttsMode = BubbleTtsMode.IDLE
+        abandonTtsAudioFocus()
+        updateSpeakerButtons()
+        if (shouldFollowUp &&
+            visible &&
+            voiceApproval == null &&
+            confirmState == BubbleConfirmState.Idle &&
+            input?.text.isNullOrBlank()
+        ) {
+            openForVoiceFollowUp()
+        }
     }
 
     private fun onTtsInitialized(status: Int) {
@@ -3368,13 +3484,26 @@ class PhoneBubbleOverlay(
                 failTts()
                 return@launch
             }
+            runCatching { engine.setAudioAttributes(ttsAudioAttributes()) }
             // The engine is configured even when the loop was cancelled while
             // it started, so the next read-back speaks without waiting again.
             ttsReady = true
             val queued = pendingSpeech
             pendingSpeech = null
-            if (queued != null && confirmState is BubbleConfirmState.Speaking) {
-                speakNow(engine, queued)
+            if (queued == null) {
+                ttsMode = BubbleTtsMode.IDLE
+                return@launch
+            }
+            when (ttsMode) {
+                BubbleTtsMode.CONFIRM -> {
+                    if (confirmState is BubbleConfirmState.Speaking) {
+                        speakNow(engine, queued, BubbleTtsMode.CONFIRM)
+                    } else {
+                        ttsMode = BubbleTtsMode.IDLE
+                    }
+                }
+                BubbleTtsMode.ANSWER -> speakNow(engine, queued, BubbleTtsMode.ANSWER)
+                BubbleTtsMode.IDLE -> Unit
             }
         }
     }
@@ -3388,22 +3517,80 @@ class PhoneBubbleOverlay(
     private fun isLanguageUsable(result: Int): Boolean =
         result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED
 
-    private fun speakNow(engine: TextToSpeech, text: String) {
-        val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, TTS_UTTERANCE_ID)
+    private fun ttsAudioAttributes(): AudioAttributes =
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
+    private fun requestTtsAudioFocus() {
+        val audio = service.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        abandonTtsAudioFocus()
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(ttsAudioAttributes())
+            .setOnAudioFocusChangeListener { change ->
+                if (change == AudioManager.AUDIOFOCUS_LOSS ||
+                    change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                ) {
+                    scope.launch {
+                        if (ttsMode == BubbleTtsMode.ANSWER) stopTts()
+                    }
+                }
+            }
+            .build()
+        ttsAudioFocusRequest = request
+        runCatching { audio.requestAudioFocus(request) }
+    }
+
+    private fun abandonTtsAudioFocus() {
+        val request = ttsAudioFocusRequest ?: return
+        ttsAudioFocusRequest = null
+        val audio = service.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching { audio.abandonAudioFocusRequest(request) }
+    }
+
+    private fun speakNow(engine: TextToSpeech, text: String, mode: BubbleTtsMode) {
+        val prefix = if (mode == BubbleTtsMode.CONFIRM) TTS_UTTERANCE_ID else TTS_ANSWER_UTTERANCE_PREFIX
+        val utteranceId = "$prefix-${++ttsUtteranceSeq}"
+        activeUtteranceId = utteranceId
+        ttsMode = mode
+        requestTtsAudioFocus()
+        val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         if (result == TextToSpeech.ERROR) {
-            dispatchConfirm(BubbleConfirmEvent.TtsUnavailable)
+            activeUtteranceId = null
+            ttsMode = BubbleTtsMode.IDLE
+            abandonTtsAudioFocus()
+            if (mode == BubbleTtsMode.CONFIRM) {
+                dispatchConfirm(BubbleConfirmEvent.TtsUnavailable)
+            } else {
+                onAnswerSpeechFinished()
+            }
         }
     }
 
     private fun failTts() {
+        val previousMode = ttsMode
         ttsFailed = true
         ttsReady = false
         pendingSpeech = null
-        dispatchConfirm(BubbleConfirmEvent.TtsUnavailable)
+        activeUtteranceId = null
+        ttsMode = BubbleTtsMode.IDLE
+        abandonTtsAudioFocus()
+        if (previousMode == BubbleTtsMode.CONFIRM || confirmState is BubbleConfirmState.Speaking) {
+            dispatchConfirm(BubbleConfirmEvent.TtsUnavailable)
+        } else if (previousMode == BubbleTtsMode.ANSWER) {
+            onAnswerSpeechFinished()
+        }
     }
 
     private fun stopTts() {
         pendingSpeech = null
+        activeUtteranceId = null
+        ttsMode = BubbleTtsMode.IDLE
+        speakingMessageIndex = null
+        pendingFollowUpAfterTts = false
+        abandonTtsAudioFocus()
+        updateSpeakerButtons()
         try {
             tts?.stop()
         } catch (error: Exception) {
@@ -3413,7 +3600,12 @@ class PhoneBubbleOverlay(
 
     private fun shutdownTts() {
         pendingSpeech = null
+        activeUtteranceId = null
+        ttsMode = BubbleTtsMode.IDLE
+        speakingMessageIndex = null
+        pendingFollowUpAfterTts = false
         ttsReady = false
+        abandonTtsAudioFocus()
         val engine = tts
         tts = null
         if (engine == null) return
@@ -3425,30 +3617,55 @@ class PhoneBubbleOverlay(
         }
     }
 
-    // --- voice follow-up (T17) --------------------------------------------
+    private fun updateSpeakerButtons() {
+        val activeIndex = if (ttsMode == BubbleTtsMode.ANSWER) speakingMessageIndex else null
+        speakingMessageButtons.forEach { (index, button) ->
+            applySpeakerButtonStyle(button, speaking = (activeIndex == index))
+        }
+    }
+
+    private fun applySpeakerButtonStyle(button: ImageView, speaking: Boolean) {
+        button.setImageResource(if (speaking) R.drawable.ic_bubble_stop else R.drawable.ic_bubble_speak)
+        button.imageTintList = ColorStateList.valueOf(
+            if (speaking) style.primary else style.textSecondary,
+        )
+        button.background = glassSurface(
+            fill = style.inputFill,
+            radiusDp = 15,
+            strokeColor = if (speaking) style.primary else style.glassOutline,
+        )
+        button.contentDescription = if (speaking) {
+            "Detener lectura de la respuesta"
+        } else {
+            "Escuchar esta respuesta"
+        }
+    }
+
+    // --- voice answer & follow-up (T17 + spoken agent replies) ------------
 
     /**
-     * Runs after every chat emission. A dictated request whose finished turn
-     * answered with a question opens the bubble and starts listening; the phase
-     * guard makes it fire once per turn, not on every later emission.
+     * Runs after every chat emission. A dictated turn speaks its finished
+     * answer (or error) aloud; when the answer ends in a question, the follow-up
+     * microphone opens right after TTS finishes so IDUPI never records itself.
      */
-    private fun maybeReopenForVoice(
+    private fun handleTurnVoiceOutput(
         previousPhase: BubbleChatPhase,
         state: BubbleChatState,
     ) {
         if (!visible) return
-        // A spoken approval owns the panel and the microphone; the follow-up
-        // waits for the next turn rather than stepping on it.
-        if (voiceApproval != null || confirmState != BubbleConfirmState.Idle) return
-        // Staying DONE (an approval update, a re-render) must not fire again.
-        if (previousPhase == BubbleChatPhase.DONE) return
-        // The answer is rendered last for a finished turn, so requiring it to be
-        // the last message ties the follow-up to this turn and never to a
-        // previous answer the panel still shows.
-        val last = state.messages.lastOrNull()
-        if (last?.role != BubbleMessageRole.ANSWER) return
-        if (!BubbleVoiceFollowUp.shouldListen(requestOrigin, state.phase, last.text)) return
-        openForVoiceFollowUp()
+        val plan = BubbleVoicePlaybackPolicy.planTurnSpeech(
+            previousPhase = previousPhase,
+            state = state,
+            origin = requestOrigin,
+            confirmActive = confirmState != BubbleConfirmState.Idle,
+            voiceApprovalActive = voiceApproval != null,
+        ) ?: return
+        if (plan.followUpAfterTts && mode == BubbleMode.COLLAPSED) expand()
+        speakAnswer(
+            text = plan.speechText,
+            messageIndex = plan.messageIndex,
+            followUpAfterTts = plan.followUpAfterTts,
+        )
     }
 
     /**
@@ -3807,6 +4024,7 @@ class PhoneBubbleOverlay(
         // spoken loop runs stops the loop first. This is also the path the
         // dictated transcript uses, so typed and dictated sends stay identical.
         cancelConfirmLoop()
+        stopTts()
         val text = input?.text?.toString().orEmpty()
         if (text.isBlank()) return
         val dictated = dictatedDraft
@@ -4075,32 +4293,70 @@ class PhoneBubbleOverlay(
     private fun renderPanel() {
         val messages = messagesContainer ?: return
         messages.removeAllViews()
-        chatState.messages.forEach { message ->
-            val line = TextView(service).apply {
-                text = message.text
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setTextColor(
-                    when (message.role) {
-                        BubbleMessageRole.OWNER -> style.textPrimary
-                        BubbleMessageRole.STEP -> style.textSecondary
-                        BubbleMessageRole.ANSWER -> style.textPrimary
-                        BubbleMessageRole.ERROR -> style.error
-                    }
-                )
-                setPadding(0, dp(4), 0, dp(4))
-                if (message.role == BubbleMessageRole.OWNER) {
-                    setTypeface(typeface, Typeface.BOLD)
+        speakingMessageButtons.clear()
+        val activeSpeakingIndex = if (ttsMode == BubbleTtsMode.ANSWER) speakingMessageIndex else null
+        chatState.messages.forEachIndexed { index, message ->
+            if (message.role == BubbleMessageRole.ANSWER) {
+                val row = LinearLayout(service).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.TOP
+                    setPadding(0, dp(4), 0, dp(4))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
                 }
-                if (message.role == BubbleMessageRole.ANSWER) {
+                val line = TextView(service).apply {
+                    text = message.text
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(style.textPrimary)
                     // The answer is the thing the owner copies out of the panel.
                     setTextIsSelectable(true)
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f,
+                    ).apply { marginEnd = dp(8) }
                 }
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                )
+                val speakButton = ImageView(service).apply {
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    val pad = dp(6)
+                    setPadding(pad, pad, pad, pad)
+                    isClickable = true
+                    isFocusable = false
+                    layoutParams = LinearLayout.LayoutParams(dp(SPEAKER_ICON_DP), dp(SPEAKER_ICON_DP)).apply {
+                        topMargin = dp(1)
+                    }
+                    setOnClickListener { onMessageSpeakTapped(index, message.text) }
+                }
+                applySpeakerButtonStyle(speakButton, speaking = (activeSpeakingIndex == index))
+                speakingMessageButtons[index] = speakButton
+                row.addView(line)
+                row.addView(speakButton)
+                messages.addView(row)
+            } else {
+                val line = TextView(service).apply {
+                    text = message.text
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(
+                        when (message.role) {
+                            BubbleMessageRole.OWNER -> style.textPrimary
+                            BubbleMessageRole.STEP -> style.textSecondary
+                            BubbleMessageRole.ANSWER -> style.textPrimary
+                            BubbleMessageRole.ERROR -> style.error
+                        }
+                    )
+                    setPadding(0, dp(4), 0, dp(4))
+                    if (message.role == BubbleMessageRole.OWNER) {
+                        setTypeface(typeface, Typeface.BOLD)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
+                }
+                messages.addView(line)
             }
-            messages.addView(line)
         }
         messagesScroll?.post { messagesScroll?.fullScroll(View.FOCUS_DOWN) }
 
@@ -4355,6 +4611,8 @@ class PhoneBubbleOverlay(
 
         /** Utterance id of the spoken prompt (T21/T23). */
         private const val TTS_UTTERANCE_ID = "idupi-bubble-confirm"
+        private const val TTS_ANSWER_UTTERANCE_PREFIX = "idupi-bubble-answer"
+        private const val SPEAKER_ICON_DP = 30
 
         /** White "!" on the red approval dot. */
         private val COLOR_ON_ERROR = 0xFFFFFFFF.toInt()
