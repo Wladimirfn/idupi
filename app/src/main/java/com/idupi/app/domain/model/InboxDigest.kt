@@ -64,3 +64,18 @@ data class InboxConversationStateRequest(
 data class InboxConversationStateResult(
     val closed: Int = 0
 )
+
+/** `POST /api/v1/inbox/reply/reformulate` body. */
+@Serializable
+data class InboxReformulateReplyRequest(
+    val app: String,
+    val conversation: String,
+    val currentReply: String,
+    val previousReplies: List<String> = emptyList(),
+)
+
+/** `POST /api/v1/inbox/reply/reformulate` response. */
+@Serializable
+data class InboxReformulateReplyResult(
+    val suggestedReply: String = "",
+)

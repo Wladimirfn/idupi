@@ -1005,6 +1005,24 @@ class RealIduPiClient : IduPiClient {
             )
         }.body<InboxConversationStateResult>().closed
 
+    override suspend fun reformulateInboxReply(
+        app: String,
+        conversation: String,
+        currentReply: String,
+        previousReplies: List<String>,
+    ): String =
+        send(HttpMethod.Post, "/api/v1/inbox/reply/reformulate") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                InboxReformulateReplyRequest(
+                    app = app,
+                    conversation = conversation,
+                    currentReply = currentReply,
+                    previousReplies = previousReplies,
+                )
+            )
+        }.body<InboxReformulateReplyResult>().suggestedReply.trim()
+
     // --- Promotions digest and bulk close (alerts-flow A2) ---
 
     override suspend fun requestInboxPromotionsDigest(): InboxDigest =

@@ -26,8 +26,7 @@ object SuggestionBubbleStateMachine {
                 if (state == SuggestionBubbleState.ARMED) SuggestionBubbleState.CHIP else state
             SuggestionBubbleEvent.CHIP_TIMEOUT ->
                 if (state == SuggestionBubbleState.CHIP) SuggestionBubbleState.BADGE else state
-            SuggestionBubbleEvent.TAP_BUBBLE ->
-                if (state == SuggestionBubbleState.BADGE) SuggestionBubbleState.CARD else state
+            SuggestionBubbleEvent.TAP_BUBBLE -> SuggestionBubbleState.CARD
             SuggestionBubbleEvent.CONSUME,
             SuggestionBubbleEvent.DISMISS,
             -> if (state == SuggestionBubbleState.IDLE) state else SuggestionBubbleState.CONSUMED
