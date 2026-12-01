@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -38,6 +39,8 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -65,6 +68,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.idupi.app.data.inbox.InboxCaptureState
 import com.idupi.app.data.inbox.InstalledApp
+import com.idupi.app.data.inbox.ai.OnDeviceAiAvailability
+import com.idupi.app.data.inbox.ai.OnDeviceAiEngineKind
+import com.idupi.app.data.inbox.ai.OnDeviceAiModelPreset
+import com.idupi.app.data.inbox.ai.OnDeviceAiState
 import com.idupi.app.data.inbox.isInboxListenerEnabled
 import com.idupi.app.data.inbox.notificationListenerSettingsIntent
 import com.idupi.app.data.inbox.quiet.QuietChannelState
@@ -118,6 +125,7 @@ fun InboxAlertsSection(
     val config by viewModel.agentConfig.collectAsState()
     val captureStatus by viewModel.captureStatus.collectAsState()
     val quietState by viewModel.quietState.collectAsState()
+    val onDeviceAiState by viewModel.onDeviceAiState.collectAsState()
     val context = LocalContext.current
     val listenerEnabled = rememberListenerAccess()
 
@@ -125,6 +133,7 @@ fun InboxAlertsSection(
         viewModel.loadConfig()
         viewModel.refreshCaptureStatus()
         viewModel.loadInstalledApps()
+        viewModel.refreshOnDeviceAiStatus()
     }
 
     SettingsSection {
@@ -198,6 +207,288 @@ fun InboxAlertsSection(
             summary = analystSummary(config),
             onClick = { onOpenRoute(SettingsRoute.AlertAnalyst) },
         )
+
+        OnDeviceAiCard(
+            enabled = settings.onDeviceOfflineAiEnabled,
+            state = onDeviceAiState,
+            onToggle = viewModel::setOnDeviceOfflineAiEnabled,
+            onSelectModel = viewModel::selectOnDeviceAiModel,
+            onDownload = viewModel::downloadOnDeviceAiModel,
+            onCancelDownload = viewModel::cancelOnDeviceAiDownload,
+            onDeleteModel = viewModel::deleteOnDeviceAiModel,
+            onTest = viewModel::runOnDeviceAiSelfTest,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OnDeviceAiCard(
+    enabled: Boolean,
+    state: OnDeviceAiState,
+    onToggle: (Boolean) -> Unit,
+    onSelectModel: (OnDeviceAiModelPreset) -> Unit,
+    onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onDeleteModel: (OnDeviceAiModelPreset) -> Unit,
+    onTest: () -> Unit,
+) {
+    val engineLabel = when (state.engineKind) {
+        OnDeviceAiEngineKind.AICORE -> "Gemini Nano (AICore)"
+        OnDeviceAiEngineKind.LITERT_GPU -> "LiteRT-LM · GPU"
+        OnDeviceAiEngineKind.LITERT_CPU -> "LiteRT-LM · CPU"
+        OnDeviceAiEngineKind.NONE -> ""
+    }
+    val statusText = when (state.availability) {
+        OnDeviceAiAvailability.AVAILABLE ->
+            if (engineLabel.isNotEmpty()) "Listo · $engineLabel" else "Listo · LiteRT-LM"
+        OnDeviceAiAvailability.DOWNLOADABLE ->
+            if (state.engineKind == OnDeviceAiEngineKind.AICORE) {
+                "Compatible · Gemini Nano listo para descargar"
+            } else {
+                "Compatible · Listo para descargar (${state.selectedModel.sizeLabel})"
+            }
+        OnDeviceAiAvailability.DOWNLOADING -> {
+            val pct = state.downloadProgressPercent
+            val dl = state.downloadedMb
+            val tot = state.totalMb
+            when {
+                pct != null && dl != null && tot != null -> "Descargando ($pct% · $dl / $tot MB)…"
+                pct != null -> "Descargando modelo ($pct%)…"
+                else -> "Descargando modelo…"
+            }
+        }
+        OnDeviceAiAvailability.CHECKING,
+        OnDeviceAiAvailability.UNKNOWN,
+        -> "Comprobando hardware del teléfono…"
+        OnDeviceAiAvailability.UNAVAILABLE -> "No compatible en este teléfono"
+    }
+    val statusColor = when (state.availability) {
+        OnDeviceAiAvailability.AVAILABLE -> StatusConnected
+        OnDeviceAiAvailability.DOWNLOADABLE,
+        OnDeviceAiAvailability.DOWNLOADING,
+        OnDeviceAiAvailability.CHECKING,
+        OnDeviceAiAvailability.UNKNOWN,
+        -> StatusWorking
+        OnDeviceAiAvailability.UNAVAILABLE -> TextSecondary
+    }
+    val usesLiteRtPicker = state.isHardwareSupported && state.engineKind != OnDeviceAiEngineKind.AICORE
+    var pendingDeletePreset by remember { mutableStateOf<OnDeviceAiModelPreset?>(null) }
+
+    pendingDeletePreset?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeletePreset = null },
+            title = { Text("Borrar ${target.shortLabel}", style = AppTypography.titleMedium) },
+            text = {
+                Text(
+                    "Se liberarán ${target.sizeLabel} de almacenamiento interno. Podrás volver a descargarlo cuando quieras.",
+                    style = AppTypography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeletePreset = null
+                        onDeleteModel(target)
+                    },
+                ) {
+                    Text("Borrar", color = StatusError)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeletePreset = null }) {
+                    Text("Cancelar")
+                }
+            },
+        )
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("IA en el dispositivo (offline)", style = AppTypography.bodyLarge, color = TextPrimary)
+                    Text(text = statusText, style = AppTypography.bodySmall, color = statusColor)
+                    state.hardwareSummary?.takeIf { it.isNotBlank() }?.let { hw ->
+                        Text(text = "Equipo: $hw", style = AppTypography.labelSmall, color = TextSecondary)
+                    }
+                }
+                Switch(
+                    checked = enabled && state.availability != OnDeviceAiAvailability.UNAVAILABLE,
+                    enabled = state.isHardwareSupported,
+                    onCheckedChange = onToggle,
+                )
+            }
+            Text(
+                text = when (state.availability) {
+                    OnDeviceAiAvailability.UNAVAILABLE ->
+                        "Requiere un teléfono de 64 bits con al menos 6 GB de RAM. " +
+                            "Sin conexión a tu PC, los avisos seguirán guardándose sin resumen local."
+                    else ->
+                        "Cuando la PC no está conectada, resume conversaciones apiladas directamente en este teléfono sin enviar datos fuera."
+                },
+                style = AppTypography.bodySmall,
+                color = TextSecondary
+            )
+
+            if (usesLiteRtPicker) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                ) {
+                    OnDeviceAiModelPreset.entries.forEach { preset ->
+                        val selected = preset == state.selectedModel
+                        val downloaded = preset in state.downloadedModels
+                        val label = buildString {
+                            append(preset.shortLabel)
+                            append(" (${preset.sizeLabel})")
+                            if (downloaded) append(" ✓")
+                        }
+                        FilterChip(
+                            selected = selected,
+                            enabled = state.availability != OnDeviceAiAvailability.DOWNLOADING && !state.isTesting,
+                            onClick = { onSelectModel(preset) },
+                            label = { Text(label, style = AppTypography.labelSmall) },
+                        )
+                    }
+                }
+            }
+
+            if (state.availability == OnDeviceAiAvailability.DOWNLOADING) {
+                val pct = state.downloadProgressPercent
+                if (pct != null) {
+                    LinearProgressIndicator(
+                        progress = { (pct / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = PrimaryIndigo,
+                        trackColor = SlateBorder,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = PrimaryIndigo,
+                        trackColor = SlateBorder,
+                    )
+                }
+                if (usesLiteRtPicker) {
+                    OutlinedButton(
+                        onClick = onCancelDownload,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = AppShapes.button,
+                    ) {
+                        Text("Cancelar descarga", style = AppTypography.bodySmall, color = TextPrimary)
+                    }
+                }
+            }
+
+            state.testResult?.takeIf { it.isNotBlank() }?.let { result ->
+                Text(text = result, style = AppTypography.bodySmall, color = StatusConnected)
+            }
+            state.detail?.takeIf { it.isNotBlank() }?.let { detail ->
+                Text(text = detail, style = AppTypography.bodySmall, color = StatusError)
+            }
+
+            if (state.availability == OnDeviceAiAvailability.DOWNLOADABLE) {
+                Button(
+                    onClick = onDownload,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = AppShapes.button,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryIndigo,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(
+                        if (state.engineKind == OnDeviceAiEngineKind.AICORE) {
+                            "Descargar Gemini Nano (AICore)"
+                        } else {
+                            "Descargar ${state.selectedModel.shortLabel} (${state.selectedModel.sizeLabel})"
+                        },
+                        style = AppTypography.bodySmall,
+                    )
+                }
+            }
+
+            if (state.availability == OnDeviceAiAvailability.AVAILABLE) {
+                Button(
+                    onClick = onTest,
+                    enabled = !state.isTesting,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = AppShapes.button,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryIndigo,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(
+                        if (state.isTesting) "Probando…" else "Probar resumen offline",
+                        style = AppTypography.bodySmall,
+                    )
+                }
+            }
+
+            if (usesLiteRtPicker && state.downloadedModels.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                ) {
+                    Text(
+                        text = "Modelos descargados en este teléfono",
+                        style = AppTypography.labelSmall,
+                        color = TextSecondary,
+                    )
+                    OnDeviceAiModelPreset.entries
+                        .filter { it in state.downloadedModels }
+                        .forEach { downloadedPreset ->
+                            val isActive = downloadedPreset == state.selectedModel
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isActive) {
+                                            "${downloadedPreset.title} · Activo"
+                                        } else {
+                                            downloadedPreset.title
+                                        },
+                                        style = AppTypography.bodySmall,
+                                        color = TextPrimary,
+                                    )
+                                    Text(
+                                        text = "${downloadedPreset.sizeLabel} en almacenamiento interno",
+                                        style = AppTypography.labelSmall,
+                                        color = TextSecondary,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { pendingDeletePreset = downloadedPreset },
+                                    enabled = state.availability != OnDeviceAiAvailability.DOWNLOADING && !state.isTesting,
+                                ) {
+                                    Text(
+                                        text = "Borrar",
+                                        style = AppTypography.labelSmall,
+                                        color = StatusError,
+                                    )
+                                }
+                            }
+                        }
+                }
+            }
+        }
     }
 }
 

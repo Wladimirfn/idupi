@@ -14,6 +14,10 @@ import com.idupi.app.data.inbox.InboxScanResult
 import com.idupi.app.data.inbox.InboxSession
 import com.idupi.app.data.inbox.InstalledAppInventory
 import com.idupi.app.data.inbox.InstalledAppsSource
+import com.idupi.app.data.inbox.ai.OnDeviceAiGateway
+import com.idupi.app.data.inbox.ai.OnDeviceAiModelPreset
+import com.idupi.app.data.inbox.ai.OnDeviceAiProvider
+import com.idupi.app.data.inbox.ai.OnDeviceAiState
 import com.idupi.app.data.inbox.chat.ChatTitleStore
 import com.idupi.app.data.inbox.chat.RecentConversation
 import com.idupi.app.data.inbox.chat.RecentConversations
@@ -136,6 +140,7 @@ class InboxSettingsViewModel(
             session = InboxSession.all(),
         )
     },
+    private val onDeviceAi: OnDeviceAiGateway? = OnDeviceAiProvider.getOrNull(),
 ) : ViewModel() {
 
     private val client get() = clientSource.client
@@ -145,6 +150,10 @@ class InboxSettingsViewModel(
 
     /** T7b: whether the shell bridge can silence the source apps right now. */
     val quietState: StateFlow<QuietChannelState> = quietController.state
+
+    /** Phase 2: on-device AICore / Gemini Nano NPU availability on this phone. */
+    val onDeviceAiState: StateFlow<OnDeviceAiState> =
+        onDeviceAi?.state ?: MutableStateFlow(OnDeviceAiState())
 
     init {
         // T7b: when the advanced phone access finishes starting, retry whatever
@@ -491,6 +500,52 @@ class InboxSettingsViewModel(
         viewModelScope.launch {
             settingsRepository.setInboxQuietAlertsEnabled(enabled)
             if (enabled) quietController.onEnabled() else quietController.onDisabled()
+        }
+    }
+
+    /** Phase 2: toggle on-device offline summarization (only active on NPU/AICore phones). */
+    fun setOnDeviceOfflineAiEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setInboxOnDeviceOfflineAiEnabled(enabled)
+        }
+    }
+
+    fun refreshOnDeviceAiStatus() {
+        val gateway = onDeviceAi ?: return
+        viewModelScope.launch {
+            gateway.refreshStatus()
+        }
+    }
+
+    fun downloadOnDeviceAiModel() {
+        val gateway = onDeviceAi ?: return
+        viewModelScope.launch {
+            gateway.downloadModel()
+        }
+    }
+
+    fun cancelOnDeviceAiDownload() {
+        onDeviceAi?.cancelDownload()
+    }
+
+    fun selectOnDeviceAiModel(preset: OnDeviceAiModelPreset) {
+        viewModelScope.launch {
+            settingsRepository.setInboxOnDeviceAiModelId(preset.id)
+            onDeviceAi?.selectModel(preset)
+        }
+    }
+
+    fun deleteOnDeviceAiModel(preset: OnDeviceAiModelPreset) {
+        val gateway = onDeviceAi ?: return
+        viewModelScope.launch {
+            gateway.deleteModel(preset)
+        }
+    }
+
+    fun runOnDeviceAiSelfTest() {
+        val gateway = onDeviceAi ?: return
+        viewModelScope.launch {
+            gateway.runSelfTest()
         }
     }
 

@@ -117,6 +117,47 @@ class InboxLocalNoticesTest {
         )
     }
 
+    @Test
+    fun `applyLocalAnalysis enriches still-local notices and yields to server reconciliation later`() = runTest {
+        val storage = MemoryLocalNotices()
+        val notices = InboxLocalNotices(storage)
+        notices.record(capture("¿A qué hora llegas hoy?"))
+        val localItem = notices.load().items.single()
+
+        val enriched = notices.applyLocalAnalysis(
+            itemId = localItem.id,
+            summary = "Pregunta a qué hora llegas hoy.",
+            importance = InboxImportance.HIGH,
+            suggestedReply = "Llego tipo 8.",
+        )
+        assertTrue(enriched != null)
+        val afterLocal = notices.load().items.single()
+        assertEquals(InboxItemStatus.READY, afterLocal.status)
+        assertEquals("Pregunta a qué hora llegas hoy.", afterLocal.summary)
+        assertEquals(InboxImportance.HIGH, afterLocal.importance)
+        assertEquals("Llego tipo 8.", afterLocal.suggestedReply)
+        assertEquals(LOCAL_AI_CATEGORY, afterLocal.category)
+
+        // When the PC reconnects, reconcile upgrades the local notice with server analysis...
+        val serverItem = remote("server-99", "¿A qué hora llegas hoy?").copy(
+            status = InboxItemStatus.READY,
+            summary = "Resumen completo del servidor.",
+            importance = InboxImportance.MEDIUM,
+        )
+        notices.reconcile(listOf(serverItem))
+        assertEquals("Resumen completo del servidor.", notices.load().items.single().summary)
+
+        // ...and a late local NPU write can never overwrite the server-reconciled item.
+        val staleWrite = notices.applyLocalAnalysis(
+            itemId = serverItem.id,
+            summary = "Resumen viejo local",
+            importance = InboxImportance.LOW,
+            suggestedReply = "",
+        )
+        assertEquals(null, staleWrite)
+        assertEquals("Resumen completo del servidor.", notices.load().items.single().summary)
+    }
+
     private fun capture(text: String) = CapturedMessage(
         app = "whatsapp",
         packageName = "com.whatsapp",

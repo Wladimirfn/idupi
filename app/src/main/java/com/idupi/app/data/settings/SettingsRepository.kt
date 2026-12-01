@@ -110,6 +110,12 @@ interface SettingsRepository {
     /** notification-flow T7b: "Avisos solo de IDUPI"; missing value means OFF. */
     suspend fun setInboxQuietAlertsEnabled(enabled: Boolean)
 
+    /** Phase 2: on-device offline alert summarization on capable phones; default ON. */
+    suspend fun setInboxOnDeviceOfflineAiEnabled(enabled: Boolean)
+
+    /** Phase 2: selected local LiteRT-LM preset (`qwen25_15b` quality vs `qwen3_06b` fast). */
+    suspend fun setInboxOnDeviceAiModelId(modelId: String)
+
     suspend fun setPhoneStatusEnabled(enabled: Boolean)
 
     suspend fun setPhoneControlEnabled(enabled: Boolean)
@@ -227,6 +233,14 @@ class InMemorySettingsRepository(
 
     override suspend fun setInboxQuietAlertsEnabled(enabled: Boolean) {
         _inboxSettings.update { it.copy(quietAlertsEnabled = enabled) }
+    }
+
+    override suspend fun setInboxOnDeviceOfflineAiEnabled(enabled: Boolean) {
+        _inboxSettings.update { it.copy(onDeviceOfflineAiEnabled = enabled) }
+    }
+
+    override suspend fun setInboxOnDeviceAiModelId(modelId: String) {
+        _inboxSettings.update { it.copy(onDeviceAiModelId = modelId) }
     }
 
     override suspend fun setPhoneStatusEnabled(enabled: Boolean) {

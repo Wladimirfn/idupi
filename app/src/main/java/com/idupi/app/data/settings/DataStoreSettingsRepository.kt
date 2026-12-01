@@ -77,6 +77,9 @@ class DataStoreSettingsRepository(
                 // Missing key means OFF: T7b changes another app's settings and
                 // needs the advanced phone access, so it is opt-in.
                 quietAlertsEnabled = prefs[INBOX_QUIET_ALERTS_ENABLED_KEY] ?: false,
+                onDeviceOfflineAiEnabled = prefs[INBOX_ON_DEVICE_OFFLINE_AI_ENABLED_KEY] ?: true,
+                onDeviceAiModelId = prefs[INBOX_ON_DEVICE_AI_MODEL_ID_KEY]
+                    ?: InboxSettings.DEFAULT_ON_DEVICE_AI_MODEL_ID,
             )
         }
 
@@ -164,6 +167,14 @@ class DataStoreSettingsRepository(
 
     override suspend fun setInboxQuietAlertsEnabled(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[INBOX_QUIET_ALERTS_ENABLED_KEY] = enabled }
+    }
+
+    override suspend fun setInboxOnDeviceOfflineAiEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[INBOX_ON_DEVICE_OFFLINE_AI_ENABLED_KEY] = enabled }
+    }
+
+    override suspend fun setInboxOnDeviceAiModelId(modelId: String) {
+        dataStore.edit { prefs -> prefs[INBOX_ON_DEVICE_AI_MODEL_ID_KEY] = modelId }
     }
 
     // Missing key means ON: status reporting is opt-out, so an upgraded install
@@ -289,6 +300,14 @@ class DataStoreSettingsRepository(
         /** notification-flow T7b "Avisos solo de IDUPI"; missing means OFF. */
         val INBOX_QUIET_ALERTS_ENABLED_KEY: Preferences.Key<Boolean> =
             booleanPreferencesKey("inbox_quiet_alerts_enabled")
+
+        /** Phase 2 on-device offline AI summaries; missing means ON. */
+        val INBOX_ON_DEVICE_OFFLINE_AI_ENABLED_KEY: Preferences.Key<Boolean> =
+            booleanPreferencesKey("inbox_on_device_offline_ai_enabled")
+
+        /** Phase 2 selected local LiteRT-LM model preset id. */
+        val INBOX_ON_DEVICE_AI_MODEL_ID_KEY: Preferences.Key<String> =
+            stringPreferencesKey("inbox_on_device_ai_model_id")
 
         /** phone-agent T2: periodic status reporting to the PC; default ON. */
         val PHONE_STATUS_ENABLED_KEY: Preferences.Key<Boolean> =

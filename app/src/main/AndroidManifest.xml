@@ -202,6 +202,11 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.IDUPI">
 
+        <!-- LiteRT-LM GPU acceleration (OpenCL / Adreno / Mali) for on-device offline AI. -->
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+
         <activity
             android:name="com.idupi.app.MainActivity"
             android:exported="true"
