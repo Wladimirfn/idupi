@@ -1,5 +1,6 @@
 package com.idupi.app.data.phone.control
 
+import android.app.SearchManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.AlarmClock
+import android.provider.MediaStore
 import android.view.KeyEvent
 import com.idupi.app.data.phone.shell.BridgeResult
 import com.idupi.app.data.phone.shell.BridgeUnavailableException
@@ -31,6 +33,7 @@ import kotlin.math.roundToInt
 object PhoneSystemRules {
     const val MAX_URL_CHARS = 2048
     const val MAX_LABEL_CHARS = 80
+    const val MAX_MEDIA_QUERY_CHARS = 120
     const val MIN_TIMER_SECONDS = 1
     const val MAX_TIMER_SECONDS = 86_400
 
@@ -80,7 +83,11 @@ object PhoneSystemRules {
         stream: String?,
         label: String?,
     ): String? {
-        if (label != null && action != SystemAction.ALARM && action != SystemAction.TIMER) {
+        if (label != null &&
+            action != SystemAction.ALARM &&
+            action != SystemAction.TIMER &&
+            action != SystemAction.MEDIA_SEARCH
+        ) {
             return "argumento no permitido"
         }
         if (label != null && label.length > MAX_LABEL_CHARS) {
@@ -99,6 +106,11 @@ object PhoneSystemRules {
             }
             SystemAction.RINGER -> if (value in RINGER_VALUES) null else "modo de timbre inválido"
             SystemAction.MEDIA -> if (value in MEDIA_VALUES) null else "acción multimedia inválida"
+            SystemAction.MEDIA_SEARCH -> {
+                val query = value?.trim().orEmpty()
+                if (query.isNotEmpty() && query.length <= MAX_MEDIA_QUERY_CHARS) null
+                else "consulta de música inválida"
+            }
             SystemAction.OPEN_URL -> if (isSafeOpenUrl(value)) null else "url inválida o no permitida"
             SystemAction.ALARM -> if (parseAlarmTime(value) != null) null else "hora de alarma inválida (usa HH:MM)"
             SystemAction.TIMER -> if (parseTimerSeconds(value) != null) null else "duración de temporizador inválida"
@@ -149,6 +161,7 @@ internal class PhoneSystemController(
             SystemAction.VOLUME -> setVolume(command.stream.orEmpty(), command.value.orEmpty())
             SystemAction.RINGER -> setRinger(command.value.orEmpty())
             SystemAction.MEDIA -> dispatchMedia(command.value.orEmpty())
+            SystemAction.MEDIA_SEARCH -> searchMedia(command.value.orEmpty(), command.label)
             SystemAction.OPEN_URL -> openUrl(command.value.orEmpty())
             SystemAction.ALARM -> setAlarm(command.value.orEmpty(), command.label)
             SystemAction.TIMER -> setTimer(command.value.orEmpty(), command.label)
@@ -313,6 +326,57 @@ internal class PhoneSystemController(
             else -> "Reproducción detenida."
         }
         return CommandOutcome.success(buildJsonObject { put("text", text) })
+    }
+
+    private fun searchMedia(rawQuery: String, appHint: String?): CommandOutcome {
+        val query = rawQuery.trim().take(PhoneSystemRules.MAX_MEDIA_QUERY_CHARS)
+        if (query.isEmpty()) return CommandOutcome.failure("consulta de música inválida")
+
+        val hintLower = appHint?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+        val explicitPackage = when {
+            hintLower.contains("spotify") -> "com.spotify.music"
+            hintLower.contains("youtube music") || hintLower == "yt music" -> "com.google.android.apps.youtube.music"
+            hintLower.contains("youtube") -> "com.google.android.youtube"
+            hintLower.contains("samsung") -> "com.sec.android.app.music"
+            hintLower.contains("apple") -> "com.apple.android.music"
+            else -> null
+        }
+
+        fun buildIntent(pkg: String?): Intent =
+            Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                putExtra(SearchManager.QUERY, query)
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                if (pkg != null) setPackage(pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+
+        val pm = appContext.packageManager
+        val candidates = buildList {
+            if (explicitPackage != null) add(explicitPackage)
+            add(null)
+            add("com.spotify.music")
+            add("com.google.android.apps.youtube.music")
+            add("com.sec.android.app.music")
+        }.distinct()
+
+        for (pkg in candidates) {
+            val intent = buildIntent(pkg)
+            if (pkg != null && intent.resolveActivity(pm) == null) continue
+            try {
+                appContext.startActivity(intent)
+                val suffix = appHint?.trim()?.takeIf { it.isNotEmpty() }?.let { " en $it" }.orEmpty()
+                return CommandOutcome.success(
+                    buildJsonObject {
+                        put("text", "Buscando «$query»$suffix en el reproductor.")
+                    },
+                )
+            } catch (_: ActivityNotFoundException) {
+                continue
+            } catch (_: SecurityException) {
+                continue
+            }
+        }
+        return CommandOutcome.failure("No se encontró un reproductor de música compatible instalado.")
     }
 
     private fun openUrl(url: String): CommandOutcome {

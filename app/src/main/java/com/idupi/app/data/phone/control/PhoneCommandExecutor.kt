@@ -137,6 +137,35 @@ class PhoneCommandExecutor(
         CommandOutcome.failure(INTERNAL_ERROR)
     }
 
+    /**
+     * Executes one strictly allowlisted, non-destructive command initiated
+     * directly by the phone owner inside the offline floating bubble.
+     *
+     * Bypasses PC-origin approval gates ONLY for safe local hardware toggles,
+     * read-only shell diagnostics, cache trimming, app launch, and navigation;
+     * destructive or outbound commands are unconditionally refused.
+     */
+    suspend fun executeOwnerLocalCommand(command: PhoneCommand): CommandOutcome = try {
+        when (command) {
+            is PhoneCommand.SystemControl -> systemController.execute(command)
+            is PhoneCommand.OpenApp -> open(command.app)
+            is PhoneCommand.Global -> global(command.action)
+            is PhoneCommand.Settings -> settings(command.screen, command.packageName)
+            is PhoneCommand.Shell -> when (command.operation) {
+                is ShellOperation.Info,
+                ShellOperation.TrimCaches,
+                -> executeShellOperation(command.operation)
+                else -> CommandOutcome.failure("Esa operación de shell requiere confirmación con la PC.")
+            }
+            else -> CommandOutcome.failure("Esa acción no está permitida en modo offline.")
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Log.w(TAG, "local owner command failed: ${error.javaClass.simpleName}")
+        CommandOutcome.failure(INTERNAL_ERROR)
+    }
+
     // --- screen ---
 
     private fun screen(): CommandOutcome {

@@ -1,21 +1,29 @@
 package com.idupi.app.data.phone.bubble
 
 import com.idupi.app.data.phone.approval.OwnerTurnRegistry
+import com.idupi.app.data.phone.memory.ConversationTurn
+import com.idupi.app.data.phone.memory.MemoryCommand
+import com.idupi.app.data.phone.memory.PhoneMemoryPolicy
+import com.idupi.app.data.phone.memory.PhoneMemoryRepository
 import com.idupi.app.domain.model.PhoneAgentTurn
 import com.idupi.app.domain.model.PhoneAgentTurnStartResult
 import com.idupi.app.domain.model.PhoneAgentTurnStatus
 import com.idupi.app.domain.repository.IduPiClientSource
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 
 /** What a bubble line is: the owner's request, a server step, or the answer. */
 enum class BubbleMessageRole { OWNER, STEP, ANSWER, ERROR }
@@ -67,12 +75,19 @@ class BubbleChatController(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val pollWaitSeconds: Int = DEFAULT_POLL_WAIT_SECONDS,
     private val retryDelayMillis: Long = DEFAULT_RETRY_DELAY_MS,
+    private val isOfflineAiReady: suspend (String) -> Boolean = { false },
+    private val offlineResponder: (suspend (String) -> String?)? = null,
+    private val localInstantResponder: (suspend (String) -> String?)? = null,
+    private val memoryRepository: PhoneMemoryRepository? = null,
 ) {
 
-    private val _state = MutableStateFlow(BubbleChatState())
+    private val _state = MutableStateFlow(loadInitialState(memoryRepository))
     val state: StateFlow<BubbleChatState> = _state.asStateFlow()
 
     private var turnJob: Job? = null
+    private var memoryResetJob: Job? = null
+    private val stateLock = Any()
+    private val turnEpoch = AtomicLong(0L)
 
     /** Last turn observed, so [resume] can follow it after [close]. */
     @Volatile
@@ -110,10 +125,37 @@ class BubbleChatController(
      * approver on this phone until then (T18).
      */
     fun close() {
-        unregisterTurn()
-        turnJob?.cancel()
-        turnJob = null
+        synchronized(stateLock) {
+            turnEpoch.incrementAndGet()
+            unregisterTurn()
+            turnJob?.cancel()
+            turnJob = null
+        }
         if (_state.value.isBusy) _state.update { it.copy(phase = BubbleChatPhase.IDLE) }
+    }
+
+    /** Starts a fresh conversation boundary while keeping durable phone memories intact. */
+    fun startNewConversation() {
+        synchronized(stateLock) {
+            turnEpoch.incrementAndGet()
+            unregisterTurn()
+            turnJob?.cancel()
+            turnJob = null
+            lastTurn = null
+            activeTurnId = null
+            renderedSteps = 0
+            answerRendered = false
+            errorRendered = false
+        }
+        _state.value = BubbleChatState()
+        val repo = memoryRepository
+        if (repo != null) {
+            val previousReset = memoryResetJob
+            memoryResetJob = scope.launch {
+                previousReset?.join()
+                repo.startNewConversation()
+            }
+        }
     }
 
     /** Reattaches to the last turn when the panel reopens mid-request. */
@@ -121,21 +163,31 @@ class BubbleChatController(
         val turn = lastTurn ?: return
         if (!PhoneAgentTurnStatus.isActive(turn.status)) return
         if (turnJob?.isActive == true) return
+        val epoch = turnEpoch.incrementAndGet()
         turnJob = scope.launch {
-            registerTurn(turn.id)
-            follow(turn)
+            memoryResetJob?.join()
+            val expectedConvId = memoryRepository?.conversationId()
+            if (turnEpoch.get() != epoch) return@launch
+            registerTurn(turn.id, epoch)
+            follow(turn, epoch, expectedConvId)
         }
     }
 
     private fun start(text: String) {
-        turnJob?.cancel()
-        // A new request supersedes the previous turn on the server too, so the
-        // old id must stop authorizing anything here.
-        unregisterTurn()
-        activeTurnId = null
-        renderedSteps = 0
-        answerRendered = false
-        errorRendered = false
+        val epoch = synchronized(stateLock) {
+            val nextEpoch = turnEpoch.incrementAndGet()
+            turnJob?.cancel()
+            // A new request supersedes the previous turn on the server too, so the
+            // old id must stop authorizing anything here and resume() must not
+            // reattach to an older server turn after an offline answer finishes.
+            unregisterTurn()
+            lastTurn = null
+            activeTurnId = null
+            renderedSteps = 0
+            answerRendered = false
+            errorRendered = false
+            nextEpoch
+        }
         _state.update {
             it.copy(
                 messages = it.messages + BubbleChatMessage(BubbleMessageRole.OWNER, text),
@@ -144,49 +196,277 @@ class BubbleChatController(
                 lastRequest = text,
             )
         }
+        val repo = memoryRepository
+        val memoryCommand = if (repo != null) PhoneMemoryPolicy.matchMemoryCommand(text) else null
+        if (repo != null && memoryCommand != null) {
+            turnJob = scope.launch {
+                memoryResetJob?.join()
+                yield()
+                if (turnEpoch.get() != epoch) return@launch
+                handleMemoryCommand(repo, memoryCommand, epoch)
+            }
+            return
+        }
         turnJob = scope.launch {
+            memoryResetJob?.join()
+            currentCoroutineContext().ensureActive()
+            if (turnEpoch.get() != epoch) return@launch
+            val memCtx = repo?.buildPromptContext(text)
+            val expectedConvId = memCtx?.conversationId
+            val instant = if (localInstantResponder != null) {
+                try {
+                    localInstantResponder.invoke(text)?.trim()?.takeIf { it.isNotEmpty() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    null
+                }
+            } else {
+                null
+            }
+            currentCoroutineContext().ensureActive()
+            if (instant != null) {
+                val applied = synchronized(stateLock) {
+                    if (turnEpoch.get() != epoch) return@synchronized false
+                    answerRendered = true
+                    true
+                }
+                if (!applied) return@launch
+                repo?.recordTurn(
+                    user = text,
+                    assistant = instant,
+                    source = ConversationTurn.SOURCE_OFFLINE,
+                    expectedConversationId = expectedConvId,
+                )
+                if (turnEpoch.get() != epoch) return@launch
+                _state.update { state ->
+                    state.copy(
+                        messages = state.messages + BubbleChatMessage(BubbleMessageRole.ANSWER, instant),
+                        phase = BubbleChatPhase.DONE,
+                        canRetry = false,
+                    )
+                }
+                return@launch
+            }
             val result = try {
-                clientSource.client.startPhoneAgentTurn(text)
+                clientSource.client.startPhoneAgentTurn(
+                    text = text,
+                    conversationId = expectedConvId,
+                    compactedSummary = memCtx?.compactedSummary?.ifBlank { null },
+                    memoryContext = memCtx?.relevantMemoriesText?.ifBlank { null },
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                PhoneAgentTurnStartResult.Failure()
+                PhoneAgentTurnStartResult.Failure(networkError = true)
             }
+            currentCoroutineContext().ensureActive()
+            if (turnEpoch.get() != epoch) return@launch
             when (result) {
                 is PhoneAgentTurnStartResult.Started -> {
                     // T18: the server may auto-approve this turn's messaging
                     // steps; only a turn started here may be accepted here.
-                    registerTurn(result.turn.id)
-                    follow(result.turn)
+                    if (!registerTurn(result.turn.id, epoch)) return@launch
+                    follow(result.turn, epoch, expectedConvId)
                 }
-                is PhoneAgentTurnStartResult.Invalid -> fail(result.message)
-                is PhoneAgentTurnStartResult.Unavailable -> fail(result.message)
-                is PhoneAgentTurnStartResult.Failure -> fail(result.message)
+                is PhoneAgentTurnStartResult.Invalid -> fail(result.message, epoch)
+                is PhoneAgentTurnStartResult.Unavailable -> fail(result.message, epoch)
+                is PhoneAgentTurnStartResult.Failure -> {
+                    if (!result.networkError || !tryOfflineFallback(text, epoch, expectedConvId)) {
+                        currentCoroutineContext().ensureActive()
+                        fail(result.message, epoch)
+                    }
+                }
             }
         }
     }
 
-    private suspend fun follow(turn: PhoneAgentTurn) {
-        apply(turn)
-        var current = turn
-        var failures = 0
-        while (PhoneAgentTurnStatus.isActive(current.status)) {
-            val next = try {
-                clientSource.client.getPhoneAgentTurn(current.id, pollWaitSeconds)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                failures += 1
-                if (failures >= MAX_POLL_FAILURES) {
-                    fail(MESSAGE_POLL_FAILED)
-                    return
-                }
-                delay(retryDelayMillis)
-                continue
+    /**
+     * When the PC server is unreachable (offline / no internet), answers the
+     * owner's dictated or typed prompt locally via the on-device AI model if
+     * enabled and downloaded.
+     */
+    private suspend fun tryOfflineFallback(
+        text: String,
+        epoch: Long,
+        expectedConversationId: String?,
+    ): Boolean {
+        val responder = offlineResponder ?: return false
+        val ready = try {
+            isOfflineAiReady(text)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            false
+        }
+        currentCoroutineContext().ensureActive()
+        if (turnEpoch.get() != epoch) return true
+        if (!ready) return false
+
+        _state.update { state ->
+            state.copy(
+                messages = state.messages + BubbleChatMessage(BubbleMessageRole.STEP, MESSAGE_OFFLINE_FALLBACK),
+                phase = BubbleChatPhase.RUNNING,
+                canRetry = false,
+            )
+        }
+        val answer = try {
+            responder(text)?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        if (turnEpoch.get() != epoch) return true
+        if (answer == null) return false
+
+        val applied = synchronized(stateLock) {
+            if (turnEpoch.get() != epoch) return@synchronized false
+            answerRendered = true
+            true
+        }
+        if (!applied) return true
+        memoryRepository?.recordTurn(
+            user = text,
+            assistant = answer,
+            source = ConversationTurn.SOURCE_OFFLINE,
+            expectedConversationId = expectedConversationId,
+        )
+        if (turnEpoch.get() != epoch) return true
+        _state.update { state ->
+            state.copy(
+                messages = state.messages + BubbleChatMessage(BubbleMessageRole.ANSWER, answer),
+                phase = BubbleChatPhase.DONE,
+                canRetry = false,
+            )
+        }
+        return true
+    }
+
+    private fun handleMemoryCommand(
+        repo: PhoneMemoryRepository,
+        command: MemoryCommand,
+        epoch: Long,
+    ) {
+        if (turnEpoch.get() != epoch) return
+        if (command is MemoryCommand.NewChat) {
+            repo.startNewConversation()
+            val applied = synchronized(stateLock) {
+                if (turnEpoch.get() != epoch) return@synchronized false
+                answerRendered = true
+                true
             }
-            failures = 0
-            apply(next)
-            current = next
+            if (!applied) return
+            _state.value = BubbleChatState(
+                messages = listOf(
+                    BubbleChatMessage(
+                        BubbleMessageRole.ANSWER,
+                        "Nueva conversación iniciada. Tu memoria persistente sigue activa.",
+                    ),
+                ),
+                phase = BubbleChatPhase.DONE,
+            )
+            return
+        }
+
+        val reply = when (command) {
+            is MemoryCommand.Save -> {
+                repo.saveMemory(
+                    content = command.content,
+                    topicKey = command.topicKey,
+                    category = command.category,
+                    pinned = command.pinned,
+                )
+                "Guardado en memoria: ${command.content}."
+            }
+            is MemoryCommand.Recall -> {
+                val found = repo.recallMemories(command.query)
+                if (found.isEmpty()) {
+                    if (command.query.isNullOrBlank()) {
+                        "Todavía no tengo recuerdos guardados en la memoria del teléfono."
+                    } else {
+                        "No encontré recuerdos relacionados con «${command.query}»."
+                    }
+                } else {
+                    buildString {
+                        appendLine("Esto es lo que tengo guardado en memoria:")
+                        found.forEach { entry -> appendLine("• ${entry.content}") }
+                    }.trim()
+                }
+            }
+            is MemoryCommand.Forget -> {
+                val removed = repo.forgetMemories(command.query)
+                if (removed > 0) {
+                    "Eliminé $removed recuerdo(s) de la memoria."
+                } else {
+                    "No encontré recuerdos relacionados con «${command.query}»."
+                }
+            }
+            MemoryCommand.ForgetAll -> {
+                val removed = repo.clearAllMemories()
+                if (removed > 0) {
+                    "Memoria persistente borrada ($removed recuerdo(s))."
+                } else {
+                    "La memoria persistente ya estaba vacía."
+                }
+            }
+            MemoryCommand.CompactNow -> {
+                repo.compactConversationNow()
+                "Conversación compactada. Conservo el resumen y los turnos más recientes."
+            }
+            MemoryCommand.NewChat -> ""
+        }
+        val applied = synchronized(stateLock) {
+            if (turnEpoch.get() != epoch) return@synchronized false
+            answerRendered = true
+            true
+        }
+        if (!applied) return
+        _state.update { state ->
+            state.copy(
+                messages = state.messages + BubbleChatMessage(BubbleMessageRole.ANSWER, reply),
+                phase = BubbleChatPhase.DONE,
+                canRetry = false,
+            )
+        }
+    }
+
+    private suspend fun follow(
+        turn: PhoneAgentTurn,
+        epoch: Long,
+        expectedConversationId: String?,
+    ) {
+        var current = turn
+        try {
+            apply(turn, epoch, expectedConversationId)
+            var failures = 0
+            while (PhoneAgentTurnStatus.isActive(current.status)) {
+                currentCoroutineContext().ensureActive()
+                if (turnEpoch.get() != epoch) return
+                val next = try {
+                    clientSource.client.getPhoneAgentTurn(current.id, pollWaitSeconds)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    failures += 1
+                    if (failures >= MAX_POLL_FAILURES) {
+                        fail(MESSAGE_POLL_FAILED, epoch)
+                        return
+                    }
+                    delay(retryDelayMillis)
+                    continue
+                }
+                currentCoroutineContext().ensureActive()
+                if (turnEpoch.get() != epoch) return
+                failures = 0
+                apply(next, epoch, expectedConversationId)
+                current = next
+            }
+        } finally {
+            if (turnEpoch.get() != epoch || !PhoneAgentTurnStatus.isActive(current.status)) {
+                unregisterTurn(turn.id)
+            }
         }
     }
 
@@ -196,33 +476,69 @@ class BubbleChatController(
      * cancellation once. The `answer` step is skipped: the answer itself
      * follows it and saying "Respuesta lista" right before it is noise.
      */
-    private fun apply(turn: PhoneAgentTurn) {
-        lastTurn = turn
-        if (PhoneAgentTurnStatus.isTerminal(turn.status)) unregisterTurn(turn.id)
-        if (turn.id != activeTurnId) {
-            activeTurnId = turn.id
-            renderedSteps = 0
-            answerRendered = false
-            errorRendered = false
-        }
-        val newSteps = turn.steps.drop(renderedSteps)
-            .filterNot { it.kind == STEP_KIND_ANSWER }
-        renderedSteps = turn.steps.size
+    private fun apply(
+        turn: PhoneAgentTurn,
+        epoch: Long,
+        expectedConversationId: String?,
+    ) {
+        val newSteps: List<com.idupi.app.domain.model.PhoneAgentTurnStep>
+        val terminalMessage: String?
+        val answer: String?
+        val ownerText: String
+        synchronized(stateLock) {
+            if (turnEpoch.get() != epoch) return
+            lastTurn = turn
+            if (PhoneAgentTurnStatus.isTerminal(turn.status)) unregisterTurn(turn.id)
+            if (turn.id != activeTurnId) {
+                activeTurnId = turn.id
+                renderedSteps = 0
+                answerRendered = false
+                errorRendered = false
+            }
+            newSteps = turn.steps.drop(renderedSteps)
+                .filterNot { it.kind == STEP_KIND_ANSWER }
+            renderedSteps = turn.steps.size
 
-        val terminalMessage = when {
-            errorRendered -> null
-            turn.status == PhoneAgentTurnStatus.FAILED -> MESSAGE_FAILED
-            turn.status == PhoneAgentTurnStatus.CANCELLED -> MESSAGE_CANCELLED
-            !PhoneAgentTurnStatus.isActive(turn.status) && turn.status != PhoneAgentTurnStatus.DONE ->
-                MESSAGE_FAILED
-            else -> null
-        }
-        if (terminalMessage != null) errorRendered = true
+            terminalMessage = when {
+                errorRendered -> null
+                turn.status == PhoneAgentTurnStatus.FAILED -> MESSAGE_FAILED
+                turn.status == PhoneAgentTurnStatus.CANCELLED -> MESSAGE_CANCELLED
+                !PhoneAgentTurnStatus.isActive(turn.status) && turn.status != PhoneAgentTurnStatus.DONE ->
+                    MESSAGE_FAILED
+                else -> null
+            }
+            if (terminalMessage != null) errorRendered = true
 
-        val answer = turn.answer.trim().takeIf {
-            it.isNotEmpty() && turn.status == PhoneAgentTurnStatus.DONE && !answerRendered
+            val rawAnswer = turn.answer.trim().takeIf {
+                it.isNotEmpty() && turn.status == PhoneAgentTurnStatus.DONE && !answerRendered
+            }
+            if (rawAnswer != null) {
+                answerRendered = true
+            }
+            ownerText = turn.text.trim().ifBlank { _state.value.lastRequest }
+            answer = if (rawAnswer != null && expectedConversationId != null) {
+                PhoneMemoryPolicy.extractModelMemoriesAndCleanReply(rawAnswer).cleanReply.ifBlank { rawAnswer }
+            } else {
+                rawAnswer
+            }
         }
-        if (answer != null) answerRendered = true
+        if (answer != null && turnEpoch.get() == epoch) {
+            if (expectedConversationId != null) {
+                val extracted = PhoneMemoryPolicy.extractModelMemoriesAndCleanReply(turn.answer)
+                if (extracted.memories.isNotEmpty()) {
+                    memoryRepository?.saveMemories(extracted.memories)
+                }
+            }
+            if (ownerText.isNotBlank()) {
+                memoryRepository?.recordTurn(
+                    user = ownerText,
+                    assistant = answer,
+                    source = ConversationTurn.SOURCE_PC,
+                    expectedConversationId = expectedConversationId,
+                )
+            }
+        }
+        if (turnEpoch.get() != epoch) return
 
         val phase = when {
             PhoneAgentTurnStatus.isActive(turn.status) -> BubbleChatPhase.RUNNING
@@ -251,14 +567,18 @@ class BubbleChatController(
      * the server steps and the final answer. The caller expands the panel.
      */
     fun showExternalTurn(turn: PhoneAgentTurn, request: String?) {
-        turnJob?.cancel()
-        turnJob = null
-        unregisterTurn()
-        activeTurnId = null
-        renderedSteps = 0
-        answerRendered = false
-        errorRendered = false
-        lastTurn = turn
+        val epoch = synchronized(stateLock) {
+            val nextEpoch = turnEpoch.incrementAndGet()
+            turnJob?.cancel()
+            turnJob = null
+            unregisterTurn()
+            activeTurnId = null
+            renderedSteps = 0
+            answerRendered = false
+            errorRendered = false
+            lastTurn = turn
+            nextEpoch
+        }
         val owner = request?.trim().orEmpty()
         _state.update { state ->
             state.copy(
@@ -271,7 +591,7 @@ class BubbleChatController(
                 lastRequest = owner,
             )
         }
-        apply(turn)
+        apply(turn, epoch, expectedConversationId = null)
     }
 
     /**
@@ -279,13 +599,16 @@ class BubbleChatController(
      * interaction already carries the final answer (or the short failure).
      */
     fun showExternalResult(request: String?, answer: String, failure: String?) {
-        turnJob?.cancel()
-        turnJob = null
-        unregisterTurn()
-        activeTurnId = null
-        renderedSteps = 0
-        answerRendered = false
-        errorRendered = false
+        synchronized(stateLock) {
+            turnEpoch.incrementAndGet()
+            turnJob?.cancel()
+            turnJob = null
+            unregisterTurn()
+            activeTurnId = null
+            renderedSteps = 0
+            answerRendered = false
+            errorRendered = false
+        }
         val owner = request?.trim().orEmpty()
         val result = answer.trim()
         val error = failure?.trim().orEmpty()
@@ -307,8 +630,13 @@ class BubbleChatController(
         }
     }
 
-    private fun fail(message: String) {
-        errorRendered = true
+    private fun fail(message: String, epoch: Long) {
+        val applied = synchronized(stateLock) {
+            if (turnEpoch.get() != epoch) return@synchronized false
+            errorRendered = true
+            true
+        }
+        if (!applied) return
         _state.update {
             it.copy(
                 messages = it.messages + BubbleChatMessage(BubbleMessageRole.ERROR, message),
@@ -318,19 +646,40 @@ class BubbleChatController(
         }
     }
 
-    private fun registerTurn(turnId: String) {
+    private fun registerTurn(turnId: String, epoch: Long): Boolean = synchronized(stateLock) {
+        if (turnEpoch.get() != epoch) return@synchronized false
         registeredTurnId = turnId
         OwnerTurnRegistry.register(turnId)
+        true
     }
 
     private fun unregisterTurn(turnId: String? = registeredTurnId) {
-        if (turnId == null) return
-        OwnerTurnRegistry.remove(turnId)
-        if (registeredTurnId == turnId) registeredTurnId = null
+        synchronized(stateLock) {
+            val id = turnId ?: registeredTurnId ?: return
+            OwnerTurnRegistry.remove(id)
+            if (registeredTurnId == id) registeredTurnId = null
+        }
     }
 
     companion object {
+        private fun loadInitialState(repo: PhoneMemoryRepository?): BubbleChatState {
+            val turns = repo?.snapshot()?.conversation?.turns.orEmpty()
+            if (turns.isEmpty()) return BubbleChatState()
+            val restored = buildList {
+                for (turn in turns) {
+                    if (turn.user.isNotBlank()) add(BubbleChatMessage(BubbleMessageRole.OWNER, turn.user))
+                    if (turn.assistant.isNotBlank()) add(BubbleChatMessage(BubbleMessageRole.ANSWER, turn.assistant))
+                }
+            }
+            return BubbleChatState(
+                messages = restored,
+                phase = BubbleChatPhase.IDLE,
+                lastRequest = turns.lastOrNull()?.user.orEmpty(),
+            )
+        }
+
         const val MESSAGE_THINKING = "Pensando…"
+        const val MESSAGE_OFFLINE_FALLBACK = "Sin conexión con la PC · Respondiendo en el teléfono…"
         const val MESSAGE_FAILED = "El agente no pudo completar el pedido."
         const val MESSAGE_CANCELLED = "El pedido se canceló."
         const val MESSAGE_POLL_FAILED =

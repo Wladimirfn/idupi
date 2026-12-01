@@ -16,8 +16,9 @@ En resumen:
 - **Dashboard y Procesos**: CPU, RAM, GPU, temperaturas, potencia, discos y todos los procesos de la PC.
 - **Hogar**: encuentra las teles y equipos de tu WiFi (LG webOS, Google/Android TV, Roku, Samsung) y los controla desde el teléfono: control remoto, volumen exacto, habitaciones y limpieza de publicidad.
 - **Xiaomi**: vincula tu cuenta una vez y controla purificadores, enchufes, ampolletas y otros equipos Xiaomi; la Pesa Xiaomi anota tu peso en Health Connect.
-- **Asistente del teléfono**: la burbuja responde alertas, envía mensajes, cuida la RAM del teléfono y ejecuta lo que le pides por voz.
-  Al tocar la burbuja, el panel de **Avisos** se despliega desde el círculo. Al minimizarlo, tocar fuera o abrir **Alertas**, el panel vuelve a la burbuja. Desliza sobre los iconos centrales de la cabecera para cambiar entre **Avisos** y **Chat**, o toca el icono. Desliza una fila de **Avisos** hacia un lado para descartar esa conversación también de **Alertas**; en las tarjetas de respuesta sugerida, desliza a la derecha para descartarla o a la izquierda para pedir una respuesta reformulada. Los mensajes de un mismo contacto o grupo se apilan automáticamente para mantener el contexto al día, y los avisos de las aplicaciones seguidas aparecen aunque la PC o el agente no estén disponibles. Cuando termina el análisis, se añade el resumen y se ordenan por importancia. IDUPI mantiene los canales seguidos en silencio mínimo y no publica copias en la barra de Android; si la burbuja se desactiva, permanece la notificación original.
+- **IA en el dispositivo y asistente offline (Plug & Play)**: corre **100 % local en tu teléfono** con **LiteRT-LM** (y **Gemini Nano / AICore** si tu equipo lo incluye), incluso en modo avión o sin PC. Descarga los modelos con un toque desde **Ajustes > Alertas** —sin cuentas ni tokens externos— y borra los que no uses para liberar espacio.
+- **Asistente personal en la burbuja (online y offline)**: responde alertas, controla el teléfono y ejecuta tareas cotidianas por voz o texto: mapas e indicaciones, alarmas (*"despiértame en 30 minutos"*), recordatorios y agenda en español, bloc de notas local, grabador de voz integrado con botón **Detener**, memoria persistente entre chats (con botón **+** para nueva conversación y compactación automática) y respuestas leídas en voz alta.
+  Al tocar la burbuja, el panel de **Avisos** se despliega desde el círculo con efecto *liquid glass*. Al minimizarlo, tocar fuera o abrir **Alertas**, el panel vuelve a la burbuja. Desliza sobre los iconos centrales de la cabecera para cambiar entre **Avisos** y **Chat**, o toca el icono. Desliza una fila de **Avisos** hacia un lado para descartar esa conversación también de **Alertas**; en las tarjetas de respuesta sugerida, desliza a la derecha para descartarla o a la izquierda para pedir una respuesta reformulada. Los mensajes de un mismo contacto o grupo se apilan automáticamente para mantener el contexto al día, y los avisos de las aplicaciones seguidas aparecen aunque la PC o el agente no estén disponibles. Cuando termina el análisis (desde tu PC o con la IA local offline), se añade el resumen y se ordenan por importancia. IDUPI mantiene los canales seguidos en silencio mínimo y no publica copias en la barra de Android; si la burbuja se desactiva, permanece la notificación original.
 
 ## 📸 Capturas
 
@@ -45,21 +46,54 @@ En resumen:
 
 ## Requisitos
 
-| # | Necesitas | Para qué |
-|---|-----------|----------|
-| 1 | Windows 10 u 11 | El servidor y el helper de pantalla/PTY solo existen para Windows |
-| 2 | [Node.js](https://nodejs.org/) 22+ (probado con 24) | Ejecuta el servidor (sin dependencias: no hay `npm install`) |
-| 3 | [Go](https://go.dev/dl/) 1.21+ | Compila el helper de captura y PTY la primera vez, de forma automática |
-| 4 | [Tailscale](https://tailscale.com/) (gratis), recomendado | Conecta teléfono y PC fuera de casa sin abrir puertos del router |
-| 5 | Un teléfono Android | Donde corre la app |
-| 6 | Un agente de IA en la terminal (OpenCode, Claude Code, Codex o Pi) | Analiza Alertas y escribe los resúmenes de Salud |
-| 7 | Android SDK Platform-Tools (`adb`) y [scrcpy](https://github.com/Genymobile/scrcpy), opcionales | Leer Huawei/Honor Health desde la PC con el teléfono bloqueado |
+| # | Necesitas | Para qué | ¿Obligatorio? |
+|---|-----------|----------|---------------|
+| 1 | Un teléfono Android 10+ (64 bits) | App IDUPI, burbuja y asistente offline (6 GB RAM para modelos pequeños; 8–12 GB para modelos Pro 4B) | Sí |
+| 2 | Windows 10 u 11 | Servidor y helper de pantalla/PTY | Solo si conectas con tu PC |
+| 3 | [Node.js](https://nodejs.org/) 22+ (probado con 24) | Ejecuta el servidor (sin dependencias: no hay `npm install`) | Solo con PC |
+| 4 | [Go](https://go.dev/dl/) 1.21+ | Compila el helper de captura y PTY automáticamente al primer uso | Solo para terminales y pantalla |
+| 5 | [Tailscale](https://tailscale.com/) (gratis) | Conecta teléfono y PC fuera de casa sin abrir puertos del router | Recomendado con PC |
+| 6 | Un agente de IA en la terminal (OpenCode, Claude Code, Codex o Pi) | Análisis avanzado de Alertas y resúmenes de Salud en el PC (sin PC, la IA offline del teléfono lo cubre) | Opcional |
+| 7 | Android SDK Platform-Tools (`adb`) y [scrcpy](https://github.com/Genymobile/scrcpy) | Leer Huawei/Honor Health desde la PC con el teléfono bloqueado | Solo para Huawei/Honor Health |
 
-> Para Alertas, el asistente del teléfono, el calendario y Salud, sigue la **[Guía de configuración](docs/GUIA-CONFIGURACION.md)**: tiene el paso a paso, los permisos y las soluciones a los problemas comunes.
+> Para el paso a paso completo de Alertas, IA offline, burbuja, calendario y Salud, sigue la **[Guía de configuración](docs/GUIA-CONFIGURACION.md)**.
 
-## Puesta en marcha
+## Inicio rápido (Plug & Play)
 
-### 1. Inicia el servidor (en la PC)
+Puedes usar IDUPI **solo en el teléfono (100 % offline)** o **conectado a tu PC Windows**. El APK firmado en Releases ya incluye el motor nativo de IA local (LiteRT-LM), listo para usar sin compilar nada.
+
+### Opción A — Solo teléfono con IA offline (2 minutos, sin PC)
+
+1. **Instala el APK**: descarga **`IDUPI-ap.apk`** desde **[GitHub Releases](https://github.com/Wladimirfn/idupi/releases/latest)** (o escanea el QR de abajo).
+2. **Activa permisos guiados**: dentro de la app, entra a **Ajustes > Alertas** (acceso a notificaciones) y **Ajustes > Asistente del teléfono** (burbuja y accesibilidad). Si Android restringe un permiso por instalación externa, ve a *Ajustes del teléfono > Apps > IDUPI > ⋮ > Permitir ajustes restringidos*.
+3. **Descarga tu modelo de IA local**: en **Ajustes > Alertas > IA en el dispositivo (offline)**, elige el modelo acorde a tu teléfono y toca **Descargar** (con Wi-Fi). Al terminar, toca **Probar resumen offline**.
+
+¡Listo! Desde ese momento la burbuja funciona incluso sin señal ni datos móviles.
+
+### Modelos de IA offline descargables dentro de la app
+
+Los pesos se descargan directo desde repositorios públicos de Hugging Face (`litert-community`), se verifican automáticamente por **SHA-256** y nunca requieren cuenta ni token:
+
+| Modelo en la app | Arquitectura | Descarga | RAM mínima | Recomendado para |
+|---|---|---|---|---|
+| **Rápido · Qwen 3 0.6B** | `Qwen3-0.6B` | ~586 MB | 6 GB | Resúmenes ultrarrápidos y teléfonos de 6 GB |
+| **Equilibrado · Qwen 2.5 1.5B** | `Qwen2.5-1.5B-Instruct` | ~1.2 GB | 6 GB | Buen equilibrio entre velocidad y detalle |
+| **Pro · Qwen 3 4B** *(recomendado)* | `Qwen3-4B-Instruct-2507` | ~2.5 GB | 8 GB | Asistente offline diario en español, memoria y conversación fluida |
+| **Pro · Gemma 4 E4B** | `Gemma-4-E4B-it` | ~3.4 GB | 10 GB | Máximo razonamiento offline en gama alta (10–12 GB+ RAM) |
+| **Gemini Nano (AICore)** | Integrado (Pixel / Android) | Automático | Según equipo | Se detecta solo si tu teléfono trae AICore |
+
+- **Gestionar espacio**: en la misma tarjeta (**Ajustes > Alertas > Modelos descargados en este teléfono**) ves cada modelo guardado con su tamaño y un botón **Borrar** (con confirmación) para eliminar cualquier modelo que no quieras conservar.
+- **Acciones instantáneas sin internet** (en la burbuja, por voz o texto):
+  - **Mapas e indicaciones**: *"abre el mapa"*, *"llévame a Costanera Center"*, *"dame indicaciones para ir al aeropuerto"*, *"busca farmacia en el mapa"*.
+  - **Alarmas, temporizadores y cronómetro**: *"despiértame en 30 minutos"*, *"despiértame a las 7:30"*, *"pon una alarma a las 8 de la noche"*, *"pon un cronómetro"*.
+  - **Recordatorios y calendario**: *"recuérdame sacar el pan en 20 minutos"*, *"recuérdame ir al médico mañana a las 10:30"*, *"agenda reunión el viernes a las 3 de la tarde"*, *"¿qué recordatorios tengo?"*.
+  - **Bloc de notas local**: *"guarda en mi bloc de notas..."*, *"toma una nota..."*, *"muestra mis notas"*.
+  - **Grabador de voz offline**: *"activa el grabador"*, *"corta la grabación"* o toca el banner rojo **Detener** en la burbuja (guarda `.m4a` en `Música/IDUPI-Grabaciones`).
+  - **Memoria personal entre chats**: *"recuerda que mi auto es un..."* y luego en otra conversación *"¿recuerdas qué auto tengo?"*. Usa el botón **+** en el encabezado de la burbuja para abrir un chat nuevo conservando tu memoria.
+
+### Opción B — Conectar con tu PC Windows (modo completo)
+
+#### 1. Inicia el servidor (en la PC)
 
 La forma recomendada es el script, que deja el servidor corriendo desacoplado de cualquier terminal:
 
@@ -89,9 +123,9 @@ Los logs quedan en `idupi-server/logs/`. Para detener y relanzar el servidor: `s
 
 > El control remoto de mouse y teclado viene activado. Si no lo quieres disponible: inicia el servidor con `IDUPI_REMOTE_INPUT=0`.
 
-### 2. Instala la app
+#### 2. Instala la app
 
-Descarga el APK publicado en **[GitHub Releases](https://github.com/Wladimirfn/idupi/releases/latest)** e instálalo en el teléfono. Si prefieres compilarlo, consulta [Compilar desde el código](#compilar-desde-el-código).
+Descarga el APK publicado en **[GitHub Releases](https://github.com/Wladimirfn/idupi/releases/latest)** (~124 MB; incluye el motor nativo LiteRT-LM para IA offline) e instálalo en el teléfono. Si prefieres compilarlo, consulta [Compilar desde el código](#compilar-desde-el-código).
 
 <!-- El QR apunta a releases/latest/download/IDUPI-ap.apk: sirve para cada release mientras el APK se publique con ese nombre. -->
 <p align="center">
@@ -102,7 +136,7 @@ Descarga el APK publicado en **[GitHub Releases](https://github.com/Wladimirfn/i
   <em>Escanea para descargar IDUPI-ap.apk — com.idupi.app</em>
 </p>
 
-### 3. Conecta
+#### 3. Conecta
 
 En la app:
 
@@ -113,11 +147,11 @@ En la app:
 
 ### Verificación
 
-- [ ] El servidor responde y el puerto `8788` está escuchando.
-- [ ] La app muestra la pantalla **Terminales** después de conectar.
-- [ ] Crear una terminal abre un shell y responde a lo que escribes.
-- [ ] `idupi-push <archivo.apk>` en la PC hace llegar la notificación al teléfono.
-- [ ] El **Dashboard** muestra métricas de la PC (las que el hardware exponga).
+- [ ] En **Ajustes > Alertas > IA en el dispositivo**, el modelo elegido está descargado y **Probar resumen offline** responde.
+- [ ] (Con PC) El servidor responde y el puerto `8788` está escuchando.
+- [ ] (Con PC) La app muestra la pantalla **Terminales** después de conectar y abrir una terminal responde.
+- [ ] (Con PC) `idupi-push <archivo.apk>` en la PC hace llegar la notificación al teléfono.
+- [ ] (Con PC) El **Dashboard** muestra métricas de la PC (las que el hardware exponga).
 
 ## La app, pantalla por pantalla
 

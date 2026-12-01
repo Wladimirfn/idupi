@@ -17,7 +17,10 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.CalendarContract
 import android.speech.RecognitionListener
+import android.speech.RecognitionSupport
+import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
@@ -68,6 +71,10 @@ import com.idupi.app.data.inbox.InboxLocalNoticesProvider
 import com.idupi.app.data.inbox.InboxNotifier
 import com.idupi.app.data.inbox.ReadySuggestionPolicy
 import com.idupi.app.data.inbox.ReplyActionRegistry
+import com.idupi.app.data.inbox.ai.OfflinePhoneActionPolicy
+import com.idupi.app.data.inbox.ai.OnDeviceAiAvailability
+import com.idupi.app.data.inbox.ai.OnDeviceAiProvider
+import com.idupi.app.data.inbox.ai.OnDeviceSummaryPolicy
 import com.idupi.app.data.inbox.inboxConversationKey
 import com.idupi.app.data.inbox.isLocalNotice
 import com.idupi.app.data.inbox.noticeIdentity
@@ -85,6 +92,15 @@ import com.idupi.app.data.phone.approval.PendingApprovalsStore
 import com.idupi.app.data.phone.approval.PhoneApprovals
 import com.idupi.app.data.phone.approval.ShellPlanText
 import com.idupi.app.data.phone.control.AccessibilityControlState
+import com.idupi.app.data.phone.control.PhoneCommand
+import com.idupi.app.data.phone.control.PhoneCommandExecutor
+import com.idupi.app.data.phone.control.SystemAction
+import com.idupi.app.data.phone.memory.PhoneMemoryEntry
+import com.idupi.app.data.phone.memory.PhoneMemoryPolicy
+import com.idupi.app.data.phone.memory.PhoneMemoryProvider
+import com.idupi.app.data.phone.offline.OfflineAssistantIntent
+import com.idupi.app.data.phone.offline.OfflineAssistantPolicy
+import com.idupi.app.data.phone.offline.OfflineVoiceRecorder
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
 import com.idupi.app.domain.model.InboxApp
@@ -107,8 +123,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -156,7 +175,8 @@ import kotlinx.serialization.json.contentOrNull
  */
 class PhoneBubbleOverlay(
     private val service: AccessibilityService,
-    private val controller: BubbleChatController = BubbleChatController(IduPiClientProvider),
+    private val commandExecutor: PhoneCommandExecutor? = null,
+    private val controller: BubbleChatController = defaultBubbleController(service, commandExecutor),
     private val approvals: PendingApprovalsStore = PhoneApprovals.pendingStore,
     private val settings: SettingsRepository = SettingsProvider.repository,
     /** Service-owned override for a suggestion-only bubble (T5). */
@@ -186,6 +206,7 @@ class PhoneBubbleOverlay(
     private var permissionJob: Job? = null
     private var themeJob: Job? = null
     private var dockJob: Job? = null
+    private var recordingJob: Job? = null
 
     private var mode = BubbleMode.COLLAPSED
 
@@ -283,6 +304,7 @@ class PhoneBubbleOverlay(
     private var messagesScroll: ScrollView? = null
     private var statusLine: TextView? = null
     private var approvalBanner: View? = null
+    private var recordingBanner: View? = null
     private var retryButton: Button? = null
     private var input: EditText? = null
     private var sendButton: Button? = null
@@ -362,6 +384,13 @@ class PhoneBubbleOverlay(
 
     /** Whether [speech] is the on-device model; drives the T22 recovery table. */
     private var speechOnDevice = false
+
+    /** Installed on-device SODA language packs discovered via API 33+ checkRecognitionSupport. */
+    @Volatile
+    private var installedOnDeviceLanguages: List<String> = emptyList()
+
+    @Volatile
+    private var onDeviceSupportChecked = false
 
     /**
      * The on-device model failed once (T22). It is never created again for the
@@ -1824,6 +1853,10 @@ class PhoneBubbleOverlay(
         InboxAlertHost.clear()
         visible = false
         detach()
+        if (OfflineVoiceRecorder.isRecording.value) {
+            val appCtx = service.applicationContext
+            Thread({ OfflineVoiceRecorder.stop(appCtx) }, "idupi-recorder-cleanup").start()
+        }
         shutdownTts()
         scope.cancel()
     }
@@ -1914,6 +1947,8 @@ class PhoneBubbleOverlay(
         themeJob = null
         dockJob?.cancel()
         dockJob = null
+        recordingJob?.cancel()
+        recordingJob = null
         cancelIdleAnimation()
         dockAnimator?.cancel()
         dockAnimator = null
@@ -2026,6 +2061,12 @@ class PhoneBubbleOverlay(
                 hideSuggestionWindows()
                 cancelIdleAnimation()
                 rebuildContent()
+            }
+        }
+        recordingJob?.cancel()
+        recordingJob = scope.launch {
+            OfflineVoiceRecorder.isRecording.collect { active ->
+                recordingBanner?.visibility = if (active) View.VISIBLE else View.GONE
             }
         }
     }
@@ -2221,6 +2262,7 @@ class PhoneBubbleOverlay(
         }
         card.addView(body)
         body.addView(buildApprovalBanner())
+        body.addView(buildRecordingBanner())
 
         val scroll = ScrollView(service).apply {
             isFillViewport = true
@@ -2285,6 +2327,11 @@ class PhoneBubbleOverlay(
         ))
         val minimize = { if (page == BubblePage.NOTICES) closeNoticesCard() else collapse(animate = true) }
         val actions = LinearLayout(service).apply {
+            if (page == BubblePage.CHAT) {
+                addView(headerIconButton("+", "Nueva conversación") {
+                    startNewConversation()
+                })
+            }
             addView(headerIconButton("—", "Minimizar", minimize))
             addView(headerIconButton("▤", "Abrir Alertas") {
                 minimize()
@@ -2349,6 +2396,67 @@ class PhoneBubbleOverlay(
         row.addView(label)
         row.addView(open)
         return row.also { approvalBanner = it }
+    }
+
+    /** Visible only while the offline voice recorder holds the microphone. */
+    private fun buildRecordingBanner(): View {
+        val row = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = glassSurface(
+                fill = BubbleGlassStyle.withAlpha(style.error, WARNING_FILL_ALPHA),
+                radiusDp = 12,
+                strokeColor = style.error,
+            )
+            visibility = if (OfflineVoiceRecorder.isRecording.value) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) }
+        }
+        val label = TextView(service).apply {
+            text = "Grabando audio…"
+            setTextColor(style.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val stop = filledButton("Detener") {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { OfflineVoiceRecorder.stop(service) }
+                Toast.makeText(service, result.message, Toast.LENGTH_SHORT).show()
+                controller.showExternalResult(
+                    request = "Detener grabación",
+                    answer = if (result.ok) result.message else "",
+                    failure = if (result.ok) null else result.message,
+                )
+            }
+        }
+        row.addView(label)
+        row.addView(stop)
+        return row.also { recordingBanner = it }
+    }
+
+    /**
+     * Starts a fresh chat thread while preserving long-term phone memory.
+     * Stops any active confirmation loop, dictation, or TTS playback so the
+     * new conversation begins cleanly.
+     */
+    private fun startNewConversation() {
+        cancelConfirmLoop()
+        stopTts()
+        abandonVoice(render = true)
+        requestOrigin = BubbleRequestOrigin.TYPED
+        dictatedDraft = false
+        applyingTranscript = true
+        try {
+            input?.setText("")
+        } finally {
+            applyingTranscript = false
+        }
+        controller.startNewConversation()
+        Toast.makeText(service, "Nueva conversación iniciada", Toast.LENGTH_SHORT).show()
     }
 
     /**
@@ -2606,6 +2714,10 @@ class PhoneBubbleOverlay(
      */
     private fun onMicTapped() {
         stopTts()
+        if (OfflineVoiceRecorder.isRecording.value) {
+            Toast.makeText(service, "Detén la grabación de audio antes de dictar.", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (confirmState != BubbleConfirmState.Idle) {
             cancelConfirmLoop()
             return
@@ -2719,7 +2831,7 @@ class PhoneBubbleOverlay(
     private fun retryWithStandardRecognizer(): Boolean {
         onDeviceRecognizerDisabled = true
         destroySpeechRecognizer()
-        return startSpeech(speechIntent ?: recognitionIntent())
+        return startSpeech(recognitionIntent())
     }
 
     /**
@@ -2769,12 +2881,65 @@ class PhoneBubbleOverlay(
         created.setRecognitionListener(recognitionListener)
         speech = created
         speechOnDevice = onDevice
+        if (onDevice && !onDeviceSupportChecked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            onDeviceSupportChecked = true
+            probeInstalledSpeechLanguages()
+        }
         return created
     }
 
-    /** es-CL on a Spanish phone, the device tag otherwise (T5 rule). */
+    private fun probeInstalledSpeechLanguages() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val probe = runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(service) }.getOrNull()
+            ?: return
+        val probeIntent = recognitionIntent()
+        val started = runCatching {
+            probe.checkRecognitionSupport(
+                probeIntent,
+                service.mainExecutor,
+                object : RecognitionSupportCallback {
+                    override fun onSupportResult(recognitionSupport: RecognitionSupport) {
+                        try {
+                            val installed = recognitionSupport.installedOnDeviceLanguages
+                            if (installed.isNotEmpty()) {
+                                installedOnDeviceLanguages = installed
+                            }
+                            val hasSpanishInstalled = installed.any { it.startsWith("es", ignoreCase = true) }
+                            if (!hasSpanishInstalled) {
+                                val supported = recognitionSupport.supportedOnDeviceLanguages
+                                val candidate = VoiceInputContract.resolveOnDeviceLanguage(
+                                    Locale.getDefault().toLanguageTag(),
+                                    supported,
+                                )
+                                if (supported.any { it.equals(candidate, ignoreCase = true) }) {
+                                    val downloadIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, candidate)
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, candidate)
+                                    }
+                                    runCatching { probe.triggerModelDownload(downloadIntent) }
+                                }
+                            }
+                        } finally {
+                            runCatching { probe.destroy() }
+                        }
+                    }
+
+                    override fun onError(error: Int) {
+                        runCatching { probe.destroy() }
+                    }
+                },
+            )
+            true
+        }.getOrDefault(false)
+        if (!started) runCatching { probe.destroy() }
+    }
+
+    /** SODA-compatible Spanish (`es-US` / installed `es-*`) so offline dictation works without error 12. */
     private fun recognitionIntent(): Intent {
-        val language = VoiceInputContract.resolveLanguage(Locale.getDefault().toLanguageTag())
+        val language = VoiceInputContract.resolveOnDeviceLanguage(
+            Locale.getDefault().toLanguageTag(),
+            installedOnDeviceLanguages,
+        )
         return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -3119,7 +3284,8 @@ class PhoneBubbleOverlay(
             voiceApproval != null ||
             confirmState != BubbleConfirmState.Idle ||
             voiceState is BubbleVoiceState.Listening ||
-            voiceState == BubbleVoiceState.RequestingPermission
+            voiceState == BubbleVoiceState.RequestingPermission ||
+            OfflineVoiceRecorder.isRecording.value
         ) {
             Log.i(TAG, "voice approval skipped: ${approval.id}")
             postApprovalNotification(approval, stillPending = true)
@@ -4142,6 +4308,8 @@ class PhoneBubbleOverlay(
     private fun cancelDock() {
         dockJob?.cancel()
         dockJob = null
+        recordingJob?.cancel()
+        recordingJob = null
         if (docked) undock(animate = false)
     }
 
@@ -4616,6 +4784,306 @@ class PhoneBubbleOverlay(
 
         /** White "!" on the red approval dot. */
         private val COLOR_ON_ERROR = 0xFFFFFFFF.toInt()
+
+        /**
+         * Builds the default [BubbleChatController] with offline phone-shell
+         * execution + on-device AI fallback so dictated or typed bubble requests
+         * keep working even when the phone has no internet or the PC is offline.
+         */
+        private fun defaultBubbleController(
+            context: Context,
+            commandExecutor: PhoneCommandExecutor?,
+        ): BubbleChatController = BubbleChatController(
+            clientSource = IduPiClientProvider,
+            memoryRepository = PhoneMemoryProvider.getOrNull(),
+            localInstantResponder = { prompt ->
+                OfflineAssistantPolicy.match(prompt)?.let { intent ->
+                    executeInstantLocalIntent(context = context, intent = intent)
+                }
+            },
+            isOfflineAiReady = { prompt ->
+                if (OfflineAssistantPolicy.match(prompt) != null ||
+                    OfflinePhoneActionPolicy.matchLocalInfoReply(prompt) != null ||
+                    (commandExecutor != null && OfflinePhoneActionPolicy.matchDirectCommand(prompt) != null)
+                ) {
+                    true
+                } else {
+                    val enabled = try {
+                        SettingsProvider.repository.inboxSettings.first().onDeviceOfflineAiEnabled
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        true
+                    }
+                    if (!enabled) {
+                        false
+                    } else {
+                        val gateway = OnDeviceAiProvider.getOrNull()
+                        if (gateway == null) {
+                            false
+                        } else {
+                            val current = gateway.state.value.availability
+                            val resolved = if (current == OnDeviceAiAvailability.UNKNOWN) {
+                                gateway.refreshStatus()
+                            } else {
+                                current
+                            }
+                            resolved == OnDeviceAiAvailability.AVAILABLE
+                        }
+                    }
+                }
+            },
+            offlineResponder = { prompt ->
+                // Stage 1a: offline personal assistant intents (maps, alarms, timers, reminders, calendar, notes, recorder, memory).
+                val assistantIntent = OfflineAssistantPolicy.match(prompt)
+                val assistantReply = assistantIntent?.let { intent ->
+                    executeOfflineAssistantIntent(
+                        context = context,
+                        intent = intent,
+                        commandExecutor = commandExecutor,
+                    )
+                }
+                if (assistantReply != null) {
+                    return@BubbleChatController assistantReply
+                }
+                // Stage 1b: instant deterministic local clock/calendar or shell/system command (<1ms).
+                val localInfo = OfflinePhoneActionPolicy.matchLocalInfoReply(prompt)
+                val direct = if (localInfo == null) OfflinePhoneActionPolicy.matchDirectCommand(prompt) else null
+                if (localInfo != null) {
+                    localInfo
+                } else if (direct != null && commandExecutor != null) {
+                    val outcome = commandExecutor.executeOwnerLocalCommand(direct.command)
+                    OfflinePhoneActionPolicy.formatCommandOutcome(direct.command, outcome)
+                } else {
+                    // Stage 2: on-device LLM with persistent conversation history, rolling
+                    // compaction summary, and relevant Engram-style phone memories.
+                    val gateway = OnDeviceAiProvider.getOrNull() ?: return@BubbleChatController null
+                    val memCtx = PhoneMemoryProvider.getOrNull()?.buildPromptContext(prompt)
+                    val includeAlerts = OfflinePhoneActionPolicy.shouldIncludeAlertsContext(prompt)
+                    val alertsContext = if (includeAlerts) {
+                        val recentNotices = try {
+                            InboxLocalNoticesProvider.getOrNull()?.load()?.items.orEmpty()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }.filter { it.state == InboxItemState.OPEN }
+                        OnDeviceSummaryPolicy.formatRecentAlertsContext(recentNotices).ifBlank { null }
+                    } else {
+                        null
+                    }
+                    val allowDeviceActions = alertsContext == null &&
+                        OfflinePhoneActionPolicy.looksLikeDeviceAction(prompt)
+                    currentCoroutineContext().ensureActive()
+                    val rawReply = gateway.answerOfflinePrompt(
+                        prompt = prompt,
+                        recentAlertsContext = alertsContext,
+                        conversationHistory = if (allowDeviceActions) {
+                            emptyList()
+                        } else {
+                            memCtx?.recentTurns?.map { it.user to it.assistant }.orEmpty()
+                        },
+                        compactedSummary = if (allowDeviceActions) {
+                            null
+                        } else {
+                            memCtx?.compactedSummary?.ifBlank { null }
+                        },
+                        memoryContext = memCtx?.relevantMemoriesText?.ifBlank { null },
+                        allowDeviceActions = allowDeviceActions,
+                    ) ?: return@BubbleChatController null
+                    currentCoroutineContext().ensureActive()
+
+                    val extractedMemories = if (alertsContext == null) {
+                        PhoneMemoryPolicy.extractModelMemoriesAndCleanReply(rawReply)
+                    } else {
+                        null
+                    }
+                    if (extractedMemories != null && extractedMemories.memories.isNotEmpty()) {
+                        PhoneMemoryProvider.getOrNull()?.saveMemories(extractedMemories.memories)
+                    }
+                    val effectiveReply = extractedMemories?.cleanReply?.ifBlank { rawReply } ?: rawReply
+
+                    val parsed = OfflinePhoneActionPolicy.parseModelActionAndReply(effectiveReply)
+                    if (allowDeviceActions && parsed.action != null && commandExecutor != null) {
+                        val outcome = commandExecutor.executeOwnerLocalCommand(parsed.action.command)
+                        OfflinePhoneActionPolicy.formatCommandOutcome(parsed.action.command, outcome)
+                    } else {
+                        parsed.reply
+                    }
+                }
+            },
+        )
+
+        private suspend fun executeInstantLocalIntent(
+            context: Context,
+            intent: OfflineAssistantIntent,
+        ): String? {
+            val repo = PhoneMemoryProvider.getOrNull()
+            return when (intent) {
+                OfflineAssistantIntent.StartRecording -> withContext(Dispatchers.IO) {
+                    OfflineVoiceRecorder.start(context).message
+                }
+                OfflineAssistantIntent.StopRecording -> withContext(Dispatchers.IO) {
+                    OfflineVoiceRecorder.stop(context).message
+                }
+                OfflineAssistantIntent.RecordingStatus -> OfflineVoiceRecorder.statusMessage()
+                is OfflineAssistantIntent.SaveNote -> {
+                    val (topicKey, _) = PhoneMemoryPolicy.inferTopicKeyAndCategory(intent.text)
+                    val noteKey = if (topicKey.startsWith("profile/")) {
+                        topicKey
+                    } else {
+                        "note/${PhoneMemoryPolicy.normalize(intent.text).split(' ').take(4).joinToString("-").ifBlank { "nota" }}-${intent.text.hashCode().toUInt().toString(16).take(6)}"
+                    }
+                    repo?.saveMemory(
+                        content = intent.text,
+                        topicKey = noteKey,
+                        category = PhoneMemoryEntry.CATEGORY_NOTE,
+                        pinned = true,
+                    )
+                    "Nota guardada en tu bloc de notas de IDUPI: «${intent.text}»."
+                }
+                OfflineAssistantIntent.ListNotes -> OfflineAssistantPolicy.formatStoredItems(
+                    memories = repo?.snapshot()?.memories.orEmpty(),
+                    remindersOnly = false,
+                )
+                OfflineAssistantIntent.ListReminders -> OfflineAssistantPolicy.formatStoredItems(
+                    memories = repo?.snapshot()?.memories.orEmpty(),
+                    remindersOnly = true,
+                )
+                is OfflineAssistantIntent.DirectMemoryRecall -> OfflineAssistantPolicy.answerDirectMemoryRecall(
+                    intent = intent,
+                    memories = repo?.snapshot()?.memories.orEmpty(),
+                )
+                else -> null
+            }
+        }
+
+        private suspend fun executeOfflineAssistantIntent(
+            context: Context,
+            intent: OfflineAssistantIntent,
+            commandExecutor: PhoneCommandExecutor?,
+        ): String? {
+            executeInstantLocalIntent(context = context, intent = intent)?.let { return it }
+            val repo = PhoneMemoryProvider.getOrNull()
+            return when (intent) {
+                OfflineAssistantIntent.StartRecording,
+                OfflineAssistantIntent.StopRecording,
+                OfflineAssistantIntent.RecordingStatus,
+                is OfflineAssistantIntent.SaveNote,
+                OfflineAssistantIntent.ListNotes,
+                OfflineAssistantIntent.ListReminders,
+                is OfflineAssistantIntent.DirectMemoryRecall,
+                -> null
+                is OfflineAssistantIntent.OpenMaps -> {
+                    val cmd = if (intent.query.isNullOrBlank()) {
+                        PhoneCommand.OpenApp("local-offline", null, "mapa")
+                    } else {
+                        PhoneCommand.SystemControl(
+                            id = "local-offline",
+                            expiresAt = null,
+                            action = SystemAction.OPEN_URL,
+                            value = OfflineAssistantPolicy.buildGeoUri(intent.query),
+                        )
+                    }
+                    if (commandExecutor != null) {
+                        val outcome = commandExecutor.executeOwnerLocalCommand(cmd)
+                        if (outcome.ok) {
+                            if (intent.query.isNullOrBlank()) "Abriendo mapas."
+                            else "Abriendo mapas con indicaciones hacia «${intent.query}»."
+                        } else {
+                            OfflinePhoneActionPolicy.formatCommandOutcome(cmd, outcome)
+                        }
+                    } else {
+                        null
+                    }
+                }
+                OfflineAssistantIntent.OpenStopwatch -> {
+                    val cmd = PhoneCommand.OpenApp("local-offline", null, "cronometro")
+                    commandExecutor?.let {
+                        val outcome = it.executeOwnerLocalCommand(cmd)
+                        if (outcome.ok) "Abriendo el reloj para el cronómetro."
+                        else OfflinePhoneActionPolicy.formatCommandOutcome(cmd, outcome)
+                    }
+                }
+                is OfflineAssistantIntent.SetAlarm -> {
+                    val hhmm = String.format(Locale.US, "%02d:%02d", intent.hour24, intent.minute)
+                    val cmd = PhoneCommand.SystemControl(
+                        id = "local-offline",
+                        expiresAt = null,
+                        action = SystemAction.ALARM,
+                        value = hhmm,
+                        label = intent.label,
+                    )
+                    commandExecutor?.let {
+                        val outcome = it.executeOwnerLocalCommand(cmd)
+                        if (outcome.ok) {
+                            val suffix = intent.label?.let { lbl -> " ($lbl)" }.orEmpty()
+                            "Alarma programada para las $hhmm$suffix."
+                        } else {
+                            OfflinePhoneActionPolicy.formatCommandOutcome(cmd, outcome)
+                        }
+                    }
+                }
+                is OfflineAssistantIntent.SetTimer -> {
+                    val mins = intent.seconds / 60
+                    val remSecs = intent.seconds % 60
+                    val durationLabel = when {
+                        mins > 0 && remSecs > 0 -> "$mins min $remSecs s"
+                        mins > 0 -> "$mins min"
+                        else -> "$remSecs s"
+                    }
+                    if (!intent.label.isNullOrBlank() && intent.label != "Recordatorio") {
+                        repo?.saveMemory(
+                            content = "Recordatorio: ${intent.label} (en $durationLabel)",
+                            topicKey = "reminder/${PhoneMemoryPolicy.normalize(intent.label).split(' ').take(3).joinToString("-").ifBlank { "timer" }}-${intent.seconds}",
+                            category = PhoneMemoryEntry.CATEGORY_NOTE,
+                            pinned = true,
+                        )
+                    }
+                    val cmd = PhoneCommand.SystemControl(
+                        id = "local-offline",
+                        expiresAt = null,
+                        action = SystemAction.TIMER,
+                        value = intent.seconds.toString(),
+                        label = intent.label,
+                    )
+                    commandExecutor?.let {
+                        val outcome = it.executeOwnerLocalCommand(cmd)
+                        if (outcome.ok) {
+                            val suffix = intent.label?.let { lbl -> " para «$lbl»" }.orEmpty()
+                            "Temporizador iniciado de $durationLabel$suffix."
+                        } else {
+                            OfflinePhoneActionPolicy.formatCommandOutcome(cmd, outcome)
+                        }
+                    }
+                }
+                is OfflineAssistantIntent.ScheduleEvent -> {
+                    val summaryText = "${if (intent.isReminder) "Recordatorio" else "Agenda"}: ${intent.title} (${intent.dateTimeLabel})"
+                    repo?.saveMemory(
+                        content = summaryText,
+                        topicKey = "reminder/${PhoneMemoryPolicy.normalize(intent.title).split(' ').take(3).joinToString("-").ifBlank { "evento" }}-${(intent.startMillis / 60_000L).toString(16)}",
+                        category = PhoneMemoryEntry.CATEGORY_NOTE,
+                        pinned = true,
+                    )
+                    val insertIntent = Intent(Intent.ACTION_INSERT).apply {
+                        data = CalendarContract.Events.CONTENT_URI
+                        putExtra(CalendarContract.Events.TITLE, intent.title)
+                        putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, intent.startMillis)
+                        putExtra(CalendarContract.EXTRA_EVENT_END_TIME, intent.endMillis)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    val opened = runCatching {
+                        context.applicationContext.startActivity(insertIntent)
+                        true
+                    }.getOrDefault(false)
+                    if (opened) {
+                        "Calendario abierto para confirmar «${intent.title}» (${intent.dateTimeLabel}); también quedó guardado en tu memoria local."
+                    } else {
+                        "Guardé «${intent.title}» (${intent.dateTimeLabel}) en tu memoria local de recordatorios."
+                    }
+                }
+            }
+        }
     }
 }
 

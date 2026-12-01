@@ -101,6 +101,7 @@ object PhoneCommandSummaries {
         is PhoneCommand.Shell -> command.operation.summary().take(MAX_TEXT_CHARS)
         is PhoneCommand.SystemControl -> when (command.action) {
             SystemAction.OPEN_URL -> "open-url"
+            SystemAction.MEDIA_SEARCH -> "media-search"
             SystemAction.VOLUME -> listOfNotNull("volume", command.stream, command.value)
                 .joinToString(" ")
                 .take(MAX_TEXT_CHARS)

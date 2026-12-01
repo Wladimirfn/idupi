@@ -73,6 +73,7 @@ class IdupiAccessibilityService : AccessibilityService() {
     private val bubbleOverlay by lazy {
         PhoneBubbleOverlay(
             service = this,
+            commandExecutor = executor,
             requestTemporarySession = ::requestSuggestionSession,
             endTemporarySession = ::endSuggestionSession,
         )
