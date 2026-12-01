@@ -11,6 +11,9 @@ import androidx.core.app.Person
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.calendar.CalendarReporting
 import com.idupi.app.data.health.HealthReporting
+import com.idupi.app.data.inbox.ai.OnDeviceAiAvailability
+import com.idupi.app.data.inbox.ai.OnDeviceAiProvider
+import com.idupi.app.data.inbox.ai.OnDeviceSummaryPolicy
 import com.idupi.app.data.inbox.chat.ChatTitleStore
 import com.idupi.app.data.inbox.quiet.QuietChannelManager
 import com.idupi.app.data.inbox.quiet.QuietNoticeDedupe
@@ -33,6 +36,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -128,6 +132,14 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     @Volatile
     private var quietAlerts = false
 
+    /** Phase 2 on-device offline AI toggle as last observed; inert on non-NPU phones. */
+    @Volatile
+    private var onDeviceOfflineAiEnabled = true
+
+    /** Debounced per-conversation offline NPU summarization jobs (Phase 2). */
+    private val localSummaryJobs = ConcurrentHashMap<String, Job>()
+    private val lastLocalSummarySignature = ConcurrentHashMap<String, String>()
+
     /** Latest captured text per Android notification key for O(1) cancel staleness checks. */
     private val latestTextByKey = ConcurrentHashMap<String, String>()
 
@@ -207,6 +219,8 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         // Notifications already in the shade are never re-posted by the system:
         // this scan is the only way they reach the PC.
         scope.launch { runInitialScan() }
+        // Probe on-device NPU/AICore availability once so offline fallback is warm.
+        scope.launch { OnDeviceAiProvider.gateway.refreshStatus() }
     }
 
     override fun onListenerDisconnected() {
@@ -221,6 +235,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         InboxCaptureDiagnostics.onListenerDisconnected()
         stopSettingsWatch()
         stopReminderLoop()
+        cancelLocalSummaryJobs()
         PhoneStatusReporting.stop()
         CalendarReporting.stop()
         super.onListenerDisconnected()
@@ -286,6 +301,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         InboxCaptureDiagnostics.onListenerDisconnected()
         stopSettingsWatch()
         stopReminderLoop()
+        cancelLocalSummaryJobs()
         pendingHandled.values.forEach { it.cancel() }
         pendingHandled.clear()
         latestTextByKey.clear()
@@ -330,9 +346,17 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         val groupKey = sbn.groupKey
         scope.launch {
             presentLocally(captured, groupKey)
-            if (upload(captured) == InboxUploadOutcome.ACCEPTED) {
-                drainRetries()
-                if (!captured.fromOwner && !captured.digestOnly) scheduleEnrichmentPoll()
+            when (upload(captured)) {
+                InboxUploadOutcome.ACCEPTED -> {
+                    drainRetries()
+                    if (!captured.fromOwner && !captured.digestOnly) scheduleEnrichmentPoll()
+                }
+                InboxUploadOutcome.QUEUED -> {
+                    if (!captured.fromOwner && !captured.digestOnly) {
+                        scheduleLocalAiSummary(captured)
+                    }
+                }
+                InboxUploadOutcome.DISCARDED -> Unit
             }
         }
     }
@@ -489,6 +513,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
                     silencedConversations = settings.silencedConversations
                     clearCaptured = settings.clearCapturedFromShade
                     quietAlerts = settings.quietAlertsEnabled
+                    onDeviceOfflineAiEnabled = settings.onDeviceOfflineAiEnabled
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -518,6 +543,92 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     private fun stopSettingsWatch() {
         settingsJob?.cancel()
         settingsJob = null
+    }
+
+    private fun cancelLocalSummaryJobs() {
+        localSummaryJobs.values.forEach { it.cancel() }
+        localSummaryJobs.clear()
+        lastLocalSummarySignature.clear()
+    }
+
+    /**
+     * Phase 2: when the PC is offline and this handset exposes Gemini Nano on
+     * NPU (AICore), debounce incoming notifications for the same conversation
+     * and summarize the stacked thread locally. Completely inert on devices
+     * without AICore/NPU or once the PC reconciles the conversation.
+     */
+    private fun scheduleLocalAiSummary(captured: CapturedMessage) {
+        if (!connected || !onDeviceOfflineAiEnabled) return
+        val gateway = OnDeviceAiProvider.gateway
+        val currentAvailability = gateway.state.value.availability
+        if (currentAvailability == OnDeviceAiAvailability.UNAVAILABLE) return
+
+        val conversationKey = inboxConversationKey(captured.app, captured.conversation)
+        val matchKey = InboxConversationNormalizer.matchKey(captured.app, captured.conversation)
+        localSummaryJobs.remove(matchKey)?.cancel()
+        localSummaryJobs[matchKey] = scope.launch {
+            try {
+                delay(OnDeviceSummaryPolicy.DEBOUNCE_MS)
+                if (!connected || !onDeviceOfflineAiEnabled) return@launch
+
+                val availability = if (gateway.state.value.availability == OnDeviceAiAvailability.UNKNOWN) {
+                    gateway.refreshStatus()
+                } else {
+                    gateway.state.value.availability
+                }
+                if (availability != OnDeviceAiAvailability.AVAILABLE) return@launch
+
+                val items = localNotices.conversationItems(conversationKey)
+                    .filter { it.state == InboxItemState.OPEN && it.text.isNotBlank() }
+                val newest = items.lastOrNull() ?: return@launch
+                // If the PC came back online during debounce and reconciled the newest
+                // message, skip local inference so the richer PC analysis wins.
+                if (!newest.isLocalNotice()) return@launch
+                if (isSilenced(captured)) return@launch
+
+                val signature = OnDeviceSummaryPolicy.conversationSignature(items)
+                if (!OnDeviceSummaryPolicy.shouldSummarizeOffline(
+                        enabled = onDeviceOfflineAiEnabled,
+                        availability = availability,
+                        messages = items,
+                        lastAnalyzedSignature = lastLocalSummarySignature[matchKey],
+                    )
+                ) {
+                    return@launch
+                }
+
+                val isChat = InboxAlertPolicy.isChatMessage(newest)
+                val appLabel = InboxApp.displayLabel(newest.appLabel, newest.app)
+                val result = gateway.analyzeConversation(
+                    conversation = newest.conversation,
+                    appLabel = appLabel,
+                    isGroup = items.any { it.isGroup },
+                    isChat = isChat,
+                    messages = items,
+                ) ?: return@launch
+
+                ensureActive()
+                val updated = localNotices.applyLocalAnalysis(
+                    itemId = newest.id,
+                    summary = result.summary,
+                    importance = result.importance,
+                    suggestedReply = result.suggestedReply,
+                )
+                if (updated != null) {
+                    if (lastLocalSummarySignature.size > MAX_LOCAL_SUMMARY_SIGNATURES) {
+                        lastLocalSummarySignature.clear()
+                    }
+                    lastLocalSummarySignature[matchKey] = signature
+                    InboxAlertHost.showSaved(updated, silencedConversations)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "local on-device summary failed: ${error.javaClass.simpleName}")
+            } finally {
+                coroutineContext[Job]?.let { localSummaryJobs.remove(matchKey, it) }
+            }
+        }
     }
 
     /**
@@ -1365,6 +1476,9 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
 
         /** T9: wait this long for an analysis that was still running. */
         private const val SELF_OPEN_WAIT_MILLIS = 5 * 60_000L
+
+        /** Bounded dedupe map for on-device offline summaries. */
+        private const val MAX_LOCAL_SUMMARY_SIGNATURES = 200
     }
 }
 

@@ -1206,11 +1206,31 @@ class RealIduPiClient : IduPiClient {
 
     // --- Phone bubble turns (phone-bubble T6) ---
 
-    override suspend fun startPhoneAgentTurn(text: String): PhoneAgentTurnStartResult =
+    override suspend fun startPhoneAgentTurn(
+        text: String,
+        conversationId: String?,
+        compactedSummary: String?,
+        memoryContext: String?,
+    ): PhoneAgentTurnStartResult =
         try {
             val turn = send(HttpMethod.Post, "/api/v1/phone/agent/turns") {
                 contentType(ContentType.Application.Json)
-                setBody(PhoneAgentTurnPayload(text = text))
+                setBody(
+                    PhoneAgentTurnPayload(
+                        text = text,
+                        conversationId = conversationId?.takeIf { it.isNotBlank() },
+                        compactedSummary = compactedSummary?.takeIf { it.isNotBlank() },
+                        memoryContext = memoryContext?.takeIf { it.isNotBlank() },
+                    ),
+                )
+                // Enqueueing a turn returns immediately when the PC is reachable;
+                // a tight connect timeout lets offline bubble AI take over fast
+                // when the PC is off or unreachable.
+                timeout {
+                    connectTimeoutMillis = 4_000
+                    requestTimeoutMillis = 8_000
+                    socketTimeoutMillis = 8_000
+                }
             }.body<PhoneAgentTurnEnvelope>().turn
             PhoneAgentTurnStartResult.Started(turn)
         } catch (cancelled: CancellationException) {
@@ -1219,12 +1239,11 @@ class RealIduPiClient : IduPiClient {
             when (rejected.statusCode) {
                 400, 413 -> PhoneAgentTurnStartResult.Invalid()
                 503 -> PhoneAgentTurnStartResult.Unavailable()
-                else -> PhoneAgentTurnStartResult.Failure()
+                else -> PhoneAgentTurnStartResult.Failure(networkError = false)
             }
         } catch (error: Exception) {
-            // The PC may be off or the token stale: the bubble shows the
-            // connection copy and lets the owner retry.
-            PhoneAgentTurnStartResult.Failure()
+            // The PC may be off or the phone offline: eligible for local on-device AI fallback.
+            PhoneAgentTurnStartResult.Failure(networkError = true)
         }
 
     override suspend fun getPhoneAgentTurn(id: String, waitSeconds: Int): PhoneAgentTurn {
@@ -1258,9 +1277,14 @@ private data class ApplySddProfilePayload(val profileId: String)
 @Serializable
 private data class PhoneApprovalDecisionPayload(val decision: String)
 
-/** `POST /api/v1/phone/agent/turns` body (phone-bubble T6). */
+/** `POST /api/v1/phone/agent/turns` body (phone-bubble T6 + Phase 2 memory/compaction). */
 @Serializable
-private data class PhoneAgentTurnPayload(val text: String)
+private data class PhoneAgentTurnPayload(
+    val text: String,
+    val conversationId: String? = null,
+    val compactedSummary: String? = null,
+    val memoryContext: String? = null,
+)
 
 /** The approval decision route wraps the updated approval. */
 @Serializable

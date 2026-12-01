@@ -303,7 +303,12 @@ interface IduPiClient {
      * configured agent cannot run phone turns; all three are typed values here
      * so the bubble shows copy instead of a stack trace.
      */
-    suspend fun startPhoneAgentTurn(text: String): PhoneAgentTurnStartResult
+    suspend fun startPhoneAgentTurn(
+        text: String,
+        conversationId: String? = null,
+        compactedSummary: String? = null,
+        memoryContext: String? = null,
+    ): PhoneAgentTurnStartResult
 
     /**
      * Long-polls one turn. The server holds the request until the status, the

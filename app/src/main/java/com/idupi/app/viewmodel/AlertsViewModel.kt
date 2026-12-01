@@ -7,6 +7,10 @@ import androidx.lifecycle.viewModelScope
 import com.idupi.app.IduPiApp
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.inbox.AlertOpener
+import com.idupi.app.data.inbox.InboxAlertPolicy
+import com.idupi.app.data.inbox.ai.OnDeviceAiAvailability
+import com.idupi.app.data.inbox.ai.OnDeviceAiGateway
+import com.idupi.app.data.inbox.ai.OnDeviceAiProvider
 import com.idupi.app.data.inbox.InboxConversationGroup
 import com.idupi.app.data.inbox.InboxConversationGroups
 import com.idupi.app.data.inbox.InboxLocalNoticeState
@@ -15,6 +19,7 @@ import com.idupi.app.data.inbox.InboxLocalNoticesProvider
 import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.inbox.InboxClosePolicy
 import com.idupi.app.data.inbox.InboxConversationClosures
+import com.idupi.app.data.inbox.InboxConversationNormalizer
 import com.idupi.app.data.inbox.InboxNotificationStack
 import com.idupi.app.data.inbox.InboxReadyReply
 import com.idupi.app.data.inbox.ReadySuggestionPolicy
@@ -100,6 +105,7 @@ class AlertsViewModel(
         PhoneApprovals.refreshPending()
     },
     private val localNotices: InboxLocalNotices? = InboxLocalNoticesProvider.getOrNull(),
+    private val onDeviceAi: OnDeviceAiGateway? = OnDeviceAiProvider.getOrNull(),
 ) : ViewModel() {
 
     private val client get() = clientSource.client
@@ -843,20 +849,74 @@ class AlertsViewModel(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to request digest for $key", e)
-            // Inline failure on the card, not a global error: the owner can
-            // press Reintentar without losing the rest of the list.
-            _digests.update {
-                it + (key to InboxDigest(
-                    app = group.app,
-                    conversation = group.conversation,
-                    itemCount = group.count,
-                    status = InboxDigestStatus.FAILED,
-                    error = "No se pudo resumir la conversación: ${e.localizedMessage}"
-                ))
+            val localDigest = tryOfflineOnDeviceDigest(group)
+            if (localDigest != null) {
+                _digests.update { it + (key to localDigest) }
+            } else {
+                // Inline failure on the card, not a global error: the owner can
+                // press Reintentar without losing the rest of the list.
+                _digests.update {
+                    it + (key to InboxDigest(
+                        app = group.app,
+                        conversation = group.conversation,
+                        itemCount = group.count,
+                        status = InboxDigestStatus.FAILED,
+                        error = "No se pudo resumir la conversación: ${e.localizedMessage}"
+                    ))
+                }
             }
         } finally {
             _requestingDigests.update { it - key }
         }
+    }
+
+    /**
+     * Phase 2 offline fallback: when the PC server cannot be reached and this
+     * handset exposes on-device Gemini Nano on NPU, summarize the conversation
+     * locally so "Resumir ahora" still works away from the PC.
+     */
+    private suspend fun tryOfflineOnDeviceDigest(group: InboxConversationGroup): InboxDigest? {
+        val gateway = onDeviceAi ?: return null
+        val settings = runCatching { settingsRepository.inboxSettings.first() }.getOrNull() ?: return null
+        if (!settings.onDeviceOfflineAiEnabled) return null
+        val normalizedKey = InboxConversationNormalizer.normalizeCompositeKey(group.conversationKey)
+        val silenced = group.conversationKey in settings.silencedConversations ||
+            settings.silencedConversations.any {
+                InboxConversationNormalizer.normalizeCompositeKey(it) == normalizedKey
+            }
+        if (silenced) return null
+        val availability = if (gateway.state.value.availability == OnDeviceAiAvailability.UNKNOWN) {
+            gateway.refreshStatus()
+        } else {
+            gateway.state.value.availability
+        }
+        if (availability != OnDeviceAiAvailability.AVAILABLE) return null
+        val orderedChronological = group.items.reversed()
+        val newest = group.newestItem
+        val result = gateway.analyzeConversation(
+            conversation = group.conversation,
+            appLabel = InboxApp.displayLabel(group.appLabel, group.app),
+            isGroup = group.isGroup,
+            isChat = InboxAlertPolicy.isChatMessage(newest),
+            messages = orderedChronological,
+        ) ?: return null
+        if (newest.isLocalNotice()) {
+            localNotices?.applyLocalAnalysis(
+                itemId = newest.id,
+                summary = result.summary,
+                importance = result.importance,
+                suggestedReply = result.suggestedReply,
+            )
+        }
+        return InboxDigest(
+            app = group.app,
+            conversation = group.conversation,
+            itemCount = group.count,
+            summary = result.summary,
+            suggestedReply = result.suggestedReply,
+            importance = result.importance,
+            status = InboxDigestStatus.READY,
+        )
     }
 
     private fun removeDigest(conversationKey: String) {

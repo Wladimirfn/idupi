@@ -77,8 +77,11 @@ sealed interface PhoneAgentTurnStartResult {
         val message: String = MESSAGE_UNAVAILABLE,
     ) : PhoneAgentTurnStartResult
 
-    /** Anything else: unreachable PC, bad token, unexpected status. */
-    data class Failure(val message: String = MESSAGE_CONNECTION) : PhoneAgentTurnStartResult
+    /** Anything else: unreachable PC (`networkError = true`), or bad token/HTTP status (`networkError = false`). */
+    data class Failure(
+        val message: String = MESSAGE_CONNECTION,
+        val networkError: Boolean = true,
+    ) : PhoneAgentTurnStartResult
 
     companion object {
         const val MESSAGE_INVALID = "Escribe un pedido de hasta 2000 caracteres."

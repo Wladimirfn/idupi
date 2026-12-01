@@ -254,6 +254,7 @@ enum class SystemAction(val wire: String) {
     VOLUME("volume"),
     RINGER("ringer"),
     MEDIA("media"),
+    MEDIA_SEARCH("media-search"),
     OPEN_URL("open-url"),
     ALARM("alarm"),
     TIMER("timer"),

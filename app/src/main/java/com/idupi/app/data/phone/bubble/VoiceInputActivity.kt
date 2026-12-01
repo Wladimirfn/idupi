@@ -53,7 +53,7 @@ class VoiceInputActivity : ComponentActivity() {
             fail()
             return
         }
-        val language = VoiceInputContract.resolveLanguage(Locale.getDefault().toLanguageTag())
+        val language = VoiceInputContract.resolveOnDeviceLanguage(Locale.getDefault().toLanguageTag())
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,

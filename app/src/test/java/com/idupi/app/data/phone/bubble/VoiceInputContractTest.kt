@@ -68,6 +68,24 @@ class VoiceInputContractTest {
     }
 
     @Test
+    fun `on-device SODA language maps Latin American Spanish to es-US and prefers installed Spanish pack`() {
+        assertEquals("es-US", VoiceInputContract.resolveOnDeviceLanguage("es-CL"))
+        assertEquals("es-US", VoiceInputContract.resolveOnDeviceLanguage("es-US"))
+        assertEquals("es-US", VoiceInputContract.resolveOnDeviceLanguage("es-MX"))
+        assertEquals("es-ES", VoiceInputContract.resolveOnDeviceLanguage("es-ES"))
+        assertEquals("es-US", VoiceInputContract.resolveOnDeviceLanguage(null))
+        assertEquals("en-US", VoiceInputContract.resolveOnDeviceLanguage("en-US"))
+        assertEquals(
+            "es-ES",
+            VoiceInputContract.resolveOnDeviceLanguage("es-CL", installedLanguages = listOf("en-US", "es-ES")),
+        )
+        assertEquals(
+            "es-US",
+            VoiceInputContract.resolveOnDeviceLanguage("es-CL", installedLanguages = listOf("es-ES", "es-US")),
+        )
+    }
+
+    @Test
     fun `the failure copy is the agreed neutral Spanish sentence`() {
         assertEquals(
             "No se pudo usar el dictado. Escribe tu pedido.",

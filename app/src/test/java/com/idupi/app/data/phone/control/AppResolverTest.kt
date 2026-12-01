@@ -67,4 +67,48 @@ class AppResolverTest {
         assertNull(AppResolver.resolve("   ", apps))
         assertNull(AppResolver.resolve("", apps))
     }
+
+    @Test
+    fun `matches accented Spanish labels and common Spanish app synonyms without weakening ambiguity checks`() {
+        val localizedApps = apps + listOf(
+            LaunchableApp("com.sec.android.app.camera", "Cámara"),
+            LaunchableApp("com.sec.android.gallery3d", "Galería"),
+            LaunchableApp("com.android.settings", "Settings"),
+            LaunchableApp("com.spotify.music", "Spotify"),
+            LaunchableApp("com.google.android.apps.maps", "Maps"),
+            LaunchableApp("com.samsung.android.app.notes", "Samsung Notes"),
+            LaunchableApp("com.sec.android.app.clockpackage", "Reloj"),
+        )
+
+        assertEquals(
+            LaunchableApp("com.sec.android.app.camera", "Cámara"),
+            AppResolver.resolve("camara", localizedApps),
+        )
+        assertEquals(
+            LaunchableApp("com.sec.android.gallery3d", "Galería"),
+            AppResolver.resolve("galeria", localizedApps),
+        )
+        assertEquals(
+            LaunchableApp("com.android.settings", "Settings"),
+            AppResolver.resolve("ajustes", localizedApps),
+        )
+        assertEquals(
+            LaunchableApp("com.spotify.music", "Spotify"),
+            AppResolver.resolve("musica", localizedApps),
+        )
+        assertEquals(
+            LaunchableApp("com.google.android.apps.maps", "Maps"),
+            AppResolver.resolve("mapa", localizedApps),
+        )
+        assertEquals(
+            LaunchableApp("com.samsung.android.app.notes", "Samsung Notes"),
+            AppResolver.resolve("bloc de notas", localizedApps),
+        )
+        assertEquals(
+            LaunchableApp("com.sec.android.app.clockpackage", "Reloj"),
+            AppResolver.resolve("cronometro", localizedApps),
+        )
+        // Ambiguous partial match must still refuse.
+        assertNull(AppResolver.resolve("whats", localizedApps))
+    }
 }

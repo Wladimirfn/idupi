@@ -104,6 +104,35 @@ Sobre la respuesta automática:
 1. Quítale el silencio en la app original.
 2. En IDUPI, márcalo como **"Silenciar en el teléfono (seguir leyendo)"**. IDUPI guarda cada mensaje y borra la notificación al instante.
 
+### 3b. IA en el dispositivo, modelos descargables y asistente offline (Plug & Play)
+
+Esta función permite que IDUPI resuma alertas apiladas y responda en la burbuja **sin internet ni conexión a la PC**.
+
+1. Entra a **Ajustes > ALERTAS** y activa **IA en el dispositivo (offline)**.
+2. Elige el modelo que mejor calce con la RAM de tu teléfono:
+
+   | Modelo | Tamaño | RAM mínima | Uso recomendado |
+   |---|---|---|---|
+   | **Rápido · Qwen 3 0.6B** | ~586 MB | 6 GB | Resúmenes rápidos en teléfonos de 6 GB |
+   | **Equilibrado · Qwen 2.5 1.5B** | ~1.2 GB | 6 GB | Equilibrio entre velocidad y calidad |
+   | **Pro · Qwen 3 4B** *(recomendado)* | ~2.5 GB | 8 GB | Mejor asistente diario en español, memoria y conversación |
+   | **Pro · Gemma 4 E4B** | ~3.4 GB | 10 GB | Máximo razonamiento offline en teléfonos de 10–12 GB+ |
+
+3. Toca **Descargar** (recomendado con Wi-Fi). IDUPI verifica automáticamente el SHA-256 al terminar; no necesitas cuenta ni token de Hugging Face.
+4. Toca **Probar resumen offline** para confirmar que el motor local (GPU/CPU) responde en tu equipo. La primera carga en frío de un modelo 4B puede tardar 15–40 segundos mientras compila shaders en GPU; las siguientes respuestas son rápidas.
+5. **Borrar modelos que no uses:** en la sección **Modelos descargados en este teléfono** (dentro de la misma tarjeta) puedes tocar **Borrar** en cualquier modelo y confirmar para recuperar inmediatamente el almacenamiento.
+6. **Dictado por voz 100 % offline (opcional pero recomendado):** en tu teléfono entra a *Ajustes > Administración general > Entrada de voz de Google > Reconocimiento de voz sin conexión* y descarga **Español**. Así el botón **Dictar** de la burbuja funcionará incluso en modo avión.
+
+**Qué puedes pedirle a la burbuja sin conexión:**
+
+- **Mapas e indicaciones:** *"abre el mapa"*, *"llévame a Costanera Center"*, *"dame indicaciones para ir al aeropuerto"*, *"busca farmacia en el mapa"* (si tienes mapas offline descargados en Google Maps, navega sin señal).
+- **Alarmas, temporizadores y cronómetro:** *"despiértame en 30 minutos"*, *"despiértame a las 7:30"*, *"pon una alarma a las 8 de la noche"*, *"pon un cronómetro"*.
+- **Recordatorios y agenda:** *"recuérdame sacar el pan en 20 minutos"* (temporizador real + memoria), *"recuérdame ir al médico mañana a las 10:30"*, *"agenda reunión el viernes a las 3 de la tarde"* (abre Calendario prellenado + guarda en memoria), *"¿qué recordatorios tengo?"*.
+- **Bloc de notas local:** *"guarda en mi bloc de notas..."*, *"toma una nota..."*, *"muestra mis notas"*.
+- **Grabador de voz offline:** *"activa el grabador"*, *"corta la grabación"* o toca el banner rojo **Detener** en la burbuja. Los clips `.m4a` quedan en `Música/IDUPI-Grabaciones`.
+- **Memoria persistente entre chats:** lo que le pides recordar (por ejemplo *"recuerda que mi auto es..."*) se conserva aunque abras una **nueva conversación (`+`)**. También puedes preguntarle directo *"¿recuerdas qué auto tengo?"* o *"¿cómo me llamo?"*.
+- **Control local del teléfono y respuestas habladas:** subir/bajar volumen, brillo, Wi-Fi, Bluetooth, linterna, abrir apps, cambiar canción y botón de altavoz en cada respuesta.
+
 ### 4. Asistente del teléfono (control desde el PC)
 
 En **Ajustes > ASISTENTE DEL TELÉFONO**:
@@ -222,6 +251,11 @@ Desde ahí, el servidor lee Huawei Health cada 3 horas y reconecta solo, usando 
 | `adb mdns services` no muestra el teléfono | Muchas redes domésticas bloquean el descubrimiento automático | Usa la IP y el puerto que muestra el teléfono, como en el paso 7 |
 | La lectura de Huawei falla con `app_not_visible` | La app tardó en abrir en la pantalla escondida | Repite `health refresh --wait`. El lector ya reintenta 3 veces |
 | La IP que muestra Depuración inalámbrica empieza con `100.` | Es la IP de Tailscale | Sirve igual. También puedes usar la IP local de la Wi-Fi |
+| No me deja descargar un modelo `Pro 4B` | El teléfono tiene menos RAM del mínimo seguro (8 GB para Qwen 3 4B, 10 GB para Gemma 4 E4B) | Elige `Equilibrado · Qwen 2.5 1.5B` o `Rápido · Qwen 3 0.6B` para evitar cierres por memoria |
+| La primera respuesta offline de un modelo 4B tarda 20–40 s | Compilación inicial de shaders GPU de LiteRT-LM en el primer uso | Es normal solo en la primera carga; las respuestas siguientes son inmediatas |
+| El dictado falla sin internet | Falta el paquete de idioma offline del reconocedor del sistema | Descarga **Español** en *Ajustes del teléfono > Entrada de voz de Google > Reconocimiento de voz sin conexión* |
+| Quiero liberar espacio de modelos descargados | Quedaron pesos `.litertlm` de modelos anteriores | Entra a **Ajustes > ALERTAS > Modelos descargados en este teléfono** y toca **Borrar** en el modelo que no necesites |
+| El grabador dice que falta permiso de micrófono | No se ha concedido `RECORD_AUDIO` a IDUPI | Concede el permiso de micrófono en *Ajustes del teléfono > Apps > IDUPI > Permisos* o toca **Dictar** una vez para autorizarlo |
 
 ## Privacidad
 

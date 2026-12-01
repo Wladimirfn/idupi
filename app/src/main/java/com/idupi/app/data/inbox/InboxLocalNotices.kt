@@ -4,6 +4,7 @@ import android.util.AtomicFile
 import com.idupi.app.IduPiApp
 import com.idupi.app.domain.model.InboxItem
 import com.idupi.app.domain.model.InboxItemState
+import com.idupi.app.domain.model.InboxItemStatus
 import java.io.File
 import java.io.FileNotFoundException
 import java.security.MessageDigest
@@ -18,6 +19,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 private const val LOCAL_PREFIX = "local:"
+internal const val LOCAL_AI_CATEGORY = "on_device"
 private const val MAX_NOTICES = 500
 private const val MAX_DISMISSED = 4096
 private const val MAX_CAPTURE_KEY = 400
@@ -174,6 +176,38 @@ class InboxLocalNotices(private val storage: InboxLocalNoticeStorage) {
     suspend fun dismiss(items: List<InboxItem>): InboxLocalNoticeState = mutex.withLock {
         val before = read()
         save(before, before.without(items))
+    }
+
+    /**
+     * Attaches an on-device offline AI analysis to a still-local notice.
+     * Never overwrites a notice that was already dismissed or reconciled with
+     * the PC server's richer item.
+     */
+    suspend fun applyLocalAnalysis(
+        itemId: String,
+        summary: String,
+        importance: String?,
+        suggestedReply: String,
+    ): InboxLocalNoticeState? = mutex.withLock {
+        if (itemId.isBlank() || summary.isBlank()) return@withLock null
+        val before = read()
+        var matched = false
+        val updated = before.items.map { item ->
+            if (item.id == itemId && item.isLocalNotice() && !before.isDismissed(item)) {
+                matched = true
+                item.copy(
+                    status = InboxItemStatus.READY,
+                    summary = summary.trim(),
+                    importance = importance?.takeIf { it.isNotBlank() } ?: item.importance,
+                    suggestedReply = suggestedReply.trim(),
+                    category = LOCAL_AI_CATEGORY,
+                )
+            } else {
+                item
+            }
+        }
+        if (!matched) return@withLock null
+        save(before, before.copy(items = updated))
     }
 
     private fun InboxLocalNoticeState.without(rows: List<InboxItem>): InboxLocalNoticeState {

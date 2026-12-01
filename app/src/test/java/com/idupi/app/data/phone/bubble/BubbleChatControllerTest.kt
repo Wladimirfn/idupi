@@ -3,11 +3,15 @@ package com.idupi.app.data.phone.bubble
 import com.idupi.app.FakeClientSource
 import com.idupi.app.FakeIduPiClient
 import com.idupi.app.data.phone.approval.OwnerTurnRegistry
+import com.idupi.app.data.phone.memory.ConversationTurn
+import com.idupi.app.data.phone.memory.PhoneMemoryRepository
 import com.idupi.app.domain.model.PhoneAgentTurn
 import com.idupi.app.domain.model.PhoneAgentTurnStartResult
 import com.idupi.app.domain.model.PhoneAgentTurnStatus
 import com.idupi.app.domain.model.PhoneAgentTurnStep
+import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -16,6 +20,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -592,6 +597,178 @@ class BubbleChatControllerTest {
                 it.role == BubbleMessageRole.ERROR && it.text == "El agente no pudo entrar."
             },
         )
+    }
+
+    @Test
+    fun `offline AI fallback answers dictated or typed request when PC is unreachable`() = runTest {
+        var offlinePrompt: String? = null
+        val controller = BubbleChatController(
+            clientSource = FakeClientSource(fake),
+            scope = this,
+            pollWaitSeconds = 25,
+            retryDelayMillis = 2_000L,
+            isOfflineAiReady = { true },
+            offlineResponder = { prompt ->
+                offlinePrompt = prompt
+                "Tienes un mensaje reciente de Ana preguntando por las 7."
+            },
+        )
+        fake.phoneTurnStartResults.addLast(PhoneAgentTurnStartResult.Failure())
+
+        controller.send("¿Quién me escribió?")
+        advanceUntilIdle()
+
+        assertEquals("¿Quién me escribió?", offlinePrompt)
+        val state = controller.state.value
+        assertEquals(BubbleChatPhase.DONE, state.phase)
+        assertFalse(state.canRetry)
+        assertEquals(
+            listOf(
+                BubbleChatMessage(BubbleMessageRole.OWNER, "¿Quién me escribió?"),
+                BubbleChatMessage(BubbleMessageRole.STEP, BubbleChatController.MESSAGE_OFFLINE_FALLBACK),
+                BubbleChatMessage(
+                    BubbleMessageRole.ANSWER,
+                    "Tienes un mensaje reciente de Ana preguntando por las 7.",
+                ),
+            ),
+            state.messages,
+        )
+    }
+
+    @Test
+    fun `offline AI fallback is skipped on server Invalid and falls back to error when local AI returns null`() = runTest {
+        var invoked = false
+        val invalidController = BubbleChatController(
+            clientSource = FakeClientSource(fake),
+            scope = this,
+            isOfflineAiReady = { true },
+            offlineResponder = {
+                invoked = true
+                "No debe correr"
+            },
+        )
+        fake.phoneTurnStartResults.addLast(PhoneAgentTurnStartResult.Invalid())
+        invalidController.send("hola")
+        advanceUntilIdle()
+        assertFalse(invoked)
+        assertEquals(BubbleChatPhase.FAILED, invalidController.state.value.phase)
+
+        fake.phoneTurnStartResults.addLast(PhoneAgentTurnStartResult.Failure(networkError = false))
+        invalidController.send("hola con error 401")
+        advanceUntilIdle()
+        assertFalse(invoked)
+        assertEquals(BubbleChatPhase.FAILED, invalidController.state.value.phase)
+
+        val nullLocalController = BubbleChatController(
+            clientSource = FakeClientSource(fake),
+            scope = this,
+            isOfflineAiReady = { true },
+            offlineResponder = { null },
+        )
+        fake.phoneTurnStartResults.addLast(PhoneAgentTurnStartResult.Failure())
+        nullLocalController.send("hola offline")
+        advanceUntilIdle()
+        assertEquals(BubbleChatPhase.FAILED, nullLocalController.state.value.phase)
+        assertTrue(nullLocalController.state.value.canRetry)
+    }
+
+    @Test
+    fun `persists shared memory across online PC and offline turns and handles new conversation boundary`() = runTest {
+        val dir = Files.createTempDirectory("idupi-bubble-memory-test").toFile()
+        try {
+            val file = File(dir, "state.json")
+            var clock = 10_000L
+            var seq = 0
+            val repo = PhoneMemoryRepository(
+                storageFile = file,
+                nowMillis = { clock.also { clock += 1_000L } },
+                idGenerator = { "id${++seq}" },
+            )
+            val controller = BubbleChatController(
+                clientSource = FakeClientSource(fake),
+                scope = this,
+                isOfflineAiReady = { true },
+                offlineResponder = { "Respuesta local sobre tu Suzuki." },
+                memoryRepository = repo,
+            )
+
+            // Explicit memory save runs locally without touching the PC server.
+            controller.send("Recuerda que mi auto es un Suzuki Celerio 2023")
+            advanceUntilIdle()
+            assertTrue(fake.startedPhoneTurns.isEmpty())
+            assertEquals(BubbleChatPhase.DONE, controller.state.value.phase)
+            assertTrue(controller.state.value.messages.last().text.contains("Guardado en memoria"))
+
+            // Online PC turn receives conversationId + relevant memoryContext and records SOURCE_PC.
+            val conv1 = repo.conversationId()
+            fake.phoneTurnStartResults.addLast(
+                PhoneAgentTurnStartResult.Started(
+                    turn(status = PhoneAgentTurnStatus.QUEUED, text = "Dame consejos de mantención para mi auto"),
+                ),
+            )
+            fake.phoneTurnPollHandlers.addLast { _, _ ->
+                turn(
+                    status = PhoneAgentTurnStatus.DONE,
+                    text = "Dame consejos de mantención para mi auto",
+                    answer = "Para tu Suzuki Celerio 2023 revisa aceite y neumáticos.",
+                )
+            }
+            controller.send("Dame consejos de mantención para mi auto")
+            advanceUntilIdle()
+            assertEquals(conv1, fake.lastPhoneTurnConversationId)
+            assertTrue(fake.lastPhoneTurnMemoryContext?.contains("Suzuki Celerio 2023") == true)
+            assertEquals(ConversationTurn.SOURCE_PC, repo.snapshot().conversation.turns.last().source)
+
+            // Offline fallback records SOURCE_OFFLINE into the same conversation.
+            fake.phoneTurnStartResults.addLast(PhoneAgentTurnStartResult.Failure())
+            controller.send("Dame un poema del Suzuki")
+            advanceUntilIdle()
+            assertEquals(2, repo.snapshot().conversation.turns.size)
+            assertEquals(ConversationTurn.SOURCE_OFFLINE, repo.snapshot().conversation.turns.last().source)
+
+            // A fresh controller restores persisted turns on restart.
+            val restarted = BubbleChatController(
+                clientSource = FakeClientSource(fake),
+                scope = this,
+                memoryRepository = PhoneMemoryRepository(file),
+            )
+            assertEquals(4, restarted.state.value.messages.size)
+            assertEquals("Respuesta local sobre tu Suzuki.", restarted.state.value.messages.last().text)
+
+            // Starting a new conversation clears messages & rotates conversationId off Main, keeping memory.
+            controller.startNewConversation()
+            advanceUntilIdle()
+            assertTrue(controller.state.value.messages.isEmpty())
+            assertNotEquals(conv1, repo.conversationId())
+            controller.send("¿Qué recuerdas de mi auto?")
+            advanceUntilIdle()
+            assertTrue(controller.state.value.messages.last().text.contains("Suzuki Celerio 2023"))
+
+            // Unmatched recall query reports "No encontré" instead of dumping unrelated memories.
+            controller.send("¿Qué recuerdas de planeta marte?")
+            advanceUntilIdle()
+            assertTrue(controller.state.value.messages.last().text.contains("No encontré recuerdos"))
+
+            // PC agent MEMORIA: line is stripped from visible bubble reply and saved into persistent phone memory.
+            fake.phoneTurnStartResults.addLast(
+                PhoneAgentTurnStartResult.Started(turn(status = PhoneAgentTurnStatus.QUEUED, text = "Me cambié a un taller nuevo")),
+            )
+            fake.phoneTurnPollHandlers.addLast { _, _ ->
+                turn(
+                    status = PhoneAgentTurnStatus.DONE,
+                    text = "Me cambié a un taller nuevo",
+                    answer = "Anotado para tus próximas mantenciones.\nMEMORIA: Su taller favorito queda en Providencia",
+                )
+            }
+            controller.send("Me cambié a un taller nuevo")
+            advanceUntilIdle()
+            val lastBubble = controller.state.value.messages.last().text
+            assertEquals("Anotado para tus próximas mantenciones.", lastBubble)
+            assertFalse(lastBubble.contains("MEMORIA:"))
+            assertTrue(repo.recallMemories("Providencia").isNotEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     private companion object {

@@ -54,7 +54,16 @@ data class InboxSettings(
      * audible notice. OFF by default: it changes another app's settings and
      * needs the advanced phone access, so the owner opts in explicitly.
      */
-    val quietAlertsEnabled: Boolean = false
+    val quietAlertsEnabled: Boolean = false,
+    /**
+     * Phase 2 on-device offline AI: when the PC is unreachable and the phone
+     * exposes AICore / Gemini Nano or LiteRT-LM on capable hardware, summarize
+     * stacked alerts locally. Defaults ON and stays an inert no-op on handsets
+     * without compatible hardware.
+     */
+    val onDeviceOfflineAiEnabled: Boolean = true,
+    /** Selected LiteRT-LM model preset id (e.g. `qwen25_15b` quality vs `qwen3_06b` fast). */
+    val onDeviceAiModelId: String = DEFAULT_ON_DEVICE_AI_MODEL_ID,
 ) {
 
     companion object {
@@ -62,6 +71,7 @@ data class InboxSettings(
         const val DEFAULT_AUTO_REPLY_DELAY_MINUTES = 30
         const val DEFAULT_AUTO_REPLY_TEMPLATE =
             "Hola, en este momento no puedo responder. Te contesto apenas pueda."
+        const val DEFAULT_ON_DEVICE_AI_MODEL_ID = "qwen25_15b"
 
         /** The only levels the reminder policy understands, lowest last. */
         val REMIND_MIN_IMPORTANCES = listOf(InboxImportance.HIGH, InboxImportance.MEDIUM)

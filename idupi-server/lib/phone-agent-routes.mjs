@@ -20,7 +20,11 @@ import {
     TURN_ID_PATTERN,
     TURN_TERMINAL_STATUSES,
 } from "./phone-agent-turns.mjs";
-import { DEFAULT_PHONE_TURN_TIMEOUT_MS } from "./phone-agent.mjs";
+import {
+    DEFAULT_PHONE_TURN_TIMEOUT_MS,
+    MAX_COMPACTED_SUMMARY_CHARS,
+    MAX_MEMORY_CONTEXT_CHARS,
+} from "./phone-agent.mjs";
 
 const PREFIX = "/api/v1/phone/agent/turns";
 const DEFAULT_MAX_JSON_BYTES = 64 * 1024;
@@ -146,6 +150,10 @@ export function createPhoneAgentRoutes({
     // It is memory-only like the queue: a turn never resumes after a restart.
     const turnContexts = new Map();
 
+    // Unified phone memory + rolling compaction context forwarded by the phone
+    // for this turn (memory-only, never persisted inside turn records).
+    const turnMemoryContexts = new Map();
+
     function runnerConfig() {
         try {
             const config = getConfig();
@@ -178,6 +186,8 @@ export function createPhoneAgentRoutes({
             // grant was already revoked by the supersede that cancelled it.
             if (!queued || queued.status !== "queued") {
                 turnGrants?.revoke(id);
+                turnContexts.delete(id);
+                turnMemoryContexts.delete(id);
                 return;
             }
 
@@ -188,16 +198,23 @@ export function createPhoneAgentRoutes({
                 store.addStep(id, { kind: "started", summary: "Pedido iniciado" });
 
                 const grant = turnGrants?.secretFor(id) ?? null;
+                const alertContext = turnContexts.get(id) ?? null;
+                const memory = turnMemoryContexts.get(id) ?? null;
+                turnContexts.delete(id);
+                turnMemoryContexts.delete(id);
                 const answer = await runner.runPhoneTurn(runnerConfig(), {
                     text: queued.text,
                     // T4c: earlier turns let a confirmation ("sí, todas menos
-                    // X") resolve against the proposal the owner saw. The store
-                    // is newest-first; the prompt selects the last 3 within
-                    // 15 minutes and excludes this turn by id.
+                    // X") resolve against the proposal the owner saw. When the
+                    // phone sends a conversationId, turns are scoped strictly
+                    // to that thread so "+ Nueva conversación" resets cleanly.
                     currentTurnId: id,
+                    conversationId: queued.conversationId ?? null,
+                    compactedSummary: memory?.compactedSummary ?? null,
+                    memoryContext: memory?.memoryContext ?? null,
                     recentTurns: store.list({ limit: 20 }),
                     // alert-actions T1: the alert a voice/alert turn came from.
-                    alertContext: turnContexts.get(id) ?? null,
+                    alertContext,
                     signal: controller.signal,
                     grant,
                     onStep: (step) => {
@@ -234,11 +251,13 @@ export function createPhoneAgentRoutes({
                 turnGrants?.revoke(id);
                 controllers.delete(id);
                 turnContexts.delete(id);
+                turnMemoryContexts.delete(id);
             }
         } catch {
             // Fire-and-forget: one broken turn must never stall the queue.
             turnGrants?.revoke(id);
             turnContexts.delete(id);
+            turnMemoryContexts.delete(id);
         }
     }
 
@@ -250,7 +269,13 @@ export function createPhoneAgentRoutes({
      * @param {{ text?: string, context?: object | null }} input
      * @returns {object} the queued turn
      */
-    function beginTurn({ text, context = null } = {}) {
+    function beginTurn({
+        text,
+        context = null,
+        conversationId = null,
+        compactedSummary = null,
+        memoryContext = null,
+    } = {}) {
         const normalized = typeof text === "string" ? text.trim() : "";
         if (normalized.length === 0) {
             throw typedError("INVALID_TEXT", "text is required");
@@ -274,20 +299,42 @@ export function createPhoneAgentRoutes({
         const active = store.findActive();
         if (active) {
             const wasRunning = active.status === "running";
-            store.cancel(active.id);
-            if (wasRunning) controllers.get(active.id)?.abort();
-            turnGrants?.revoke(active.id);
+            turnContexts.delete(active.id);
+            turnMemoryContexts.delete(active.id);
+            try {
+                store.cancel(active.id);
+            } finally {
+                if (wasRunning) controllers.get(active.id)?.abort();
+                turnGrants?.revoke(active.id);
+            }
             log?.info?.(`[phone] turn ${active.id} cancelled`);
         }
 
-        const turn = store.create({ text: normalized, agent: String(config.agent ?? "") });
+        const turn = store.create({
+            text: normalized,
+            agent: String(config.agent ?? ""),
+            conversationId,
+        });
+
+        // Mint the per-turn secret before storing memory-only context or
+        // enqueueing: if issue() throws, no map entries leak.
+        turnGrants?.issue(turn.id);
+
         if (context && typeof context === "object" && !Array.isArray(context)) {
             turnContexts.set(turn.id, context);
         }
-
-        // Mint the per-turn secret before the job can run. The agent never sees
-        // it: it travels only in the CLI child's env and then in one header.
-        turnGrants?.issue(turn.id);
+        const cleanSummary = typeof compactedSummary === "string"
+            ? compactedSummary.trim().slice(0, MAX_COMPACTED_SUMMARY_CHARS)
+            : "";
+        const cleanMemory = typeof memoryContext === "string"
+            ? memoryContext.trim().slice(0, MAX_MEMORY_CONTEXT_CHARS)
+            : "";
+        if (cleanSummary.length > 0 || cleanMemory.length > 0) {
+            turnMemoryContexts.set(turn.id, {
+                compactedSummary: cleanSummary || null,
+                memoryContext: cleanMemory || null,
+            });
+        }
 
         enqueueTurn(turn.id);
         log?.info?.(`[phone] turn ${turn.id} created`);
@@ -316,7 +363,12 @@ export function createPhoneAgentRoutes({
         }
 
         try {
-            const turn = beginTurn({ text: body.text });
+            const turn = beginTurn({
+                text: body.text,
+                conversationId: typeof body.conversationId === "string" ? body.conversationId : null,
+                compactedSummary: typeof body.compactedSummary === "string" ? body.compactedSummary : null,
+                memoryContext: typeof body.memoryContext === "string" ? body.memoryContext : null,
+            });
             sendJson(res, 202, { turn });
         } catch (err) {
             const status = err?.code === "AGENT_UNAVAILABLE" ? 503 : 400;

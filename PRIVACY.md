@@ -1,6 +1,6 @@
 # Privacy Policy — IDUPI
 
-**Last updated:** 25 November 2026  
+**Last updated:** 1 December 2026  
 **App:** IDUPI — `com.idupi.app`  
 **Contact:** idubox.chile@gmail.com — https://github.com/Wladimirfn/idupi
 
@@ -17,6 +17,7 @@ IDUPI runs entirely on **your own hardware**. The Android app (`com.idupi.app`) 
   - **Calendar** sends the next 14 days of the calendars on your phone (title, time, location, calendar name) to your PC. Events are written only after you tap Guardar on the phone.
   - **Salud** reads health data you allow in Health Connect (steps, distance, calories, heart rate, resting heart rate, sleep, workouts, weight, SpO₂) and digital-wellbeing usage (screen time, unlocks, night use, top apps), and sends daily summaries to your PC. IDUPI never writes health data.
   - **Huawei / Honor Health** (optional): with wireless debugging paired by you, the PC opens the app on a hidden virtual display, reads its "Today" screen and closes it; temporary files are deleted after each read.
+- **On-device AI & offline assistant (optional):** When you choose to download a local LiteRT-LM model inside **Ajustes > Alertas**, the app downloads public open-weight `.litertlm` files directly from `huggingface.co/litert-community` and verifies each file against a pinned SHA-256 digest. No prompts, notifications, notes, or personal memories are ever sent to Hugging Face; all inference, local memories, notepad entries, and offline voice recordings (`Music/IDUPI-Grabaciones`) stay strictly on your phone. You can delete any downloaded model at any time from inside the app.
 - **APK deliveries:** when you run `idupi-push` on the PC, the server stores a local copy of that APK in `idupi-server/deliveries/` so the phone downloads stable bytes. The newest 10 deliveries are kept (up to 300 MB each). You can delete a delivery from the app or by removing that folder on your PC.
 
 ## Data Usage & Sharing
@@ -37,6 +38,7 @@ IDUPI runs entirely on **your own hardware**. The Android app (`com.idupi.app`) 
   - Usage access (`PACKAGE_USAGE_STATS`) — per-app usage and digital wellbeing.
   - `READ_PHONE_STATE` (optional) — report whether you are on 4G or 5G.
   - `READ_CALENDAR` / `WRITE_CALENDAR` — share your agenda with your PC and save events you confirm.
+  - `RECORD_AUDIO` (optional) — voice dictation in the floating bubble and the built-in offline voice recorder (audio stays on your device in `Music/IDUPI-Grabaciones`).
   - Health Connect read permissions (including background read) — Salud.
 - By default the server is intended to be exposed **only via Tailscale** (or your local Wi-Fi). Do not expose it directly to the Internet. Tailscale’s own privacy policy applies when you use it.
 

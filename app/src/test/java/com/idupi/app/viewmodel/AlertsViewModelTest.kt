@@ -4,7 +4,13 @@ import com.idupi.app.FakeClientSource
 import com.idupi.app.FakeIduPiClient
 import com.idupi.app.MainDispatcherRule
 import com.idupi.app.data.inbox.InboxConversationGroups
+import com.idupi.app.data.inbox.ai.OnDeviceAiAvailability
+import com.idupi.app.data.inbox.ai.OnDeviceAiGateway
+import com.idupi.app.data.inbox.ai.OnDeviceAiState
+import com.idupi.app.data.inbox.ai.OnDeviceAnalysisResult
 import com.idupi.app.data.settings.InMemorySettingsRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import com.idupi.app.data.settings.SettingsRepository
 import com.idupi.app.domain.model.InboxDigest
 import com.idupi.app.domain.model.InboxInteraction
@@ -899,5 +905,118 @@ class AlertsViewModelTest {
         advanceUntilIdle()
 
         assertTrue(notified.isEmpty())
+    }
+
+    @Test
+    fun `when PC digest fails offline, available on-device AI produces a ready local digest`() = runTest {
+        fake.inboxItemsToReturn = groupItems(count = 3)
+        fake.failInboxDigestWith = RuntimeException("pc unreachable")
+        val fakeAi = object : OnDeviceAiGateway {
+            override val state: StateFlow<OnDeviceAiState> = MutableStateFlow(
+                OnDeviceAiState(availability = OnDeviceAiAvailability.AVAILABLE),
+            )
+            override suspend fun refreshStatus() = OnDeviceAiAvailability.AVAILABLE
+            override suspend fun downloadModel() = true
+            override suspend fun analyzeConversation(
+                conversation: String,
+                appLabel: String,
+                isGroup: Boolean,
+                isChat: Boolean,
+                messages: List<InboxItem>,
+            ) = OnDeviceAnalysisResult(
+                summary = "Resumen local en NPU de los 3 mensajes.",
+                importance = "high",
+                suggestedReply = "Dale, reviso apenas pueda.",
+            )
+        }
+        val viewModel = AlertsViewModel(
+            clientSource = FakeClientSource(fake),
+            hasReplyAction = { true },
+            sendReply = { _, _ -> true },
+            settingsRepository = InMemorySettingsRepository(
+                initialInbox = InboxSettings(onDeviceOfflineAiEnabled = true),
+            ),
+            onDeviceAi = fakeAi,
+        )
+        advanceUntilIdle()
+
+        val digest = viewModel.digests.value.getValue("whatsapp|Ana")
+        assertEquals("ready", digest.status)
+        assertEquals("Resumen local en NPU de los 3 mensajes.", digest.summary)
+        assertEquals("Dale, reviso apenas pueda.", digest.suggestedReply)
+        assertEquals("high", digest.importance)
+    }
+
+    @Test
+    fun `when on-device AI is disabled in settings, offline digest falls back to inline failure`() = runTest {
+        fake.inboxItemsToReturn = groupItems(count = 3)
+        fake.failInboxDigestWith = RuntimeException("pc unreachable")
+        val fakeAi = object : OnDeviceAiGateway {
+            override val state: StateFlow<OnDeviceAiState> = MutableStateFlow(
+                OnDeviceAiState(availability = OnDeviceAiAvailability.AVAILABLE),
+            )
+            override suspend fun refreshStatus() = OnDeviceAiAvailability.AVAILABLE
+            override suspend fun downloadModel() = true
+            override suspend fun analyzeConversation(
+                conversation: String,
+                appLabel: String,
+                isGroup: Boolean,
+                isChat: Boolean,
+                messages: List<InboxItem>,
+            ) = OnDeviceAnalysisResult("No debería usarse", "medium", "")
+        }
+        val viewModel = AlertsViewModel(
+            clientSource = FakeClientSource(fake),
+            hasReplyAction = { true },
+            sendReply = { _, _ -> true },
+            settingsRepository = InMemorySettingsRepository(
+                initialInbox = InboxSettings(onDeviceOfflineAiEnabled = false),
+            ),
+            onDeviceAi = fakeAi,
+        )
+        advanceUntilIdle()
+
+        val digest = viewModel.digests.value.getValue("whatsapp|Ana")
+        assertEquals("failed", digest.status)
+    }
+
+    @Test
+    fun `silenced conversations never run on-device offline digest`() = runTest {
+        fake.inboxItemsToReturn = groupItems(count = 3)
+        fake.failInboxDigestWith = RuntimeException("pc unreachable")
+        var analyzed = false
+        val fakeAi = object : OnDeviceAiGateway {
+            override val state: StateFlow<OnDeviceAiState> = MutableStateFlow(
+                OnDeviceAiState(availability = OnDeviceAiAvailability.AVAILABLE),
+            )
+            override suspend fun refreshStatus() = OnDeviceAiAvailability.AVAILABLE
+            override suspend fun downloadModel() = true
+            override suspend fun analyzeConversation(
+                conversation: String,
+                appLabel: String,
+                isGroup: Boolean,
+                isChat: Boolean,
+                messages: List<InboxItem>,
+            ): OnDeviceAnalysisResult {
+                analyzed = true
+                return OnDeviceAnalysisResult("No debería resumirse", "high", "No")
+            }
+        }
+        val viewModel = AlertsViewModel(
+            clientSource = FakeClientSource(fake),
+            hasReplyAction = { true },
+            sendReply = { _, _ -> true },
+            settingsRepository = InMemorySettingsRepository(
+                initialInbox = InboxSettings(
+                    onDeviceOfflineAiEnabled = true,
+                    silencedConversations = setOf("whatsapp|Ana"),
+                ),
+            ),
+            onDeviceAi = fakeAi,
+        )
+        advanceUntilIdle()
+
+        assertFalse(analyzed)
+        assertEquals("failed", viewModel.digests.value.getValue("whatsapp|Ana").status)
     }
 }
