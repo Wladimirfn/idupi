@@ -528,3 +528,28 @@ test("a later turn receives the earlier turns as context (T4c)", async (t) => {
 
     runner.calls[1].resolve("Listo.");
 });
+
+test("POST forwards optional conversationId, compactedSummary and memoryContext to the runner", async (t) => {
+    const { base, runner } = await startHarness(t);
+
+    const res = await postJson(base, "/api/v1/phone/agent/turns", {
+        text: "Recuérdame el modelo de mi auto",
+        conversationId: "conv-42",
+        compactedSummary: "- Usuario: Hablamos del viaje -> Asistente: Listo.",
+        memoryContext: "- Mi auto es un Suzuki Celerio 2023",
+    });
+    assert.equal(res.status, 202);
+    const { turn } = await res.json();
+    assert.equal(turn.conversationId, "conv-42");
+
+    await waitFor(() => runner.calls.length === 1);
+    const input = runner.calls[0].input;
+    assert.equal(input.conversationId, "conv-42");
+    assert.equal(input.compactedSummary, "- Usuario: Hablamos del viaje -> Asistente: Listo.");
+    assert.equal(input.memoryContext, "- Mi auto es un Suzuki Celerio 2023");
+
+    runner.calls[0].resolve("Tu auto es un Suzuki Celerio 2023.");
+    const done = await (await fetch(`${base}/api/v1/phone/agent/turns/${turn.id}?wait=5`)).json();
+    assert.equal(done.turn.status, "done");
+    assert.equal(done.turn.conversationId, "conv-42");
+});

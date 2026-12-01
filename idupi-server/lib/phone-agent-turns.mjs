@@ -35,6 +35,7 @@ export const MAX_TURN_STEPS = 40;
 export const MAX_STEP_SUMMARY_CHARS = 200;
 export const MAX_TURN_ERROR_CHARS = 300;
 export const MAX_TURN_AGENT_CHARS = 60;
+export const MAX_CONVERSATION_ID_CHARS = 64;
 
 const TURNS_FILE = "phone-agent-turns.json";
 const MAX_STEP_KIND_CHARS = 40;
@@ -53,6 +54,12 @@ function isPlainObject(value) {
 function clip(value, maxChars) {
     const text = typeof value === "string" ? value : String(value ?? "");
     return text.length > maxChars ? text.slice(0, maxChars) : text;
+}
+
+function normalizeConversationId(value) {
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim().slice(0, MAX_CONVERSATION_ID_CHARS);
+    return trimmed.length > 0 ? trimmed : null;
 }
 
 function toIso(value, fallback) {
@@ -215,6 +222,7 @@ export function createPhoneAgentTurnStore({
             createdAt,
             updatedAt: toIso(raw.updatedAt, createdAt),
             agent: clip(raw.agent, MAX_TURN_AGENT_CHARS).trim(),
+            conversationId: normalizeConversationId(raw.conversationId),
         };
     }
 
@@ -253,7 +261,7 @@ export function createPhoneAgentTurnStore({
         return turns.find((turn) => turn.id === id) ?? null;
     }
 
-    function create({ text, agent } = {}) {
+    function create({ text, agent, conversationId = null } = {}) {
         const ownerText = requireOwnerText(text);
         const stamp = nowIso();
         const turn = {
@@ -266,6 +274,7 @@ export function createPhoneAgentTurnStore({
             createdAt: stamp,
             updatedAt: stamp,
             agent: clip(agent, MAX_TURN_AGENT_CHARS).trim(),
+            conversationId: normalizeConversationId(conversationId),
         };
         turns.push(turn);
         prune();
@@ -363,9 +372,17 @@ export function createPhoneAgentTurnStore({
         const turn = find(id);
         if (!turn) return null;
         if (turn.status !== "queued" && turn.status !== "running") return null;
+        const previousStatus = turn.status;
+        const previousUpdatedAt = turn.updatedAt;
         turn.status = "cancelled";
         turn.updatedAt = nowIso();
-        persist();
+        try {
+            persist();
+        } catch (err) {
+            turn.status = previousStatus;
+            turn.updatedAt = previousUpdatedAt;
+            throw err;
+        }
         notify();
         return cloneTurn(turn);
     }

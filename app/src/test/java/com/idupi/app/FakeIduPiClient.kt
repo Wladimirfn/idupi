@@ -1045,10 +1045,22 @@ class FakeIduPiClient : IduPiClient {
     var phoneTurnsListToReturn: List<PhoneAgentTurn> = emptyList()
     var lastPhoneTurnsLimit: Int? = null
 
-    override suspend fun startPhoneAgentTurn(text: String): PhoneAgentTurnStartResult {
+    var lastPhoneTurnConversationId: String? = null
+    var lastPhoneTurnCompactedSummary: String? = null
+    var lastPhoneTurnMemoryContext: String? = null
+
+    override suspend fun startPhoneAgentTurn(
+        text: String,
+        conversationId: String?,
+        compactedSummary: String?,
+        memoryContext: String?,
+    ): PhoneAgentTurnStartResult {
         failPhoneTurnStartWith?.let { throw it }
         maybeFail()
         startedPhoneTurns += text
+        lastPhoneTurnConversationId = conversationId
+        lastPhoneTurnCompactedSummary = compactedSummary
+        lastPhoneTurnMemoryContext = memoryContext
         if (phoneTurnStartResults.isNotEmpty()) return phoneTurnStartResults.removeFirst()
         return phoneTurnStartResult ?: PhoneAgentTurnStartResult.Started(
             PhoneAgentTurn(
