@@ -278,7 +278,6 @@ function withTimeout(promise, ms, code) {
             err.code = code || "TIMEOUT";
             reject(err);
         }, ms);
-        if (typeof timer.unref === "function") timer.unref();
     });
     return Promise.race([promise, timeout]).finally(() => {
         if (timer) clearTimeout(timer);
@@ -1061,7 +1060,6 @@ function dedupeByDid(devices) {
 
 function sleep(ms) {
     return new Promise((resolve) => {
-        const timer = setTimeout(resolve, ms);
-        if (typeof timer.unref === "function") timer.unref();
+        setTimeout(resolve, ms);
     });
 }

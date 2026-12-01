@@ -416,7 +416,6 @@ class PromptDriver {
                 this.pending = null;
                 reject(timeoutError(label));
             }, Math.max(1, timeoutMs));
-            timer.unref?.();
             // Raw promise callbacks: #check and reset take the waiter away
             // first and then call these, so they must not look at `pending`.
             this.pending = { predicate, timer, settle: resolve, fail: reject };

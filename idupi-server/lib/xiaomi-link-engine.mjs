@@ -66,7 +66,6 @@ export function createAnswerSlot() {
                     },
                     Math.max(1, Number(timeoutMs) || 1),
                 );
-                timer.unref?.();
                 waiting = { resolve, timer };
             });
         },

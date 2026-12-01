@@ -226,7 +226,6 @@ function whenState(sink, name, action) {
             action();
         }
     }, 1);
-    timer.unref?.();
     return () => clearInterval(timer);
 }
 
@@ -449,8 +448,11 @@ test("the exe run spawns a fresh copy of the verified bytes, not the mutable cac
     const stop = whenState(sink, "needs_credentials", () => {
         engine.submitCredentials({ username: "owner", password: "pw" });
     });
-    await engine.start({ onEvent: sink.onEvent });
-    stop();
+    try {
+        await engine.start({ onEvent: sink.onEvent });
+    } finally {
+        stop();
+    }
 
     assert.equal(spawned.length, 1);
     assert.equal(existsSync(spawned[0].command), false, "the run copy is deleted when the run ends");
