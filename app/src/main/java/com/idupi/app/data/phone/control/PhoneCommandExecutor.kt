@@ -93,6 +93,14 @@ class PhoneCommandExecutor(
 
     /** Xiaomi devices (T2), built on first use so LAN commands stay untouched. */
     private val xiaomi: XiaomiDeviceCommands by lazy { XiaomiPhoneBridge.create(service) }
+    private val systemControllerLazy = lazy { PhoneSystemController(service, shellBridge) }
+    private val systemController: PhoneSystemController get() = systemControllerLazy.value
+
+    fun destroy() {
+        if (systemControllerLazy.isInitialized()) {
+            systemControllerLazy.value.destroy()
+        }
+    }
 
     suspend fun execute(command: PhoneCommand): CommandOutcome = try {
         when (command) {
@@ -110,6 +118,7 @@ class PhoneCommandExecutor(
             is PhoneCommand.Contacts -> contacts(command)
             is PhoneCommand.OpenAlert -> openAlert(command)
             is PhoneCommand.Shell -> shell(command)
+            is PhoneCommand.SystemControl -> systemControl(command)
             is PhoneCommand.Guardian -> guardian(command)
             is PhoneCommand.Devices -> devices(command)
             is PhoneCommand.Wait -> {
@@ -977,6 +986,19 @@ class PhoneCommandExecutor(
                 )
             },
         )
+    }
+
+    private suspend fun systemControl(command: PhoneCommand.SystemControl): CommandOutcome {
+        if (!command.action.isReadOnlyOrNavigation) {
+            refusal(
+                ApprovalGate.checkDevice(
+                    approval = command.approval,
+                    ledger = ledger,
+                    nowMillis = nowMillis(),
+                )
+            )?.let { return it }
+        }
+        return systemController.execute(command)
     }
 
     // --- phone guardian (phone-guardian T2) --------------------------------

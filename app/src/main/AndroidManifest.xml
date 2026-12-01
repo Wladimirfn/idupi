@@ -13,6 +13,8 @@
     <!-- Phone shell (phone-shell T6): the boot receiver re-enables Wireless
          debugging and restarts the helper after a reboot. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Direct phone agent controls: set alarms and timers without UI tapping. -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <!-- Phone control (phone-agent T3): the signal collector fills
          signal.networkType (4G/5G) only when this runtime permission is granted;
          Ajustes requests it. -->

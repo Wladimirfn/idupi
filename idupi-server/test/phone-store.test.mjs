@@ -2195,3 +2195,72 @@ test("an optimization shell step without an owner turn keeps the normal gate", a
     assert.equal(command.args.ownerTurnId, undefined);
     assert.equal(command.args.approvalCategory, undefined);
 });
+
+test("system commands validate arguments, keep reads free, and auto-approve device controls in owner turns", async (t) => {
+    const dir = await makeDir(t);
+    const clock = makeClock();
+    const { store, approvals } = approvalHarness(dir, clock);
+
+    // Read-only state and safe URL navigation are free without an owner turn.
+    const stateCmd = store.createCommand({ type: "system", args: { action: "state" } });
+    assert.equal(stateCmd.state, "pending");
+    assert.deepEqual(stateCmd.args, { action: "state" });
+
+    const urlCmd = store.createCommand({
+        type: "system",
+        args: { action: "open-url", value: "https://example.com/docs" },
+    });
+    assert.equal(urlCmd.state, "pending");
+    assert.deepEqual(urlCmd.args, { action: "open-url", value: "https://example.com/docs" });
+    assert.deepEqual(approvals.listApprovals(), []);
+
+    // Hardware/system toggles are gated outside an owner turn...
+    const externalTorch = store.createCommand({
+        type: "system",
+        args: { action: "torch", value: "on" },
+    });
+    assert.equal(externalTorch.state, "awaiting_approval");
+    assert.equal(externalTorch.approvalReason, "device_control");
+    assert.equal(approvals.getApproval(externalTorch.approvalId).state, "pending");
+
+    // ...and auto-approved inside an owner bubble turn with category "device".
+    const ownerBrightness = store.createCommand({
+        type: "system",
+        args: { action: "brightness", value: "60" },
+        ownerTurnId: OWNER_TURN,
+    });
+    assert.equal(ownerBrightness.state, "pending");
+    assert.equal(ownerBrightness.args.ownerTurnId, OWNER_TURN);
+    assert.equal(ownerBrightness.args.approvalCategory, "device");
+    assert.equal(approvals.getApproval(ownerBrightness.approvalId).state, "approved");
+
+    // Alarm and timer preserve optional trimmed labels; invalid payloads throw.
+    const ownerAlarm = store.createCommand({
+        type: "system",
+        args: { action: "alarm", value: "07:15", label: "  Despertar  " },
+        ownerTurnId: OWNER_TURN,
+    });
+    assert.equal(ownerAlarm.args.value, "07:15");
+    assert.equal(ownerAlarm.args.label, "Despertar");
+
+    for (const badArgs of [
+        {},
+        { action: "bogus" },
+        { action: "state", value: "on" },
+        { action: "torch", value: "strobe" },
+        { action: "volume", stream: "media", value: "105" },
+        { action: "open-url", value: "javascript:alert(1)" },
+        { action: "open-url", value: "file:///etc/passwd" },
+        { action: "alarm", value: "24:00" },
+        { action: "timer", value: "0" },
+        { action: "wifi", value: "toggle" },
+        { action: "brightness", value: "101" },
+        { action: "dark-mode", value: "night" },
+    ]) {
+        assert.throws(
+            () => store.createCommand({ type: "system", args: badArgs }),
+            (err) => err instanceof Error && err.code === "INVALID_COMMAND",
+            JSON.stringify(badArgs),
+        );
+    }
+});

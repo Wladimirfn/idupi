@@ -299,6 +299,26 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
         return { gated: false, reason: "free" };
     }
 
+    if (type === "system") {
+        // Direct phone system controls: reading state and opening safe web/maps
+        // URLs are free (like `status`/`open`). Hardware/system toggles are
+        // category `device` (auto-approved inside an owner bubble turn, gated
+        // outside one).
+        const action = typeof args.action === "string" ? args.action : "";
+        if (action === "state" || action === "open-url") {
+            return { gated: false, reason: "free" };
+        }
+        if (action.length > 0) {
+            return {
+                gated: true,
+                reason: RISK_REASONS.deviceControl,
+                target: action,
+                category: "device",
+            };
+        }
+        return { gated: false, reason: "free" };
+    }
+
     if (type === "devices") {
         // lan-devices T4 + home-control T3/T9: listing and scanning the Wi-Fi
         // is a read, `set` only labels a device, and `care options|info|updates`

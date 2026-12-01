@@ -30,6 +30,29 @@ enum class ShellAction(val wire: String) {
 
     /** T7a: set one channel's importance (1..5). */
     CHANNEL_IMPORTANCE("channel-importance"),
+
+    /** Read live system toggle states (wifi, bluetooth, brightness, dnd, power-saver, rotation, dark-mode). */
+    SYSTEM_STATE("system-state"),
+
+    /** Set one typed system toggle via fixed-argv shell commands. */
+    SYSTEM_SET("system-set"),
+}
+
+/** Fixed allowlist of phone system toggles editable by `system-set`. */
+enum class ShellSystemTarget(val wire: String) {
+    WIFI("wifi"),
+    BLUETOOTH("bluetooth"),
+    BRIGHTNESS("brightness"),
+    DND("dnd"),
+    POWER_SAVER("power-saver"),
+    ROTATION("rotation"),
+    DARK_MODE("dark-mode"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): ShellSystemTarget? =
+            entries.firstOrNull { it.wire == value }
+    }
 }
 
 /**
@@ -75,6 +98,10 @@ data class ShellRequest(
     val packages: List<String> = emptyList(),
     /** `standby`'s bucket. */
     val bucket: StandbyBucket? = null,
+    /** `system-set` target toggle. */
+    val systemTarget: ShellSystemTarget? = null,
+    /** `system-set` validated value (on|off|auto|priority|alarms|0..100). */
+    val systemValue: String? = null,
 )
 
 sealed interface ShellValidation {
@@ -134,6 +161,8 @@ object ShellRequestValidator {
         importance: Int? = null,
         packages: List<String>? = null,
         bucket: String? = null,
+        systemTarget: String? = null,
+        systemValue: String? = null,
     ): ShellValidation {
         val requested = ShellAction.entries.firstOrNull { it.wire == action }
             ?: return ShellValidation.Invalid("acción inválida")
@@ -143,6 +172,11 @@ object ShellRequestValidator {
         val topicValue = topic?.takeIf { it.isNotEmpty() }
         val bucketValue = bucket?.takeIf { it.isNotEmpty() }
         val packagesValue = packages?.takeIf { it.isNotEmpty() }
+        val sysTargetValue = systemTarget?.takeIf { it.isNotEmpty() }
+        val sysValValue = systemValue?.takeIf { it.isNotEmpty() }
+        if (requested != ShellAction.SYSTEM_SET && (sysTargetValue != null || sysValValue != null)) {
+            return ShellValidation.Invalid("argumento no permitido")
+        }
 
         return when (requested) {
             ShellAction.INFO -> {
@@ -297,6 +331,57 @@ object ShellRequestValidator {
                         importance = value,
                     )
                 )
+            }
+            ShellAction.SYSTEM_STATE -> {
+                if (pkg != null || modeValue != null || topicValue != null ||
+                    channelId != null || importance != null || packagesValue != null ||
+                    bucketValue != null || sysTargetValue != null || sysValValue != null
+                ) {
+                    return ShellValidation.Invalid("argumento no permitido")
+                }
+                ShellValidation.Valid(ShellRequest(ShellAction.SYSTEM_STATE))
+            }
+            ShellAction.SYSTEM_SET -> {
+                if (pkg != null || modeValue != null || topicValue != null ||
+                    channelId != null || importance != null || packagesValue != null ||
+                    bucketValue != null
+                ) {
+                    return ShellValidation.Invalid("argumento no permitido")
+                }
+                val target = ShellSystemTarget.fromWire(sysTargetValue)
+                    ?: return ShellValidation.Invalid("ajuste del sistema inválido")
+                val validatedVal = validateSystemValue(target, sysValValue)
+                    ?: return ShellValidation.Invalid("valor del ajuste inválido")
+                ShellValidation.Valid(
+                    ShellRequest(
+                        ShellAction.SYSTEM_SET,
+                        systemTarget = target,
+                        systemValue = validatedVal,
+                    )
+                )
+            }
+        }
+    }
+
+    private fun validateSystemValue(target: ShellSystemTarget, value: String?): String? {
+        if (value == null) return null
+        return when (target) {
+            ShellSystemTarget.WIFI,
+            ShellSystemTarget.BLUETOOTH,
+            ShellSystemTarget.POWER_SAVER,
+            ShellSystemTarget.ROTATION,
+            -> value.takeIf { it == "on" || it == "off" }
+            ShellSystemTarget.DARK_MODE -> value.takeIf { it == "on" || it == "off" || it == "auto" }
+            ShellSystemTarget.DND -> value.takeIf {
+                it == "on" || it == "off" || it == "priority" || it == "alarms"
+            }
+            ShellSystemTarget.BRIGHTNESS -> when {
+                value == "auto" -> "auto"
+                value.all(Char::isDigit) && value.length <= 3 -> {
+                    val pct = value.toIntOrNull()
+                    if (pct != null && pct in 0..100) pct.toString() else null
+                }
+                else -> null
             }
         }
     }

@@ -316,6 +316,7 @@ class IdupiAccessibilityService : AccessibilityService() {
         assistSessionActive.value = false
         suggestionSessionActive.value = false
         bubbleOverlay.destroy()
+        executor.destroy()
         bubbleJob?.cancel()
         bubbleJob = null
         settingsJob?.cancel()

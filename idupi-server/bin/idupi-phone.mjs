@@ -45,6 +45,21 @@ import {
     SHELL_INFO_TOPICS,
     SHELL_MAX_FREE_RAM_PACKAGES,
     SHELL_STANDBY_BUCKETS,
+    SYSTEM_ACTIONS,
+    SYSTEM_ALARM_PATTERN,
+    SYSTEM_DARK_MODE_VALUES,
+    SYSTEM_DND_VALUES,
+    SYSTEM_MEDIA_VALUES,
+    SYSTEM_RINGER_VALUES,
+    SYSTEM_TOGGLE_VALUES,
+    SYSTEM_TORCH_VALUES,
+    SYSTEM_URL_PATTERN,
+    SYSTEM_VOLUME_KEYWORDS,
+    SYSTEM_VOLUME_STREAMS,
+    MAX_SYSTEM_LABEL_CHARS,
+    MAX_SYSTEM_URL_CHARS,
+    MIN_SYSTEM_TIMER_SECONDS,
+    MAX_SYSTEM_TIMER_SECONDS,
     MESSAGE_APPS,
     isProtectedShellPackage,
     isValidPackageName,
@@ -73,6 +88,18 @@ Uso:
   idupi-phone settings <device-care|storage|battery|apps>
                                         Abre esa pantalla de Ajustes por intent
   idupi-phone settings app <paquete>    Abre los Ajustes de esa app (almacenamiento)
+  idupi-phone system state              Estado actual (linterna, volumen, brillo, Wi-Fi, BT, DND, etc.)
+  idupi-phone system torch <on|off|toggle>
+  idupi-phone system volume <media|ring|alarm|notification|call> <0-100|up|down|mute|unmute>
+  idupi-phone system ringer <normal|vibrate|silent>
+  idupi-phone system media <play|pause|play_pause|next|previous|stop>
+  idupi-phone system open-url <https://...|geo:...|mailto:...>
+  idupi-phone system alarm <HH:MM> [--label <texto>]
+  idupi-phone system timer <segundos> [--label <texto>]
+  idupi-phone system wifi|bluetooth|power-saver|rotation <on|off>
+  idupi-phone system brightness <0-100|auto>
+  idupi-phone system dnd <on|off|priority|alarms>
+  idupi-phone system dark-mode <on|off|auto>
   idupi-phone reply <conversationKey> <texto>
                                         Responde por la acción rápida de esa conversación
   idupi-phone open-alert <conversationKey|alertId>
@@ -316,6 +343,7 @@ export function parseArgs(argv = []) {
     }
 
     if (head === "shell") return parseShellArgs(rest);
+    if (head === "system") return parseSystemArgs(rest);
     if (head === "guardian") return parseGuardianArgs(rest);
     if (head === "devices") return parseDevicesArgs(rest);
     if (head === "reply") return parseReplyArgs(rest);
@@ -508,6 +536,108 @@ function parseGuardianArgs(rest) {
     // remove
     if (tail.length !== 1 || !isValidPackageName(tail[0])) return fail();
     return { command: "guardian", action: "remove", package: tail[0] };
+}
+
+const SYSTEM_USAGE =
+    "Uso: idupi-phone system <state|torch|volume|ringer|media|open-url|alarm|timer|wifi|bluetooth|brightness|dnd|power-saver|rotation|dark-mode> [args]";
+
+function parseSystemArgs(rest) {
+    const args = Array.isArray(rest) ? rest : [];
+    const fail = (msg = SYSTEM_USAGE) => ({ command: "help", error: msg });
+    const [action, ...tail] = args;
+    if (!SYSTEM_ACTIONS.includes(action)) return fail();
+    switch (action) {
+        case "state":
+            return tail.length === 0 ? { command: "system", action } : fail();
+        case "torch":
+            return tail.length === 1 && SYSTEM_TORCH_VALUES.includes(tail[0])
+                ? { command: "system", action, value: tail[0] }
+                : fail("Uso: idupi-phone system torch <on|off|toggle>");
+        case "volume": {
+            if (tail.length !== 2) {
+                return fail("Uso: idupi-phone system volume <media|ring|alarm|notification|call> <0-100|up|down|mute|unmute>");
+            }
+            const [stream, val] = tail;
+            const pct = /^\d{1,3}$/.test(val) && Number(val) >= 0 && Number(val) <= 100;
+            if (!SYSTEM_VOLUME_STREAMS.includes(stream) || (!pct && !SYSTEM_VOLUME_KEYWORDS.includes(val))) {
+                return fail("Uso: idupi-phone system volume <media|ring|alarm|notification|call> <0-100|up|down|mute|unmute>");
+            }
+            return { command: "system", action, stream, value: pct ? String(Number(val)) : val };
+        }
+        case "ringer":
+            return tail.length === 1 && SYSTEM_RINGER_VALUES.includes(tail[0])
+                ? { command: "system", action, value: tail[0] }
+                : fail("Uso: idupi-phone system ringer <normal|vibrate|silent>");
+        case "media":
+            return tail.length === 1 && SYSTEM_MEDIA_VALUES.includes(tail[0])
+                ? { command: "system", action, value: tail[0] }
+                : fail("Uso: idupi-phone system media <play|pause|play_pause|next|previous|stop>");
+        case "open-url": {
+            const url = tail.length === 1 ? tail[0] : "";
+            if (
+                url.length === 0 ||
+                url.length > MAX_SYSTEM_URL_CHARS ||
+                /[\s\x00-\x1f\x7f]/.test(url) ||
+                !SYSTEM_URL_PATTERN.test(url)
+            ) {
+                return fail("Uso: idupi-phone system open-url <https://...|http://...|geo:...|mailto:...>");
+            }
+            return { command: "system", action, value: url };
+        }
+        case "alarm":
+        case "timer": {
+            if (tail.length < 1) {
+                return fail(action === "alarm"
+                    ? "Uso: idupi-phone system alarm <HH:MM> [--label <texto>]"
+                    : "Uso: idupi-phone system timer <segundos> [--label <texto>]");
+            }
+            const rawValue = tail[0];
+            let label = null;
+            if (tail.length > 1) {
+                if (tail[1] !== "--label" || tail.length < 3) return fail();
+                label = tail.slice(2).join(" ").trim();
+                if (label.length === 0 || label.length > MAX_SYSTEM_LABEL_CHARS) return fail();
+            }
+            if (action === "alarm") {
+                if (!SYSTEM_ALARM_PATTERN.test(rawValue)) {
+                    return fail("Uso: idupi-phone system alarm <HH:MM> [--label <texto>]");
+                }
+            } else {
+                const sec = /^\d{1,6}$/.test(rawValue) ? Number(rawValue) : NaN;
+                if (!Number.isInteger(sec) || sec < MIN_SYSTEM_TIMER_SECONDS || sec > MAX_SYSTEM_TIMER_SECONDS) {
+                    return fail("Uso: idupi-phone system timer <segundos 1..86400> [--label <texto>]");
+                }
+            }
+            const parsed = { command: "system", action, value: action === "timer" ? String(Number(rawValue)) : rawValue };
+            if (label) parsed.label = label;
+            return parsed;
+        }
+        case "wifi":
+        case "bluetooth":
+        case "power-saver":
+        case "rotation":
+            return tail.length === 1 && SYSTEM_TOGGLE_VALUES.includes(tail[0])
+                ? { command: "system", action, value: tail[0] }
+                : fail(`Uso: idupi-phone system ${action} <on|off>`);
+        case "dark-mode":
+            return tail.length === 1 && SYSTEM_DARK_MODE_VALUES.includes(tail[0])
+                ? { command: "system", action, value: tail[0] }
+                : fail("Uso: idupi-phone system dark-mode <on|off|auto>");
+        case "dnd":
+            return tail.length === 1 && SYSTEM_DND_VALUES.includes(tail[0])
+                ? { command: "system", action, value: tail[0] }
+                : fail("Uso: idupi-phone system dnd <on|off|priority|alarms>");
+        case "brightness": {
+            const val = tail.length === 1 ? tail[0] : "";
+            const pct = /^\d{1,3}$/.test(val) && Number(val) >= 0 && Number(val) <= 100;
+            if (val !== "auto" && !pct) {
+                return fail("Uso: idupi-phone system brightness <0-100|auto>");
+            }
+            return { command: "system", action, value: pct ? String(Number(val)) : "auto" };
+        }
+        default:
+            return fail();
+    }
 }
 
 /** One device id/name argument: non-empty and within the contract cap. */
@@ -2487,6 +2617,13 @@ export function actionFor(parsed) {
             if (Array.isArray(parsed.packages)) args.packages = parsed.packages;
             if (Array.isArray(parsed.steps)) args.steps = parsed.steps;
             return { type: "shell", args };
+        }
+        case "system": {
+            const args = { action: parsed.action };
+            if (parsed.value !== undefined) args.value = parsed.value;
+            if (parsed.stream) args.stream = parsed.stream;
+            if (parsed.label) args.label = parsed.label;
+            return { type: "system", args };
         }
         case "guardian": {
             const args = { action: parsed.action };

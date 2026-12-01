@@ -82,6 +82,11 @@ class ShellExecutor(private val context: Context) {
                 request.channelId ?: return failure("falta el canal"),
                 request.importance ?: return failure("falta la importancia"),
             )
+            ShellAction.SYSTEM_STATE -> systemState()
+            ShellAction.SYSTEM_SET -> systemSet(
+                request.systemTarget ?: return failure("ajuste del sistema inválido"),
+                request.systemValue ?: return failure("valor del ajuste inválido"),
+            )
         }
     }
 
@@ -716,6 +721,183 @@ class ShellExecutor(private val context: Context) {
         val result = NotificationChannelBridge(context)
             .setImportance(packageName, channelId, importance)
         return ShellExecution(result.ok, result.text, "api")
+    }
+
+    // --- system controls (typed shell allowlist) -------------------------
+
+    private fun systemState(): ShellExecution {
+        val wifiOut = runPrivileged("cmd wifi status")
+        val wifi = when {
+            wifiOut?.output?.contains("Wifi is enabled", ignoreCase = true) == true -> "on"
+            wifiOut?.output?.contains("Wifi is disabled", ignoreCase = true) == true -> "off"
+            else -> when (readGlobalSetting("wifi_on")) {
+                "1", "2" -> "on"
+                "0" -> "off"
+                else -> "unknown"
+            }
+        }
+        val bt = when (readGlobalSetting("bluetooth_on")) {
+            "1" -> "on"
+            "0" -> "off"
+            else -> "unknown"
+        }
+        val brightnessRaw = readSystemSetting(Settings.System.SCREEN_BRIGHTNESS)?.toIntOrNull()
+        val brightnessPct = brightnessRaw?.let { ((it.coerceIn(0, 255) * 100) / 255).toString() + "%" } ?: "unknown"
+        val brightnessAuto = when (readSystemSetting(Settings.System.SCREEN_BRIGHTNESS_MODE)) {
+            "1" -> "auto"
+            "0" -> "manual"
+            else -> "unknown"
+        }
+        val dnd = when (readGlobalSetting("zen_mode")) {
+            "0" -> "off"
+            "1" -> "priority"
+            "2" -> "on"
+            "3" -> "alarms"
+            else -> "unknown"
+        }
+        val powerSaver = when (readGlobalSetting("low_power")) {
+            "1" -> "on"
+            "0" -> "off"
+            else -> "unknown"
+        }
+        val rotation = when (readSystemSetting(Settings.System.ACCELEROMETER_ROTATION)) {
+            "1" -> "on"
+            "0" -> "off"
+            else -> "unknown"
+        }
+        val nightOut = runPrivileged("cmd uimode night")
+        val darkMode = when {
+            nightOut?.output?.contains("yes", ignoreCase = true) == true -> "on"
+            nightOut?.output?.contains("no", ignoreCase = true) == true -> "off"
+            nightOut?.output?.contains("auto", ignoreCase = true) == true -> "auto"
+            else -> "unknown"
+        }
+        val text = listOf(
+            "wifi\t$wifi",
+            "bluetooth\t$bt",
+            "brightness\t$brightnessPct",
+            "brightnessMode\t$brightnessAuto",
+            "dnd\t$dnd",
+            "powerSaver\t$powerSaver",
+            "rotation\t$rotation",
+            "darkMode\t$darkMode",
+        ).joinToString("\n")
+        return ShellExecution(ok = true, text = text, path = "api")
+    }
+
+    private fun readGlobalSetting(key: String): String? =
+        runCatching { Settings.Global.getString(context.contentResolver, key)?.trim() }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() && it != "null" }
+
+    private fun readSystemSetting(key: String): String? =
+        runCatching { Settings.System.getString(context.contentResolver, key)?.trim() }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() && it != "null" }
+
+    private fun putSystemIntSetting(key: String, value: Int): Boolean {
+        val direct = runCatching {
+            Settings.System.putInt(context.contentResolver, key, value)
+        }.getOrDefault(false)
+        if (direct) return true
+        // Closed key/int fallback through uid 2000 shell.
+        return runPrivileged("settings put system $key $value")?.ok == true
+    }
+
+    /**
+     * Runs a closed, literal system command via [UiAutomation] (uid 2000) first,
+     * falling back to direct ProcessBuilder only if UiAutomation is unavailable.
+     */
+    private fun runPrivileged(literalCommand: String): UiShellResult? {
+        BridgeState.runShellCommand(literalCommand)?.let { return it }
+        val argv = literalCommand.split(' ')
+        if (argv.isEmpty()) return null
+        val bin = if (argv[0].startsWith("/")) argv[0] else "/system/bin/${argv[0]}"
+        val fallback = run(listOf(bin) + argv.drop(1), TIMEOUT_MS)
+        return UiShellResult(ok = fallback.ok, output = fallback.output)
+    }
+
+    private fun systemSet(target: ShellSystemTarget, value: String): ShellExecution = when (target) {
+        ShellSystemTarget.WIFI -> {
+            val cmd = if (value == "on") "cmd wifi set-wifi-enabled enabled" else "cmd wifi set-wifi-enabled disabled"
+            val exec = runPrivileged(cmd)
+            if (exec?.ok == true) ShellExecution(true, if (value == "on") "Wi-Fi activado." else "Wi-Fi desactivado.", "ui-shell")
+            else failure("No se pudo cambiar el Wi-Fi." + shortSuffix(exec?.output.orEmpty()))
+        }
+        ShellSystemTarget.BLUETOOTH -> {
+            val cmd = if (value == "on") "cmd bluetooth_manager enable" else "cmd bluetooth_manager disable"
+            val exec = runPrivileged(cmd)
+            if (exec?.ok == true) ShellExecution(true, if (value == "on") "Bluetooth activado." else "Bluetooth desactivado.", "ui-shell")
+            else failure("No se pudo cambiar el Bluetooth." + shortSuffix(exec?.output.orEmpty()))
+        }
+        ShellSystemTarget.BRIGHTNESS -> {
+            if (value == "auto") {
+                if (putSystemIntSetting(Settings.System.SCREEN_BRIGHTNESS_MODE, 1)) {
+                    ShellExecution(true, "Brillo automático activado.", "api")
+                } else {
+                    failure("No se pudo activar el brillo automático.")
+                }
+            } else {
+                val pct = value.toInt().coerceIn(0, 100)
+                val raw = ((pct * 255) / 100).coerceIn(1, 255)
+                val modeOk = putSystemIntSetting(Settings.System.SCREEN_BRIGHTNESS_MODE, 0)
+                val levelOk = putSystemIntSetting(Settings.System.SCREEN_BRIGHTNESS, raw)
+                if (modeOk && levelOk) ShellExecution(true, "Brillo ajustado al $pct%.", "api")
+                else failure("No se pudo cambiar el brillo.")
+            }
+        }
+        ShellSystemTarget.DND -> {
+            val dndLiteral = when (value) {
+                "off" -> "off"
+                "priority" -> "priority"
+                "alarms" -> "alarms"
+                else -> "on"
+            }
+            val exec = runPrivileged("cmd notification set_dnd $dndLiteral")
+            if (exec?.ok == true) {
+                val label = when (value) {
+                    "off" -> "No molestar desactivado."
+                    "priority" -> "No molestar activado (solo prioridad)."
+                    "alarms" -> "No molestar activado (solo alarmas)."
+                    else -> "No molestar activado."
+                }
+                ShellExecution(true, label, "ui-shell")
+            } else {
+                failure("No se pudo cambiar No molestar." + shortSuffix(exec?.output.orEmpty()))
+            }
+        }
+        ShellSystemTarget.POWER_SAVER -> {
+            val cmd = if (value == "on") "cmd power set-mode 1" else "cmd power set-mode 0"
+            val exec = runPrivileged(cmd)
+            if (exec?.ok == true) ShellExecution(true, if (value == "on") "Ahorro de batería activado." else "Ahorro de batería desactivado.", "ui-shell")
+            else failure("No se pudo cambiar el ahorro de batería." + shortSuffix(exec?.output.orEmpty()))
+        }
+        ShellSystemTarget.ROTATION -> {
+            val flag = if (value == "on") 1 else 0
+            if (putSystemIntSetting(Settings.System.ACCELEROMETER_ROTATION, flag)) {
+                ShellExecution(true, if (value == "on") "Rotación automática activada." else "Rotación automática bloqueada.", "api")
+            } else {
+                failure("No se pudo cambiar la rotación.")
+            }
+        }
+        ShellSystemTarget.DARK_MODE -> {
+            val cmd = when (value) {
+                "on" -> "cmd uimode night yes"
+                "off" -> "cmd uimode night no"
+                else -> "cmd uimode night auto"
+            }
+            val exec = runPrivileged(cmd)
+            if (exec?.ok == true) {
+                val label = when (value) {
+                    "on" -> "Modo oscuro activado."
+                    "off" -> "Modo claro activado."
+                    else -> "Modo oscuro automático activado."
+                }
+                ShellExecution(true, label, "ui-shell")
+            } else {
+                failure("No se pudo cambiar el modo oscuro." + shortSuffix(exec?.output.orEmpty()))
+            }
+        }
     }
 
     // --- process helpers -------------------------------------------------
