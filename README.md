@@ -14,10 +14,10 @@ En resumen:
 - **Terminales compartidas**: la misma sesión en el teléfono, en el navegador de la PC y en `idupi-term`.
 - **Entregas**: `idupi-push archivo.apk` en la PC → notificación en el teléfono → instalación con un toque.
 - **Dashboard y Procesos**: CPU, RAM, GPU, temperaturas, potencia, discos y todos los procesos de la PC.
-- **Hogar**: encuentra las teles y equipos de tu WiFi (LG webOS, Google/Android TV, Roku, Samsung) y los controla desde el teléfono: control remoto, volumen exacto, habitaciones y limpieza de publicidad.
+- **Hogar**: descubre equipos en tu WiFi por mDNS y SSDP y los controla 100 % local: TVs y reproductores (**LG webOS**, **Google/Android TV**, **Roku**, **Samsung Tizen**), iluminación y relés (**Shelly Local**, **WLED Local**) y el puente universal **Home Assistant** (para Matter, Zigbee, Z-Wave y ESPHome), además de detectar dispositivos Hue, ESPHome, Matter y KDE Connect en tu red.
 - **Xiaomi**: vincula tu cuenta una vez y controla purificadores, enchufes, ampolletas y otros equipos Xiaomi; la Pesa Xiaomi anota tu peso en Health Connect.
 - **IA en el dispositivo y asistente offline (Plug & Play)**: corre **100 % local en tu teléfono** con **LiteRT-LM** (y **Gemini Nano / AICore** si tu equipo lo incluye), incluso en modo avión o sin PC. Descarga los modelos con un toque desde **Ajustes > Alertas** —sin cuentas ni tokens externos— y borra los que no uses para liberar espacio.
-- **Android Auto nativo (sin Play Store)**: aparece directo en la pantalla del auto con pestañas de **Alertas** (resumen hablado y salto con botones del volante), **Asistente** (tarjeta de voz con el micrófono del volante, notas, recordatorios, grabador y estado) y **Grabaciones**, detectando automáticamente cuándo conectas y desconectas el cable USB.
+- **Android Auto nativo y botón lateral de IA (sin Play Store)**: aparece directo en la pantalla del auto con grilla **Asistente**, pestañas de **Alertas** (resumen inteligente con IA local, filtro de ruido de manejo y anti-ráfagas) y **Grabaciones**, dictado manos libres con el micrófono del volante (botón lateral con `VoiceInteractionService`, acción en reproducción o doble toque de tecla multimedia), detectando automáticamente cuándo conectas y desconectas el cable USB.
 - **Asistente personal en la burbuja (online y offline)**: responde alertas, controla el teléfono y ejecuta tareas cotidianas por voz o texto: mapas e indicaciones, alarmas (*"despiértame en 30 minutos"*), recordatorios y agenda en español, bloc de notas local, grabador de voz integrado con botón **Detener**, memoria persistente entre chats (con botón **+** para nueva conversación y compactación automática) y respuestas leídas en voz alta.
   Al tocar la burbuja, el panel de **Avisos** se despliega desde el círculo con efecto *liquid glass*. Al minimizarlo, tocar fuera o abrir **Alertas**, el panel vuelve a la burbuja. Desliza sobre los iconos centrales de la cabecera para cambiar entre **Avisos** y **Chat**, o toca el icono. Desliza una fila de **Avisos** hacia un lado para descartar esa conversación también de **Alertas**; en las tarjetas de respuesta sugerida, desliza a la derecha para descartarla o a la izquierda para pedir una respuesta reformulada. Los mensajes de un mismo contacto o grupo se apilan automáticamente para mantener el contexto al día, y los avisos de las aplicaciones seguidas aparecen aunque la PC o el agente no estén disponibles. Cuando termina el análisis (desde tu PC o con la IA local offline), se añade el resumen y se ordenan por importancia. IDUPI mantiene los canales seguidos en silencio mínimo y no publica copias en la barra de Android; si la burbuja se desactiva, permanece la notificación original.
 
@@ -230,7 +230,7 @@ Lista todos los procesos del sistema, no solo los que administra el servidor. In
 ### Ajustes
 
 - Tema **Oscuro**, **Claro** o **Personalizado**.
-- Presets de acento **Índigo**, **Esmeralda** y **Ámbar**; el modo personalizado permite elegir colores propios y avisa si el contraste es bajo.
+- Presets de acento **Índigo**, **Cobalto**, **Esmeralda**, **Ámbar** y **Coral** con iconografía vectorial propia; el modo personalizado permite elegir colores propios y avisa si el contraste es bajo.
 - Datos del perfil de conexión activo.
 
 ## Terminales compartidas con la PC
@@ -371,4 +371,4 @@ IDUPI es libre y gratis. Si te sirve y quieres colaborar con el mantenimiento, p
 
 ## Licencia
 
-[MIT](LICENSE) — libre para usar, modificar y distribuir. Si el proyecto te sirve, [un café se agradece](https://paypal.me/wladimirfn).
+[Apache 2.0](LICENSE) (ver [`NOTICE`](NOTICE)) — software libre con concesión explícita de patentes y preservación de atribución. Si el proyecto te sirve, [un café se agradece](https://paypal.me/wladimirfn).
