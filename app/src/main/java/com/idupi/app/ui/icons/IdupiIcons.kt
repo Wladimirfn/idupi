@@ -281,6 +281,34 @@ object IdupiIcons {
         }
     }
 
+    /** Vehicle: clean automotive silhouette with cabin arch, wheels, and IDUCar beacon dot. */
+    val Vehicle: ImageVector by lazy {
+        icon("IdupiVehicle") {
+            stroke {
+                moveTo(4f, 14f)
+                lineTo(6.2f, 8.6f)
+                quadTo(7f, 6.8f, 9f, 6.8f)
+                horizontalLineTo(15f)
+                quadTo(17f, 6.8f, 17.8f, 8.6f)
+                lineTo(20f, 14f)
+                verticalLineTo(17.5f)
+                quadTo(20f, 18.6f, 18.8f, 18.6f)
+                horizontalLineTo(5.2f)
+                quadTo(4f, 18.6f, 4f, 17.5f)
+                close()
+                moveTo(5.2f, 13.4f)
+                horizontalLineTo(18.8f)
+            }
+            stroke(alpha = SUBTLE_ALPHA) {
+                moveTo(7.4f, 18.6f); verticalLineTo(20f)
+                moveTo(16.6f, 18.6f); verticalLineTo(20f)
+            }
+            dot(7.8f, 15.9f, 1.0f)
+            dot(16.2f, 15.9f, 1.0f)
+            dot(12f, 10.3f, 1.05f, alpha = SUBTLE_ALPHA)
+        }
+    }
+
     /** Every icon in the IDUPI bespoke family, exposed for automated family verification tests. */
     val all: List<ImageVector>
         get() = listOf(
@@ -289,6 +317,7 @@ object IdupiIcons {
             Processes,
             Dashboard,
             Home,
+            Vehicle,
             Projects,
             Alerts,
             Agenda,

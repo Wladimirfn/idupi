@@ -228,6 +228,26 @@
             </intent-filter>
         </activity>
 
+        <!-- IDUCar Phase 1: Full-screen landscape driving cockpit designed for
+             800x480 / 1280x720 automotive screens (AI Box / Android head unit)
+             and landscape phones, with steering-wheel key capture and live alerts. -->
+        <activity
+            android:name="com.idupi.app.ui.iducar.IduCarActivity"
+            android:exported="false"
+            android:label="IDUCar"
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden" />
+
+        <!-- Offers 1-tap IDUCar launch when the owner's configured vehicle Bluetooth connects. -->
+        <receiver
+            android:name="com.idupi.app.data.vehicle.VehicleBluetoothReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name="com.idupi.app.service.IduPiForegroundService"
             android:enabled="true"

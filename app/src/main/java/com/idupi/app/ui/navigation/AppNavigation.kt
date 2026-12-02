@@ -33,6 +33,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.idupi.app.R
 import com.idupi.app.ui.icons.IdupiIcons
 import com.idupi.app.ui.screens.*
+import com.idupi.app.ui.screens.vehicle.VehicleScreen
 import com.idupi.app.ui.theme.*
 import com.idupi.app.viewmodel.*
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +44,7 @@ enum class Screen(val title: String) {
     CONNECTION("Conexión"),
     DASHBOARD("Dashboard"),
     HOME("Hogar"),
+    VEHICLE("Vehículo"),
     ALERTS("Alertas"),
     AGENDA("Agenda"),
     HEALTH("Salud"),
@@ -87,6 +89,7 @@ fun AppNavigation() {
     val dashboardViewModel: DashboardViewModel = viewModel()
     val phoneDashboardViewModel: PhoneDashboardViewModel = viewModel()
     val homeViewModel: HomeViewModel = viewModel()
+    val vehicleViewModel: VehicleViewModel = viewModel()
 
     // Drawer badge = open high-importance inbox items (phone-inbox T5). The
     // ViewModel publishes this while Alertas polls, so the badge is live.
@@ -294,6 +297,7 @@ fun AppNavigation() {
                                     ),
                                     "Vida y entorno" to listOf(
                                         Screen.ALERTS to IdupiIcons.Alerts,
+                                        Screen.VEHICLE to IdupiIcons.Vehicle,
                                         Screen.HOME to IdupiIcons.Home,
                                         Screen.AGENDA to IdupiIcons.Agenda,
                                         Screen.HEALTH to IdupiIcons.Health,
@@ -396,6 +400,10 @@ fun AppNavigation() {
                             )
                             Screen.HOME -> HomeScreen(
                                 viewModel = homeViewModel,
+                                onMenuClick = { scope.launch { drawerState.open() } }
+                            )
+                            Screen.VEHICLE -> VehicleScreen(
+                                viewModel = vehicleViewModel,
                                 onMenuClick = { scope.launch { drawerState.open() } }
                             )
                             Screen.TERMINALS -> TerminalsScreen(

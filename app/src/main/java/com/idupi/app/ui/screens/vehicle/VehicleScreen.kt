@@ -1,0 +1,363 @@
+package com.idupi.app.ui.screens.vehicle
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
+import com.idupi.app.data.vehicle.VehicleProfile
+import com.idupi.app.ui.iducar.IduCarActivity
+import com.idupi.app.ui.theme.AppShapes
+import com.idupi.app.ui.theme.AppSpacing
+import com.idupi.app.ui.theme.AppTypography
+import com.idupi.app.ui.theme.PrimaryIndigo
+import com.idupi.app.ui.theme.SlateBg
+import com.idupi.app.ui.theme.SlateCard
+import com.idupi.app.ui.theme.TextPrimary
+import com.idupi.app.ui.theme.TextSecondary
+import com.idupi.app.viewmodel.VehicleViewModel
+import java.time.LocalDate
+
+/**
+ * Thin coordinator for the "Vehículo" tab: wires [VehicleViewModel] state into
+ * modular garage cards, maintenance timeline, IDUCar settings, and dialogs.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun VehicleScreen(
+    viewModel: VehicleViewModel,
+    onMenuClick: () -> Unit,
+) {
+    val state by viewModel.state.collectAsState()
+    val installedApps by viewModel.installedApps.collectAsState()
+    val bondedBt by viewModel.bondedBluetoothNames.collectAsState()
+    val context = LocalContext.current
+    val todayIso = remember { LocalDate.now().toString() }
+
+    LaunchedEffect(Unit) {
+        viewModel.loadDeviceCatalogs(context)
+    }
+
+    val activeVehicle = state.activeVehicle
+    val activeRecords = remember(state.records, activeVehicle?.id) {
+        activeVehicle?.let { state.recordsFor(it.id) }.orEmpty()
+    }
+    val reminders = remember(activeVehicle, activeRecords, todayIso) {
+        activeVehicle?.let {
+            VehicleMaintenancePolicy.computeReminders(it, activeRecords, todayIso)
+        }.orEmpty()
+    }
+
+    var showVehicleDialog by remember { mutableStateOf(false) }
+    var editingVehicle by remember { mutableStateOf<VehicleProfile?>(null) }
+    var showOdometerDialog by remember { mutableStateOf(false) }
+    var showMaintenanceDialog by remember { mutableStateOf(false) }
+    var showQuickAppsDialog by remember { mutableStateOf(false) }
+
+    val btConnectLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) viewModel.loadDeviceCatalogs(context)
+    }
+
+    fun requestBluetoothConnectIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            btConnectLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+    }
+
+    fun launchIduCar(learnSteeringKey: Boolean = false) {
+        val intent = Intent(context, IduCarActivity::class.java).apply {
+            if (learnSteeringKey) {
+                putExtra(IduCarActivity.EXTRA_LEARN_STEERING_KEY, true)
+            }
+        }
+        context.startActivity(intent)
+    }
+
+    Scaffold(
+        containerColor = SlateBg,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text("Vehículo", style = AppTypography.appBarTitle, color = TextPrimary)
+                },
+                navigationIcon = {
+                    IconButton(onClick = onMenuClick) {
+                        Icon(Icons.Default.Menu, contentDescription = "Menú", tint = TextPrimary)
+                    }
+                },
+                actions = {
+                    TextButton(onClick = { launchIduCar(learnSteeringKey = false) }) {
+                        Icon(
+                            Icons.Default.DirectionsCar,
+                            contentDescription = null,
+                            tint = PrimaryIndigo,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            "IDUCar",
+                            style = AppTypography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                            color = PrimaryIndigo,
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = SlateBg),
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = PaddingValues(AppSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.md),
+        ) {
+            item(key = "iducar-hero") {
+                IduCarHeroCard(
+                    vehicle = activeVehicle,
+                    reminders = reminders,
+                    config = state.iduCarConfig,
+                    onLaunch = { launchIduCar(learnSteeringKey = false) },
+                )
+            }
+
+            item(key = "garage-section") {
+                GarageSection(
+                    vehicles = state.vehicles,
+                    activeVehicle = activeVehicle,
+                    onSelect = viewModel::selectVehicle,
+                    onAdd = {
+                        requestBluetoothConnectIfNeeded()
+                        editingVehicle = null
+                        showVehicleDialog = true
+                    },
+                    onEdit = { vehicle ->
+                        requestBluetoothConnectIfNeeded()
+                        editingVehicle = vehicle
+                        showVehicleDialog = true
+                    },
+                    onUpdateOdometer = { showOdometerDialog = true },
+                    onDelete = viewModel::deleteVehicle,
+                )
+            }
+
+            if (reminders.isNotEmpty()) {
+                item(key = "maintenance-alerts") {
+                    MaintenanceRemindersBanner(reminders = reminders)
+                }
+            }
+
+            item(key = "maintenance-header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Historial y mantenciones",
+                            style = AppTypography.titleMedium,
+                            color = TextPrimary,
+                        )
+                        Text(
+                            if (activeVehicle == null) {
+                                "Añade un vehículo para llevar su bitácora."
+                            } else {
+                                "${activeRecords.size} registros guardados en tu teléfono"
+                            },
+                            style = AppTypography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    if (activeVehicle != null) {
+                        Button(
+                            onClick = { showMaintenanceDialog = true },
+                            shape = AppShapes.button,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = PrimaryIndigo,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Registrar", style = AppTypography.bodySmall)
+                        }
+                    }
+                }
+            }
+
+            if (activeVehicle != null && activeRecords.isEmpty()) {
+                item(key = "maintenance-empty") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SlateCard),
+                        shape = AppShapes.card,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(AppSpacing.md),
+                            verticalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                        ) {
+                            Text(
+                                "Sin mantenciones registradas todavía",
+                                style = AppTypography.bodyLarge,
+                                color = TextPrimary,
+                            )
+                            Text(
+                                "Anota cambios de aceite, frenos, neumáticos o revisión técnica " +
+                                    "con su próximo vencimiento y IDUCar te avisará por voz.",
+                                style = AppTypography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(activeRecords, key = { it.id }) { record ->
+                    MaintenanceRecordCard(
+                        record = record,
+                        onDelete = { viewModel.deleteMaintenanceRecord(record.id) },
+                    )
+                }
+            }
+
+            item(key = "iducar-config") {
+                IduCarConfigCard(
+                    config = state.iduCarConfig,
+                    onPickApps = { showQuickAppsDialog = true },
+                    onLearnSteeringKey = { launchIduCar(learnSteeringKey = true) },
+                    onClearSteeringKey = viewModel::clearSteeringKey,
+                    onToggleAutoBluetooth = { enabled ->
+                        if (enabled) requestBluetoothConnectIfNeeded()
+                        viewModel.setAutoNotifyBluetooth(enabled)
+                    },
+                    onToggleSpeakHigh = viewModel::setSpeakHighAlerts,
+                    onToggleDoubleTap = viewModel::setSteeringDoubleTap,
+                )
+            }
+
+            item { Spacer(modifier = Modifier.height(24.dp)) }
+        }
+    }
+
+    if (showVehicleDialog) {
+        VehicleEditorDialog(
+            initial = editingVehicle,
+            bondedBluetoothNames = bondedBt,
+            onDismiss = { showVehicleDialog = false },
+            onSave = { name, brand, model, year, plate, km, headUnit, bt ->
+                val existing = editingVehicle
+                if (existing == null) {
+                    viewModel.addVehicle(name, brand, model, year, plate, km, headUnit, bt)
+                } else {
+                    viewModel.updateVehicle(
+                        existing.copy(
+                            name = name,
+                            brand = brand,
+                            model = model,
+                            year = year,
+                            plate = plate.uppercase(),
+                            odometerKm = km,
+                            headUnitCode = headUnit,
+                            bluetoothName = bt,
+                        )
+                    )
+                }
+                showVehicleDialog = false
+            },
+        )
+    }
+
+    if (showOdometerDialog && activeVehicle != null) {
+        OdometerDialog(
+            currentKm = activeVehicle.odometerKm,
+            vehicleName = activeVehicle.displayTitle,
+            onDismiss = { showOdometerDialog = false },
+            onSave = { km ->
+                viewModel.updateOdometer(activeVehicle.id, km)
+                showOdometerDialog = false
+            },
+        )
+    }
+
+    if (showMaintenanceDialog && activeVehicle != null) {
+        AddMaintenanceDialog(
+            defaultOdometerKm = activeVehicle.odometerKm,
+            todayIso = todayIso,
+            onDismiss = { showMaintenanceDialog = false },
+            onSave = { category, title, dateIso, km, cost, notes, nextKm, nextDate ->
+                viewModel.addMaintenanceRecord(
+                    vehicleId = activeVehicle.id,
+                    category = category,
+                    title = title,
+                    dateIso = dateIso,
+                    odometerKm = km,
+                    costText = cost,
+                    notes = notes,
+                    nextDueKm = nextKm,
+                    nextDueDateIso = nextDate,
+                )
+                showMaintenanceDialog = false
+            },
+        )
+    }
+
+    if (showQuickAppsDialog) {
+        QuickAppsPickerDialog(
+            installedApps = installedApps,
+            selectedPackages = state.iduCarConfig.quickApps.map { it.packageName }.toSet(),
+            onToggle = viewModel::toggleQuickApp,
+            onDismiss = { showQuickAppsDialog = false },
+        )
+    }
+}

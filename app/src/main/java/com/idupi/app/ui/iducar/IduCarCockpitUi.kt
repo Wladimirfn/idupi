@@ -1,0 +1,525 @@
+package com.idupi.app.ui.iducar
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardVoice
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.idupi.app.data.car.CarAlertGroup
+import com.idupi.app.data.lan.LanAction
+import com.idupi.app.data.lan.LanDevice
+import com.idupi.app.data.vehicle.CarQuickApp
+import com.idupi.app.data.vehicle.IduCarConfig
+import com.idupi.app.data.vehicle.MaintenanceStatus
+import com.idupi.app.data.vehicle.VehicleGarageState
+import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
+import com.idupi.app.data.vehicle.VehicleProfile
+import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.delay
+
+internal enum class CockpitTab {
+    COCKPIT,
+    ALERTS,
+    HOME,
+}
+
+internal data class CockpitPalette(
+    val bg: Color,
+    val surface: Color,
+    val surfaceElevated: Color,
+    val border: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val accent: Color,
+    val accentSecondary: Color,
+    val success: Color,
+    val warning: Color,
+    val danger: Color,
+)
+
+internal fun cockpitPalette(nightMode: Boolean): CockpitPalette = if (nightMode) {
+    CockpitPalette(
+        bg = Color(0xFF060912),
+        surface = Color(0xFF101727),
+        surfaceElevated = Color(0xFF172238),
+        border = Color(0xFF26334D),
+        textPrimary = Color(0xFFF8FAFC),
+        textSecondary = Color(0xFF94A3B8),
+        accent = Color(0xFF6366F1),
+        accentSecondary = Color(0xFF38BDF8),
+        success = Color(0xFF10B981),
+        warning = Color(0xFFF59E0B),
+        danger = Color(0xFFEF4444),
+    )
+} else {
+    CockpitPalette(
+        bg = Color(0xFFEFF3F8),
+        surface = Color(0xFFFFFFFF),
+        surfaceElevated = Color(0xFFF8FAFC),
+        border = Color(0xFFCBD5E1),
+        textPrimary = Color(0xFF0F172A),
+        textSecondary = Color(0xFF475569),
+        accent = Color(0xFF4F46E5),
+        accentSecondary = Color(0xFF0284C7),
+        success = Color(0xFF059669),
+        warning = Color(0xFFD97706),
+        danger = Color(0xFFDC2626),
+    )
+}
+
+@Composable
+internal fun IduCarCockpitScreen(
+    garage: VehicleGarageState,
+    groups: List<CarAlertGroup>,
+    filteredNoiseCount: Int,
+    voiceState: CockpitVoiceState,
+    liveTranscript: String,
+    statusBanner: String,
+    learningSteeringKey: Boolean,
+    activeTab: CockpitTab,
+    isRecording: Boolean,
+    replyTarget: PendingVoiceReply?,
+    homeDevices: List<LanDevice>,
+    homeFeedback: String?,
+    onSelectTab: (CockpitTab) -> Unit,
+    onVoiceOrbClick: () -> Unit,
+    onReadSummary: () -> Unit,
+    onToggleRecorder: () -> Unit,
+    onVehicleStatus: () -> Unit,
+    onReadAlert: (CarAlertGroup) -> Unit,
+    onVoiceReplyAlert: (CarAlertGroup) -> Unit,
+    onDismissAlert: (CarAlertGroup) -> Unit,
+    onDismissAllAlerts: () -> Unit,
+    onLaunchQuickApp: (CarQuickApp) -> Unit,
+    onToggleLearnKey: () -> Unit,
+    onToggleNightMode: () -> Unit,
+    onRunLanAction: (LanDevice, LanAction) -> Unit,
+    onExit: () -> Unit,
+) {
+    val palette = remember(garage.iduCarConfig.nightMode) {
+        cockpitPalette(garage.iduCarConfig.nightMode)
+    }
+    val vehicle = garage.activeVehicle
+    val todayIso = remember { LocalDate.now().toString() }
+    val maintenanceStatus = remember(vehicle, garage.records, todayIso) {
+        vehicle?.let { VehicleMaintenancePolicy.overallStatus(it, garage.records, todayIso) }
+            ?: MaintenanceStatus.OK
+    }
+
+    var clockText by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        while (true) {
+            clockText = fmt.format(Date())
+            delay(10_000L)
+        }
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = palette.bg) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            // Supports both 800x480 mdpi (480dp) and 800x480 hdpi (533x320dp) Suzuki head units.
+            val compactHeight = maxHeight < 500.dp
+            val compactWidth = maxWidth < 680.dp
+            Row(modifier = Modifier.fillMaxSize()) {
+                CockpitLeftRail(
+                    palette = palette,
+                    activeTab = activeTab,
+                    alertsCount = groups.size,
+                    quickApps = garage.iduCarConfig.quickApps,
+                    compact = compactHeight || compactWidth,
+                    onSelectTab = onSelectTab,
+                    onLaunchQuickApp = onLaunchQuickApp,
+                )
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(horizontal = if (compactWidth) 8.dp else 14.dp, vertical = if (compactHeight) 6.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (compactHeight) 6.dp else 12.dp),
+                ) {
+                    CockpitTopBar(
+                        palette = palette,
+                        clockText = clockText,
+                        vehicle = vehicle,
+                        maintenanceStatus = maintenanceStatus,
+                        config = garage.iduCarConfig,
+                        learningSteeringKey = learningSteeringKey,
+                        compact = compactWidth,
+                        onToggleLearnKey = onToggleLearnKey,
+                        onToggleNightMode = onToggleNightMode,
+                        onExit = onExit,
+                    )
+
+                    if (learningSteeringKey) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.warning.copy(alpha = 0.2f))
+                                .border(1.5.dp, palette.warning, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "MODO APRENDIZAJE: Presiona el botón de voz del volante (Atrás cancela).",
+                                color = palette.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (compactWidth) 12.sp else 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    when (activeTab) {
+                        CockpitTab.COCKPIT -> Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 8.dp else 14.dp),
+                        ) {
+                            VoiceCoreStage(
+                                modifier = Modifier
+                                    .weight(1.05f)
+                                    .fillMaxHeight(),
+                                palette = palette,
+                                voiceState = voiceState,
+                                liveTranscript = liveTranscript,
+                                statusBanner = statusBanner,
+                                isRecording = isRecording,
+                                replyTarget = replyTarget,
+                                compact = compactHeight || compactWidth,
+                                onOrbClick = onVoiceOrbClick,
+                                onReadSummary = onReadSummary,
+                                onToggleRecorder = onToggleRecorder,
+                                onVehicleStatus = onVehicleStatus,
+                            )
+                            AlertsPanel(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                                palette = palette,
+                                groups = groups,
+                                filteredNoiseCount = filteredNoiseCount,
+                                compact = compactHeight || compactWidth,
+                                onReadAlert = onReadAlert,
+                                onVoiceReplyAlert = onVoiceReplyAlert,
+                                onDismissAlert = onDismissAlert,
+                                onDismissAll = onDismissAllAlerts,
+                            )
+                        }
+
+                        CockpitTab.ALERTS -> AlertsPanel(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            palette = palette,
+                            groups = groups,
+                            filteredNoiseCount = filteredNoiseCount,
+                            compact = false,
+                            onReadAlert = onReadAlert,
+                            onVoiceReplyAlert = onVoiceReplyAlert,
+                            onDismissAlert = onDismissAlert,
+                            onDismissAll = onDismissAllAlerts,
+                        )
+
+                        CockpitTab.HOME -> CarHomeControlPanel(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            palette = palette,
+                            devices = homeDevices,
+                            feedback = homeFeedback,
+                            onRunAction = onRunLanAction,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CockpitLeftRail(
+    palette: CockpitPalette,
+    activeTab: CockpitTab,
+    alertsCount: Int,
+    quickApps: List<CarQuickApp>,
+    compact: Boolean,
+    onSelectTab: (CockpitTab) -> Unit,
+    onLaunchQuickApp: (CarQuickApp) -> Unit,
+) {
+    val context = LocalContext.current
+    val buttonSize = if (compact) 48.dp else 56.dp
+    Column(
+        modifier = Modifier
+            .width(if (compact) 68.dp else 80.dp)
+            .fillMaxHeight()
+            .background(palette.surface)
+            .border(width = 1.dp, color = palette.border)
+            .padding(vertical = 10.dp)
+            .verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        RailNavButton(Icons.Default.Mic, "Voz", activeTab == CockpitTab.COCKPIT, palette, buttonSize) {
+            onSelectTab(CockpitTab.COCKPIT)
+        }
+        RailNavButton(
+            icon = Icons.Default.NotificationsActive,
+            label = if (alertsCount > 0) "$alertsCount" else "Alertas",
+            selected = activeTab == CockpitTab.ALERTS,
+            palette = palette,
+            size = buttonSize,
+            badgeCount = alertsCount,
+        ) {
+            onSelectTab(CockpitTab.ALERTS)
+        }
+        RailNavButton(Icons.Default.Home, "Hogar", activeTab == CockpitTab.HOME, palette, buttonSize) {
+            onSelectTab(CockpitTab.HOME)
+        }
+
+        if (quickApps.isNotEmpty()) {
+            HorizontalDivider(color = palette.border, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
+            quickApps.forEach { app ->
+                val iconBitmap by produceState<ImageBitmap?>(initialValue = null, app.packageName) {
+                    value = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.packageManager.getApplicationIcon(app.packageName).toImageBitmap(96)
+                        }.getOrNull()
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(buttonSize)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.surfaceElevated)
+                        .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+                        .clickable { onLaunchQuickApp(app) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val bmp = iconBitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = app.label,
+                            modifier = Modifier
+                                .size(if (compact) 32.dp else 38.dp)
+                                .clip(RoundedCornerShape(10.dp)),
+                        )
+                    } else {
+                        Icon(Icons.Default.Apps, contentDescription = app.label, tint = palette.textPrimary, modifier = Modifier.size(26.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RailNavButton(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    palette: CockpitPalette,
+    size: Dp,
+    badgeCount: Int = 0,
+    onClick: () -> Unit,
+) {
+    val bg = if (selected) palette.accent else palette.surfaceElevated
+    val fg = if (selected) Color.White else palette.textSecondary
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(16.dp))
+            .background(bg)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(24.dp))
+            Text(text = label, color = fg, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+        if (badgeCount > 0 && !selected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(palette.warning),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CockpitTopBar(
+    palette: CockpitPalette,
+    clockText: String,
+    vehicle: VehicleProfile?,
+    maintenanceStatus: MaintenanceStatus,
+    config: IduCarConfig,
+    learningSteeringKey: Boolean,
+    compact: Boolean,
+    onToggleLearnKey: () -> Unit,
+    onToggleNightMode: () -> Unit,
+    onExit: () -> Unit,
+) {
+    val maintColor = when (maintenanceStatus) {
+        MaintenanceStatus.OK -> palette.success
+        MaintenanceStatus.DUE_SOON -> palette.warning
+        MaintenanceStatus.OVERDUE -> palette.danger
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
+    ) {
+        Text(
+            text = clockText,
+            color = palette.textPrimary,
+            fontSize = if (compact) 20.sp else 26.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(20.dp))
+                .background(palette.surface)
+                .border(1.dp, palette.border, RoundedCornerShape(20.dp))
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(maintColor))
+            Text(
+                text = buildString {
+                    append(vehicle?.displayTitle ?: "IDUCar")
+                    if (!compact && vehicle != null && vehicle.odometerKm > 0) {
+                        append(" · ${VehicleMaintenancePolicy.formatKm(vehicle.odometerKm)} km")
+                    }
+                },
+                color = palette.textPrimary,
+                fontSize = if (compact) 12.sp else 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        OutlinedButton(
+            onClick = onToggleLearnKey,
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 12.dp, vertical = 4.dp),
+        ) {
+            Icon(
+                Icons.Default.KeyboardVoice,
+                contentDescription = null,
+                tint = if (learningSteeringKey) palette.warning else palette.accent,
+                modifier = Modifier.size(16.dp),
+            )
+            if (!compact) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = config.steeringVoiceKeyLabel?.removePrefix("KEYCODE_") ?: "Volante",
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        val btnSize = if (compact) 38.dp else 44.dp
+        IconButton(
+            onClick = onToggleNightMode,
+            modifier = Modifier.size(btnSize).clip(RoundedCornerShape(12.dp)).background(palette.surface),
+        ) {
+            Icon(
+                if (config.nightMode) Icons.Default.LightMode else Icons.Default.DarkMode,
+                contentDescription = "Día o noche",
+                tint = palette.textPrimary,
+            )
+        }
+
+        IconButton(
+            onClick = onExit,
+            modifier = Modifier
+                .size(btnSize)
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.danger.copy(alpha = 0.16f)),
+        ) {
+            Icon(Icons.Default.Close, contentDescription = "Salir de IDUCar", tint = palette.danger)
+        }
+    }
+}
+
+private fun Drawable.toImageBitmap(sizePx: Int): ImageBitmap {
+    if (this is BitmapDrawable && bitmap != null) return bitmap.asImageBitmap()
+    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    setBounds(0, 0, canvas.width, canvas.height)
+    draw(canvas)
+    return bmp.asImageBitmap()
+}

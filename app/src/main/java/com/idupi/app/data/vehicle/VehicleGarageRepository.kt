@@ -1,0 +1,297 @@
+package com.idupi.app.data.vehicle
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.util.AtomicFile
+import android.util.Log
+import com.idupi.app.IduPiApp
+import java.io.File
+import java.io.FileNotFoundException
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+
+/**
+ * Local-first persistence for the owner's garage, maintenance history, and
+ * IDUCar cockpit configuration. Stored atomically in app-private storage with
+ * zero cloud relay; all disk and PackageManager work runs off the main thread.
+ */
+class VehicleGarageRepository(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val file = AtomicFile(File(appContext.noBackupFilesDir, FILE_NAME))
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mutex = Mutex()
+    private val _state = MutableStateFlow(VehicleGarageState())
+    val state: StateFlow<VehicleGarageState> = _state.asStateFlow()
+
+    @Volatile
+    private var loaded = false
+
+    init {
+        ioScope.launch { ensureLoaded() }
+    }
+
+    /** Loads persisted state and default quick apps once on [Dispatchers.IO]. */
+    suspend fun ensureLoaded(): VehicleGarageState = mutex.withLock {
+        if (loaded) return@withLock _state.value
+        withContext(Dispatchers.IO) {
+            var current = readSync()
+            if (current.iduCarConfig.quickApps.isEmpty()) {
+                val installed = loadInstalledLaunchableApps().associateBy { it.packageName }
+                val defaults = VehicleMaintenancePolicy.PREFERRED_QUICK_APP_PACKAGES
+                    .mapNotNull { installed[it] }
+                    .take(4)
+                if (defaults.isNotEmpty()) {
+                    current = current.copy(
+                        iduCarConfig = current.iduCarConfig.copy(quickApps = defaults)
+                    )
+                    writeSync(current)
+                }
+            }
+            _state.value = current
+            loaded = true
+            current
+        }
+    }
+
+    suspend fun addVehicle(
+        name: String,
+        brand: String,
+        model: String,
+        year: Int?,
+        plate: String,
+        odometerKm: Int,
+        headUnitCode: String,
+        bluetoothName: String,
+    ): VehicleProfile = mutate { current ->
+        val created = VehicleProfile(
+            id = "veh-" + UUID.randomUUID().toString().take(8),
+            name = name.trim(),
+            brand = brand.trim(),
+            model = model.trim(),
+            year = year,
+            plate = plate.trim().uppercase(),
+            odometerKm = odometerKm.coerceAtLeast(0),
+            headUnitCode = headUnitCode.trim(),
+            bluetoothName = bluetoothName.trim(),
+            createdAtMillis = System.currentTimeMillis(),
+        )
+        val next = current.copy(
+            vehicles = current.vehicles + created,
+            activeVehicleId = created.id,
+        )
+        next to created
+    }
+
+    suspend fun updateVehicle(updated: VehicleProfile) = mutate { current ->
+        val list = current.vehicles.map { if (it.id == updated.id) updated else it }
+        current.copy(vehicles = list) to Unit
+    }
+
+    suspend fun updateOdometer(vehicleId: String, newOdometerKm: Int) = mutate { current ->
+        val safeKm = newOdometerKm.coerceAtLeast(0)
+        val list = current.vehicles.map {
+            if (it.id == vehicleId) it.copy(odometerKm = safeKm) else it
+        }
+        current.copy(vehicles = list) to Unit
+    }
+
+    suspend fun selectActiveVehicle(vehicleId: String) = mutate { current ->
+        if (current.vehicles.none { it.id == vehicleId }) return@mutate current to Unit
+        current.copy(activeVehicleId = vehicleId) to Unit
+    }
+
+    suspend fun deleteVehicle(vehicleId: String) = mutate { current ->
+        val remaining = current.vehicles.filterNot { it.id == vehicleId }
+        val remainingRecords = current.records.filterNot { it.vehicleId == vehicleId }
+        val nextActive = when {
+            current.activeVehicleId != vehicleId -> current.activeVehicleId
+            else -> remaining.firstOrNull()?.id
+        }
+        current.copy(
+            vehicles = remaining,
+            activeVehicleId = nextActive,
+            records = remainingRecords,
+        ) to Unit
+    }
+
+    suspend fun addMaintenanceRecord(
+        vehicleId: String,
+        category: MaintenanceCategory,
+        title: String,
+        dateIso: String,
+        odometerKm: Int?,
+        costText: String,
+        notes: String,
+        nextDueKm: Int?,
+        nextDueDateIso: String,
+    ): MaintenanceRecord = mutate { current ->
+        val record = MaintenanceRecord(
+            id = "mnt-" + UUID.randomUUID().toString().take(8),
+            vehicleId = vehicleId,
+            category = category,
+            title = title.trim().ifBlank { category.label },
+            dateIso = dateIso.trim(),
+            odometerKm = odometerKm?.takeIf { it > 0 },
+            costText = costText.trim(),
+            notes = notes.trim(),
+            nextDueKm = nextDueKm?.takeIf { it > 0 },
+            nextDueDateIso = nextDueDateIso.trim(),
+            createdAtMillis = System.currentTimeMillis(),
+        )
+        // Automatically advance vehicle odometer if the logged service has a higher reading.
+        val updatedVehicles = if (record.odometerKm != null) {
+            current.vehicles.map { vehicle ->
+                if (vehicle.id == vehicleId && record.odometerKm > vehicle.odometerKm) {
+                    vehicle.copy(odometerKm = record.odometerKm)
+                } else {
+                    vehicle
+                }
+            }
+        } else {
+            current.vehicles
+        }
+        val next = current.copy(
+            vehicles = updatedVehicles,
+            records = current.records + record,
+        )
+        next to record
+    }
+
+    suspend fun deleteMaintenanceRecord(recordId: String) = mutate { current ->
+        current.copy(records = current.records.filterNot { it.id == recordId }) to Unit
+    }
+
+    suspend fun updateIduCarConfig(transform: (IduCarConfig) -> IduCarConfig) = mutate { current ->
+        current.copy(iduCarConfig = transform(current.iduCarConfig)) to Unit
+    }
+
+    suspend fun toggleQuickApp(app: CarQuickApp) = updateIduCarConfig { config ->
+        val exists = config.quickApps.any { it.packageName == app.packageName }
+        val next = if (exists) {
+            config.quickApps.filterNot { it.packageName == app.packageName }
+        } else {
+            (config.quickApps + app).take(VehicleMaintenancePolicy.MAX_QUICK_APPS)
+        }
+        config.copy(quickApps = next)
+    }
+
+    suspend fun setSteeringKey(keyCode: Int, label: String) = updateIduCarConfig { config ->
+        config.copy(
+            steeringVoiceKeyCode = keyCode,
+            steeringVoiceKeyLabel = label,
+        )
+    }
+
+    suspend fun clearSteeringKey() = updateIduCarConfig { config ->
+        config.copy(
+            steeringVoiceKeyCode = null,
+            steeringVoiceKeyLabel = null,
+        )
+    }
+
+    /** Enumerates launchable apps on the device for the IDUCar quick-access picker. */
+    fun loadInstalledLaunchableApps(): List<CarQuickApp> {
+        val pm = appContext.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = runCatching {
+            pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+        }.getOrDefault(emptyList())
+        return resolved
+            .mapNotNull { info ->
+                val pkg = info.activityInfo?.packageName?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                if (pkg == appContext.packageName) return@mapNotNull null
+                val label = runCatching { info.loadLabel(pm).toString().trim() }
+                    .getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: pkg
+                CarQuickApp(packageName = pkg, label = label)
+            }
+            .distinctBy { it.packageName }
+            .sortedWith(
+                compareBy<CarQuickApp> { app ->
+                    val idx = VehicleMaintenancePolicy.PREFERRED_QUICK_APP_PACKAGES.indexOf(app.packageName)
+                    if (idx >= 0) idx else Int.MAX_VALUE
+                }.thenBy { it.label.lowercase() }
+            )
+    }
+
+    private suspend fun <T> mutate(block: (VehicleGarageState) -> Pair<VehicleGarageState, T>): T =
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                if (!loaded) {
+                    _state.value = readSync()
+                    loaded = true
+                }
+                val (next, result) = block(_state.value)
+                if (next != _state.value) {
+                    writeSync(next)
+                    _state.value = next
+                }
+                result
+            }
+        }
+
+    private fun readSync(): VehicleGarageState = try {
+        val text = file.readFully().decodeToString()
+        json.decodeFromString(VehicleGarageState.serializer(), text)
+    } catch (_: FileNotFoundException) {
+        VehicleGarageState()
+    } catch (error: Exception) {
+        Log.w(TAG, "failed to read vehicle garage: ${error.javaClass.simpleName}")
+        VehicleGarageState()
+    }
+
+    private fun writeSync(value: VehicleGarageState) {
+        val bytes = json.encodeToString(VehicleGarageState.serializer(), value).encodeToByteArray()
+        val output = file.startWrite()
+        try {
+            output.write(bytes)
+            output.fd.sync()
+            file.finishWrite(output)
+        } catch (error: Exception) {
+            file.failWrite(output)
+            Log.w(TAG, "failed to save vehicle garage: ${error.javaClass.simpleName}")
+        }
+    }
+
+    companion object {
+        private const val TAG = "IdupiVehicle"
+        private const val FILE_NAME = "vehicle-garage.json"
+    }
+}
+
+object VehicleGarageProvider {
+    @Volatile
+    private var instance: VehicleGarageRepository? = null
+
+    fun get(context: Context = IduPiApp.instance): VehicleGarageRepository {
+        instance?.let { return it }
+        synchronized(this) {
+            instance?.let { return it }
+            return VehicleGarageRepository(context).also { instance = it }
+        }
+    }
+
+    fun getOrNull(): VehicleGarageRepository? = try {
+        get(IduPiApp.instance)
+    } catch (_: Throwable) {
+        null
+    }
+}
