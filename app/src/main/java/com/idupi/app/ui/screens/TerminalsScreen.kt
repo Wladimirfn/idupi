@@ -26,18 +26,19 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import com.idupi.app.ui.icons.IdupiIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -156,13 +157,13 @@ fun TerminalsScreen(
                 shape = AppShapes.button,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = PrimaryIndigo,
-                    contentColor = Color.White
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 )
             ) {
                 if (isCreating) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onPrimary,
                         strokeWidth = 2.dp
                     )
                 } else {
@@ -213,10 +214,10 @@ private fun ColumnScope.EmptyState() {
             verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
         ) {
             Icon(
-                Icons.Default.Terminal,
+                IdupiIcons.Terminal,
                 contentDescription = null,
-                tint = TextSecondary.copy(alpha = 0.4f),
-                modifier = Modifier.size(40.dp)
+                tint = TextSecondary.copy(alpha = 0.5f),
+                modifier = Modifier.size(44.dp)
             )
             Text(
                 "No hay terminales abiertas.\nCrea una con \"Nueva terminal\".",
@@ -257,7 +258,7 @@ private fun ColumnScope.ErrorState(onRetry: () -> Unit) {
                 shape = AppShapes.button,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = PrimaryIndigo,
-                    contentColor = Color.White
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 )
             ) {
                 Text(
@@ -295,10 +296,10 @@ private fun PtyListItem(pty: PtyInfo, onClick: () -> Unit) {
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.Terminal,
+                    imageVector = IdupiIcons.Terminal,
                     contentDescription = null,
                     tint = PrimaryIndigo,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
 

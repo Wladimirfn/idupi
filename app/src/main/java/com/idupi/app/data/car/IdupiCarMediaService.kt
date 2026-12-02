@@ -1003,13 +1003,7 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
         .build()
 
     private fun toMediaItem(node: CarBrowseNode): MediaBrowserCompat.MediaItem {
-        val iconRes = when (node.iconKind) {
-            CarIconKind.ALERTS -> R.drawable.ic_bubble_notices
-            CarIconKind.ASSISTANT, CarIconKind.MIC -> R.drawable.ic_bubble_chat
-            CarIconKind.RECORDINGS, CarIconKind.PLAY -> R.drawable.ic_bubble_speak
-            CarIconKind.STOP -> R.drawable.ic_bubble_stop
-            CarIconKind.NOTES, CarIconKind.STATUS -> R.drawable.idupi_mark
-        }
+        val iconRes = iconResFor(node.iconKind)
         val desc = MediaDescriptionCompat.Builder()
             .setMediaId(node.id)
             .setTitle(node.title)
@@ -1066,5 +1060,17 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
         private const val TAG = "IdupiCarMedia"
         private const val MEDIA_CHANNEL_ID = "idupi_android_auto_audio"
         private const val MEDIA_FGS_NOTIFICATION_ID = 94_199
+
+        /** Maps each Android Auto browse item kind to its dedicated high-contrast squircle tile. */
+        internal fun iconResFor(kind: CarIconKind): Int = when (kind) {
+            CarIconKind.ALERTS -> R.drawable.ic_car_alerts
+            CarIconKind.ASSISTANT -> R.drawable.ic_car_assistant
+            CarIconKind.RECORDINGS -> R.drawable.ic_car_recordings
+            CarIconKind.PLAY -> R.drawable.ic_car_play
+            CarIconKind.MIC -> R.drawable.ic_car_mic
+            CarIconKind.STOP -> R.drawable.ic_car_stop
+            CarIconKind.NOTES -> R.drawable.ic_car_notes
+            CarIconKind.STATUS -> R.drawable.ic_car_status
+        }
     }
 }

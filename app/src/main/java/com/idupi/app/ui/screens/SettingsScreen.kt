@@ -14,18 +14,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Adb
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -33,7 +23,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import com.idupi.app.ui.icons.IdupiIcons
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -305,56 +297,56 @@ private fun SettingsHub(
             verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
         ) {
             SettingsCategoryRow(
-                icon = Icons.Default.Dns,
+                icon = IdupiIcons.Connection,
                 title = "Conexión",
                 summary = connectionSummary(savedProfileName, savedProfileHost),
                 onClick = onNavigateToConnection,
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.Palette,
+                icon = IdupiIcons.Appearance,
                 title = "Apariencia",
                 summary = appearanceSummary(themeSettings),
                 onClick = { onOpenRoute(SettingsRoute.Appearance) },
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.Notifications,
+                icon = IdupiIcons.Alerts,
                 title = "Alertas",
                 summary = alertsSummary(inboxSettings, notificationAccess),
                 onClick = { onOpenRoute(SettingsRoute.Alerts) },
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.PhoneAndroid,
+                icon = IdupiIcons.PhoneAssistant,
                 title = "Asistente del teléfono",
                 summary = phoneAssistantSummary(phoneControlEnabled, pendingApprovals.pending.size),
                 onClick = { onOpenRoute(SettingsRoute.PhoneAssistant) },
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.Adb,
+                icon = IdupiIcons.PhoneShell,
                 title = "Acceso avanzado del teléfono",
                 summary = phoneShellStatusLabel(phoneShellState.stage),
                 onClick = { onOpenRoute(SettingsRoute.PhoneShell) },
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.CalendarMonth,
+                icon = IdupiIcons.Agenda,
                 title = "Calendario",
                 summary = calendarSummary(calendarShareEnabled, calendarPermission),
                 onClick = { onOpenRoute(SettingsRoute.Calendar) },
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.Favorite,
+                icon = IdupiIcons.Health,
                 title = "Salud",
                 summary = healthSummary(healthState),
                 onClick = { onOpenRoute(SettingsRoute.Health) },
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.AccountCircle,
+                icon = IdupiIcons.Accounts,
                 title = "Cuentas",
                 summary = accountsHubSummary(
                     accountsHubRows(
@@ -368,7 +360,7 @@ private fun SettingsHub(
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.Terminal,
+                icon = IdupiIcons.Terminal,
                 title = "Ayuda y comandos",
                 summary = HELP_CATEGORY_SUMMARY,
                 onClick = onNavigateToCommands,
@@ -377,7 +369,7 @@ private fun SettingsHub(
             AboutSection()
 
             SettingsCategoryRow(
-                icon = Icons.Default.Security,
+                icon = IdupiIcons.Shield,
                 title = "Acciones y seguridad",
                 summary = ACTIONS_CATEGORY_SUMMARY,
                 onClick = { onOpenRoute(SettingsRoute.Actions) },
@@ -576,7 +568,7 @@ private fun ModeSelector(
                 shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
                 colors = SegmentedButtonDefaults.colors(
                     activeContainerColor = PrimaryIndigo,
-                    activeContentColor = Color.White,
+                    activeContentColor = MaterialTheme.colorScheme.onPrimary,
                     activeBorderColor = PrimaryIndigo,
                     inactiveContainerColor = SlateBg,
                     inactiveContentColor = TextSecondary,
@@ -596,21 +588,23 @@ private fun ModeSelector(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun PresetRow(
     selected: ThemePreset,
     onSelect: (ThemePreset) -> Unit
 ) {
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
     ) {
         ThemePalettes.presets.forEach { option ->
             val isSelected = option.preset == selected
             FilterChip(
                 selected = isSelected,
                 onClick = { onSelect(option.preset) },
+                shape = AppShapes.chip,
                 label = {
                     Text(
                         text = option.label,
@@ -621,16 +615,26 @@ private fun PresetRow(
                 leadingIcon = {
                     Box(
                         modifier = Modifier
-                            .size(10.dp)
+                            .size(12.dp)
                             .clip(CircleShape)
-                            .background(option.accent)
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(option.accent, option.secondary)
+                                )
+                            )
                     )
                 },
                 colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = PrimaryIndigo.copy(alpha = 0.15f),
-                    selectedLabelColor = PrimaryIndigo,
-                    selectedLeadingIconColor = PrimaryIndigo,
+                    selectedContainerColor = option.accent.copy(alpha = 0.16f),
+                    selectedLabelColor = option.accent,
+                    selectedLeadingIconColor = option.accent,
                     labelColor = TextSecondary
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isSelected,
+                    borderColor = SlateBorder,
+                    selectedBorderColor = option.accent.copy(alpha = 0.55f)
                 )
             )
         }

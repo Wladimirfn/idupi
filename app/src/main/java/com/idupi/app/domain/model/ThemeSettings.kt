@@ -18,7 +18,7 @@ data class ThemeSettings(
 
 enum class ThemeMode { DARK, LIGHT, CUSTOM }
 
-enum class ThemePreset { INDIGO, EMERALD, AMBER }
+enum class ThemePreset { INDIGO, COBALT, EMERALD, AMBER, CORAL }
 
 /** Custom-mode colours, stored as ARGB ints. */
 data class ThemeColors(

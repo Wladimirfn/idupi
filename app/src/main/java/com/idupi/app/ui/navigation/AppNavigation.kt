@@ -4,18 +4,22 @@ import androidx.compose.foundation.verticalScroll
 
 import androidx.compose.foundation.rememberScrollState
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ScreenShare
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -26,6 +30,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.idupi.app.R
+import com.idupi.app.ui.icons.IdupiIcons
 import com.idupi.app.ui.screens.*
 import com.idupi.app.ui.theme.*
 import com.idupi.app.viewmodel.*
@@ -85,6 +91,7 @@ fun AppNavigation() {
     // Drawer badge = open high-importance inbox items (phone-inbox T5). The
     // ViewModel publishes this while Alertas polls, so the badge is live.
     val unreadHighAlerts by alertsViewModel.unreadCount.collectAsState()
+    val serverStatus by mainViewModel.status.collectAsState()
 
     // Interactive terminal target chosen from the Terminals screen. The
     // Terminals screen creates the PTY first and passes its id; null would
@@ -205,62 +212,95 @@ fun AppNavigation() {
                             ModalDrawerSheet(
                                 drawerContainerColor = SlateCard,
                                 drawerContentColor = TextPrimary,
-                                modifier = Modifier.width(300.dp)
+                                modifier = Modifier.width(304.dp)
                             ) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                
-                                Column(
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                val pcOnline = serverStatus?.connected == true
+                                val statusColor = if (pcOnline) StatusConnected else TextSecondary
+                                val statusLabel = when {
+                                    pcOnline -> serverStatus?.pcName?.takeIf { it.isNotBlank() }?.let { "$it · En línea" } ?: "Servidor PC conectado"
+                                    else -> "Modo local · Sin enlace PC"
+                                }
+                                val brandShape = RoundedCornerShape(14.dp)
+
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
-                                    Text(
-                                        text = "IDUPI",
-                                        color = PrimaryIndigo,
-                                        style = AppTypography.displayLarge
-                                    )
-                                    Text(
-                                        text = "Cliente Conectado",
-                                        color = TextPrimary,
-                                        style = AppTypography.bodyLarge.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(brandShape)
+                                            .background(
+                                                Brush.linearGradient(
+                                                    colors = listOf(PrimaryIndigo, AccentPurple)
+                                                )
+                                            )
+                                            .border(1.dp, Color.White.copy(alpha = 0.22f), brandShape),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(StatusConnected)
+                                        Image(
+                                            painter = painterResource(id = R.drawable.idupi_mark),
+                                            contentDescription = "IDUPI",
+                                            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onPrimary),
+                                            modifier = Modifier.size(30.dp)
                                         )
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text(
-                                            text = "Servidor PC conectado",
-                                            color = StatusConnected,
-                                            style = AppTypography.labelSmall
+                                            text = "IDUPI",
+                                            color = TextPrimary,
+                                            style = AppTypography.displayLarge.copy(fontSize = 24.sp)
                                         )
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(AppShapes.pill)
+                                                .background(statusColor.copy(alpha = 0.14f))
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(statusColor)
+                                            )
+                                            Text(
+                                                text = statusLabel,
+                                                color = statusColor,
+                                                style = AppTypography.labelSmall
+                                            )
+                                        }
                                     }
                                 }
 
                                 HorizontalDivider(color = SlateBorder, modifier = Modifier.padding(horizontal = 20.dp))
-                                Spacer(modifier = Modifier.height(10.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
 
-                                // Drawer destination order for the reshaped app:
-                                // live terminals first, then the surfaces that
-                                // replaced chat.
-                                val navItems = listOf(
-                                    Screen.TERMINALS to Icons.Default.Terminal,
-                                    Screen.DELIVERIES to Icons.Default.FileDownload,
-                                    Screen.CONSOLE to Icons.Default.List,
-                                    Screen.DASHBOARD to Icons.Default.Dashboard,
-                                    Screen.HOME to Icons.Default.Home,
-                                    Screen.PROJECTS to Icons.Default.Folder,
-                                    Screen.ALERTS to Icons.Default.Notifications,
-                                    Screen.AGENDA to Icons.Default.CalendarMonth,
-                                    Screen.HEALTH to Icons.Default.Favorite,
-                                    Screen.REMOTE to Icons.AutoMirrored.Filled.ScreenShare,
-                                    Screen.SETTINGS to Icons.Default.Settings
+                                // Grouped drawer destinations using IDUPI's bespoke soul-icons family.
+                                val navSections: List<Pair<String, List<Pair<Screen, ImageVector>>>> = listOf(
+                                    "Espacio de trabajo" to listOf(
+                                        Screen.TERMINALS to IdupiIcons.Terminal,
+                                        Screen.DELIVERIES to IdupiIcons.Deliveries,
+                                        Screen.CONSOLE to IdupiIcons.Processes,
+                                        Screen.DASHBOARD to IdupiIcons.Dashboard,
+                                        Screen.PROJECTS to IdupiIcons.Projects,
+                                        Screen.REMOTE to IdupiIcons.Remote,
+                                    ),
+                                    "Vida y entorno" to listOf(
+                                        Screen.ALERTS to IdupiIcons.Alerts,
+                                        Screen.HOME to IdupiIcons.Home,
+                                        Screen.AGENDA to IdupiIcons.Agenda,
+                                        Screen.HEALTH to IdupiIcons.Health,
+                                    ),
+                                    "Sistema" to listOf(
+                                        Screen.SETTINGS to IdupiIcons.Settings,
+                                    ),
                                 )
 
                                 // The destination list scrolls: with Hogar added, Ajustes
@@ -271,46 +311,78 @@ fun AppNavigation() {
                                         .weight(1f)
                                         .verticalScroll(rememberScrollState())
                                 ) {
-                                navItems.forEach { (screen, icon) ->
-                                    val isSelected = targetScreen == screen
-                                    val itemTextClr = if (isSelected) PrimaryIndigo else TextPrimary
-                                    
-                                    NavigationDrawerItem(
-                                        icon = {
-                                            Box {
-                                                Icon(imageVector = icon, contentDescription = screen.title, tint = itemTextClr)
-                                                if (screen == Screen.ALERTS && unreadHighAlerts > 0) {
+                                    navSections.forEachIndexed { sectionIndex, (sectionTitle, items) ->
+                                        if (sectionIndex > 0) {
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                        }
+                                        Text(
+                                            text = sectionTitle.uppercase(),
+                                            color = TextSecondary.copy(alpha = 0.72f),
+                                            style = AppTypography.labelSmall.copy(letterSpacing = 0.8.sp),
+                                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)
+                                        )
+                                        items.forEach { (screen, icon) ->
+                                            val isSelected = targetScreen == screen
+                                            val iconTint = if (isSelected) PrimaryIndigo else TextSecondary
+                                            val iconBg = if (isSelected) AccentSoft else Color.Transparent
+
+                                            NavigationDrawerItem(
+                                                icon = {
                                                     Box(
                                                         modifier = Modifier
-                                                            .size(8.dp)
-                                                            .clip(RoundedCornerShape(4.dp))
-                                                            .background(StatusError)
-                                                            .align(Alignment.TopEnd)
+                                                            .size(32.dp)
+                                                            .clip(RoundedCornerShape(9.dp))
+                                                            .background(iconBg),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = icon,
+                                                            contentDescription = screen.title,
+                                                            tint = iconTint,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                        if (screen == Screen.ALERTS && unreadHighAlerts > 0) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(8.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(StatusError)
+                                                                    .align(Alignment.TopEnd)
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                label = {
+                                                    Text(
+                                                        text = screen.title,
+                                                        style = AppTypography.bodyLarge.copy(
+                                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                                        )
                                                     )
-                                                }
-                                            }
-                                        },
-                                        label = { Text(screen.title, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
-                                        selected = isSelected,
-                                        onClick = { navigateTo(screen) },
-                                        colors = NavigationDrawerItemDefaults.colors(
-                                            unselectedContainerColor = Color.Transparent,
-                                            selectedContainerColor = PrimaryIndigo.copy(alpha = 0.15f),
-                                            selectedIconColor = PrimaryIndigo,
-                                            selectedTextColor = PrimaryIndigo,
-                                            unselectedIconColor = TextSecondary,
-                                            unselectedTextColor = TextPrimary
-                                        ),
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-                                    )
-                                }
+                                                },
+                                                selected = isSelected,
+                                                onClick = { navigateTo(screen) },
+                                                shape = AppShapes.button,
+                                                colors = NavigationDrawerItemDefaults.colors(
+                                                    unselectedContainerColor = Color.Transparent,
+                                                    selectedContainerColor = AccentSoft,
+                                                    selectedIconColor = PrimaryIndigo,
+                                                    selectedTextColor = PrimaryIndigo,
+                                                    unselectedIconColor = TextSecondary,
+                                                    unselectedTextColor = TextPrimary
+                                                ),
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
                                 }
 
+                                HorizontalDivider(color = SlateBorder.copy(alpha = 0.6f), modifier = Modifier.padding(horizontal = 20.dp))
                                 Text(
-                                    text = "IDUPI v${com.idupi.app.BuildConfig.VERSION_NAME}",
-                                    color = TextSecondary.copy(alpha = 0.5f),
+                                    text = "IDUPI v${com.idupi.app.BuildConfig.VERSION_NAME} · Local-First",
+                                    color = TextSecondary.copy(alpha = 0.65f),
                                     style = AppTypography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
                                 )
                             }
                         }
