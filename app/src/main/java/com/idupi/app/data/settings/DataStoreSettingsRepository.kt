@@ -80,6 +80,8 @@ class DataStoreSettingsRepository(
                 onDeviceOfflineAiEnabled = prefs[INBOX_ON_DEVICE_OFFLINE_AI_ENABLED_KEY] ?: true,
                 onDeviceAiModelId = prefs[INBOX_ON_DEVICE_AI_MODEL_ID_KEY]
                     ?: InboxSettings.DEFAULT_ON_DEVICE_AI_MODEL_ID,
+                androidAutoAlertsEnabled = prefs[INBOX_ANDROID_AUTO_ALERTS_ENABLED_KEY] ?: true,
+                androidAutoAssistantCardEnabled = prefs[INBOX_ANDROID_AUTO_ASSISTANT_CARD_ENABLED_KEY] ?: true,
             )
         }
 
@@ -175,6 +177,14 @@ class DataStoreSettingsRepository(
 
     override suspend fun setInboxOnDeviceAiModelId(modelId: String) {
         dataStore.edit { prefs -> prefs[INBOX_ON_DEVICE_AI_MODEL_ID_KEY] = modelId }
+    }
+
+    override suspend fun setAndroidAutoAlertsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[INBOX_ANDROID_AUTO_ALERTS_ENABLED_KEY] = enabled }
+    }
+
+    override suspend fun setAndroidAutoAssistantCardEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[INBOX_ANDROID_AUTO_ASSISTANT_CARD_ENABLED_KEY] = enabled }
     }
 
     // Missing key means ON: status reporting is opt-out, so an upgraded install
@@ -308,6 +318,14 @@ class DataStoreSettingsRepository(
         /** Phase 2 selected local LiteRT-LM model preset id. */
         val INBOX_ON_DEVICE_AI_MODEL_ID_KEY: Preferences.Key<String> =
             stringPreferencesKey("inbox_on_device_ai_model_id")
+
+        /** Phase 3: Android Auto voice alerts mirroring while connected to car; default ON. */
+        val INBOX_ANDROID_AUTO_ALERTS_ENABLED_KEY: Preferences.Key<Boolean> =
+            booleanPreferencesKey("inbox_android_auto_alerts_enabled")
+
+        /** Phase 3: Android Auto quick assistant voice card on connect; default ON. */
+        val INBOX_ANDROID_AUTO_ASSISTANT_CARD_ENABLED_KEY: Preferences.Key<Boolean> =
+            booleanPreferencesKey("inbox_android_auto_assistant_card_enabled")
 
         /** phone-agent T2: periodic status reporting to the PC; default ON. */
         val PHONE_STATUS_ENABLED_KEY: Preferences.Key<Boolean> =

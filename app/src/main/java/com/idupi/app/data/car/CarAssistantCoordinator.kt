@@ -1,0 +1,417 @@
+package com.idupi.app.data.car
+
+import android.content.Context
+import android.util.Log
+import com.idupi.app.data.IduPiClientProvider
+import com.idupi.app.data.inbox.InboxLocalNoticesProvider
+import com.idupi.app.data.inbox.ReplyActionRegistry
+import com.idupi.app.data.inbox.ai.OfflinePhoneActionPolicy
+import com.idupi.app.data.inbox.ai.OnDeviceAiAvailability
+import com.idupi.app.data.inbox.ai.OnDeviceAiProvider
+import com.idupi.app.data.inbox.ai.OnDeviceSummaryPolicy
+import com.idupi.app.data.phone.control.IdupiAccessibilityService
+import com.idupi.app.data.phone.control.PhoneCommand
+import com.idupi.app.data.phone.control.SystemAction
+import com.idupi.app.data.phone.memory.MemoryCommand
+import com.idupi.app.data.phone.memory.PhoneMemoryEntry
+import com.idupi.app.data.phone.memory.PhoneMemoryPolicy
+import com.idupi.app.data.phone.memory.PhoneMemoryProvider
+import com.idupi.app.data.phone.offline.OfflineAssistantIntent
+import com.idupi.app.data.phone.offline.OfflineAssistantPolicy
+import com.idupi.app.data.phone.offline.OfflineVoiceRecorder
+import com.idupi.app.data.settings.SettingsProvider
+import com.idupi.app.domain.model.PhoneAgentTurnStartResult
+import com.idupi.app.domain.model.PhoneAgentTurnStatus
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Typed result of attempting to reply to an open messaging alert from Android Auto. */
+data class CarReplyOutcome(
+    val sent: Boolean,
+    val message: String,
+)
+
+/**
+ * Shared hands-free assistant brain for Android Auto (voice search and car
+ * MessagingStyle reply prompts).
+ *
+ * Reuses IDUPI's deterministic offline assistant, local phone memory, PC agent
+ * (when configured and reachable), and on-device LiteRT-LM / Gemini Nano models
+ * so commands work reliably both on mobile data and with zero signal.
+ */
+object CarAssistantCoordinator {
+
+    private const val TAG = "IdupiCarAssistant"
+    private const val PC_POLL_BUDGET_MS = 14_000L
+    private const val FAST_POLL_BACKOFF_MS = 250L
+
+    private val _lastPrompt = MutableStateFlow<String?>(null)
+    val lastPrompt: StateFlow<String?> = _lastPrompt.asStateFlow()
+
+    private val _lastAnswer = MutableStateFlow<String?>(null)
+    val lastAnswer: StateFlow<String?> = _lastAnswer.asStateFlow()
+
+    /** Sends a voice reply to an open messaging conversation captured by Alertas. */
+    fun replyToAlert(context: Context, conversationKey: String, replyText: String): CarReplyOutcome {
+        val clean = replyText.trim()
+        if (clean.isEmpty()) {
+            return CarReplyOutcome(sent = false, message = "No se recibió texto para responder.")
+        }
+        val sent = ReplyActionRegistry.send(context.applicationContext, conversationKey, clean)
+        return if (sent) {
+            CarReplyOutcome(sent = true, message = "Respuesta enviada.")
+        } else {
+            CarReplyOutcome(
+                sent = false,
+                message = "No se pudo responder porque la notificación original ya no está activa.",
+            )
+        }
+    }
+
+    /** Executes a spoken command or question from Android Auto and returns a concise Spanish reply. */
+    suspend fun handlePrompt(context: Context, rawPrompt: String): String {
+        val prompt = rawPrompt.trim()
+        if (prompt.isEmpty()) return "No entendí la consulta. Inténtalo de nuevo."
+        _lastPrompt.value = prompt
+
+        val appContext = context.applicationContext
+        val repo = PhoneMemoryProvider.getOrNull()
+
+        // Stage 0: Explicit memory & conversation lifecycle commands (Save, Recall, Forget, NewChat, CompactNow).
+        val memoryCmd = PhoneMemoryPolicy.matchMemoryCommand(prompt)
+        if (memoryCmd != null) {
+            val reply = executeMemoryCommand(memoryCmd, repo)
+            val clean = CarAudioPolicy.cleanForCarTts(reply)
+            _lastAnswer.value = clean
+            if (memoryCmd !is MemoryCommand.NewChat) {
+                runCatching { repo?.recordTurn(prompt, clean, source = "android-auto") }
+            }
+            return clean
+        }
+
+        val answer = try {
+            // Stage 1: Deterministic offline personal assistant (instant, zero latency).
+            val assistantIntent = OfflineAssistantPolicy.match(prompt)
+            val deterministic = assistantIntent?.let { executeCarAssistantIntent(appContext, it) }
+            if (deterministic != null) {
+                deterministic
+            } else {
+                // Stage 2: Instant local time/date or direct phone system control.
+                val localInfo = OfflinePhoneActionPolicy.matchLocalInfoReply(prompt)
+                val executor = IdupiAccessibilityService.activeExecutor
+                val direct = if (localInfo == null) OfflinePhoneActionPolicy.matchDirectCommand(prompt) else null
+                when {
+                    localInfo != null -> localInfo
+                    direct != null && executor != null -> {
+                        val outcome = executor.executeOwnerLocalCommand(direct.command)
+                        OfflinePhoneActionPolicy.formatCommandOutcome(direct.command, outcome)
+                    }
+                    else -> {
+                        // Stage 3: Try PC agent quickly when configured, else fall back to on-device AI.
+                        askPcAgentIfReachable(appContext, prompt)
+                            ?: askOnDeviceAi(prompt)
+                            ?: "No hay conexión con tu PC y no hay un modelo local descargado. Descarga un modelo en Ajustes > Alertas."
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            Log.w(TAG, "car assistant turn failed: ${error.javaClass.simpleName}")
+            "No se pudo completar la consulta en este momento."
+        }
+
+        val cleanAnswer = CarAudioPolicy.cleanForCarTts(answer)
+        _lastAnswer.value = cleanAnswer
+        runCatching { repo?.recordTurn(prompt, cleanAnswer, source = "android-auto") }
+        return cleanAnswer
+    }
+
+    private fun executeMemoryCommand(
+        cmd: MemoryCommand,
+        repo: com.idupi.app.data.phone.memory.PhoneMemoryRepository?,
+    ): String = when (cmd) {
+        is MemoryCommand.Save -> {
+            repo?.saveMemory(
+                content = cmd.content,
+                topicKey = cmd.topicKey,
+                category = cmd.category,
+                pinned = cmd.pinned,
+            )
+            "Listo, guardado en tu memoria: ${cmd.content}."
+        }
+        is MemoryCommand.Recall -> {
+            val found = repo?.recallMemories(cmd.query).orEmpty()
+            if (found.isEmpty()) {
+                "No tengo recuerdos guardados sobre eso todavía."
+            } else {
+                "Esto tengo guardado en tu memoria: " + found.joinToString(". ") { it.content } + "."
+            }
+        }
+        is MemoryCommand.Forget -> {
+            val removed = repo?.forgetMemories(cmd.query) ?: 0
+            when (removed) {
+                0 -> "No encontré recuerdos que coincidan con eso."
+                1 -> "Olvidé 1 recuerdo guardado."
+                else -> "Olvidé $removed recuerdos guardados."
+            }
+        }
+        MemoryCommand.ForgetAll -> {
+            val removed = repo?.clearAllMemories() ?: 0
+            if (removed == 0) "Tu memoria ya estaba vacía." else "Memoria borrada."
+        }
+        MemoryCommand.NewChat -> {
+            repo?.startNewConversation()
+            "Nueva conversación iniciada. Tu memoria guardada sigue intacta."
+        }
+        MemoryCommand.CompactNow -> {
+            repo?.compactConversationNow()
+            "Conversación compactada."
+        }
+    }
+
+    private suspend fun executeCarAssistantIntent(
+        context: Context,
+        intent: OfflineAssistantIntent,
+    ): String? {
+        val repo = PhoneMemoryProvider.getOrNull()
+        val executor = IdupiAccessibilityService.activeExecutor
+        return when (intent) {
+            OfflineAssistantIntent.StartRecording -> withContext(Dispatchers.IO) {
+                OfflineVoiceRecorder.start(context).message
+            }
+            OfflineAssistantIntent.StopRecording -> withContext(Dispatchers.IO) {
+                OfflineVoiceRecorder.stop(context).message
+            }
+            OfflineAssistantIntent.RecordingStatus -> OfflineVoiceRecorder.statusMessage()
+            is OfflineAssistantIntent.SaveNote -> {
+                val (topicKey, _) = PhoneMemoryPolicy.inferTopicKeyAndCategory(intent.text)
+                val noteKey = if (topicKey.startsWith("profile/")) {
+                    topicKey
+                } else {
+                    "note/${PhoneMemoryPolicy.normalize(intent.text).split(' ').take(4).joinToString("-").ifBlank { "nota" }}-${intent.text.hashCode().toUInt().toString(16).take(6)}"
+                }
+                repo?.saveMemory(
+                    content = intent.text,
+                    topicKey = noteKey,
+                    category = PhoneMemoryEntry.CATEGORY_NOTE,
+                    pinned = true,
+                )
+                "Nota guardada: ${intent.text}."
+            }
+            OfflineAssistantIntent.ListNotes -> OfflineAssistantPolicy.formatStoredItems(
+                memories = repo?.snapshot()?.memories.orEmpty(),
+                remindersOnly = false,
+            )
+            OfflineAssistantIntent.ListReminders -> OfflineAssistantPolicy.formatStoredItems(
+                memories = repo?.snapshot()?.memories.orEmpty(),
+                remindersOnly = true,
+            )
+            is OfflineAssistantIntent.DirectMemoryRecall -> OfflineAssistantPolicy.answerDirectMemoryRecall(
+                intent = intent,
+                memories = repo?.snapshot()?.memories.orEmpty(),
+            )
+            is OfflineAssistantIntent.OpenMaps -> {
+                if (executor == null) {
+                    "Activa el servicio de accesibilidad de IDUPI para abrir mapas desde el auto."
+                } else {
+                    val query = intent.query
+                    val cmd = if (query.isNullOrBlank()) {
+                        PhoneCommand.OpenApp("car-offline", null, "mapa")
+                    } else {
+                        PhoneCommand.SystemControl(
+                            id = "car-offline",
+                            expiresAt = null,
+                            action = SystemAction.OPEN_URL,
+                            value = OfflineAssistantPolicy.buildGeoUri(query),
+                        )
+                    }
+                    val outcome = executor.executeOwnerLocalCommand(cmd)
+                    if (outcome.ok) {
+                        if (query.isNullOrBlank()) "Abriendo mapas."
+                        else "Abriendo mapas con indicaciones hacia $query."
+                    } else {
+                        OfflinePhoneActionPolicy.formatCommandOutcome(cmd, outcome)
+                    }
+                }
+            }
+            OfflineAssistantIntent.OpenStopwatch -> {
+                if (executor == null) {
+                    "Activa el servicio de accesibilidad de IDUPI para abrir el cronómetro."
+                } else {
+                    val cmd = PhoneCommand.OpenApp("car-offline", null, "cronometro")
+                    val outcome = executor.executeOwnerLocalCommand(cmd)
+                    if (outcome.ok) "Abriendo el cronómetro." else OfflinePhoneActionPolicy.formatCommandOutcome(cmd, outcome)
+                }
+            }
+            is OfflineAssistantIntent.SetAlarm -> {
+                val hhmm = String.format(Locale.US, "%02d:%02d", intent.hour24, intent.minute)
+                if (executor == null) {
+                    "Activa el servicio de accesibilidad de IDUPI para programar alarmas desde el auto."
+                } else {
+                    val cmd = PhoneCommand.SystemControl(
+                        id = "car-offline",
+                        expiresAt = null,
+                        action = SystemAction.ALARM,
+                        value = hhmm,
+                        label = intent.label,
+                    )
+                    val outcome = executor.executeOwnerLocalCommand(cmd)
+                    if (outcome.ok) "Alarma programada para las $hhmm." else OfflinePhoneActionPolicy.formatCommandOutcome(cmd, outcome)
+                }
+            }
+            is OfflineAssistantIntent.SetTimer -> {
+                val mins = intent.seconds / 60
+                val remSecs = intent.seconds % 60
+                val minWord = if (mins == 1) "minuto" else "minutos"
+                val secWord = if (remSecs == 1) "segundo" else "segundos"
+                val durationLabel = when {
+                    mins > 0 && remSecs > 0 -> "$mins $minWord y $remSecs $secWord"
+                    mins > 0 -> "$mins $minWord"
+                    else -> "$remSecs $secWord"
+                }
+                if (!intent.label.isNullOrBlank() && intent.label != "Recordatorio") {
+                    repo?.saveMemory(
+                        content = "Recordatorio: ${intent.label} (en $durationLabel)",
+                        topicKey = "reminder/${PhoneMemoryPolicy.normalize(intent.label).split(' ').take(3).joinToString("-").ifBlank { "timer" }}-${intent.seconds}",
+                        category = PhoneMemoryEntry.CATEGORY_NOTE,
+                        pinned = true,
+                    )
+                }
+                if (executor == null) {
+                    "Recordatorio guardado para $durationLabel. Activa accesibilidad de IDUPI para iniciar el temporizador del reloj."
+                } else {
+                    val cmd = PhoneCommand.SystemControl(
+                        id = "car-offline",
+                        expiresAt = null,
+                        action = SystemAction.TIMER,
+                        value = intent.seconds.toString(),
+                        label = intent.label,
+                    )
+                    val outcome = executor.executeOwnerLocalCommand(cmd)
+                    if (outcome.ok) "Temporizador iniciado de $durationLabel." else OfflinePhoneActionPolicy.formatCommandOutcome(cmd, outcome)
+                }
+            }
+            is OfflineAssistantIntent.ScheduleEvent -> {
+                // Driving-safe: persist reminder locally without popping a phone form over Android Auto.
+                val summaryText = "${if (intent.isReminder) "Recordatorio" else "Agenda"}: ${intent.title} (${intent.dateTimeLabel})"
+                repo?.saveMemory(
+                    content = summaryText,
+                    topicKey = "reminder/${PhoneMemoryPolicy.normalize(intent.title).split(' ').take(3).joinToString("-").ifBlank { "evento" }}-${(intent.startMillis / 60_000L).toString(16)}",
+                    category = PhoneMemoryEntry.CATEGORY_NOTE,
+                    pinned = true,
+                )
+                "Guardado en tu memoria de recordatorios: ${intent.title}, ${intent.dateTimeLabel}."
+            }
+        }
+    }
+
+    private suspend fun askPcAgentIfReachable(context: Context, prompt: String): String? {
+        if (!IduPiClientProvider.configureFromStorage(context)) return null
+        val client = IduPiClientProvider.client
+        val memCtx = PhoneMemoryProvider.getOrNull()?.buildPromptContext(prompt)
+        return withTimeoutOrNull(PC_POLL_BUDGET_MS) {
+            val start = try {
+                client.startPhoneAgentTurn(
+                    text = prompt,
+                    conversationId = memCtx?.conversationId,
+                    compactedSummary = memCtx?.compactedSummary?.ifBlank { null },
+                    memoryContext = memCtx?.relevantMemoriesText?.ifBlank { null },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                return@withTimeoutOrNull null
+            }
+
+            val turnId = (start as? PhoneAgentTurnStartResult.Started)?.turn?.id
+                ?: return@withTimeoutOrNull null
+
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val pollStartMs = System.currentTimeMillis()
+                val updated = try {
+                    client.getPhoneAgentTurn(id = turnId, waitSeconds = 5)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    return@withTimeoutOrNull null
+                }
+                when (updated.status) {
+                    PhoneAgentTurnStatus.DONE -> return@withTimeoutOrNull updated.answer?.trim()?.takeIf { it.isNotEmpty() }
+                    PhoneAgentTurnStatus.FAILED, PhoneAgentTurnStatus.CANCELLED -> return@withTimeoutOrNull null
+                    else -> {
+                        if (System.currentTimeMillis() - pollStartMs < FAST_POLL_BACKOFF_MS) {
+                            delay(FAST_POLL_BACKOFF_MS)
+                        }
+                    }
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            null
+        }
+    }
+
+    private suspend fun askOnDeviceAi(prompt: String): String? {
+        val gateway = OnDeviceAiProvider.getOrNull() ?: return null
+        val availability = gateway.state.value.availability
+        val ready = if (availability == OnDeviceAiAvailability.UNKNOWN) {
+            gateway.refreshStatus() == OnDeviceAiAvailability.AVAILABLE
+        } else {
+            availability == OnDeviceAiAvailability.AVAILABLE
+        }
+        if (!ready) return null
+
+        val memCtx = PhoneMemoryProvider.getOrNull()?.buildPromptContext(prompt)
+        val includeAlerts = OfflinePhoneActionPolicy.shouldIncludeAlertsContext(prompt)
+        val alertsContext = if (includeAlerts) {
+            val silenced = try {
+                SettingsProvider.repository.inboxSettings.first().silencedConversations
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                emptySet()
+            }
+            val rawNotices = try {
+                InboxLocalNoticesProvider.getOrNull()?.load()?.items.orEmpty()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            val openNotices = CarAudioPolicy.prioritizeOpenAlerts(rawNotices, silenced)
+            OnDeviceSummaryPolicy.formatRecentAlertsContext(openNotices).ifBlank { null }
+        } else {
+            null
+        }
+
+        val rawReply = gateway.answerOfflinePrompt(
+            prompt = prompt,
+            recentAlertsContext = alertsContext,
+            conversationHistory = memCtx?.recentTurns?.map { it.user to it.assistant }.orEmpty(),
+            compactedSummary = memCtx?.compactedSummary?.ifBlank { null },
+            memoryContext = memCtx?.relevantMemoriesText?.ifBlank { null },
+            allowDeviceActions = false,
+        ) ?: return null
+
+        val extracted = if (alertsContext == null) {
+            PhoneMemoryPolicy.extractModelMemoriesAndCleanReply(rawReply)
+        } else {
+            null
+        }
+        if (extracted != null && extracted.memories.isNotEmpty()) {
+            PhoneMemoryProvider.getOrNull()?.saveMemories(extracted.memories)
+        }
+        return extracted?.cleanReply?.ifBlank { rawReply } ?: rawReply
+    }
+}

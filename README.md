@@ -17,6 +17,7 @@ En resumen:
 - **Hogar**: encuentra las teles y equipos de tu WiFi (LG webOS, Google/Android TV, Roku, Samsung) y los controla desde el teléfono: control remoto, volumen exacto, habitaciones y limpieza de publicidad.
 - **Xiaomi**: vincula tu cuenta una vez y controla purificadores, enchufes, ampolletas y otros equipos Xiaomi; la Pesa Xiaomi anota tu peso en Health Connect.
 - **IA en el dispositivo y asistente offline (Plug & Play)**: corre **100 % local en tu teléfono** con **LiteRT-LM** (y **Gemini Nano / AICore** si tu equipo lo incluye), incluso en modo avión o sin PC. Descarga los modelos con un toque desde **Ajustes > Alertas** —sin cuentas ni tokens externos— y borra los que no uses para liberar espacio.
+- **Android Auto nativo (sin Play Store)**: aparece directo en la pantalla del auto con pestañas de **Alertas** (resumen hablado y salto con botones del volante), **Asistente** (tarjeta de voz con el micrófono del volante, notas, recordatorios, grabador y estado) y **Grabaciones**, detectando automáticamente cuándo conectas y desconectas el cable USB.
 - **Asistente personal en la burbuja (online y offline)**: responde alertas, controla el teléfono y ejecuta tareas cotidianas por voz o texto: mapas e indicaciones, alarmas (*"despiértame en 30 minutos"*), recordatorios y agenda en español, bloc de notas local, grabador de voz integrado con botón **Detener**, memoria persistente entre chats (con botón **+** para nueva conversación y compactación automática) y respuestas leídas en voz alta.
   Al tocar la burbuja, el panel de **Avisos** se despliega desde el círculo con efecto *liquid glass*. Al minimizarlo, tocar fuera o abrir **Alertas**, el panel vuelve a la burbuja. Desliza sobre los iconos centrales de la cabecera para cambiar entre **Avisos** y **Chat**, o toca el icono. Desliza una fila de **Avisos** hacia un lado para descartar esa conversación también de **Alertas**; en las tarjetas de respuesta sugerida, desliza a la derecha para descartarla o a la izquierda para pedir una respuesta reformulada. Los mensajes de un mismo contacto o grupo se apilan automáticamente para mantener el contexto al día, y los avisos de las aplicaciones seguidas aparecen aunque la PC o el agente no estén disponibles. Cuando termina el análisis (desde tu PC o con la IA local offline), se añade el resumen y se ordenan por importancia. IDUPI mantiene los canales seguidos en silencio mínimo y no publica copias en la barra de Android; si la burbuja se desactiva, permanece la notificación original.
 
@@ -91,6 +92,15 @@ Los pesos se descargan directo desde repositorios públicos de Hugging Face (`li
   - **Grabador de voz offline**: *"activa el grabador"*, *"corta la grabación"* o toca el banner rojo **Detener** en la burbuja (guarda `.m4a` en `Música/IDUPI-Grabaciones`).
   - **Memoria personal entre chats**: *"recuerda que mi auto es un..."* y luego en otra conversación *"¿recuerdas qué auto tengo?"*. Usa el botón **+** en el encabezado de la burbuja para abrir un chat nuevo conservando tu memoria.
 
+### Modo en el auto (Android Auto — Plug & Play)
+
+1. Como el APK se instala fuera de Play Store, activa **una sola vez** el permiso en Android Auto: *Ajustes del teléfono > Dispositivos conectados > Android Auto* → toca **Versión** 10 veces → abre **⋮ > Ajustes de desarrollador** y activa **Fuentes desconocidas**.
+2. Conecta tu teléfono al auto (USB o inalámbrico): verás el icono de **IDUPI** en el menú de Android Auto con tres pestañas:
+   - **Alertas**: escucha el resumen priorizado o cada alerta por los parlantes del auto y salta entre ellas con los botones del volante.
+   - **Asistente**: lanza la tarjeta **IDUPI Asistente** para hablarle con el micrófono del volante (usa tu PC si hay señal o tu modelo local `Qwen 3 4B` / `Gemma 4 E4B` sin señal), lee notas/recordatorios, activa el grabador o escucha hora y batería.
+   - **Grabaciones**: reproduce tus clips `.m4a` de `Música/IDUPI-Grabaciones` en el equipo del auto.
+3. Al desconectar el cable USB, IDUPI limpia automáticamente todas las tarjetas de Android Auto. Configura los toggles en **Ajustes > Alertas > Android Auto**.
+
 ### Opción B — Conectar con tu PC Windows (modo completo)
 
 #### 1. Inicia el servidor (en la PC)
@@ -125,7 +135,7 @@ Los logs quedan en `idupi-server/logs/`. Para detener y relanzar el servidor: `s
 
 #### 2. Instala la app
 
-Descarga el APK publicado en **[GitHub Releases](https://github.com/Wladimirfn/idupi/releases/latest)** (~124 MB; incluye el motor nativo LiteRT-LM para IA offline) e instálalo en el teléfono. Si prefieres compilarlo, consulta [Compilar desde el código](#compilar-desde-el-código).
+Descarga el APK publicado en **[GitHub Releases](https://github.com/Wladimirfn/idupi/releases/latest)** (~125 MB; incluye el motor nativo LiteRT-LM para IA offline y soporte Android Auto) e instálalo en el teléfono. Si prefieres compilarlo, consulta [Compilar desde el código](#compilar-desde-el-código).
 
 <!-- El QR apunta a releases/latest/download/IDUPI-ap.apk: sirve para cada release mientras el APK se publique con ese nombre. -->
 <p align="center">

@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idupi.app.IduPiApp
 import com.idupi.app.data.IduPiClientProvider
+import com.idupi.app.data.car.CarConnectionKind
+import com.idupi.app.data.car.CarConnectionMonitor
 import com.idupi.app.data.inbox.AndroidInstalledApps
 import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.inbox.InboxCaptureController
@@ -154,6 +156,9 @@ class InboxSettingsViewModel(
     /** Phase 2: on-device AICore / Gemini Nano NPU availability on this phone. */
     val onDeviceAiState: StateFlow<OnDeviceAiState> =
         onDeviceAi?.state ?: MutableStateFlow(OnDeviceAiState())
+
+    /** Phase 3: live Android Auto projection / Automotive OS connection state. */
+    val carConnectionKind: StateFlow<CarConnectionKind> = CarConnectionMonitor.connectionKind
 
     init {
         // T7b: when the advanced phone access finishes starting, retry whatever
@@ -546,6 +551,18 @@ class InboxSettingsViewModel(
         val gateway = onDeviceAi ?: return
         viewModelScope.launch {
             gateway.runSelfTest()
+        }
+    }
+
+    fun setAndroidAutoAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAndroidAutoAlertsEnabled(enabled)
+        }
+    }
+
+    fun setAndroidAutoAssistantCardEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAndroidAutoAssistantCardEnabled(enabled)
         }
     }
 

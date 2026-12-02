@@ -64,6 +64,10 @@ data class InboxSettings(
     val onDeviceOfflineAiEnabled: Boolean = true,
     /** Selected LiteRT-LM model preset id (e.g. `qwen25_15b` quality vs `qwen3_06b` fast). */
     val onDeviceAiModelId: String = DEFAULT_ON_DEVICE_AI_MODEL_ID,
+    /** Phase 3: mirror important incoming alerts as Android Auto voice-reply cards while driving. */
+    val androidAutoAlertsEnabled: Boolean = true,
+    /** Phase 3: show a quick "IDUPI Asistente" voice-reply card on Android Auto when connecting. */
+    val androidAutoAssistantCardEnabled: Boolean = true,
 ) {
 
     companion object {

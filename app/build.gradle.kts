@@ -41,8 +41,8 @@ android {
         // "which APK am I running" is answerable from the system settings.
         // Same-versionCode installs get silently skipped by some phone
         // installers -- that is how a stale build masqueraded as the new one.
-        versionCode = 125
-        versionName = "2.24"
+        versionCode = 126
+        versionName = "2.25"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -155,6 +155,11 @@ dependencies {
     // Tier 2: Google LiteRT-LM (GPU/CPU) for all 64-bit >=6GB RAM handsets (e.g. S24 Ultra).
     implementation(libs.mlkit.genai.prompt)
     implementation(libs.litertlm.android)
+
+    // Phase 3: Native Android Auto (sideload-compatible MediaBrowserService +
+    // CarConnection projection detection + Car MessagingStyle voice replies).
+    implementation(libs.androidx.media)
+    implementation(libs.androidx.car.app)
 
     // In-app adb client (phone-shell T2): pairing + `shell:` over the phone's
     // own Wireless debugging. Dual licensed GPL-3.0-or-later OR Apache-2.0;

@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -206,6 +208,14 @@
         <uses-native-library android:name="libvndksupport.so" android:required="false" />
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+
+        <!-- Phase 3: Android Auto capabilities (sideload-compatible media + messaging notifications). -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+        <meta-data
+            android:name="com.google.android.gms.car.notification.SmallIcon"
+            android:resource="@drawable/idupi_mark" />
 
         <activity
             android:name="com.idupi.app.MainActivity"
@@ -410,6 +420,26 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- Phase 3: Android Auto audio/briefing/assistant launcher service.
+             Exported so Android Auto and Google Assistant can browse IDUPI's
+             driving-safe audio menu and dispatch voice searches. -->
+        <service
+            android:name="com.idupi.app.data.car.IdupiCarMediaService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback|microphone"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+
+        <!-- Phase 3: Android Auto MessagingStyle reply & mark-as-read actions.
+             Unexported because only IDUPI's own notification PendingIntents
+             target this receiver explicitly. -->
+        <receiver
+            android:name="com.idupi.app.data.car.CarMessagingReceiver"
+            android:exported="false" />
 
     </application>
 

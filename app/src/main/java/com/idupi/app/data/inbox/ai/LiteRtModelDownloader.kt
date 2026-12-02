@@ -122,7 +122,7 @@ internal class LiteRtModelDownloader(
 
         val request = Request.Builder()
             .url(preset.downloadUrl)
-            .header("User-Agent", "IDUPI-Android/2.24")
+            .header("User-Agent", "IDUPI-Android/2.25")
             .build()
         val call = httpClient.newCall(request)
         activeCall = call
