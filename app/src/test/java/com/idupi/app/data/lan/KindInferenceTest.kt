@@ -104,4 +104,16 @@ class KindInferenceTest {
         assertEquals(LanKind.TV, infer(name = "TV del salón"))
         assertEquals(LanKind.ROUTER, infer(name = "Huawei Access Point"))
     }
+
+    @Test
+    fun `open local smart-home and peer mdns protocols infer kinds`() {
+        assertEquals(LanKind.HUB, infer(services = setOf("_home-assistant._tcp")))
+        assertEquals(LanKind.HUB, infer(services = setOf("_hue._tcp")))
+        assertEquals(LanKind.LIGHT, infer(services = setOf("_wled._tcp")))
+        assertEquals(LanKind.SWITCH, infer(services = setOf("_shelly._tcp"), name = "Shelly Plus 1PM"))
+        assertEquals(LanKind.LIGHT, infer(services = setOf("_shelly._tcp"), name = "Shelly Duo Bulb"))
+        assertEquals(LanKind.SWITCH, infer(services = setOf("_esphomelib._tcp"), name = "Relay Patio"))
+        assertEquals(LanKind.LIGHT, infer(services = setOf("_matter._tcp"), name = "Matter Light Strip"))
+        assertEquals(LanKind.COMPUTER, infer(services = setOf("_kdeconnect._tcp"), name = "Workstation"))
+    }
 }

@@ -15,6 +15,15 @@ enum class LanKind(val wire: String, val label: String) {
     @SerialName("speaker")
     SPEAKER("speaker", "Altavoz"),
 
+    @SerialName("light")
+    LIGHT("light", "Luz"),
+
+    @SerialName("switch")
+    SWITCH("switch", "Interruptor"),
+
+    @SerialName("hub")
+    HUB("hub", "Hub domótico"),
+
     @SerialName("router")
     ROUTER("router", "Router"),
 

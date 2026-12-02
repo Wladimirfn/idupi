@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.idupi.app.data.lan.HomeDevice
@@ -37,6 +38,9 @@ import com.idupi.app.data.lan.care.CareCatalog
 import com.idupi.app.data.lan.care.CareNeed
 import com.idupi.app.data.lan.care.CareOption
 import com.idupi.app.data.lan.care.CareRisk
+import com.idupi.app.data.lan.homeassistant.HomeAssistantProtocol
+import com.idupi.app.data.lan.shelly.ShellyProtocol
+import com.idupi.app.data.lan.wled.WledProtocol
 import com.idupi.app.data.lan.wireName
 import com.idupi.app.data.xiaomi.miio.MiotControl
 import com.idupi.app.data.xiaomi.miio.MiotControlKind
@@ -468,6 +472,7 @@ private fun HomeDeviceSheet(
                         )
                     }
                     if (sheet.pinRequired) {
+                        val isTokenDriver = sheet.driverId == HomeAssistantProtocol.DRIVER_ID
                         var pin by remember(sheet.device.device.id) { mutableStateOf("") }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -477,20 +482,44 @@ private fun HomeDeviceSheet(
                             OutlinedTextField(
                                 value = pin,
                                 onValueChange = { raw ->
-                                    pin = raw.filter {
-                                        it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
-                                    }.uppercase().take(8)
+                                    pin = if (isTokenDriver) {
+                                        raw.filter { it != '\n' && it != '\r' }
+                                            .take(HomeAssistantProtocol.MAX_TOKEN_LENGTH)
+                                    } else {
+                                        raw.filter {
+                                            it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
+                                        }.uppercase().take(8)
+                                    }
                                 },
-                                label = { Text("PIN", style = AppTypography.bodySmall) },
+                                label = {
+                                    Text(
+                                        if (isTokenDriver) "Token de acceso" else "PIN",
+                                        style = AppTypography.bodySmall,
+                                    )
+                                },
+                                visualTransformation = if (isTokenDriver) {
+                                    PasswordVisualTransformation()
+                                } else {
+                                    androidx.compose.ui.text.input.VisualTransformation.None
+                                },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(
-                                onClick = { onPinSubmit(pin) },
-                                enabled = pin.length in 4..8 && !sheet.pinSubmitting,
+                                onClick = { onPinSubmit(pin.trim()) },
+                                enabled = if (isTokenDriver) {
+                                    pin.trim().length >= HomeAssistantProtocol.MIN_TOKEN_LENGTH &&
+                                        !sheet.pinSubmitting
+                                } else {
+                                    pin.length in 4..8 && !sheet.pinSubmitting
+                                },
                             ) {
                                 Text(
-                                    if (sheet.pinSubmitting) "Enviando…" else "Enviar PIN",
+                                    when {
+                                        sheet.pinSubmitting -> "Enviando…"
+                                        isTokenDriver -> "Guardar token"
+                                        else -> "Enviar PIN"
+                                    },
                                     style = AppTypography.bodySmall,
                                     color = PrimaryIndigo,
                                 )
@@ -1057,53 +1086,139 @@ private fun HomeRemote(
                 )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            RemoteIcon(
-                Icons.Default.Power,
-                "Encender",
-                enabled = canPress(LanAction.PowerOn),
-            ) { press(LanAction.PowerOn) }
-            RemoteIcon(
-                Icons.Default.PowerSettingsNew,
-                "Apagar",
-                enabled = canPress(LanAction.PowerOff),
-            ) { press(LanAction.PowerOff) }
-            RemoteIcon(
-                Icons.Default.Home,
-                "Inicio",
-                enabled = canPress(LanAction.Home),
-            ) { press(LanAction.Home) }
-            RemoteIcon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                "Atrás",
-                enabled = canPress(LanAction.Back),
-            ) { press(LanAction.Back) }
-        }
+        val hasDirectionalPad = supported(LanAction.Up) || supported(LanAction.Down) ||
+            supported(LanAction.Left) || supported(LanAction.Right) || supported(LanAction.Ok)
+        val isSmartHomeDriver = sheet.driverId in setOf(
+            ShellyProtocol.DRIVER_ID,
+            WledProtocol.DRIVER_ID,
+            HomeAssistantProtocol.DRIVER_ID,
+        )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DirectionalPad(
-                enabled = enabled,
-                remote = remote,
-                supported = { supported(it) },
-                onPress = ::press,
-            )
-            VolumeRocker(
-                enabled = enabled,
-                remote = remote,
-                supported = { supported(it) },
-                onPress = ::press,
-            )
-        }
+        if (!hasDirectionalPad && isSmartHomeDriver) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                if (supported(LanAction.PowerOn)) {
+                    RemoteIcon(
+                        Icons.Default.Power,
+                        "Encender",
+                        enabled = canPress(LanAction.PowerOn),
+                    ) { press(LanAction.PowerOn) }
+                }
+                if (supported(LanAction.PowerOff)) {
+                    RemoteIcon(
+                        Icons.Default.PowerSettingsNew,
+                        "Apagar",
+                        enabled = canPress(LanAction.PowerOff),
+                    ) { press(LanAction.PowerOff) }
+                }
+                if (supported(LanAction.VolumeDown())) {
+                    RemoteIcon(
+                        Icons.Default.BrightnessLow,
+                        "Bajar brillo",
+                        enabled = canPress(LanAction.VolumeDown()),
+                    ) { press(LanAction.VolumeDown()) }
+                }
+                if (supported(LanAction.VolumeUp())) {
+                    RemoteIcon(
+                        Icons.Default.BrightnessHigh,
+                        "Subir brillo",
+                        enabled = canPress(LanAction.VolumeUp()),
+                    ) { press(LanAction.VolumeUp()) }
+                }
+                if (supported(LanAction.Info)) {
+                    RemoteIcon(
+                        Icons.Default.Info,
+                        "Estado",
+                        enabled = canPress(LanAction.Info),
+                    ) { press(LanAction.Info) }
+                }
+            }
+            if (sheet.supportsLaunch) {
+                var query by remember(sheet.device.device.id) { mutableStateOf("") }
+                val label = if (sheet.driverId == HomeAssistantProtocol.DRIVER_ID) {
+                    "Escena o entidad (ej: luz living)"
+                } else {
+                    "Preset WLED (1-250)"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it.take(80) },
+                        label = { Text(label, style = AppTypography.bodySmall) },
+                        singleLine = true,
+                        enabled = enabled && remote.inFlight == 0,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            val trimmed = query.trim()
+                            if (trimmed.isNotEmpty()) press(LanAction.Launch(trimmed))
+                        },
+                        enabled = enabled && remote.inFlight == 0 && query.isNotBlank(),
+                    ) {
+                        Text(
+                            "Ejecutar",
+                            style = AppTypography.bodySmall,
+                            color = PrimaryIndigo,
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                RemoteIcon(
+                    Icons.Default.Power,
+                    "Encender",
+                    enabled = canPress(LanAction.PowerOn),
+                ) { press(LanAction.PowerOn) }
+                RemoteIcon(
+                    Icons.Default.PowerSettingsNew,
+                    "Apagar",
+                    enabled = canPress(LanAction.PowerOff),
+                ) { press(LanAction.PowerOff) }
+                RemoteIcon(
+                    Icons.Default.Home,
+                    "Inicio",
+                    enabled = canPress(LanAction.Home),
+                ) { press(LanAction.Home) }
+                RemoteIcon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    "Atrás",
+                    enabled = canPress(LanAction.Back),
+                ) { press(LanAction.Back) }
+            }
 
-        if (sheet.supportsLaunch) {
-            AppShortcuts(onRun = ::press, enabled = enabled && remote.inFlight == 0)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DirectionalPad(
+                    enabled = enabled,
+                    remote = remote,
+                    supported = { supported(it) },
+                    onPress = ::press,
+                )
+                VolumeRocker(
+                    enabled = enabled,
+                    remote = remote,
+                    supported = { supported(it) },
+                    onPress = ::press,
+                )
+            }
+
+            if (sheet.supportsLaunch) {
+                AppShortcuts(onRun = ::press, enabled = enabled && remote.inFlight == 0)
+            }
         }
     }
 }
@@ -1315,6 +1430,9 @@ private fun driverLabel(driver: String?, untested: Boolean): String {
         "android-tv" -> "Android TV"
         "roku" -> "Roku"
         "samsung-tizen" -> "Samsung Tizen"
+        ShellyProtocol.DRIVER_ID -> "Shelly Local"
+        WledProtocol.DRIVER_ID -> "WLED Local"
+        HomeAssistantProtocol.DRIVER_ID -> "Home Assistant"
         else -> driver
     }
     return if (untested) "$name (sin probar)" else name
@@ -1324,6 +1442,9 @@ private fun lanKindIcon(kind: LanKind) = when (kind) {
     LanKind.TV -> Icons.Default.Tv
     LanKind.PLAYER -> Icons.Default.Cast
     LanKind.SPEAKER -> Icons.Default.Speaker
+    LanKind.LIGHT -> Icons.Default.Lightbulb
+    LanKind.SWITCH -> Icons.Default.Power
+    LanKind.HUB -> Icons.Default.Hub
     LanKind.ROUTER -> Icons.Default.Router
     LanKind.COMPUTER -> Icons.Default.Computer
     LanKind.XIAOMI -> Icons.Default.DevicesOther
