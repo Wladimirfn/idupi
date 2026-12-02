@@ -129,6 +129,7 @@ class IdupiAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         AccessibilityControlState.update(true)
+        activeExecutor = executor
         // agent direct actions T1: the status report prefers this over the
         // stale UsageStats foreground.
         refreshActiveWindowPackage()
@@ -301,11 +302,13 @@ class IdupiAccessibilityService : AccessibilityService() {
         composeCapture.reset()
         ForegroundAppTracker.onForeground(null)
         ActiveWindowPackage.update(null)
+        activeExecutor = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         AccessibilityControlState.update(false)
+        activeExecutor = null
         stopControlLoop()
         PhoneApprovalReporting.stop()
         AssistDictationHost.detach()
@@ -494,5 +497,10 @@ class IdupiAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "IdupiAccessibilityService"
+
+        /** Active owner-local command executor while the accessibility service is bound. */
+        @Volatile
+        var activeExecutor: PhoneCommandExecutor? = null
+            private set
     }
 }
