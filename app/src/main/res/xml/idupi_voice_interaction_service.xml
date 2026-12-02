@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:sessionService="com.idupi.app.data.phone.voice.IdupiVoiceInteractionSessionService"
-    android:settingsActivity="com.idupi.app.MainActivity"
-    android:supportsAssist="true"
-    android:supportsLaunchVoiceAssistFromKeyguard="true"
-    android:supportsLocalInteraction="true" />

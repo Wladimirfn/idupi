@@ -1,22 +1,21 @@
 package com.idupi.app.data.car
 
-import com.idupi.app.data.phone.voice.VoiceInteractionRoute
-import com.idupi.app.data.phone.voice.VoiceInteractionRoutePolicy
 import com.idupi.app.domain.model.InboxImportance
 import com.idupi.app.domain.model.InboxItem
 import com.idupi.app.domain.model.InboxItemState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Verifies Block 1 driving safety and One UI 9.0 native voice routing invariants:
+ * Verifies Android Auto driving safety and icon-tinting invariants:
  * - Driving noise filter blocks browser news, social suggestions, live-location banners, and promos
  * - Alerts are grouped by conversation and normalized for natural Spanish TTS
  * - Burst throttle prevents repeated dashboard audio pings (8-pings-in-7s regression)
  * - Steering-wheel double-tap detector triggers hands-free listening cleanly
- * - VoiceInteractionSession routes car presses to hands-free listening even while locked
+ * - Root tabs use transparent monochrome drawables distinct from filled tile drawables
  */
 class VoiceInteractionAndCarSafetyTest {
 
@@ -136,33 +135,15 @@ class VoiceInteractionAndCarSafetyTest {
     }
 
     @Test
-    fun `voice interaction route policy prioritizes hands-free car mode even on lockscreen`() {
-        assertEquals(
-            VoiceInteractionRoute.CAR_HANDS_FREE_LISTEN,
-            VoiceInteractionRoutePolicy.decide(
-                isCarConnected = true,
-                isKeyguardLocked = true,
-                isBubbleAttached = false,
-                hasMicrophonePermission = true,
-            ),
-        )
-        assertEquals(
-            VoiceInteractionRoute.BUBBLE_DICTATION,
-            VoiceInteractionRoutePolicy.decide(
-                isCarConnected = false,
-                isKeyguardLocked = false,
-                isBubbleAttached = true,
-                hasMicrophonePermission = true,
-            ),
-        )
-        assertEquals(
-            VoiceInteractionRoute.ASSIST_ENTRY_FALLBACK,
-            VoiceInteractionRoutePolicy.decide(
-                isCarConnected = false,
-                isKeyguardLocked = true,
-                isBubbleAttached = true,
-                hasMicrophonePermission = true,
-            ),
-        )
+    fun `root browse tabs use dedicated monochrome icons distinct from filled squircle tiles`() {
+        val tabKinds = listOf(CarIconKind.ALERTS, CarIconKind.ASSISTANT, CarIconKind.RECORDINGS)
+        for (kind in tabKinds) {
+            assertNotEquals(
+                "Root tab icon for $kind must not reuse filled squircle tile",
+                IdupiCarMediaService.iconResFor(kind),
+                IdupiCarMediaService.tabIconResFor(kind),
+            )
+        }
+        assertEquals(3, tabKinds.map { IdupiCarMediaService.tabIconResFor(it) }.distinct().size)
     }
 }

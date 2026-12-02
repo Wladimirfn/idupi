@@ -579,7 +579,7 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
      * [SpeechRecognizer] under `FOREGROUND_SERVICE_TYPE_MICROPHONE`.
      *
      * Triggered from the Now Playing custom action, the Asistente grid tile,
-     * the One UI 9.0 Side AI Button (`IdupiVoiceInteractionService`), or a
+     * the phone's digital assistant key (`AssistEntryActivity`), or a
      * steering-wheel double-tap — zero root and zero Google Assistant takeover.
      */
     private fun startHandsFreeListening() {
@@ -1292,7 +1292,10 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
         .build()
 
     private fun toMediaItem(node: CarBrowseNode): MediaBrowserCompat.MediaItem {
-        val iconRes = iconResFor(node.iconKind)
+        // Android Auto tints root tab icons monochrome white using their alpha
+        // mask; browsable root tabs therefore use transparent-background
+        // silhouettes while playable grid/list items keep full-color tiles.
+        val iconRes = if (node.browsable) tabIconResFor(node.iconKind) else iconResFor(node.iconKind)
         val extras = Bundle().apply {
             if (!node.groupTitle.isNullOrBlank()) {
                 putString(
@@ -1362,21 +1365,21 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
                 PlaybackStateCompat.CustomAction.Builder(
                     ACTION_CUSTOM_LISTEN,
                     "Hablar con IDUPI",
-                    R.drawable.ic_car_mic,
+                    R.drawable.ic_car_action_mic,
                 ).build(),
             )
             .addCustomAction(
                 PlaybackStateCompat.CustomAction.Builder(
                     ACTION_CUSTOM_BRIEFING,
                     "Resumen IA",
-                    R.drawable.ic_car_alerts,
+                    R.drawable.ic_car_tab_alerts,
                 ).build(),
             )
             .addCustomAction(
                 PlaybackStateCompat.CustomAction.Builder(
                     ACTION_CUSTOM_RECORD,
                     if (recording) "Detener grabación" else "Grabar nota",
-                    if (recording) R.drawable.ic_car_stop else R.drawable.ic_car_recordings,
+                    if (recording) R.drawable.ic_car_action_stop else R.drawable.ic_car_action_record,
                 ).build(),
             )
             .setState(state, positionMs, 1f)
@@ -1388,7 +1391,7 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
         private const val MEDIA_CHANNEL_ID = "idupi_android_auto_audio"
         private const val MEDIA_FGS_NOTIFICATION_ID = 94_199
 
-        /** Service action launched by VoiceInteractionSession / AssistEntry while driving. */
+        /** Service action launched by AssistEntryActivity while driving. */
         const val ACTION_START_VOICE_LISTEN = "com.idupi.app.car.ACTION_START_VOICE_LISTEN"
 
         /** Android Auto Now Playing direct one-tap custom transport actions. */
@@ -1396,7 +1399,21 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
         const val ACTION_CUSTOM_BRIEFING = "com.idupi.app.car.CUSTOM_BRIEFING"
         const val ACTION_CUSTOM_RECORD = "com.idupi.app.car.CUSTOM_RECORD"
 
-        /** Maps each Android Auto browse item kind to its dedicated high-contrast squircle tile. */
+        /**
+         * Maps Android Auto root browse tabs to transparent-background monochrome
+         * silhouettes so Gearhead's tab tinting renders crisp icons instead of
+         * solid white squares.
+         */
+        internal fun tabIconResFor(kind: CarIconKind): Int = when (kind) {
+            CarIconKind.ALERTS -> R.drawable.ic_car_tab_alerts
+            CarIconKind.ASSISTANT -> R.drawable.ic_car_tab_assistant
+            CarIconKind.RECORDINGS -> R.drawable.ic_car_tab_recordings
+            CarIconKind.MIC -> R.drawable.ic_car_action_mic
+            CarIconKind.STOP -> R.drawable.ic_car_action_stop
+            else -> R.drawable.ic_car_tab_assistant
+        }
+
+        /** Maps each Android Auto playable item kind to its dedicated high-contrast squircle tile. */
         internal fun iconResFor(kind: CarIconKind): Int = when (kind) {
             CarIconKind.ALERTS -> R.drawable.ic_car_alerts
             CarIconKind.ASSISTANT -> R.drawable.ic_car_assistant
