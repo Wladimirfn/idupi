@@ -116,6 +116,12 @@ interface SettingsRepository {
     /** Phase 2: selected local LiteRT-LM preset (`qwen25_15b` quality vs `qwen3_06b` fast). */
     suspend fun setInboxOnDeviceAiModelId(modelId: String)
 
+    /** Phase 3: mirror alerts as Android Auto voice-reply cards while driving; default ON. */
+    suspend fun setAndroidAutoAlertsEnabled(enabled: Boolean)
+
+    /** Phase 3: show quick "IDUPI Asistente" voice card when connected to Android Auto; default ON. */
+    suspend fun setAndroidAutoAssistantCardEnabled(enabled: Boolean)
+
     suspend fun setPhoneStatusEnabled(enabled: Boolean)
 
     suspend fun setPhoneControlEnabled(enabled: Boolean)
@@ -241,6 +247,14 @@ class InMemorySettingsRepository(
 
     override suspend fun setInboxOnDeviceAiModelId(modelId: String) {
         _inboxSettings.update { it.copy(onDeviceAiModelId = modelId) }
+    }
+
+    override suspend fun setAndroidAutoAlertsEnabled(enabled: Boolean) {
+        _inboxSettings.update { it.copy(androidAutoAlertsEnabled = enabled) }
+    }
+
+    override suspend fun setAndroidAutoAssistantCardEnabled(enabled: Boolean) {
+        _inboxSettings.update { it.copy(androidAutoAssistantCardEnabled = enabled) }
     }
 
     override suspend fun setPhoneStatusEnabled(enabled: Boolean) {

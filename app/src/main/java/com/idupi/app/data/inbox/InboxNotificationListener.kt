@@ -10,6 +10,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.calendar.CalendarReporting
+import com.idupi.app.data.car.CarConnectionMonitor
+import com.idupi.app.data.car.CarMessagingBridge
 import com.idupi.app.data.health.HealthReporting
 import com.idupi.app.data.inbox.ai.OnDeviceAiAvailability
 import com.idupi.app.data.inbox.ai.OnDeviceAiProvider
@@ -135,6 +137,10 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     /** Phase 2 on-device offline AI toggle as last observed; inert on non-NPU phones. */
     @Volatile
     private var onDeviceOfflineAiEnabled = true
+
+    /** Phase 3: mirror important incoming alerts onto Android Auto while connected to car. */
+    @Volatile
+    private var androidAutoAlertsEnabled = true
 
     /** Debounced per-conversation offline NPU summarization jobs (Phase 2). */
     private val localSummaryJobs = ConcurrentHashMap<String, Job>()
@@ -345,7 +351,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         }
         val groupKey = sbn.groupKey
         scope.launch {
-            presentLocally(captured, groupKey)
+            presentLocally(captured, groupKey, fromLivePost = true)
             when (upload(captured)) {
                 InboxUploadOutcome.ACCEPTED -> {
                     drainRetries()
@@ -362,13 +368,18 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     }
 
     /** Persist and present the capture before attempting HTTP, even on a cold start. */
-    private suspend fun presentLocally(captured: CapturedMessage, groupKey: String? = null) {
+    private suspend fun presentLocally(
+        captured: CapturedMessage,
+        groupKey: String? = null,
+        fromLivePost: Boolean = false,
+    ) {
         if (captured.fromOwner) return
         try {
             val saved = localNotices.record(captured)
             localNotices.state.value?.let { InboxAlertHost.showSaved(it, silencedConversations) }
             val uploadStaged = saved && enqueueRetry(captured)
             val silenced = isSilenced(captured)
+            var cancelledOriginal = false
             if (InboxShadePolicy.shouldCancel(
                     saved = uploadStaged,
                     bubbleCanShow = InboxAlertHost.canDeliver(captured),
@@ -385,11 +396,39 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
                         recentlyCancelledKeys[captured.notificationKey] = now
                         cancelCapturedNotification(captured.notificationKey)
                         cancelOrphanedGroupSummary(captured.packageName, groupKey, captured.notificationKey)
+                        cancelledOriginal = true
                     }
                 }
             }
             // Retire any pre-upgrade IDUPI copy for this conversation.
-            notifier.cancelConversation(inboxConversationKey(captured.app, captured.conversation))
+            val conversationKey = inboxConversationKey(captured.app, captured.conversation)
+            notifier.cancelConversation(conversationKey)
+            // Phase 3: while driving with Android Auto, mirror live non-silenced alerts
+            // when IDUPI took over the shade notification (avoiding duplicates with native apps).
+            if (fromLivePost &&
+                cancelledOriginal &&
+                !silenced &&
+                !captured.digestOnly &&
+                androidAutoAlertsEnabled &&
+                CarConnectionMonitor.isCarConnected.value
+            ) {
+                val recentLines = localNotices.conversationItems(conversationKey)
+                    .filter { it.state == InboxItemState.OPEN && it.text.isNotBlank() }
+                    .takeLast(4)
+                    .map { it.sender.ifBlank { it.conversation } to it.text }
+                CarMessagingBridge.postAlertCard(
+                    context = applicationContext,
+                    conversationKey = conversationKey,
+                    senderLabel = captured.sender.ifBlank { captured.conversation },
+                    appLabel = InboxApp.displayLabel(captured.appLabel, captured.app),
+                    messageText = captured.text,
+                    canReply = ReplyActionRegistry.has(conversationKey),
+                    isGroup = captured.isGroup,
+                    conversationTitle = captured.conversation,
+                    recentMessages = recentLines,
+                    alertUser = true,
+                )
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -514,6 +553,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
                     clearCaptured = settings.clearCapturedFromShade
                     quietAlerts = settings.quietAlertsEnabled
                     onDeviceOfflineAiEnabled = settings.onDeviceOfflineAiEnabled
+                    androidAutoAlertsEnabled = settings.androidAutoAlertsEnabled
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -620,6 +660,19 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
                     }
                     lastLocalSummarySignature[matchKey] = signature
                     InboxAlertHost.showSaved(updated, silencedConversations)
+                    if (androidAutoAlertsEnabled && CarConnectionMonitor.isCarConnected.value && result.summary.isNotBlank()) {
+                        CarMessagingBridge.postAlertCard(
+                            context = applicationContext,
+                            conversationKey = conversationKey,
+                            senderLabel = newest.sender.ifBlank { newest.conversation },
+                            appLabel = appLabel,
+                            messageText = result.summary,
+                            canReply = ReplyActionRegistry.has(conversationKey),
+                            isGroup = items.any { it.isGroup },
+                            conversationTitle = newest.conversation,
+                            alertUser = false,
+                        )
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1408,6 +1461,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     private suspend fun dismissLocalConversation(key: String, observed: List<InboxItem> = emptyList()) {
         try {
             localNotices.dismiss(localNotices.conversationItems(key) + observed)
+            CarMessagingBridge.cancelNotification(applicationContext, CarMessagingBridge.alertNotificationId(key))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {

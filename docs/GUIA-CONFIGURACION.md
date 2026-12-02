@@ -133,6 +133,17 @@ Esta función permite que IDUPI resuma alertas apiladas y responda en la burbuja
 - **Memoria persistente entre chats:** lo que le pides recordar (por ejemplo *"recuerda que mi auto es..."*) se conserva aunque abras una **nueva conversación (`+`)**. También puedes preguntarle directo *"¿recuerdas qué auto tengo?"* o *"¿cómo me llamo?"*.
 - **Control local del teléfono y respuestas habladas:** subir/bajar volumen, brillo, Wi-Fi, Bluetooth, linterna, abrir apps, cambiar canción y botón de altavoz en cada respuesta.
 
+### 3c. Android Auto (modo manos libres en el auto)
+
+IDUPI integra los dos canales oficiales compatibles con APKs fuera de Play Store (**app de audio/asistente** + **tarjetas de mensajes con respuesta por voz**):
+
+1. **Activación única en tu teléfono:** entra a *Ajustes del teléfono > Dispositivos conectados > Android Auto* → baja hasta **Versión** y tócala **10 veces** para habilitar el modo desarrollador → toca **⋮ > Ajustes de desarrollador** y activa **Fuentes desconocidas**.
+2. **Opciones en la app:** entra a **Ajustes > ALERTAS > Android Auto** para revisar el estado de conexión en vivo, activar/desactivar **Avisos por voz en el auto** y **Tarjeta rápida del asistente al conectar**, o probar con **Enviar tarjeta de voz ahora**.
+3. **En el auto:** conecta tu cable USB (o inalámbrico). Verás:
+   - El icono **IDUPI** en el menú de Android Auto con pestañas **Alertas**, **Asistente** y **Grabaciones** (con controles de reproducción/salto en el volante y búsqueda por voz).
+   - La tarjeta **IDUPI Asistente** lista para tocar **Responder** y hablar por el micrófono del volante (tanto con señal hacia tu PC como 100 % offline con tu modelo local).
+   - Al desenchufar el teléfono, IDUPI retira automáticamente todas las tarjetas del auto para no dejar notificaciones pendientes en tu teléfono.
+
 ### 4. Asistente del teléfono (control desde el PC)
 
 En **Ajustes > ASISTENTE DEL TELÉFONO**:
@@ -256,6 +267,7 @@ Desde ahí, el servidor lee Huawei Health cada 3 horas y reconecta solo, usando 
 | El dictado falla sin internet | Falta el paquete de idioma offline del reconocedor del sistema | Descarga **Español** en *Ajustes del teléfono > Entrada de voz de Google > Reconocimiento de voz sin conexión* |
 | Quiero liberar espacio de modelos descargados | Quedaron pesos `.litertlm` de modelos anteriores | Entra a **Ajustes > ALERTAS > Modelos descargados en este teléfono** y toca **Borrar** en el modelo que no necesites |
 | El grabador dice que falta permiso de micrófono | No se ha concedido `RECORD_AUDIO` a IDUPI | Concede el permiso de micrófono en *Ajustes del teléfono > Apps > IDUPI > Permisos* o toca **Dictar** una vez para autorizarlo |
+| No aparece el icono de IDUPI en Android Auto | Falta habilitar «Fuentes desconocidas» en Android Auto o caché vieja del menú | Activa **Fuentes desconocidas** en *Ajustes > Dispositivos conectados > Android Auto > ⋮ > Ajustes de desarrollador*, fuerza la detención de Android Auto y vuelve a conectar el cable USB |
 
 ## Privacidad
 

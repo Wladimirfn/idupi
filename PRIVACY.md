@@ -30,7 +30,7 @@ IDUPI runs entirely on **your own hardware**. The Android app (`com.idupi.app`) 
 ## Network & Permissions
 - **Permissions requested by the Android app:**
   - `INTERNET` / `ACCESS_NETWORK_STATE` — to connect to your PC.
-  - `POST_NOTIFICATIONS` / `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` — to keep the connection alive in background and announce deliveries.
+  - `POST_NOTIFICATIONS` / `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` / `FOREGROUND_SERVICE_MEDIA_PLAYBACK` / `FOREGROUND_SERVICE_MICROPHONE` — to keep the connection alive in background, announce deliveries, and play hands-free audio briefings or record local voice notes during Android Auto sessions.
   - `WAKE_LOCK` / `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` — optional, to prevent the system from killing the session.
   - `REQUEST_INSTALL_PACKAGES` — to install APKs that you pushed from your own PC. Android always asks you to confirm each sideload install.
   - Notification access (`BIND_NOTIFICATION_LISTENER_SERVICE`) — Alertas: read and, when you ask, reply to notifications of the apps you follow.

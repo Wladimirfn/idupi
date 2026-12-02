@@ -66,6 +66,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.idupi.app.data.car.CarConnectionKind
+import com.idupi.app.data.car.CarConnectionMonitor
+import com.idupi.app.data.car.CarMessagingBridge
 import com.idupi.app.data.inbox.InboxCaptureState
 import com.idupi.app.data.inbox.InstalledApp
 import com.idupi.app.data.inbox.ai.OnDeviceAiAvailability
@@ -126,6 +129,7 @@ fun InboxAlertsSection(
     val captureStatus by viewModel.captureStatus.collectAsState()
     val quietState by viewModel.quietState.collectAsState()
     val onDeviceAiState by viewModel.onDeviceAiState.collectAsState()
+    val carConnectionKind by viewModel.carConnectionKind.collectAsState()
     val context = LocalContext.current
     val listenerEnabled = rememberListenerAccess()
 
@@ -218,6 +222,107 @@ fun InboxAlertsSection(
             onDeleteModel = viewModel::deleteOnDeviceAiModel,
             onTest = viewModel::runOnDeviceAiSelfTest,
         )
+
+        AndroidAutoCard(
+            connectionKind = carConnectionKind,
+            alertsEnabled = settings.androidAutoAlertsEnabled,
+            assistantCardEnabled = settings.androidAutoAssistantCardEnabled,
+            onAlertsToggle = viewModel::setAndroidAutoAlertsEnabled,
+            onAssistantCardToggle = viewModel::setAndroidAutoAssistantCardEnabled,
+            onSendTestCard = {
+                val posted = CarMessagingBridge.postAssistantCard(
+                    context = context,
+                    alertUser = true,
+                )
+                Toast.makeText(
+                    context,
+                    if (posted) {
+                        "Tarjeta de voz enviada. En Android Auto toca Responder para hablarle a IDUPI."
+                    } else {
+                        "Activa el permiso de notificaciones de IDUPI para enviar tarjetas al auto."
+                    },
+                    Toast.LENGTH_LONG,
+                ).show()
+            },
+        )
+    }
+}
+
+@Composable
+private fun AndroidAutoCard(
+    connectionKind: CarConnectionKind,
+    alertsEnabled: Boolean,
+    assistantCardEnabled: Boolean,
+    onAlertsToggle: (Boolean) -> Unit,
+    onAssistantCardToggle: (Boolean) -> Unit,
+    onSendTestCard: () -> Unit,
+) {
+    val isConnected = connectionKind != CarConnectionKind.NOT_CONNECTED
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+        ) {
+            Text("Android Auto", style = AppTypography.bodyLarge, color = TextPrimary)
+            Text(
+                text = CarConnectionMonitor.statusLabel(connectionKind),
+                style = AppTypography.bodySmall,
+                color = if (isConnected) StatusConnected else TextSecondary,
+            )
+            Text(
+                text = "En el auto IDUPI aparece en el menú de Android Auto para escuchar alertas, notas, grabaciones y hablar con el asistente por el micrófono del volante.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Avisos por voz en el auto", style = AppTypography.bodyLarge, color = TextPrimary)
+                    Text(
+                        text = "Envía alertas como tarjetas de respuesta rápida solo mientras estás conectado.",
+                        style = AppTypography.labelSmall,
+                        color = TextSecondary,
+                    )
+                }
+                Switch(checked = alertsEnabled, onCheckedChange = onAlertsToggle)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Tarjeta rápida del asistente al conectar", style = AppTypography.bodyLarge, color = TextPrimary)
+                    Text(
+                        text = "Deja lista una tarjeta de IDUPI para hablarle desde la pantalla del auto.",
+                        style = AppTypography.labelSmall,
+                        color = TextSecondary,
+                    )
+                }
+                Switch(checked = assistantCardEnabled, onCheckedChange = onAssistantCardToggle)
+            }
+            OutlinedButton(
+                onClick = onSendTestCard,
+                modifier = Modifier.fillMaxWidth(),
+                shape = AppShapes.button,
+            ) {
+                Text("Enviar tarjeta de voz ahora", style = AppTypography.bodySmall, color = TextPrimary)
+            }
+            Text(
+                text = "Primera vez (APK fuera de Play Store): entra a Ajustes del teléfono > Dispositivos conectados > Android Auto, toca «Versión» 10 veces, abre ⋮ > Ajustes de desarrollador y activa «Fuentes desconocidas». Luego conecta el cable USB en tu auto.",
+                style = AppTypography.labelSmall,
+                color = TextSecondary,
+            )
+        }
     }
 }
 

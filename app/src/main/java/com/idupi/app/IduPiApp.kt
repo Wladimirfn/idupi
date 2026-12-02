@@ -3,6 +3,8 @@ package com.idupi.app
 import android.app.Application
 import android.util.Log
 import com.idupi.app.data.IduPiClientProvider
+import com.idupi.app.data.car.CarConnectionMonitor
+import com.idupi.app.data.car.CarMessagingBridge
 import com.idupi.app.data.connection.ConnectionStorage
 import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.inbox.InboxLocalNoticesProvider
@@ -14,12 +16,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class IduPiApp : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var deliveryWatcher: DeliveryWatcher? = null
+    @Volatile
+    private var carConnectJob: kotlinx.coroutines.Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -43,6 +48,28 @@ class IduPiApp : Application() {
         // enabled in Settings but not bound. The request waits a short grace so
         // the system can bind it first, then the kick only runs if it did not.
         AccessibilityKick.request(this)
+
+        // Phase 3: observe Android Auto projection so voice assistant & alert
+        // cards appear only while connected to the car and clean up on unplug.
+        CarConnectionMonitor.start(this) { connected ->
+            carConnectJob?.cancel()
+            carConnectJob = null
+            if (connected) {
+                carConnectJob = appScope.launch {
+                    val settings = runCatching { SettingsProvider.repository.inboxSettings.first() }.getOrNull()
+                    if (CarConnectionMonitor.isCarConnected.value &&
+                        settings?.androidAutoAssistantCardEnabled != false
+                    ) {
+                        CarMessagingBridge.postAssistantCard(
+                            context = this@IduPiApp,
+                            alertUser = false,
+                        )
+                    }
+                }
+            } else {
+                CarMessagingBridge.clearCarNotifications(this)
+            }
+        }
     }
 
     /**
