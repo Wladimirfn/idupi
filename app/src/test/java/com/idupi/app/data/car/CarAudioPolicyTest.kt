@@ -21,8 +21,9 @@ class CarAudioPolicyTest {
         )
         assertEquals(3, rootTabs.size)
         assertTrue("Every Android Auto root tab must be FLAG_BROWSABLE", rootTabs.all { it.browsable })
-        assertEquals("3 alertas abiertas", rootTabs[0].subtitle)
+        assertEquals("3 alertas prioritarias", rootTabs[0].subtitle)
         assertEquals("Grabando audio ahora", rootTabs[1].subtitle)
+        assertTrue("Asistente tab should render as a cockpit grid", rootTabs[1].preferGrid)
         assertEquals("2 grabaciones", rootTabs[2].subtitle)
 
         val assistantItems = CarAudioPolicy.buildAssistantTabItems(
@@ -32,6 +33,7 @@ class CarAudioPolicyTest {
             remindersCount = 1,
         )
         assertTrue(assistantItems.all { !it.browsable })
+        assertTrue(assistantItems.any { it.id == CarAudioPolicy.ITEM_LISTEN_DIRECT })
         assertTrue(assistantItems.any { it.id == CarAudioPolicy.ITEM_ASK_ASSISTANT_CARD })
         assertTrue(assistantItems.any { it.id == CarAudioPolicy.ITEM_TOGGLE_RECORDER && it.title == "Grabar nota de voz" })
         val notesNode = assistantItems.first { it.id == CarAudioPolicy.ITEM_READ_NOTES_REMINDERS }

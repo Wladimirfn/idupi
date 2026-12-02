@@ -421,6 +421,27 @@
             </intent-filter>
         </activity>
 
+        <!-- Native VoiceInteractionService so Android 15-17 / One UI 7-9 bind
+             IDUPI directly to the hardware AI / Side Button instead of falling
+             back to Gemini when voice_interaction_service is empty. -->
+        <service
+            android:name="com.idupi.app.data.phone.voice.IdupiVoiceInteractionService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/idupi_voice_interaction_service" />
+        </service>
+
+        <service
+            android:name="com.idupi.app.data.phone.voice.IdupiVoiceInteractionSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
         <!-- Phase 3: Android Auto audio/briefing/assistant launcher service.
              Exported so Android Auto and Google Assistant can browse IDUPI's
              driving-safe audio menu and dispatch voice searches. -->

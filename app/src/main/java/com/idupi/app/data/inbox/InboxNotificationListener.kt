@@ -10,6 +10,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.calendar.CalendarReporting
+import com.idupi.app.data.car.CarAlertThrottle
+import com.idupi.app.data.car.CarAudioPolicy
 import com.idupi.app.data.car.CarConnectionMonitor
 import com.idupi.app.data.car.CarMessagingBridge
 import com.idupi.app.data.health.HealthReporting
@@ -403,12 +405,22 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
             // Retire any pre-upgrade IDUPI copy for this conversation.
             val conversationKey = inboxConversationKey(captured.app, captured.conversation)
             notifier.cancelConversation(conversationKey)
-            // Phase 3: while driving with Android Auto, mirror live non-silenced alerts
-            // when IDUPI took over the shade notification (avoiding duplicates with native apps).
+            // Phase 3 + Driving Safety 2.0: while connected to Android Auto,
+            // mirror live non-silenced, non-noise alerts with burst throttling
+            // so rapid group messages never spam repeated dashboard pings.
+            val isDrivingNoise = CarAudioPolicy.isDrivingNoise(
+                app = captured.app,
+                appLabel = InboxApp.displayLabel(captured.appLabel, captured.app),
+                conversation = captured.conversation,
+                sender = captured.sender,
+                text = captured.text,
+                promotion = captured.digestOnly,
+            )
             if (fromLivePost &&
                 cancelledOriginal &&
                 !silenced &&
                 !captured.digestOnly &&
+                !isDrivingNoise &&
                 androidAutoAlertsEnabled &&
                 CarConnectionMonitor.isCarConnected.value
             ) {
@@ -416,6 +428,10 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
                     .filter { it.state == InboxItemState.OPEN && it.text.isNotBlank() }
                     .takeLast(4)
                     .map { it.sender.ifBlank { it.conversation } to it.text }
+                val shouldAlertAudibly = CarAlertThrottle.shared.shouldAudiblyAlert(
+                    conversationKey = conversationKey,
+                    nowMs = System.currentTimeMillis(),
+                )
                 CarMessagingBridge.postAlertCard(
                     context = applicationContext,
                     conversationKey = conversationKey,
@@ -426,7 +442,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
                     isGroup = captured.isGroup,
                     conversationTitle = captured.conversation,
                     recentMessages = recentLines,
-                    alertUser = true,
+                    alertUser = shouldAlertAudibly,
                 )
             }
         } catch (cancelled: CancellationException) {

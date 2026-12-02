@@ -276,7 +276,7 @@ private fun AndroidAutoCard(
                 color = if (isConnected) StatusConnected else TextSecondary,
             )
             Text(
-                text = "En el auto IDUPI aparece en el menú de Android Auto para escuchar alertas, notas, grabaciones y hablar con el asistente por el micrófono del volante.",
+                text = "En Android Auto IDUPI muestra grilla rápida, botones directos en pantalla (Hablar, Resumen IA, Grabar), resumen agrupado con filtro anti-ruido y dictado manos libres con doble toque en Siguiente/Play del volante o con el botón lateral del teléfono.",
                 style = AppTypography.bodySmall,
                 color = TextSecondary,
             )

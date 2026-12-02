@@ -67,6 +67,7 @@ class IduPiApp : Application() {
                     }
                 }
             } else {
+                com.idupi.app.data.car.CarAlertThrottle.shared.reset()
                 CarMessagingBridge.clearCarNotifications(this)
             }
         }

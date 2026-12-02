@@ -54,12 +54,68 @@ object CarAssistantCoordinator {
     private const val TAG = "IdupiCarAssistant"
     private const val PC_POLL_BUDGET_MS = 14_000L
     private const val FAST_POLL_BACKOFF_MS = 250L
+    private const val AI_BRIEFING_BUDGET_MS = 9_000L
+
+    private val briefingCacheLock = Any()
+    private var cachedBriefingSignature: String? = null
+    private var cachedBriefingScript: String? = null
 
     private val _lastPrompt = MutableStateFlow<String?>(null)
     val lastPrompt: StateFlow<String?> = _lastPrompt.asStateFlow()
 
     private val _lastAnswer = MutableStateFlow<String?>(null)
     val lastAnswer: StateFlow<String?> = _lastAnswer.asStateFlow()
+
+    /**
+     * Synthesizes an executive spoken driving briefing for [allItems].
+     *
+     * Groups alerts by conversation, filters driving noise (news/promos/live-location),
+     * uses the local on-device LLM (Qwen3 / Gemma4) when ready within a tight 9s
+     * cockpit budget with signature caching, and falls back instantaneously to
+     * [CarAudioPolicy.buildGroupedBriefingFallback] when offline AI is unavailable.
+     */
+    suspend fun synthesizeAlertsBriefing(
+        allItems: List<com.idupi.app.domain.model.InboxItem>,
+        silencedConversations: Set<String> = emptySet(),
+    ): String {
+        val partition = CarAudioPolicy.partitionDrivingAlerts(allItems, silencedConversations)
+        val fallback = CarAudioPolicy.buildGroupedBriefingFallback(partition)
+        if (partition.groups.isEmpty()) return fallback
+
+        val signature = CarAudioPolicy.alertsBriefingSignature(partition)
+        synchronized(briefingCacheLock) {
+            if (signature == cachedBriefingSignature && !cachedBriefingScript.isNullOrBlank()) {
+                return cachedBriefingScript!!
+            }
+        }
+
+        val gateway = OnDeviceAiProvider.getOrNull() ?: return fallback
+        val ready = if (gateway.state.value.availability == OnDeviceAiAvailability.UNKNOWN) {
+            gateway.refreshStatus() == OnDeviceAiAvailability.AVAILABLE
+        } else {
+            gateway.state.value.availability == OnDeviceAiAvailability.AVAILABLE
+        }
+        if (!ready) return fallback
+
+        val prompt = CarAudioPolicy.buildAiBriefingPrompt(partition)
+        val generated = withTimeoutOrNull(AI_BRIEFING_BUDGET_MS) {
+            runCatching {
+                gateway.answerOfflinePrompt(
+                    prompt = prompt,
+                    allowDeviceActions = false,
+                )
+            }.getOrNull()
+        }
+        val clean = generated?.let { CarAudioPolicy.cleanForCarTts(it, maxChars = 560) }
+            ?.takeIf { it.length >= 20 }
+            ?: return fallback
+
+        synchronized(briefingCacheLock) {
+            cachedBriefingSignature = signature
+            cachedBriefingScript = clean
+        }
+        return clean
+    }
 
     /** Sends a voice reply to an open messaging conversation captured by Alertas. */
     fun replyToAlert(context: Context, conversationKey: String, replyText: String): CarReplyOutcome {
