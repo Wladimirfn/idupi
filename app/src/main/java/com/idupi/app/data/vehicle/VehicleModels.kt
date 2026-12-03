@@ -120,6 +120,8 @@ data class IduCarConfig(
     val themeMode: IduCarThemeMode = IduCarThemeMode.AUTO,
     /** Owner-added web apps for the projected Apps hub. */
     val customWebApps: List<CarWebApp> = emptyList(),
+    /** Last chosen Web surface mode: true = full-screen immersive, false = cockpit chrome. */
+    val immersiveWeb: Boolean = true,
     val launcherModeEnabled: Boolean = false,
     val bridgeRole: IduCarBridgeRole = IduCarBridgeRole.STANDALONE,
     /** One-time 6-digit pairing PIN shown on PHONE_HOST until paired or rotated. */

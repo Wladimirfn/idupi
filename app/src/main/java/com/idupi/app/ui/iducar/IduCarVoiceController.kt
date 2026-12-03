@@ -61,8 +61,10 @@ internal class IduCarVoiceController(
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
     @Volatile private var pendingSpeech: String? = null
+    @Volatile private var pendingCompletion: (() -> Unit)? = null
     @Volatile private var activeUtteranceId: String? = null
     @Volatile private var audioFocusRequest: AudioFocusRequest? = null
+    private val completionActions = mutableMapOf<String, () -> Unit>()
 
     fun initTts() {
         tts = TextToSpeech(context) { status ->
@@ -86,18 +88,27 @@ internal class IduCarVoiceController(
                 }
 
                 override fun onDone(utteranceId: String?) {
+                    consumeCompletion(utteranceId, IduCarUtteranceOutcome.COMPLETED)
+                    finishSpeech(utteranceId)
+                }
+
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    consumeCompletion(utteranceId, IduCarUtteranceOutcome.STOPPED)
                     finishSpeech(utteranceId)
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
+                    consumeCompletion(utteranceId, IduCarUtteranceOutcome.ERROR)
                     finishSpeech(utteranceId)
                 }
             })
             ttsReady = true
             val queued = pendingSpeech
+            val queuedCompletion = pendingCompletion
             pendingSpeech = null
-            if (!queued.isNullOrBlank()) speak(queued)
+            pendingCompletion = null
+            if (!queued.isNullOrBlank()) speak(queued, onDone = queuedCompletion)
         }
     }
 
@@ -223,7 +234,11 @@ internal class IduCarVoiceController(
         }
     }
 
-    fun speak(rawText: String, forceStopListening: Boolean = false) {
+    fun speak(
+        rawText: String,
+        forceStopListening: Boolean = false,
+        onDone: (() -> Unit)? = null,
+    ) {
         // Never talk over an open microphone unless explicitly forced, preventing self-echo loops.
         if (_voiceState.value == CockpitVoiceState.LISTENING) {
             if (!forceStopListening) return
@@ -233,11 +248,18 @@ internal class IduCarVoiceController(
         if (clean.isBlank()) return
         if (!ttsReady) {
             pendingSpeech = clean
+            pendingCompletion = onDone
             return
         }
         requestAudioFocus(exclusive = false)
         val id = "iducar-${UUID.randomUUID()}"
         activeUtteranceId = id
+        // QUEUE_FLUSH interrupts the previous utterance; its completion must
+        // never dismiss an alert.
+        synchronized(completionActions) {
+            completionActions.clear()
+            if (onDone != null) completionActions[id] = onDone
+        }
         _voiceState.value = CockpitVoiceState.SPEAKING
         runCatching { tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, id) }
     }
@@ -245,6 +267,8 @@ internal class IduCarVoiceController(
     fun stopSpeaking() {
         activeUtteranceId = null
         runCatching { tts?.stop() }
+        synchronized(completionActions) { completionActions.clear() }
+        pendingCompletion = null
         abandonAudioFocus()
         if (_voiceState.value == CockpitVoiceState.SPEAKING) {
             _voiceState.value = CockpitVoiceState.IDLE
@@ -254,11 +278,21 @@ internal class IduCarVoiceController(
     fun release() {
         ttsReady = false
         pendingSpeech = null
+        pendingCompletion = null
         stopListening(releaseFocus = true)
         stopSpeaking()
         runCatching { tts?.shutdown() }
         tts = null
         abandonAudioFocus()
+    }
+
+    private fun consumeCompletion(utteranceId: String?, outcome: IduCarUtteranceOutcome) {
+        val action = utteranceId?.let { id ->
+            synchronized(completionActions) { completionActions.remove(id) }
+        } ?: return
+        if (IduCarUtterancePolicy.shouldDismiss(outcome)) {
+            runCatching { action() }
+        }
     }
 
     private fun finishSpeech(utteranceId: String?) {

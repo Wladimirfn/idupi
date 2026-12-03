@@ -78,6 +78,30 @@ voice, home, vehicle).
       option 3 (m.youtube.com in a WebView with JS control), so the spike's claim that
       "YouTube web fails in WebView" was wrong. Option 1 (own VirtualDisplay) stays as
       plan B for native-only apps and has not been probed.
+- [x] T4f Immersive web on the car screen (owner car test 2026-12-03: "queda un espacio muy
+      pequeño para moverme en la web"). In projection, the Web surface gets a full-screen
+      mode: the rail and top bar are hidden, and a small floating pill gives back to the
+      cockpit, play/pause and a toggle for the merged chrome row. The driving pill, the
+      AUDIO_ONLY overlay and the consent gate keep working in immersive mode.
+- [x] T4g Alerts heard once (owner car test 2026-12-03): the same HIGH alert is re-announced
+      on every car start.
+      - Root cause: `lastAutoSpokenNoticeId` and `autoSpeakThrottle` in
+        `IduCarCockpitHost` are in-memory, and a new host is created on each projection
+        session.
+      - Fix: persist the auto-spoken notice ids (bounded, with timestamps) and never
+        auto-announce one twice.
+      - When an alert finished speaking in the car (TTS utterance done, not interrupted),
+        dismiss it automatically, both local notices and bridge mode.
+      - Pure policy plus tests.
+- [ ] T4h YouTube/Google account for the car web apps (owner request 2026-12-03): sign in
+      once on the phone and have the car ready.
+      - The projection WebView shares the app's CookieManager, so a phone-side "Conectar
+        cuenta" screen in Vehículo -> IDUCar opens a full-screen WebView at the Google
+        sign-in with the tuned Chrome-Mobile UA, continuing to m.youtube.com.
+      - Then `CookieManager.flush()`, plus a "Cerrar sesión" action.
+      - Risk: Google may block sign-in in embedded WebViews ("este navegador no es
+        seguro"). The owner verifies on the phone; if it is blocked, report the
+        alternatives instead of faking it.
 - [ ] T5 Delivery path: document and, if possible, script the release build plus the
       KingInstaller classic install, and verify the installer record via adb. Then
       test in the real car while driving.
@@ -218,8 +242,38 @@ checks, and the real-car drive test.
   - Not verified: the consent log on disk (release build is not debuggable; covered by
     tests), real video playback and JS transport, voice intents, native nav handoff.
 
+- 2026-12-03: owner drove with release 2.33 installed via KingInstaller
+  (installer=com.android.vending verified).
+  - "probé el sistema y funciona".
+  - Issues: the web area is too small (T4f) and the same alert repeats on every car start
+    (T4g).
+  - Request: YouTube account login (T4h).
+  - No crashes in the crash buffer. The sensor logs had rotated out before they could be
+    read.
+  - Test loop from now on: adb install for the DHU (the DHU ignores the installer), then
+    push the APK to Downloads and the owner reinstalls with KingInstaller before driving.
+
+- 2026-12-03: T4f + T4g (idu-pi work-1).
+  - T4f: immersive web in projection. The rail and top bar collapse to 0 and the WebView
+    fills the surface. A top-end pill holds [Salir] [play/pause] [chrome toggle]. BACK
+    leaves immersive first. `IduCarConfig.immersiveWeb` defaults to true.
+  - T4g: `IduCarHeardAlerts` persisted in `noBackupFilesDir/iduCar-heard-alerts.json`
+    (200 ids, 7 days). The id is marked before speaking. Dismiss happens only on TTS
+    `onDone` of that exact utterance, for auto-spoken alerts and "Leer"; the "Resumen"
+    never dismisses.
+  - Tests: 2408, 0 failures.
+  - DHU verified:
+    - YouTube fills the car surface in immersive and a video plays; the pill shows pause
+      while it plays.
+    - `restrict all` gives a full-surface "Solo audio" overlay with the real song title.
+    - "Salir" returns to the cockpit.
+    - "Leer" on the Mercado Pago alert removed it after full speech (Alertas 2 -> 1).
+    - No crash.
+  - Not verified: heard ids across a real car restart; the BACK key path on a real head
+    unit.
+
 ## Next step
 
-T5: release build installed with KingInstaller CLASSIC, verify
+T4h (YouTube account sign-in on the phone), then odd/tasks/iducar-auto-telemetry.md A1-A3, then T5: release build installed with KingInstaller CLASSIC, verify
 `installerPackageName=com.android.vending`, enable IDUCar in AA "Personalizar launcher",
 then a drive test in the Suzuki.

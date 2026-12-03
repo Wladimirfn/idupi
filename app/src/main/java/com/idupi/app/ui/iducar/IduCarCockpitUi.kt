@@ -23,15 +23,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Close
@@ -41,7 +44,10 @@ import androidx.compose.material.icons.filled.KeyboardVoice
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -216,6 +222,7 @@ internal fun IduCarCockpitScreen(
     onOpenWebApp: (CarWebApp) -> Unit,
     onRemoveCustomWebApp: (String) -> Unit,
     onOpenNativeNavigation: (IduCarNativeNavTarget) -> Unit,
+    onEnterImmersive: () -> Unit,
     onWebMediaToggle: () -> Unit,
     onWebMediaSeek: (Long) -> Unit,
     onWebMediaNext: () -> Unit,
@@ -251,52 +258,107 @@ internal fun IduCarCockpitScreen(
         }
     }
 
+    val immersive = projectedCarDisplay &&
+        activeTab == CockpitTab.WEB &&
+        garage.iduCarConfig.immersiveWeb
+    var immersiveChromeVisible by remember { mutableStateOf(false) }
+    var consentSheetVisible by remember { mutableStateOf(false) }
+    var recentBanner by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(statusBanner, immersive) {
+        if (immersive &&
+            statusBanner.isNotBlank() &&
+            statusBanner != IduCarCockpitHost.IDLE_STATUS_BANNER
+        ) {
+            recentBanner = statusBanner
+            delay(4_000L)
+            recentBanner = null
+        }
+    }
+    val voiceToast = when (voiceState) {
+        CockpitVoiceState.LISTENING ->
+            if (liveTranscript.isBlank()) "Escuchando…" else "Escuchando: $liveTranscript"
+        CockpitVoiceState.THINKING -> "Pensando…"
+        CockpitVoiceState.SPEAKING -> "Hablando…"
+        CockpitVoiceState.IDLE -> null
+    }
+    val immersiveToast = voiceToast ?: recentBanner
+
     Surface(modifier = Modifier.fillMaxSize(), color = palette.bg) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             // Supports both 800x480 mdpi (480dp) and 800x480 hdpi (533x320dp) Suzuki head units.
             val compactHeight = maxHeight < 500.dp
             val compactWidth = maxWidth < 680.dp
+            val railWidth = if (compactHeight || compactWidth) 68.dp else 80.dp
             Row(modifier = Modifier.fillMaxSize()) {
-                CockpitLeftRail(
-                    palette = palette,
-                    activeTab = activeTab,
-                    alertsCount = groups.size,
-                    quickApps = if (projectedCarDisplay) emptyList() else garage.iduCarConfig.quickApps,
-                    projectedWebApps = if (projectedCarDisplay) webApps else emptyList(),
-                    projectedCarDisplay = projectedCarDisplay,
-                    compact = compactHeight || compactWidth,
-                    initialFocusRequester = initialFocus,
-                    onSelectTab = onSelectTab,
-                    onLaunchQuickApp = onLaunchQuickApp,
-                    onLaunchWebApp = onOpenWebApp,
-                )
+                Box(
+                    modifier = Modifier
+                        .width(if (immersive) 0.dp else railWidth)
+                        .fillMaxHeight(),
+                ) {
+                    if (!immersive) {
+                        CockpitLeftRail(
+                            palette = palette,
+                            activeTab = activeTab,
+                            alertsCount = groups.size,
+                            quickApps = if (projectedCarDisplay) emptyList() else garage.iduCarConfig.quickApps,
+                            projectedWebApps = if (projectedCarDisplay) webApps else emptyList(),
+                            projectedCarDisplay = projectedCarDisplay,
+                            compact = compactHeight || compactWidth,
+                            initialFocusRequester = initialFocus,
+                            onSelectTab = onSelectTab,
+                            onLaunchQuickApp = onLaunchQuickApp,
+                            onLaunchWebApp = onOpenWebApp,
+                        )
+                    }
+                }
 
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .padding(horizontal = if (compactWidth) 8.dp else 14.dp, vertical = if (compactHeight) 6.dp else 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (compactHeight) 6.dp else 12.dp),
+                        .padding(
+                            horizontal = if (immersive) 0.dp else if (compactWidth) 8.dp else 14.dp,
+                            vertical = if (immersive) 0.dp else if (compactHeight) 6.dp else 12.dp,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(
+                        if (immersive) 0.dp else if (compactHeight) 6.dp else 12.dp,
+                    ),
                 ) {
-                    CockpitTopBar(
-                        palette = palette,
-                        clockText = clockText,
-                        vehicle = vehicle,
-                        maintenanceStatus = maintenanceStatus,
-                        config = garage.iduCarConfig,
-                        bridgeStatusLabel = bridgeStatusLabel,
-                        bridgeConnected = bridgeConnected,
-                        projectedCarDisplay = projectedCarDisplay,
-                        drivingState = drivingState,
-                        themeMode = themeMode,
-                        learningSteeringKey = learningSteeringKey,
-                        compact = compactWidth,
-                        onToggleLearnKey = onToggleLearnKey,
-                        onCycleThemeMode = onCycleThemeMode,
-                        onExit = onExit,
-                    )
+                    val topBarContent: @Composable () -> Unit = {
+                        CockpitTopBar(
+                            palette = palette,
+                            clockText = clockText,
+                            vehicle = vehicle,
+                            maintenanceStatus = maintenanceStatus,
+                            config = garage.iduCarConfig,
+                            bridgeStatusLabel = bridgeStatusLabel,
+                            bridgeConnected = bridgeConnected,
+                            projectedCarDisplay = projectedCarDisplay,
+                            drivingState = drivingState,
+                            themeMode = themeMode,
+                            learningSteeringKey = learningSteeringKey,
+                            compact = compactWidth,
+                            onToggleLearnKey = onToggleLearnKey,
+                            onCycleThemeMode = onCycleThemeMode,
+                            onExit = onExit,
+                        )
+                    }
+                    if (projectedCarDisplay) {
+                        // Keep the top bar slot in the Column even when hidden so
+                        // the WebView below keeps its composition identity while
+                        // entering/leaving immersive mode.
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (immersive) 0.dp else 56.dp),
+                        ) {
+                            if (!immersive) topBarContent()
+                        }
+                    } else {
+                        topBarContent()
+                    }
 
-                    if (learningSteeringKey) {
+                    if (learningSteeringKey && !immersive) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -344,6 +406,12 @@ internal fun IduCarCockpitScreen(
                                     onWebMediaStateChanged = onWebMediaStateChanged,
                                     onWebControllerChanged = onWebControllerChanged,
                                     onAddCurrentSite = onAddCurrentSite,
+                                    immersive = immersive,
+                                    chromeOverlayVisible = immersiveChromeVisible,
+                                    onEnterImmersive = onEnterImmersive,
+                                    onConsentSheetVisibilityChanged = { visible ->
+                                        consentSheetVisible = visible
+                                    },
                                     onMediaToggle = onWebMediaToggle,
                                     onMediaSeek = onWebMediaSeek,
                                     onMediaNext = onWebMediaNext,
@@ -448,8 +516,139 @@ internal fun IduCarCockpitScreen(
                     }
                 }
             }
+
+            if (immersive && !consentSheetVisible) {
+                ImmersiveWebPill(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(
+                            top = if (immersiveChromeVisible) 64.dp else 8.dp,
+                            end = 8.dp,
+                        ),
+                    palette = palette,
+                    playing = webMediaState.playing,
+                    chromeVisible = immersiveChromeVisible,
+                    onExit = { onSelectTab(CockpitTab.COCKPIT) },
+                    onToggleMedia = onWebMediaToggle,
+                    onToggleChrome = {
+                        immersiveChromeVisible = !immersiveChromeVisible
+                    },
+                )
+                if (!immersiveToast.isNullOrBlank()) {
+                    ImmersiveToast(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(
+                                top = if (immersiveChromeVisible) 64.dp else 8.dp,
+                                start = 8.dp,
+                            ),
+                        palette = palette,
+                        text = immersiveToast,
+                        compact = compactWidth,
+                    )
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun ImmersiveWebPill(
+    modifier: Modifier,
+    palette: CockpitPalette,
+    playing: Boolean,
+    chromeVisible: Boolean,
+    onExit: () -> Unit,
+    onToggleMedia: () -> Unit,
+    onToggleChrome: () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(30.dp))
+            .background(palette.surface.copy(alpha = 0.88f))
+            .border(1.dp, palette.border, RoundedCornerShape(30.dp))
+            .padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .height(56.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(palette.danger.copy(alpha = 0.16f))
+                .clickable(onClick = onExit)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = null,
+                tint = palette.danger,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = "Salir",
+                color = palette.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        IconButton(
+            onClick = onToggleMedia,
+            modifier = Modifier
+                .size(56.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(palette.accent),
+        ) {
+            Icon(
+                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = "Reproducir o pausar",
+                tint = Color.White,
+            )
+        }
+        IconButton(
+            onClick = onToggleChrome,
+            modifier = Modifier
+                .size(56.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(
+                    if (chromeVisible) {
+                        palette.accentSecondary.copy(alpha = 0.25f)
+                    } else {
+                        palette.surfaceElevated
+                    },
+                ),
+        ) {
+            Icon(
+                Icons.Default.Tune,
+                contentDescription = "Mostrar u ocultar controles",
+                tint = palette.textPrimary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ImmersiveToast(
+    modifier: Modifier,
+    palette: CockpitPalette,
+    text: String,
+    compact: Boolean,
+) {
+    Text(
+        text = text,
+        color = palette.textPrimary,
+        fontSize = 12.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .widthIn(max = if (compact) 250.dp else 420.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.surface.copy(alpha = 0.85f))
+            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    )
 }
 
 @Composable

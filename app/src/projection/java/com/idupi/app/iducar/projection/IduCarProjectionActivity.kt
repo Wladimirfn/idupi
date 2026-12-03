@@ -315,6 +315,9 @@ class IduCarProjectionActivity :
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK && event.repeatCount == 0) {
             if (host?.handleKeyEvent(event) == true) return true
+            // Immersive web leaves full screen first (persisting the choice);
+            // the next BACK navigates web history as before.
+            if (host?.exitImmersiveIfActive() == true) return true
             if (backDispatcher.hasEnabledCallbacks()) {
                 backDispatcher.onBackPressed()
             } else {

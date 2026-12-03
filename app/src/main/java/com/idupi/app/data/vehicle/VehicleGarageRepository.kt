@@ -215,6 +215,11 @@ class VehicleGarageRepository(context: Context) {
         config.copy(themeMode = mode)
     }
 
+    /** Persists the owner's last Web surface choice (immersive or cockpit chrome). */
+    suspend fun setImmersiveWeb(enabled: Boolean) = updateIduCarConfig { config ->
+        config.copy(immersiveWeb = enabled)
+    }
+
     /** Adds an owner site to the projected Apps hub, deduplicated by URL. */
     suspend fun addCustomWebApp(app: CarWebApp) = updateIduCarConfig { config ->
         val exists = config.customWebApps.any { it.url.equals(app.url, ignoreCase = true) }

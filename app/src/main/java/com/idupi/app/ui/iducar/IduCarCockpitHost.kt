@@ -31,6 +31,7 @@ import com.idupi.app.data.vehicle.CarQuickApp
 import com.idupi.app.data.vehicle.CarWebApp
 import com.idupi.app.data.vehicle.IduCarBridgeRole
 import com.idupi.app.data.vehicle.IduCarConfig
+import com.idupi.app.data.vehicle.IduCarHeardAlertsStore
 import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarThemeMode
@@ -105,8 +106,9 @@ internal class IduCarCockpitHost(
     private val lanRepo = LanRepository.get(context)
     private val steeringDoubleTap = SteeringDoubleTapDetector()
     private val autoSpeakThrottle = CarAlertThrottle()
+    private val heardAlerts by lazy { IduCarHeardAlertsStore(context) }
 
-    private val _statusBanner = MutableStateFlow("Toca el orbe o pulsa el botón del volante para hablar.")
+    private val _statusBanner = MutableStateFlow(IDLE_STATUS_BANNER)
     val statusBanner: StateFlow<String> = _statusBanner
     private val _learningSteeringKey = MutableStateFlow(false)
     val learningSteeringKey: StateFlow<Boolean> = _learningSteeringKey
@@ -399,6 +401,32 @@ internal class IduCarCockpitHost(
 
     fun openNativeNavigation(target: IduCarNativeNavTarget) {
         platform.openNavigation(target)
+    }
+
+    /** Persists the owner's last Web surface choice. */
+    fun setImmersiveWeb(enabled: Boolean) {
+        scope.launch { garageRepo.setImmersiveWeb(enabled) }
+    }
+
+    fun enterImmersive() {
+        setImmersiveWeb(true)
+    }
+
+    /**
+     * BACK/steering-back in immersive leaves immersive first (and persists the
+     * owner's choice) while staying on the Web tab. Returns true when handled.
+     */
+    fun exitImmersiveIfActive(): Boolean {
+        val config = garageRepo.state.value.iduCarConfig
+        if (!_projectedCarDisplay.value ||
+            _activeTab.value != CockpitTab.WEB ||
+            !config.immersiveWeb
+        ) {
+            return false
+        }
+        setImmersiveWeb(false)
+        _statusBanner.value = "Vista normal."
+        return true
     }
 
     fun setWebMediaController(controller: IduCarWebMediaController?) {
@@ -778,7 +806,9 @@ internal class IduCarCockpitHost(
         val countPrefix = if (effectiveCount > 1) " ($effectiveCount mensajes)" else ""
         val script = "${group.senderLabel} en ${group.appLabel}$countPrefix: $clean"
         _statusBanner.value = script
-        voice.speak(script)
+        // Only a fully completed utterance dismisses the spoken alert. An
+        // interruption leaves it in the list (the policy is tested).
+        voice.speak(script, onDone = { dismissGroup(group) })
     }
 
     fun speakVehicleBriefing() {
@@ -951,8 +981,12 @@ internal class IduCarCockpitHost(
         val urgent = groups.firstOrNull { it.newest.importance == InboxImportance.HIGH } ?: return
         val newestId = urgent.newest.id
         if (newestId == lastAutoSpokenNoticeId) return
+        // Persisted across car sessions/process restarts: never auto-speak the
+        // same notice twice, even if the previous speech was interrupted.
+        if (!heardAlerts.shouldAnnounce(newestId)) return
         if (!autoSpeakThrottle.shouldAudiblyAlert(urgent.conversationKey, System.currentTimeMillis())) return
         lastAutoSpokenNoticeId = newestId
+        heardAlerts.markAnnounced(newestId)
         speakSingleGroup(urgent)
     }
 
@@ -971,6 +1005,7 @@ internal class IduCarCockpitHost(
     }
 
     companion object {
+        const val IDLE_STATUS_BANNER = "Toca el orbe o pulsa el botón del volante para hablar."
         private const val TAG = "IduCar"
         private const val BRIDGE_POLL_INTERVAL_MS = 3_000L
         private const val MAX_CONSECUTIVE_AUTH_FAILURES = 3
@@ -1121,6 +1156,7 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         onOpenNativeNavigation = { target ->
             host.runAction("navegación nativa") { host.openNativeNavigation(target) }
         },
+        onEnterImmersive = { host.runAction("pantalla completa") { host.enterImmersive() } },
         onWebMediaToggle = { host.runAction("media") { host.webMediaToggle() } },
         onWebMediaSeek = { delta -> host.runAction("media") { host.webMediaSeek(delta) } },
         onWebMediaNext = { host.runAction("media") { host.webMediaNext() } },

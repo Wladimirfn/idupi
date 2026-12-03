@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -119,6 +120,10 @@ internal fun IduCarParkedWebPanel(
     onWebMediaStateChanged: (WebMediaState) -> Unit,
     onWebControllerChanged: (IduCarWebMediaController?) -> Unit,
     onAddCurrentSite: (String) -> Unit,
+    immersive: Boolean,
+    chromeOverlayVisible: Boolean,
+    onEnterImmersive: () -> Unit,
+    onConsentSheetVisibilityChanged: (Boolean) -> Unit,
     onMediaToggle: () -> Unit,
     onMediaSeek: (Long) -> Unit,
     onMediaNext: () -> Unit,
@@ -296,6 +301,10 @@ internal fun IduCarParkedWebPanel(
         onConsumePendingWebUrl()
     }
 
+    LaunchedEffect(showConsentSheet) {
+        onConsentSheetVisibilityChanged(showConsentSheet)
+    }
+
     BackHandler(enabled = fullscreenView != null || canGoBack) {
         if (fullscreenView != null) {
             fullscreenView = null
@@ -334,27 +343,39 @@ internal fun IduCarParkedWebPanel(
         }
     }
 
+    val projectedChrome: @Composable () -> Unit = {
+        IduCarProjectedWebChrome(
+            palette = palette,
+            currentUrl = currentUrl,
+            canGoBack = canGoBack,
+            canGoForward = canGoForward,
+            playing = webMediaState.playing,
+            onBack = { if (webView.canGoBack()) webView.goBack() },
+            onForward = { if (webView.canGoForward()) webView.goForward() },
+            onToggle = onMediaToggle,
+            onNext = onMediaNext,
+            onPrevious = onMediaPrevious,
+            onOverflow = { showOverflow = true },
+        )
+    }
+
     Card(
         modifier = modifier,
-        shape = RoundedCornerShape(22.dp),
+        shape = if (immersive) RoundedCornerShape(0.dp) else RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = palette.surface),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (projectedCarDisplay) {
-                    IduCarProjectedWebChrome(
-                        palette = palette,
-                        currentUrl = currentUrl,
-                        canGoBack = canGoBack,
-                        canGoForward = canGoForward,
-                        playing = webMediaState.playing,
-                        onBack = { if (webView.canGoBack()) webView.goBack() },
-                        onForward = { if (webView.canGoForward()) webView.goForward() },
-                        onToggle = onMediaToggle,
-                        onNext = onMediaNext,
-                        onPrevious = onMediaPrevious,
-                        onOverflow = { showOverflow = true },
-                    )
+                    // Keep the chrome slot even when immersive so the WebView
+                    // below keeps its composition identity.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (immersive) 0.dp else 56.dp),
+                    ) {
+                        if (!immersive) projectedChrome()
+                    }
                 } else {
                 Row(
                     modifier = Modifier
@@ -521,8 +542,27 @@ internal fun IduCarParkedWebPanel(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)),
+                        .then(
+                            if (immersive) {
+                                Modifier
+                            } else {
+                                Modifier.clip(
+                                    RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp),
+                                )
+                            },
+                        ),
                 )
+            }
+
+            if (immersive && chromeOverlayVisible) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(palette.surface.copy(alpha = 0.94f)),
+                ) {
+                    projectedChrome()
+                }
             }
 
             if (showOverflow) {
@@ -533,6 +573,7 @@ internal fun IduCarParkedWebPanel(
                         onAddCurrentSite(webView.url ?: currentUrl)
                         showOverflow = false
                     },
+                    onEnterImmersive = if (!immersive) onEnterImmersive else null,
                     onReload = {
                         webView.reload()
                         showOverflow = false
@@ -700,6 +741,7 @@ private fun IduCarWebOverflowMenu(
     palette: CockpitPalette,
     onDismiss: () -> Unit,
     onAddSite: () -> Unit,
+    onEnterImmersive: (() -> Unit)?,
     onReload: () -> Unit,
     onSeek: (Long) -> Unit,
 ) {
@@ -723,6 +765,14 @@ private fun IduCarWebOverflowMenu(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 OverflowAction(Icons.Default.Add, "Agregar este sitio", palette, onAddSite)
+                if (onEnterImmersive != null) {
+                    OverflowAction(
+                        Icons.Default.Fullscreen,
+                        "Pantalla completa",
+                        palette,
+                        onEnterImmersive,
+                    )
+                }
                 OverflowAction(Icons.Default.Refresh, "Recargar", palette, onReload)
                 OverflowAction(Icons.Default.FastRewind, "Retroceder 10 s", palette) { onSeek(-10_000L) }
                 OverflowAction(Icons.Default.FastForward, "Avanzar 10 s", palette) { onSeek(10_000L) }
@@ -741,7 +791,7 @@ private fun OverflowAction(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(palette.surfaceElevated)
             .clickable(onClick = onClick)
