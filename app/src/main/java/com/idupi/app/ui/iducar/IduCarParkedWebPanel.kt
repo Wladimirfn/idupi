@@ -16,13 +16,16 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -68,11 +72,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -130,6 +136,7 @@ internal fun IduCarParkedWebPanel(
     var fullscreenView by remember { mutableStateOf<View?>(null) }
     var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var showConsentSheet by remember { mutableStateOf(false) }
+    var showOverflow by remember { mutableStateOf(false) }
     var consentPurpose by remember { mutableStateOf<VideoConsentPurpose?>(null) }
     var consentAccepted by remember { mutableStateOf(false) }
 
@@ -334,6 +341,21 @@ internal fun IduCarParkedWebPanel(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
+                if (projectedCarDisplay) {
+                    IduCarProjectedWebChrome(
+                        palette = palette,
+                        currentUrl = currentUrl,
+                        canGoBack = canGoBack,
+                        canGoForward = canGoForward,
+                        playing = webMediaState.playing,
+                        onBack = { if (webView.canGoBack()) webView.goBack() },
+                        onForward = { if (webView.canGoForward()) webView.goForward() },
+                        onToggle = onMediaToggle,
+                        onNext = onMediaNext,
+                        onPrevious = onMediaPrevious,
+                        onOverflow = { showOverflow = true },
+                    )
+                } else {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -440,6 +462,7 @@ internal fun IduCarParkedWebPanel(
                         )
                     }
                 }
+                }
 
                 if (activeConsent != null) {
                     Text(
@@ -472,15 +495,17 @@ internal fun IduCarParkedWebPanel(
                     )
                 }
 
-                IduCarWebTransportBar(
-                    palette = palette,
-                    projected = projectedCarDisplay,
-                    playing = webMediaState.playing,
-                    onToggle = onMediaToggle,
-                    onSeek = onMediaSeek,
-                    onNext = onMediaNext,
-                    onPrevious = onMediaPrevious,
-                )
+                if (!projectedCarDisplay) {
+                    IduCarWebTransportBar(
+                        palette = palette,
+                        projected = false,
+                        playing = webMediaState.playing,
+                        onToggle = onMediaToggle,
+                        onSeek = onMediaSeek,
+                        onNext = onMediaNext,
+                        onPrevious = onMediaPrevious,
+                    )
+                }
 
                 AndroidView(
                     factory = { webView },
@@ -500,64 +525,36 @@ internal fun IduCarParkedWebPanel(
                 )
             }
 
+            if (showOverflow) {
+                IduCarWebOverflowMenu(
+                    palette = palette,
+                    onDismiss = { showOverflow = false },
+                    onAddSite = {
+                        onAddCurrentSite(webView.url ?: currentUrl)
+                        showOverflow = false
+                    },
+                    onReload = {
+                        webView.reload()
+                        showOverflow = false
+                    },
+                    onSeek = { delta ->
+                        onMediaSeek(delta)
+                        showOverflow = false
+                    },
+                )
+            }
+
             if (videoAccess == VideoAccess.AUDIO_ONLY) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(palette.bg),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        modifier = Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = null,
-                            tint = palette.accentSecondary,
-                            modifier = Modifier.size(44.dp),
-                        )
-                        Text(
-                            text = "Solo audio mientras manejas",
-                            color = palette.textPrimary,
-                            fontSize = if (compact) 22.sp else 26.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                        )
-                        if (webMediaState.title.isNotBlank()) {
-                            Text(
-                                text = webMediaState.title,
-                                color = palette.textSecondary,
-                                fontSize = if (compact) 14.sp else 16.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                        IduCarWebTransportBar(
-                            palette = palette,
-                            projected = projectedCarDisplay,
-                            playing = webMediaState.playing,
-                            onToggle = onMediaToggle,
-                            onSeek = onMediaSeek,
-                            onNext = onMediaNext,
-                            onPrevious = onMediaPrevious,
-                        )
-                        OutlinedButton(
-                            onClick = { showConsentSheet = true },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.heightIn(min = 56.dp),
-                        ) {
-                            Text(
-                                text = "Habilitar video para un pasajero",
-                                color = palette.textPrimary,
-                                fontSize = if (compact) 13.sp else 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
+                IduCarAudioOnlyOverlay(
+                    palette = palette,
+                    webMediaState = webMediaState,
+                    projectedCarDisplay = projectedCarDisplay,
+                    onToggle = onMediaToggle,
+                    onSeek = onMediaSeek,
+                    onNext = onMediaNext,
+                    onPrevious = onMediaPrevious,
+                    onEnableVideo = { showConsentSheet = true },
+                )
             }
 
             val custom = fullscreenView
@@ -614,6 +611,220 @@ internal fun IduCarParkedWebPanel(
                         }
                     },
                     signEnabled = consentPurpose != null && consentAccepted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IduCarProjectedWebChrome(
+    palette: CockpitPalette,
+    currentUrl: String,
+    canGoBack: Boolean,
+    canGoForward: Boolean,
+    playing: Boolean,
+    onBack: () -> Unit,
+    onForward: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onOverflow: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        ChromeIcon(Icons.AutoMirrored.Filled.ArrowBack, "Atrás", canGoBack, palette, onBack)
+        ChromeIcon(Icons.AutoMirrored.Filled.ArrowForward, "Adelante", canGoForward, palette, onForward)
+        Text(
+            text = IduCarWebPolicy.displayHost(currentUrl),
+            color = palette.textSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 4.dp),
+        )
+        ChromeIcon(Icons.Default.SkipPrevious, "Anterior", true, palette, onPrevious)
+        ChromeIcon(
+            if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+            "Reproducir o pausar",
+            true,
+            palette,
+            onToggle,
+            accent = true,
+        )
+        ChromeIcon(Icons.Default.SkipNext, "Siguiente", true, palette, onNext)
+        ChromeIcon(Icons.Default.MoreVert, "Más opciones", true, palette, onOverflow)
+    }
+}
+
+@Composable
+private fun ChromeIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    palette: CockpitPalette,
+    onClick: () -> Unit,
+    accent: Boolean = false,
+) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (accent) palette.accent else palette.surfaceElevated),
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = when {
+                !enabled -> palette.textSecondary.copy(alpha = 0.4f)
+                accent -> Color.White
+                else -> palette.textPrimary
+            },
+        )
+    }
+}
+
+@Composable
+private fun IduCarWebOverflowMenu(
+    palette: CockpitPalette,
+    onDismiss: () -> Unit,
+    onAddSite: () -> Unit,
+    onReload: () -> Unit,
+    onSeek: (Long) -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.35f))
+            .pointerInput(Unit) { detectTapGestures { onDismiss() } },
+    ) {
+        Card(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+                .width(280.dp)
+                .pointerInput(Unit) { detectTapGestures { } },
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = palette.surface),
+        ) {
+            Column(
+                modifier = Modifier.padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                OverflowAction(Icons.Default.Add, "Agregar este sitio", palette, onAddSite)
+                OverflowAction(Icons.Default.Refresh, "Recargar", palette, onReload)
+                OverflowAction(Icons.Default.FastRewind, "Retroceder 10 s", palette) { onSeek(-10_000L) }
+                OverflowAction(Icons.Default.FastForward, "Avanzar 10 s", palette) { onSeek(10_000L) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverflowAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    palette: CockpitPalette,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.surfaceElevated)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = palette.accentSecondary, modifier = Modifier.size(18.dp))
+        Text(label, color = palette.textPrimary, fontSize = 12.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun IduCarAudioOnlyOverlay(
+    palette: CockpitPalette,
+    webMediaState: WebMediaState,
+    projectedCarDisplay: Boolean,
+    onToggle: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onEnableVideo: () -> Unit,
+) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.bg),
+        contentAlignment = Alignment.Center,
+    ) {
+        val compactHeight = maxHeight < 280.dp
+        Column(
+            modifier = Modifier.padding(
+                horizontal = 20.dp,
+                vertical = if (compactHeight) 6.dp else 12.dp,
+            ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (compactHeight) 6.dp else 10.dp),
+        ) {
+            if (!compactHeight) {
+                Icon(
+                    Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = null,
+                    tint = palette.accentSecondary,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+            Text(
+                text = "Solo audio mientras manejas",
+                color = palette.textPrimary,
+                fontSize = if (compactHeight) 20.sp else 24.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+            if (webMediaState.title.isNotBlank()) {
+                Text(
+                    text = webMediaState.title,
+                    color = palette.textSecondary,
+                    fontSize = if (compactHeight) 12.sp else 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            IduCarWebTransportBar(
+                palette = palette,
+                projected = projectedCarDisplay,
+                playing = webMediaState.playing,
+                onToggle = onToggle,
+                onSeek = onSeek,
+                onNext = onNext,
+                onPrevious = onPrevious,
+            )
+            OutlinedButton(
+                onClick = onEnableVideo,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.heightIn(min = if (compactHeight) 48.dp else 56.dp),
+            ) {
+                Text(
+                    text = "Habilitar video para un pasajero",
+                    color = palette.textPrimary,
+                    fontSize = if (compactHeight) 13.sp else 15.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         }
@@ -705,92 +916,153 @@ private fun IduCarVideoConsentSheet(
     onSign: () -> Unit,
     signEnabled: Boolean,
 ) {
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.82f)),
         contentAlignment = Alignment.Center,
     ) {
+        val compactSheet = maxHeight < 300.dp
         Card(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .padding(16.dp),
-            shape = RoundedCornerShape(22.dp),
+                .fillMaxWidth(0.96f)
+                .fillMaxHeight(if (compactSheet) 0.97f else 0.9f),
+            shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = palette.surface),
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(if (compactSheet) 10.dp else 14.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactSheet) 6.dp else 8.dp),
             ) {
-                Text(
-                    text = "Habilitar video para un pasajero",
-                    color = palette.textPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = "Declaro que el video será visto por un pasajero y no por quien conduce. " +
-                        "Entiendo que mirar video mientras conduces es peligroso e infringe la Ley de Tránsito.",
-                    color = palette.textSecondary,
-                    fontSize = 13.sp,
-                )
-
-                VideoConsentPurpose.entries.forEach { option ->
-                    Row(
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(if (compactSheet) 10.dp else 14.dp),
+                ) {
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (purpose == option) palette.accent.copy(alpha = 0.16f) else Color.Transparent)
-                            .clickable { onPurposeChange(option) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .weight(1.15f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(if (compactSheet) 4.dp else 6.dp),
                     ) {
-                        RadioButton(
-                            selected = purpose == option,
-                            onClick = { onPurposeChange(option) },
+                        Text(
+                            text = "Habilitar video para un pasajero",
+                            color = palette.textPrimary,
+                            fontSize = if (compactSheet) 16.sp else 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = option.label,
-                            color = palette.textPrimary,
-                            fontSize = 14.sp,
+                            text = "Declaro que el video será visto por un pasajero y no por quien conduce. " +
+                                "Entiendo que mirar video mientras conduces es peligroso e infringe la Ley de Tránsito.",
+                            color = palette.textSecondary,
+                            fontSize = if (compactSheet) 10.sp else 12.sp,
+                            lineHeight = if (compactSheet) 13.sp else 16.sp,
+                            maxLines = if (compactSheet) 7 else 9,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(if (compactSheet) 4.dp else 6.dp),
+                    ) {
+                        VideoConsentPurpose.entries.forEach { option ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = if (compactSheet) 36.dp else 44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (purpose == option) {
+                                            palette.accent.copy(alpha = 0.16f)
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                    )
+                                    .clickable { onPurposeChange(option) }
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(
+                                    selected = purpose == option,
+                                    onClick = { onPurposeChange(option) },
+                                    modifier = Modifier.size(if (compactSheet) 32.dp else 40.dp),
+                                )
+                                Text(
+                                    text = option.label,
+                                    color = palette.textPrimary,
+                                    fontSize = if (compactSheet) 12.sp else 14.sp,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = if (compactSheet) 36.dp else 44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onAcceptedChange(!accepted) }
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = accepted,
+                                onCheckedChange = onAcceptedChange,
+                                modifier = Modifier.size(if (compactSheet) 30.dp else 36.dp),
+                            )
+                            Text(
+                                text = "Acepto y asumo la responsabilidad",
+                                color = palette.textPrimary,
+                                fontSize = if (compactSheet) 11.sp else 13.sp,
+                                maxLines = 2,
+                            )
+                        }
                     }
                 }
 
+                // Pinned footer: the primary action never scrolls off a short
+                // landscape car surface.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onAcceptedChange(!accepted) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .heightIn(min = if (compactSheet) 44.dp else 48.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = accepted, onCheckedChange = onAcceptedChange)
-                    Text(
-                        text = "Acepto y asumo la responsabilidad",
-                        color = palette.textPrimary,
-                        fontSize = 14.sp,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 ) {
                     OutlinedButton(
                         onClick = onCancel,
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = if (compactSheet) 44.dp else 48.dp),
                     ) {
-                        Text("Cancelar", color = palette.textSecondary)
+                        Text(
+                            text = "Cancelar",
+                            color = palette.textSecondary,
+                            fontSize = if (compactSheet) 12.sp else 13.sp,
+                        )
                     }
                     Button(
                         onClick = onSign,
                         enabled = signEnabled,
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1.45f)
+                            .heightIn(min = if (compactSheet) 44.dp else 48.dp),
                     ) {
-                        Text("Firmar consentimiento", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Firmar consentimiento",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = if (compactSheet) 12.sp else 13.sp,
+                        )
                     }
                 }
             }
@@ -886,4 +1158,66 @@ internal object IduCarWebMediaJs {
   publish();
 })();
 """
+}
+
+@Preview(name = "Consent sheet 800x400", widthDp = 800, heightDp = 400, showBackground = true)
+@Preview(name = "Consent sheet 533x320", widthDp = 533, heightDp = 320, showBackground = true)
+@Composable
+private fun IduCarVideoConsentSheetPreview() {
+    val palette = cockpitPalette(nightMode = true)
+    Box(modifier = Modifier.fillMaxSize().background(palette.bg)) {
+        IduCarVideoConsentSheet(
+            palette = palette,
+            purpose = VideoConsentPurpose.PASSENGER_FRONT,
+            accepted = true,
+            onPurposeChange = {},
+            onAcceptedChange = {},
+            onCancel = {},
+            onSign = {},
+            signEnabled = true,
+        )
+    }
+}
+
+@Preview(name = "Web chrome 800x400", widthDp = 800, heightDp = 400, showBackground = true)
+@Preview(name = "Web chrome 533x320", widthDp = 533, heightDp = 320, showBackground = true)
+@Composable
+private fun IduCarProjectedWebChromePreview() {
+    val palette = cockpitPalette(nightMode = true)
+    Box(modifier = Modifier.fillMaxSize().background(palette.surface)) {
+        IduCarProjectedWebChrome(
+            palette = palette,
+            currentUrl = "https://m.youtube.com",
+            canGoBack = true,
+            canGoForward = false,
+            playing = true,
+            onBack = {},
+            onForward = {},
+            onToggle = {},
+            onNext = {},
+            onPrevious = {},
+            onOverflow = {},
+        )
+    }
+}
+
+@Preview(name = "Audio only 800x400", widthDp = 800, heightDp = 400, showBackground = true)
+@Preview(name = "Audio only 533x320", widthDp = 533, heightDp = 320, showBackground = true)
+@Composable
+private fun IduCarAudioOnlyOverlayPreview() {
+    val palette = cockpitPalette(nightMode = true)
+    IduCarAudioOnlyOverlay(
+        palette = palette,
+        webMediaState = WebMediaState(
+            hasMedia = true,
+            playing = true,
+            title = "Video de prueba para el auto",
+        ),
+        projectedCarDisplay = true,
+        onToggle = {},
+        onSeek = {},
+        onNext = {},
+        onPrevious = {},
+        onEnableVideo = {},
+    )
 }

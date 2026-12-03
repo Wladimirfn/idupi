@@ -1,6 +1,9 @@
 package com.idupi.app.ui.iducar
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -20,24 +23,38 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Navigation
-import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.idupi.app.data.vehicle.CarWebApp
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarWebApps
+import com.idupi.app.data.vehicle.IduCarWebPolicy
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Projected Apps hub: built-in web apps plus the owner's custom sites.
@@ -114,19 +131,11 @@ internal fun IduCarWebAppsPanel(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(if (compact) 38.dp else 46.dp)
-                                    .background(palette.accent.copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Default.Public,
-                                    contentDescription = app.label,
-                                    tint = palette.accentSecondary,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
+                            WebAppMark(
+                                app = app,
+                                palette = palette,
+                                size = if (compact) 38.dp else 46.dp,
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = app.label,
@@ -194,5 +203,99 @@ internal fun IduCarWebAppsPanel(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WebAppMark(app: CarWebApp, palette: CockpitPalette, size: Dp) {
+    val host = IduCarWebPolicy.extractNormalizedHost(app.url).orEmpty()
+    val custom = !IduCarWebApps.isBuiltIn(app.id)
+    val favicon by produceState<ImageBitmap?>(
+        initialValue = if (custom) IduCarFaviconCache.get(host) else null,
+        host,
+        custom,
+    ) {
+        if (custom && value == null && host.isNotBlank()) {
+            value = withContext(Dispatchers.IO) { IduCarFaviconCache.load(host, 96) }
+        }
+    }
+    val brand = when (app.id) {
+        "youtube" -> Color(0xFFFF1744)
+        "youtube_music" -> Color(0xFFD32F2F)
+        "maps_web" -> Color(0xFF34A853)
+        "waze_web" -> Color(0xFF00BCD4)
+        "google" -> Color(0xFF4285F4)
+        "news" -> Color(0xFF1A73E8)
+        else -> palette.accent
+    }
+    val icon = when (app.id) {
+        "youtube" -> Icons.Default.PlayArrow
+        "youtube_music" -> Icons.Default.MusicNote
+        "maps_web" -> Icons.Default.Place
+        "waze_web" -> Icons.Default.Navigation
+        else -> null
+    }
+    Box(
+        modifier = Modifier
+            .size(size)
+            .background(brand.copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bitmap = favicon
+        when {
+            bitmap != null -> Image(
+                bitmap = bitmap,
+                contentDescription = app.label,
+                modifier = Modifier
+                    .size(size * 0.72f)
+                    .clip(RoundedCornerShape(6.dp)),
+            )
+
+            icon != null -> Icon(
+                icon,
+                contentDescription = app.label,
+                tint = brand,
+                modifier = Modifier.size(size * 0.56f),
+            )
+
+            else -> Text(
+                text = app.label.take(1).uppercase(),
+                color = brand,
+                fontSize = (size.value * 0.46f).sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+/**
+ * In-memory favicon cache. Only fetches https://<host>/favicon.ico from the
+ * site itself; no third-party favicon service. Failures are remembered for the
+ * process lifetime to avoid refetching on every recomposition.
+ */
+internal object IduCarFaviconCache {
+    private val cache = android.util.LruCache<String, ImageBitmap>(32)
+    private val attempted = mutableSetOf<String>()
+
+    fun get(host: String): ImageBitmap? = synchronized(cache) { cache.get(host) }
+
+    fun load(host: String, sizePx: Int): ImageBitmap? {
+        if (host.isBlank()) return null
+        synchronized(cache) { cache.get(host)?.let { return it } }
+        synchronized(attempted) { if (!attempted.add(host)) return null }
+        val decoded = runCatching {
+            val connection = URL("https://" + host + "/favicon.ico").openConnection() as HttpsURLConnection
+            connection.connectTimeout = 3_000
+            connection.readTimeout = 3_000
+            connection.instanceFollowRedirects = true
+            connection.useCaches = true
+            connection.inputStream.use { BitmapFactory.decodeStream(it) }
+        }.getOrNull() ?: return null
+        val scaled = runCatching {
+            Bitmap.createScaledBitmap(decoded, sizePx, sizePx, true)
+        }.getOrDefault(decoded)
+        val image = scaled.asImageBitmap()
+        synchronized(cache) { cache.put(host, image) }
+        return image
     }
 }

@@ -196,11 +196,30 @@ checks, and the real-car drive test.
   - Safety note: `Unknown` state with no car DRIVING_STATUS returns SHOW_VIDEO. Real AA
     head units report DRIVING_STATUS (the DHU does), so the car signal normally decides.
     If the car does not report it, only GPS speed > 5 km/h gates video.
-- [ ] T4e Compact car layout for 800x400/800x480:
+- [x] T4e Compact car layout for 800x400/800x480:
       - one-row web toolbar with the transport merged in, or an auto-hiding overlay;
       - consent sheet with an always-visible sign button (no scrolling needed);
       - favicons on the tiles.
 
+- 2026-12-03: T4e (idu-pi work-1), projection-only layout.
+  - One 56dp web chrome row: back, forward, host label, prev, play/pause, next, overflow
+    (reload, add site, seek ±10 s). The WebView gets ~83% of the panel at 400 dp and ~77%
+    at 320 dp.
+  - Two-column consent sheet with a pinned [Cancelar] [Firmar consentimiento] footer.
+  - Compact AUDIO_ONLY overlay.
+  - Brand-colour marks for the built-in tiles; `/favicon.ico` from the site itself for
+    custom tiles, falling back to a letter.
+  - Previews at 800x400 and 533x320.
+  - 2402 tests, 0 failures.
+  - DHU verified end to end: Apps -> YouTube (web takes most of the height); `restrict all`
+    -> audio-only overlay; consent sheet with the sign button visible and disabled until
+    purpose + checkbox are set; after signing, the video shows while moving with the badge
+    "Video habilitado por consentimiento (pasajero)". No crash.
+  - Not verified: the consent log on disk (release build is not debuggable; covered by
+    tests), real video playback and JS transport, voice intents, native nav handoff.
+
 ## Next step
 
-T4e (compact layout), then T5 (KingInstaller install + car drive).
+T5: release build installed with KingInstaller CLASSIC, verify
+`installerPackageName=com.android.vending`, enable IDUCar in AA "Personalizar launcher",
+then a drive test in the Suzuki.
