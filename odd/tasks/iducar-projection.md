@@ -51,7 +51,7 @@ voice, home, vehicle).
 - [x] T2 Hello projection: `IduCarProjectionService : CarActivityService` and
       `IduCarProjectionActivity : CarActivity` hosting a ComposeView. Hide the AA app
       header and menu button. Check: it appears in the DHU launcher and renders.
-- [ ] T3 Host the real cockpit: extract the shared state/controller from `IduCarActivity`
+- [x] T3 Host the real cockpit: extract the shared state/controller from `IduCarActivity`
       so both the phone activity and the projection activity render
       `IduCarCockpitScreen`. Check: DHU touch on the tabs, alerts, assistant and voice.
 - [ ] T4 Car ergonomics: rotary/D-pad and steering media keys, keep the screen on,
@@ -85,6 +85,19 @@ checks, and the real-car drive test.
 - Risk noted for T3: projection runs in the IDUPI process, so any crash there also kills the
   bubble and services. Guard the car UI against crashes.
 
+- 2026-12-03: T3 done (idu-pi work-1). New `IduCarCockpitHost` (main source set) owns all
+  cockpit state and actions plus `IduCarCockpitHostContent`; `IduCarActivity` is now a thin
+  adapter (-638 lines). The `IduCarPlatform` seam covers mic permission, exit, main app and
+  settings; the projection redirects them to the phone. A crash guard shows "IDUCar no pudo
+  iniciar" if the host fails to start. `onKeyDown`/`onKeyUp` are forwarded to
+  `handleKeyEvent`. Checks: `testDebugUnitTest` 2344/0 failures; `assembleRelease` with the
+  aar; `assembleDebug` without it (sha256 unchanged). DHU: the real cockpit renders with live
+  alerts and urgent-alert TTS; touch on the Hogar and Voz tabs works; the voice orb enters
+  "Escuchando"; no crash.
+- Not covered yet: the crash guard only covers startup, so a runtime exception inside the car
+  UI can still kill the IDUPI process (handle in T4). The phone `IduCarActivity` path is
+  verified only by build and unit tests, not on device.
+
 ## Next step
 
-T3: host the real cockpit (`IduCarCockpitScreen`) in the projection activity.
+T4 (car ergonomics + runtime crash isolation), then T5 (KingInstaller install + car drive).

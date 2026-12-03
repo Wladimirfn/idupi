@@ -1,32 +1,35 @@
 package com.idupi.app.iducar.projection
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.util.Log
+import android.view.KeyEvent
 import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.SavedStateRegistry
@@ -34,16 +37,28 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.google.android.apps.auto.sdk.CarActivity
-import kotlinx.coroutines.delay
+import com.idupi.app.MainActivity
+import com.idupi.app.data.vehicle.IduCarLauncherManager
+import com.idupi.app.ui.iducar.CockpitTab
+import com.idupi.app.ui.iducar.IduCarCockpitHost
+import com.idupi.app.ui.iducar.IduCarCockpitHostContent
+import com.idupi.app.ui.iducar.IduCarPlatform
+import com.idupi.app.ui.navigation.AppNavigationIntents
+import com.idupi.app.ui.navigation.Screen
 
 /**
- * The car-screen activity for IDUCar's Android Auto PROJECTION mode (T2).
+ * The car-screen activity for IDUCar's Android Auto PROJECTION mode.
  *
  * The 2019 SDK's [CarActivity] is not a ComponentActivity (it is a
  * ContextWrapper hosted by Android Auto), so it brings no lifecycle, saved
  * state or ViewModel store. ComposeView requires all three on the view tree,
  * so this class implements them and drives them from the callbacks the car
  * host invokes.
+ *
+ * Since T3 it hosts the same [IduCarCockpitHost] as the phone: the real
+ * cockpit renders on the car display with the phone's state and behaviour.
+ * The host is created inside a crash guard because a failure here must not
+ * take down the IDUPI process (bubble and services included).
  */
 class IduCarProjectionActivity :
     CarActivity(),
@@ -54,6 +69,8 @@ class IduCarProjectionActivity :
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateController = SavedStateRegistryController.create(this)
     private val store = ViewModelStore()
+
+    private var host: IduCarCockpitHost? = null
 
     override val lifecycle: Lifecycle
         get() = lifecycleRegistry
@@ -79,9 +96,30 @@ class IduCarProjectionActivity :
 
         hideCarChrome()
 
+        val platform = projectionPlatform()
+        val created = runCatching {
+            IduCarCockpitHost(this, lifecycleScope, platform)
+        }
+        host = created.getOrNull()
+        val started = created.mapCatching { cockpitHost ->
+            cockpitHost.setProjectedCarDisplay(true)
+            cockpitHost.start(lifecycle)
+            cockpitHost
+        }
+        started.exceptionOrNull()?.let {
+            Log.e(TAG, "IDUCar projection cockpit failed to start", it)
+        }
+
         val content = ComposeView(this).apply {
             installViewTreeOwners(this)
-            setContent { IduCarProjectionScreen() }
+            setContent {
+                val cockpitHost = started.getOrNull()
+                if (cockpitHost != null) {
+                    IduCarCockpitHostContent(cockpitHost)
+                } else {
+                    IduCarProjectionStartupError(started.exceptionOrNull())
+                }
+            }
         }
 
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
@@ -94,6 +132,57 @@ class IduCarProjectionActivity :
         // whole IDUPI process (bubble included).
         installViewTreeOwners(content.rootView)
         c()?.decorView?.let(::installViewTreeOwners)
+    }
+
+    /**
+     * The projection side of the shared cockpit seam. The car screen cannot
+     * show a runtime permission dialog nor usefully finish itself, so the few
+     * phone-only actions are redirected to the phone.
+     */
+    private fun projectionPlatform(): IduCarPlatform = object : IduCarPlatform {
+        override fun requestMicPermission() {
+            val granted = ContextCompat.checkSelfPermission(
+                this@IduCarProjectionActivity,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) return
+
+            host?.setStatusBanner("Concede el micrófono a IDUPI en el teléfono")
+            runCatching {
+                AppNavigationIntents.request(Screen.SETTINGS)
+                startActivity(
+                    Intent(this@IduCarProjectionActivity, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure {
+                Log.w(TAG, "could not open the phone permission screen", it)
+            }
+        }
+
+        override fun exit() {
+            // Finishing the projection activity is not meaningful while the
+            // owner is driving; send the cockpit back to its voice tab.
+            host?.selectTab(CockpitTab.COCKPIT)
+        }
+
+        override fun openMainApp() {
+            runCatching {
+                startActivity(
+                    Intent(this@IduCarProjectionActivity, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure {
+                Log.w(TAG, "could not open the phone app", it)
+            }
+        }
+
+        override fun openAndroidSettings() {
+            IduCarLauncherManager.openAndroidSettings(this@IduCarProjectionActivity)
+        }
+
+        override fun openHomeSettings() {
+            IduCarLauncherManager.openHomeLauncherSettings(this@IduCarProjectionActivity)
+        }
     }
 
     /** CarActivity has no Activity-provided view tree owners; supply ours. */
@@ -124,6 +213,9 @@ class IduCarProjectionActivity :
     }
 
     override fun onDestroy() {
+        runCatching { host?.release() }
+            .onFailure { Log.w(TAG, "projection host release failed", it) }
+        host = null
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         store.clear()
         super.onDestroy()
@@ -133,6 +225,15 @@ class IduCarProjectionActivity :
         super.onSaveInstanceState(outState)
         savedStateController.performSave(outState)
     }
+
+    // The SDK exposes onKeyDown/onKeyUp (not dispatchKeyEvent) on the hosted
+    // activity. Forward both to the shared key handler; T4 will extend the
+    // car-specific ergonomics.
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        host?.handleKeyEvent(event) == true || super.onKeyDown(keyCode, event)
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        host?.handleKeyEvent(event) == true || super.onKeyUp(keyCode, event)
 
     /**
      * Removes the Android Auto app header and the drawer/menu button so the
@@ -144,53 +245,42 @@ class IduCarProjectionActivity :
         uiController.statusBarController?.hideAppHeader()
         uiController.menuController?.hideMenuButton()
     }
+
+    private companion object {
+        private const val TAG = "IduCarProjection"
+    }
 }
 
 /**
- * T2 placeholder: a full-screen dark frame with the IDUCar mark and a live
- * clock, enough to prove the projection surface renders. T3 replaces it with
- * the shared cockpit screen.
+ * Crash-guard fallback: a host/start failure shows this instead of taking the
+ * whole IDUPI process down with it.
  */
 @Composable
-private fun IduCarProjectionScreen() {
-    var clock by remember { mutableStateOf(currentTimeText()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1_000L)
-            clock = currentTimeText()
-        }
-    }
-
+private fun IduCarProjectionStartupError(error: Throwable?) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0B0F14)),
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.Center,
     ) {
         Column(
+            modifier = Modifier.padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "IDUCar",
+                text = "IDUCar no pudo iniciar",
                 color = Color.White,
-                fontSize = 96.sp,
-                fontWeight = FontWeight.Bold
+                fontSize = 36.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
             )
             Text(
-                text = "Proyección activa",
+                text = error?.javaClass?.name ?: "Error desconocido",
                 color = Color(0xFF9FB3C8),
-                fontSize = 28.sp
-            )
-            Text(
-                text = clock,
-                color = Color(0xFF4ADE80),
-                fontSize = 42.sp,
-                fontFamily = FontFamily.Monospace
+                fontSize = 18.sp,
+                textAlign = TextAlign.Center,
             )
         }
     }
 }
-
-private fun currentTimeText(): String =
-    android.text.format.DateFormat.format("HH:mm:ss", System.currentTimeMillis()).toString()
