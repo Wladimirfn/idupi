@@ -18,6 +18,8 @@ class IduCarObdConfigMigrationTest {
 
         assertNull(config.obdDeviceAddress)
         assertFalse(config.obdEnabled)
+        assertEquals("", config.carModelCreditAuthor)
+        assertEquals("", config.carModelCreditLicense)
     }
 
     @Test

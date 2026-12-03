@@ -1,0 +1,17 @@
+{
+  "name": "iducar-model-pipeline",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Offline optimiser for the owner's imported car GLB (never committed).",
+  "scripts": {
+    "optimize": "node optimize-car-model.mjs"
+  },
+  "dependencies": {
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "@gltf-transform/functions": "4.5.1",
+    "meshoptimizer": "1.3.0",
+    "sharp": "0.35.6"
+  }
+}

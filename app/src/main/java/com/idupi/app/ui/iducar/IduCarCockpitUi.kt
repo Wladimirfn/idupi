@@ -89,6 +89,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
@@ -111,6 +112,7 @@ import com.idupi.app.data.vehicle.IduCarBridgeRole
 import com.idupi.app.data.vehicle.IduCarBubbleEdge
 import com.idupi.app.data.vehicle.IduCarBubbleGeometry
 import com.idupi.app.data.vehicle.IduCarConfig
+import com.idupi.app.data.vehicle.IduCarModelStore
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarSignal
 import com.idupi.app.data.vehicle.IduCarSignalBus
@@ -295,6 +297,17 @@ internal fun IduCarCockpitScreen(
         }
     }
 
+    val appContext = LocalContext.current
+    val carModelFile = remember {
+        IduCarModelStore.file(appContext)
+    }
+    val carModelPresent = carModelFile.isFile
+    val carModelVersion = if (carModelPresent) carModelFile.lastModified() else 0L
+    val carModelCredit = listOfNotNull(
+        garage.iduCarConfig.carModelCreditAuthor.takeIf { it.isNotBlank() },
+        garage.iduCarConfig.carModelCreditLicense.takeIf { it.isNotBlank() },
+    ).joinToString(" · ").takeIf { it.isNotBlank() }
+
     val immersive = projectedCarDisplay &&
         activeTab == CockpitTab.WEB &&
         garage.iduCarConfig.immersiveWeb
@@ -478,6 +491,9 @@ internal fun IduCarCockpitScreen(
                                         statusBanner = statusBanner,
                                         isRecording = isRecording,
                                         replyTarget = replyTarget,
+                                        modelPath = if (carModelPresent) carModelFile.absolutePath else null,
+                                        modelVersion = carModelVersion,
+                                        modelCredit = carModelCredit,
                                         onSelectTab = onSelectTab,
                                         onOrbClick = onVoiceOrbClick,
                                         onReadSummary = onReadSummary,

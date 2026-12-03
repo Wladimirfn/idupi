@@ -179,6 +179,10 @@ class VehicleViewModel(
         viewModelScope.launch { repository.setObdDeviceAddress(address) }
     }
 
+    fun setCarModelCredits(author: String, license: String) {
+        viewModelScope.launch { repository.setCarModelCredits(author, license) }
+    }
+
     fun setLauncherMode(context: Context, enabled: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             val appCtx = context.applicationContext

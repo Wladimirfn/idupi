@@ -243,6 +243,14 @@ class VehicleGarageRepository(context: Context) {
         )
     }
 
+    suspend fun setCarModelCredits(author: String, license: String) =
+        updateIduCarConfig { config ->
+            config.copy(
+                carModelCreditAuthor = author.take(80),
+                carModelCreditLicense = license.take(80),
+            )
+        }
+
     /** Adds an owner site to the projected Apps hub, deduplicated by URL. */
     suspend fun addCustomWebApp(app: CarWebApp) = updateIduCarConfig { config ->
         val exists = config.customWebApps.any { it.url.equals(app.url, ignoreCase = true) }

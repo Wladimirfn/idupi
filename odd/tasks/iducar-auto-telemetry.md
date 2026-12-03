@@ -103,7 +103,7 @@ Give IDUCar an "Auto" data layer and gauges.
       - Note: lights, doors and seatbelts are NOT in standard OBD; they need
         manufacturer CAN and are out of scope. "Lights on" in the 3D view follows the
         car's NIGHT sensor or the theme.
-- [ ] S2 Spike (read-only): a 3D renderer usable inside the aauto CarActivity, which is a
+- [x] S2 Spike (read-only): a 3D renderer usable inside the aauto CarActivity, which is a
       ContextWrapper and not an Activity, and inside the phone app.
       - Compare SceneView/Filament vs `<model-viewer>` in a WebView.
       - Criteria: license, APK size, FPS on the car surface, node access (wheels,
@@ -132,7 +132,7 @@ Give IDUCar an "Auto" data layer and gauges.
           cambio de aceite");
         - an IDUPI phone notification;
         - shown on the Mi Auto home chips (A3).
-- [ ] A5 3D car.
+- [x] A5 3D car.
       - The owner's model is "2024 Suzuki Celerio GL" by Ddiaz Design on Sketchfab:
         CC BY-NC-SA 4.0, about 1.02M faces, no animations.
         - Personal use only, with credit shown in the app.
@@ -266,11 +266,83 @@ chain is decided by the owner when they want to merge.
     signal table with source and freshness.
   - No crash. Not verified: 533x320, wheel spin at a real speed.
 
+- 2026-12-03: S2 (explore-1, no web tool; versions verified separately on Maven
+  Central).
+  - GO on raw Filament + gltfio 1.81.0 (Apache-2.0).
+  - TextureView in projection, SurfaceView on the phone; Filament touched only from
+    its own render thread.
+  - `jniLibs.pickFirsts` for libc++_shared.so; abiFilters arm64-v8a and x86_64.
+  - Runtime GLES 3 check; a crash guard that falls back to the Canvas car.
+  - NO-GO: model-viewer (frame jitter, WebView memory, file:// GLB fetch).
+    SceneView: SurfaceView only and it would force Compose 1.7.
+  - Pipeline: gltf-transform (MIT): weld, then simplify (body about 0.08, wheels about
+    0.3), then resize 512-1024. Never run `optimize` join/flatten, which would merge
+    the wheels. Skip meshopt/draco below 4 MB.
+  - Fallback for zones: 2D markers projected over the view.
+
+- 2026-12-03: A5 (idu-pi work-1).
+  - Offline pipeline `tools/iducar-model` (our code; gltf-transform/meshoptimizer/sharp,
+    MIT/Apache): prints the tree, removes 49 interior roots (144 nodes), splits the
+    baked rear wheels into `wheel_rl`/`wheel_rr`, names the fronts
+    `wheel_fl`/`wheel_fr` with `spin_*` + `brake_*`, prefixes the
+    `light_head`/`light_fog`/`light_brake` subtrees, welds, simplifies per primitive
+    (wheels 0.3, body auto-tuned to 0.018 to hit the target), resizes textures and
+    prunes. Source 47,344,528 B -> **8,106,676 B (7.73 MB), 100,979 triangles**
+    (targets <=120k / <=8 MB). Wheels (world pivots): FL 0.00703,0.00584,-0.00559;
+    FR -0.00703,...; RL 0.00707,0.00584,-0.02993; RR -0.00707,... . The rear split
+    succeeded; no model file is in the repo.
+  - App import: ACTION_OPEN_DOCUMENT for `.glb`, pure validator (magic/version/length,
+    JSON chunk, mode-4 triangle count; <=15 MB and <=150k triangles), atomic copy to
+    `filesDir/iducar/car-model.glb`; Autor/Licencia persisted; "Quitar modelo"; the
+    phone preview uses the same renderer with a SurfaceView.
+  - Renderer: raw Filament + gltfio 1.81.0 on one HandlerThread; TextureView in
+    projection, SurfaceView on the phone; swapchain per surface; neutral cubemap IBL +
+    SH, sun and bloom; auto-framed three-quarter camera; 20 s turntable when parked;
+    wheel spin with the 0.29 m radius when moving; night emissive on the prefixed light
+    materials; 2D alert markers projected at 10 Hz with pure tested math; p50/p95 frame
+    time to logcat every 10 s; GLES3 check and any init/load failure falls back to the
+    A3 Canvas car (visible until the first frame).
+    - Deviations: filament-utils 1.81.0 is Kotlin 2.4 metadata and this project's
+      compiler is 2.2, so the renderer uses raw Filament/gltfio only and implements the
+      helpers; compileSdk bumped to 37 (Filament AAR metadata); kotlin-stdlib pinned
+      to 2.2.10.
+  - APK: 132,749,505 baseline -> 156,130,203 with Filament for all ABIs ->
+    **141,629,709 with arm64-v8a + x86_64** (+8.88 MB vs baseline).
+  - Tests: 2512, 0 failures (14 new: GLB validator 8, projection 6). Release OK.
+  - Not verified on hardware: real GL rendering/import on the phone/DHU, the IBL look,
+    wheel/turntable motion, and p50/p95 on the DHU.
+
+- 2026-12-03: A5 (idu-pi work-1).
+  - Pipeline `tools/iducar-model` (gltf-transform, MIT):
+    - 47.3 MB → 7.73 MB, 100,979 triangles;
+    - the body was auto-tuned to a 0.018 ratio;
+    - 49 interior roots removed.
+  - Wheels:
+    - fronts were separate nodes;
+    - the rears were baked into both-side meshes and split by lateral sign;
+    - result: wheel_fl/fr/rl/rr with spin_* and brake_* children.
+  - Lights renamed to light_head/fog/brake with prefixed descendants.
+  - Renderer: raw Filament + gltfio 1.81.0, one HandlerThread, TextureView in
+    projection, SurfaceView on the phone, a GLES3 check, the Canvas fallback until the
+    first frame, alert anchors projected at 10 Hz, and p50/p95 frame times logged.
+  - Import: GLB validator (≤15 MB, ≤150k triangles), stored at
+    filesDir/iducar/car-model.glb, Author/Licence credit line.
+  - Build:
+    - compileSdk 37 (Filament AAR metadata);
+    - abiFilters arm64-v8a + x86_64;
+    - pickFirst libc++_shared;
+    - kotlin-stdlib forced to 2.2.10;
+    - filament-utils dropped (Kotlin 2.4 metadata).
+  - APK 132.7 → 141.6 MB (+8.9 MB; all ABIs would add 23.4 MB).
+  - Tests: 2512, 0 failures. Release OK; debug without the aar OK; aar sha unchanged.
+  - DHU: the app starts with Filament linked, the home is unchanged without a model,
+    no crash.
+  - NOT verified: the real render after import (the phone was locked). The optimised
+    GLB was pushed to the phone at Download/celerio-iducar.glb for the owner to
+    import.
+
 ## Next step
 
-- S2 renderer spike: running.
-- The owner downloads the Celerio GLB (1k).
-- Then A4 (detail screen in IDUCar and IDUPI) and A5 (3D car).
-- The DHU check of A2 passed: the cockpit is unchanged, the OBD badge is hidden while
-  disabled, and there was no crash. The phone OBD card and a real dongle are still
-  unverified.
+- A4 (detail screen in IDUCar and IDUPI).
+- Real-phone import + DHU visual check of A5; the phone OBD card and a real dongle are
+  still unverified.

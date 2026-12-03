@@ -35,8 +35,9 @@ val iducarProjectionEnabled = iducarAautoAar.exists()
 android {
     namespace = "com.idupi.app"
     compileSdk {
-        version = release(36) {
-            minorApiLevel = 1
+        // Filament 1.81.0 (A5 3D car) publishes AAR metadata requiring API 37.
+        version = release(37) {
+            minorApiLevel = 0
         }
     }
 
@@ -59,6 +60,14 @@ android {
         buildConfigField("boolean", "IDUCAR_PROJECTION", iducarProjectionEnabled.toString())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            // A5/S2: Filament ships armeabi-v7a/arm64-v8a/x86/x86_64. The
+            // owner's phone is arm64 and the DHU is x86_64; keeping only those
+            // two cuts ~10 MB from the APK. Everything else still builds for
+            // the same two ABIs.
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     sourceSets {
@@ -107,6 +116,12 @@ android {
             isReturnDefaultValues = true
         }
     }
+    packaging {
+        jniLibs {
+            // Filament, gltfio and the bundled aauto AAR each ship libc++_shared.
+            pickFirsts += "**/libc++_shared.so"
+        }
+    }
 }
 
 // Phone shell (phone-shell T3b): the helper APK shipped inside IDUPI's assets.
@@ -128,6 +143,16 @@ androidComponents {
             copyShellHelperApk,
             CopyShellHelperApkTask::outputDir
         )
+    }
+}
+
+// Filament 1.81.0's POM pulls kotlin-stdlib 2.4.0, which this project's Kotlin
+// compiler (metadata 2.2) cannot read. Filament core/gltfio are Java; pin the
+// stdlib to the compiler's own line instead of upgrading the whole toolchain.
+configurations.configureEach {
+    resolutionStrategy {
+        force("org.jetbrains.kotlin:kotlin-stdlib:2.2.10")
+        force("org.jetbrains.kotlin:kotlin-stdlib-common:2.2.10")
     }
 }
 
@@ -184,6 +209,15 @@ dependencies {
     // CarConnection projection detection + Car MessagingStyle voice replies).
     implementation(libs.androidx.media)
     implementation(libs.androidx.car.app)
+
+    // IDUCar A5 3D car (S2): raw Filament + gltfio, Apache-2.0. The model
+    // itself is imported at runtime by the owner and never bundled.
+    // filament-utils-android 1.81.0 is compiled with Kotlin 2.4 metadata, which
+    // this project's Kotlin 2.0.21 compiler cannot read; the few helpers we
+    // need (display info, surface lifecycle, camera framing) are implemented
+    // directly on the render thread instead.
+    implementation("com.google.android.filament:filament-android:1.81.0")
+    implementation("com.google.android.filament:gltfio-android:1.81.0")
 
     // IDUCar Android Auto PROJECTION (T1): opt-in only. The unpublished
     // aauto.aar provides CarActivityService/CarActivity; it is git-ignored, so

@@ -62,6 +62,7 @@ import com.idupi.app.data.vehicle.IduCarSignalSource as SignalSource
 import com.idupi.app.data.vehicle.MaintenanceRecord
 import com.idupi.app.data.vehicle.VehicleProfile
 import com.idupi.app.data.vehicle.obd.ObdState
+import com.idupi.app.ui.iducar.model.IduCarModelView
 import kotlinx.coroutines.delay
 
 /**
@@ -93,6 +94,9 @@ internal fun IduCarAutoHome(
     replyTarget: PendingVoiceReply?,
     milOn: Boolean = false,
     tyreWarning: Boolean = false,
+    modelPath: String? = null,
+    modelVersion: Long = 0L,
+    modelCredit: String? = null,
     modelRenderer: (@Composable (IduCarCarHealth, Float?) -> Unit)? = null,
     onSelectTab: (CockpitTab) -> Unit,
     onOrbClick: () -> Unit,
@@ -152,6 +156,31 @@ internal fun IduCarAutoHome(
     )
     val speedChip = IduCarHomeStatus.speed(input)
     val chips = IduCarHomeStatus.chips(input)
+    val stageRenderer: (@Composable (IduCarCarHealth, Float?) -> Unit)? = when {
+        modelRenderer != null -> modelRenderer
+        modelPath != null -> { healthState, speedState ->
+            IduCarModelView(
+                modelPath = modelPath,
+                modelVersion = modelVersion,
+                projectedCarDisplay = true,
+                nightMode = nightMode,
+                speedKmh = speedState,
+                health = healthState,
+                palette = palette,
+                modifier = Modifier.fillMaxSize(),
+                fallback = {
+                    IduCarCarStage(
+                        modifier = Modifier.fillMaxSize(),
+                        palette = palette,
+                        health = healthState,
+                        speedKmh = speedState,
+                        nightMode = nightMode,
+                    )
+                },
+            )
+        }
+        else -> null
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val compactWidth = maxWidth < 680.dp
@@ -178,7 +207,22 @@ internal fun IduCarAutoHome(
                         health = health,
                         speedKmh = speed?.value,
                         nightMode = nightMode,
-                        modelRenderer = modelRenderer,
+                        modelRenderer = stageRenderer,
+                    )
+                }
+                if (!modelCredit.isNullOrBlank() && modelPath != null) {
+                    Text(
+                        text = "Modelo: $modelCredit",
+                        color = palette.textSecondary,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 8.dp, bottom = dockHeight + 10.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.bg.copy(alpha = 0.55f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
                 VoiceDock(

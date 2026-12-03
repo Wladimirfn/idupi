@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +23,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -30,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import com.idupi.app.data.vehicle.IduCarCarHealth
 import com.idupi.app.data.vehicle.IduCarConfig
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
 import com.idupi.app.data.vehicle.obd.ObdBondedDevice
@@ -41,8 +45,11 @@ import com.idupi.app.ui.theme.AppTypography
 import com.idupi.app.ui.theme.PrimaryIndigo
 import com.idupi.app.ui.theme.SlateBorder
 import com.idupi.app.ui.theme.SlateCard
+import com.idupi.app.ui.iducar.cockpitPalette
+import com.idupi.app.ui.iducar.model.IduCarModelView
 import com.idupi.app.ui.theme.TextPrimary
 import com.idupi.app.ui.theme.TextSecondary
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -67,6 +74,17 @@ internal fun IduCarConfigCard(
     onToggleObd: (Boolean) -> Unit,
     onSelectObdDevice: (String) -> Unit,
     onRequestBluetoothPermission: () -> Unit,
+    carModelPresent: Boolean,
+    carModelSizeBytes: Long,
+    carModelVersion: Long,
+    carModelPath: String?,
+    carModelAuthor: String,
+    carModelLicense: String,
+    carModelFeedback: String?,
+    carModelBusy: Boolean,
+    onImportCarModel: () -> Unit,
+    onRemoveCarModel: () -> Unit,
+    onCarModelCreditChange: (String, String) -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateCard),
@@ -236,6 +254,125 @@ internal fun IduCarConfigCard(
                         )
                     }
                 }
+            }
+
+            HorizontalDivider(color = SlateBorder)
+
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                Text(
+                    "Modelo 3D de mi auto",
+                    style = AppTypography.bodyLarge,
+                    color = TextPrimary,
+                )
+                Text(
+                    if (carModelPresent) {
+                        "Importado · " + String.format(
+                            Locale.getDefault(),
+                            "%.1f MB",
+                            carModelSizeBytes / (1024.0 * 1024.0),
+                        )
+                    } else {
+                        "Sin modelo importado."
+                    },
+                    style = AppTypography.bodySmall,
+                    color = if (carModelPresent) PrimaryIndigo else TextSecondary,
+                )
+                Text(
+                    "Se guarda solo en este teléfono y no se sube.",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary,
+                )
+                if (carModelPresent && carModelPath != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(170.dp),
+                    ) {
+                        IduCarModelView(
+                            modelPath = carModelPath,
+                            modelVersion = carModelVersion,
+                            projectedCarDisplay = false,
+                            nightMode = false,
+                            speedKmh = 0f,
+                            health = IduCarCarHealth(),
+                            palette = cockpitPalette(nightMode = false),
+                            modifier = Modifier.fillMaxSize(),
+                            fallback = {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(SlateCard),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        "Cargando modelo…",
+                                        style = AppTypography.bodySmall,
+                                        color = TextSecondary,
+                                    )
+                                }
+                            },
+                        )
+                        val credit = listOfNotNull(
+                            carModelAuthor.takeIf { it.isNotBlank() },
+                            carModelLicense.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ")
+                        if (credit.isNotBlank()) {
+                            Text(
+                                "Modelo: $credit",
+                                style = AppTypography.bodySmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(6.dp)
+                                    .background(SlateCard.copy(alpha = 0.85f))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                    OutlinedButton(
+                        onClick = onImportCarModel,
+                        enabled = !carModelBusy,
+                        shape = AppShapes.button,
+                    ) {
+                        Text(
+                            if (carModelBusy) "Importando…" else "Importar modelo (.glb)",
+                            style = AppTypography.bodySmall,
+                        )
+                    }
+                    if (carModelPresent) {
+                        TextButton(onClick = onRemoveCarModel) {
+                            Text(
+                                "Quitar modelo",
+                                style = AppTypography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        }
+                    }
+                }
+                if (carModelFeedback != null) {
+                    Text(
+                        carModelFeedback,
+                        style = AppTypography.bodySmall,
+                        color = PrimaryIndigo,
+                    )
+                }
+                OutlinedTextField(
+                    value = carModelAuthor,
+                    onValueChange = { onCarModelCreditChange(it, carModelLicense) },
+                    label = { Text("Autor") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = carModelLicense,
+                    onValueChange = { onCarModelCreditChange(carModelAuthor, it) },
+                    label = { Text("Licencia") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             HorizontalDivider(color = SlateBorder)

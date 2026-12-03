@@ -129,6 +129,9 @@ data class IduCarConfig(
     val obdEnabled: Boolean = false,
     /** Bonded Bluetooth MAC of the chosen ELM327 adapter; null = none chosen. */
     val obdDeviceAddress: String? = null,
+    /** A5: credit shown over the owner's imported 3D model (never bundled). */
+    val carModelCreditAuthor: String = "",
+    val carModelCreditLicense: String = "",
     val launcherModeEnabled: Boolean = false,
     val bridgeRole: IduCarBridgeRole = IduCarBridgeRole.STANDALONE,
     /** One-time 6-digit pairing PIN shown on PHONE_HOST until paired or rotated. */

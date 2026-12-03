@@ -44,6 +44,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +56,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.idupi.app.data.vehicle.IduCarBridgeRole
 import com.idupi.app.data.vehicle.IduCarLauncherManager
+import com.idupi.app.data.vehicle.IduCarGlbProblem
+import com.idupi.app.data.vehicle.IduCarModelImportResult
+import com.idupi.app.data.vehicle.IduCarModelStore
 import com.idupi.app.data.vehicle.IduCarWebAccountManager
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
 import com.idupi.app.data.vehicle.VehicleProfile
@@ -71,6 +75,7 @@ import com.idupi.app.ui.theme.TextPrimary
 import com.idupi.app.ui.theme.TextSecondary
 import com.idupi.app.viewmodel.VehicleViewModel
 import java.time.LocalDate
+import kotlinx.coroutines.launch
 
 /**
  * Thin coordinator for the "Vehículo" tab: wires [VehicleViewModel] state into
@@ -95,6 +100,47 @@ fun VehicleScreen(
     val obdRepository = remember(context) { ObdRepositoryProvider.get(context) }
     val obdState by obdRepository.state.collectAsState()
     val todayIso = remember { LocalDate.now().toString() }
+
+    val coroutineScope = rememberCoroutineScope()
+    val carModelFile = remember(context) { IduCarModelStore.file(context) }
+    var carModelPresent by remember { mutableStateOf(carModelFile.isFile) }
+    var carModelVersion by remember {
+        mutableStateOf(if (carModelFile.isFile) carModelFile.lastModified() else 0L)
+    }
+    var carModelSize by remember { mutableStateOf(IduCarModelStore.sizeBytes(context)) }
+    var carModelBusy by remember { mutableStateOf(false) }
+    var carModelFeedback by remember { mutableStateOf<String?>(null) }
+    var carModelAuthor by remember(state.iduCarConfig.carModelCreditAuthor) {
+        mutableStateOf(state.iduCarConfig.carModelCreditAuthor)
+    }
+    var carModelLicense by remember(state.iduCarConfig.carModelCreditLicense) {
+        mutableStateOf(state.iduCarConfig.carModelCreditLicense)
+    }
+    val carModelImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                carModelBusy = true
+                val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    IduCarModelStore.import(context, uri)
+                }
+                carModelBusy = false
+                when (result) {
+                    is IduCarModelImportResult.Success -> {
+                        carModelPresent = true
+                        carModelVersion = carModelFile.lastModified()
+                        carModelSize = carModelFile.length()
+                        carModelFeedback =
+                            "Modelo importado: ${result.triangles} triángulos."
+                    }
+                    is IduCarModelImportResult.Failure -> {
+                        carModelFeedback = carModelProblemText(result.problem)
+                    }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.loadDeviceCatalogs(context)
@@ -407,6 +453,35 @@ fun VehicleScreen(
                     onRequestBluetoothPermission = {
                         bluetoothConnectLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
                     },
+                    carModelPresent = carModelPresent,
+                    carModelSizeBytes = carModelSize,
+                    carModelVersion = carModelVersion,
+                    carModelPath = if (carModelPresent) carModelFile.absolutePath else null,
+                    carModelAuthor = carModelAuthor,
+                    carModelLicense = carModelLicense,
+                    carModelFeedback = carModelFeedback,
+                    carModelBusy = carModelBusy,
+                    onImportCarModel = {
+                        carModelImportLauncher.launch(
+                            arrayOf("model/gltf-binary", "application/octet-stream"),
+                        )
+                    },
+                    onRemoveCarModel = {
+                        coroutineScope.launch {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                IduCarModelStore.remove(context)
+                            }
+                            carModelPresent = false
+                            carModelSize = 0
+                            carModelVersion = 0
+                            carModelFeedback = "Modelo quitado."
+                        }
+                    },
+                    onCarModelCreditChange = { author, license ->
+                        carModelAuthor = author
+                        carModelLicense = license
+                        viewModel.setCarModelCredits(author, license)
+                    },
                 )
             }
 
@@ -514,4 +589,13 @@ fun VehicleScreen(
             onDismiss = { showQuickAppsDialog = false },
         )
     }
+}
+
+private fun carModelProblemText(problem: IduCarGlbProblem): String = when (problem) {
+    IduCarGlbProblem.NOT_GLB -> "El archivo no es un GLB válido."
+    IduCarGlbProblem.UNSUPPORTED_VERSION -> "El GLB usa una versión no compatible."
+    IduCarGlbProblem.TRUNCATED -> "El archivo está incompleto o dañado."
+    IduCarGlbProblem.MALFORMED_JSON -> "El GLB no tiene datos válidos."
+    IduCarGlbProblem.TOO_LARGE -> "El archivo supera los 15 MB."
+    IduCarGlbProblem.TOO_MANY_TRIANGLES -> "El modelo tiene demasiados triángulos (máximo 150.000)."
 }

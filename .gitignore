@@ -59,3 +59,6 @@ idupi-server/data/
 
 # Unpublished Android Auto SDK (personal build only; never commit)
 /local-libs/
+
+# A5 offline car-model pipeline dependencies (script committed, deps not)
+tools/iducar-model/node_modules/
