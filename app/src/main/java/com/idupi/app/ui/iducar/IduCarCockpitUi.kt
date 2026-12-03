@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.KeyboardVoice
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,6 +84,7 @@ import kotlinx.coroutines.delay
 internal enum class CockpitTab {
     COCKPIT,
     APPS,
+    WEB,
     ALERTS,
     HOME,
 }
@@ -139,6 +141,7 @@ internal fun IduCarCockpitScreen(
     filteredNoiseCount: Int,
     bridgeStatusLabel: String?,
     bridgeConnected: Boolean,
+    projectedCarDisplay: Boolean,
     launcherEnabled: Boolean,
     installedApps: List<CarQuickApp>,
     voiceState: CockpitVoiceState,
@@ -199,7 +202,8 @@ internal fun IduCarCockpitScreen(
                     palette = palette,
                     activeTab = activeTab,
                     alertsCount = groups.size,
-                    quickApps = garage.iduCarConfig.quickApps,
+                    quickApps = if (projectedCarDisplay) emptyList() else garage.iduCarConfig.quickApps,
+                    projectedCarDisplay = projectedCarDisplay,
                     compact = compactHeight || compactWidth,
                     onSelectTab = onSelectTab,
                     onLaunchQuickApp = onLaunchQuickApp,
@@ -220,6 +224,7 @@ internal fun IduCarCockpitScreen(
                         config = garage.iduCarConfig,
                         bridgeStatusLabel = bridgeStatusLabel,
                         bridgeConnected = bridgeConnected,
+                        projectedCarDisplay = projectedCarDisplay,
                         learningSteeringKey = learningSteeringKey,
                         compact = compactWidth,
                         onToggleLearnKey = onToggleLearnKey,
@@ -303,6 +308,14 @@ internal fun IduCarCockpitScreen(
                             onOpenHomeSettings = onOpenHomeSettings,
                         )
 
+                        CockpitTab.WEB -> IduCarParkedWebPanel(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            palette = palette,
+                            compact = compactHeight || compactWidth,
+                        )
+
                         CockpitTab.ALERTS -> AlertsPanel(
                             modifier = Modifier
                                 .weight(1f)
@@ -340,6 +353,7 @@ private fun CockpitLeftRail(
     activeTab: CockpitTab,
     alertsCount: Int,
     quickApps: List<CarQuickApp>,
+    projectedCarDisplay: Boolean,
     compact: Boolean,
     onSelectTab: (CockpitTab) -> Unit,
     onLaunchQuickApp: (CarQuickApp) -> Unit,
@@ -360,8 +374,13 @@ private fun CockpitLeftRail(
         RailNavButton(Icons.Default.Mic, "Voz", activeTab == CockpitTab.COCKPIT, palette, buttonSize) {
             onSelectTab(CockpitTab.COCKPIT)
         }
-        RailNavButton(Icons.Default.Apps, "Apps", activeTab == CockpitTab.APPS, palette, buttonSize) {
-            onSelectTab(CockpitTab.APPS)
+        RailNavButton(Icons.Default.Public, "Web", activeTab == CockpitTab.WEB, palette, buttonSize) {
+            onSelectTab(CockpitTab.WEB)
+        }
+        if (!projectedCarDisplay) {
+            RailNavButton(Icons.Default.Apps, "Apps", activeTab == CockpitTab.APPS, palette, buttonSize) {
+                onSelectTab(CockpitTab.APPS)
+            }
         }
         RailNavButton(
             icon = Icons.Default.NotificationsActive,
@@ -463,6 +482,7 @@ private fun CockpitTopBar(
     config: IduCarConfig,
     bridgeStatusLabel: String?,
     bridgeConnected: Boolean,
+    projectedCarDisplay: Boolean,
     learningSteeringKey: Boolean,
     compact: Boolean,
     onToggleLearnKey: () -> Unit,
@@ -512,7 +532,26 @@ private fun CockpitTopBar(
             )
         }
 
-        if (config.bridgeRole != IduCarBridgeRole.STANDALONE && !bridgeStatusLabel.isNullOrBlank()) {
+        if (projectedCarDisplay) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.accentSecondary.copy(alpha = 0.18f))
+                    .border(1.dp, palette.accentSecondary.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = if (compact) 7.dp else 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(palette.accentSecondary))
+                Text(
+                    text = if (compact) "Auto" else "Android Auto",
+                    color = palette.textPrimary,
+                    fontSize = if (compact) 11.sp else 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        } else if (config.bridgeRole != IduCarBridgeRole.STANDALONE && !bridgeStatusLabel.isNullOrBlank()) {
             val pillColor = if (bridgeConnected) palette.success else palette.warning
             Row(
                 modifier = Modifier

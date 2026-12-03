@@ -2,9 +2,12 @@ package com.idupi.app.ui.iducar
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.Display
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -85,6 +88,7 @@ class IduCarActivity : ComponentActivity() {
     private val installedApps = MutableStateFlow<List<CarQuickApp>>(emptyList())
     private val remoteBridge = MutableStateFlow(RemoteBridgeSnapshot())
     private val launcherEnabled = MutableStateFlow(false)
+    private val projectedCarDisplay = MutableStateFlow(false)
     private var launchedAsHome: Boolean = false
     private var pausedAuthForToken: String? = null
     private var consecutiveAuthFailures: Int = 0
@@ -105,6 +109,13 @@ class IduCarActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val isProjected = detectProjectedCarDisplay(intent)
+        projectedCarDisplay.value = isProjected
+        // Obey Android Auto parked-app adaptive layout guidelines: never force
+        // orientation on a car display; keep landscape lock only on handheld phone.
+        if (!isProjected) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyImmersiveFullscreen()
 
@@ -159,6 +170,7 @@ class IduCarActivity : ComponentActivity() {
             val remote by remoteBridge.collectAsState()
             val hostStatus by IduCarBridgeServer.status.collectAsState()
             val isLauncher by launcherEnabled.collectAsState()
+            val isProjected by projectedCarDisplay.collectAsState()
             val recording by OfflineVoiceRecorder.isRecording.collectAsState()
             val emptyNotices = remember { MutableStateFlow<com.idupi.app.data.inbox.InboxLocalNoticeState?>(null) }
             val noticesState by (InboxLocalNoticesProvider.getOrNull()?.state ?: emptyNotices).collectAsState()
@@ -188,6 +200,7 @@ class IduCarActivity : ComponentActivity() {
                 filteredNoiseCount = activeNoiseCount,
                 bridgeStatusLabel = bridgeLabel,
                 bridgeConnected = bridgeConnected,
+                projectedCarDisplay = isProjected,
                 launcherEnabled = isLauncher,
                 installedApps = allApps,
                 voiceState = vState,
@@ -267,6 +280,16 @@ class IduCarActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val isProjected = detectProjectedCarDisplay(intent)
+        projectedCarDisplay.value = isProjected
+        requestedOrientation = if (isProjected) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        if (isProjected && activeTab.value == CockpitTab.APPS) {
+            activeTab.value = CockpitTab.COCKPIT
+        }
         if (isHomeLaunchIntent(intent)) launchedAsHome = true
         if (isInternalLearnExtra(intent)) {
             learningSteeringKey.value = true
@@ -553,6 +576,17 @@ class IduCarActivity : ComponentActivity() {
         intent?.hasCategory(Intent.CATEGORY_HOME) == true ||
             intent?.hasCategory(Intent.CATEGORY_CAR_DOCK) == true
 
+    private fun detectProjectedCarDisplay(intent: Intent?): Boolean {
+        val displayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { display?.displayId }.getOrNull() ?: Display.DEFAULT_DISPLAY
+        } else {
+            Display.DEFAULT_DISPLAY
+        }
+        if (displayId != Display.DEFAULT_DISPLAY) return true
+        if (intent?.hasCategory(CATEGORY_CAR_LAUNCHER) == true) return true
+        return intent?.component?.className == AUTO_PARKED_ALIAS_CLASS
+    }
+
     /** Only honor steering-key learning when launched explicitly via the unexported activity. */
     private fun isInternalLearnExtra(intent: Intent?): Boolean =
         intent?.getBooleanExtra(EXTRA_LEARN_STEERING_KEY, false) == true &&
@@ -677,6 +711,8 @@ class IduCarActivity : ComponentActivity() {
     companion object {
         private const val TAG = "IduCar"
         const val EXTRA_LEARN_STEERING_KEY = "com.idupi.app.iducar.LEARN_STEERING_KEY"
+        private const val CATEGORY_CAR_LAUNCHER = "android.intent.category.CAR_LAUNCHER"
+        private const val AUTO_PARKED_ALIAS_CLASS = "com.idupi.app.ui.iducar.IduCarAutoParkedAlias"
         private const val BRIDGE_POLL_INTERVAL_MS = 3_000L
         private const val MAX_CONSECUTIVE_AUTH_FAILURES = 3
 
