@@ -54,8 +54,21 @@ voice, home, vehicle).
 - [x] T3 Host the real cockpit: extract the shared state/controller from `IduCarActivity`
       so both the phone activity and the projection activity render
       `IduCarCockpitScreen`. Check: DHU touch on the tabs, alerts, assistant and voice.
-- [ ] T4 Car ergonomics: rotary/D-pad and steering media keys, keep the screen on,
-      night mode from AA, voice-first big targets. Check: DHU `dpad`/`keycode` commands.
+- [ ] T4 Car ergonomics + runtime crash isolation: rotary/D-pad and steering media keys,
+      keep the screen on, night mode from AA, voice-first big targets; a runtime exception in
+      the car UI must not kill the IDUPI process. Check: DHU `dpad`/`keycode` commands.
+- [ ] T4b Driving-state signal: parked vs moving from the car (SDK sensors such as gear,
+      parking brake or speed, if the aar exposes them), with phone GPS speed as fallback.
+      Exposed as a StateFlow on the host. Check: DHU and car.
+- [ ] T4c Apps hub on the car screen (owner request 2026-12-03): IDUCar is the centre of the
+      car. Show the Apps tab and quick apps in projection, with each app rendered ON the car
+      screen. The method is decided by the spike (S1). Usage rule: parked means free access
+      (YouTube, navigation); driving means access only after an explicit consent that states
+      the intended use (audio-only by default; video only if declared for a passenger),
+      recorded and expiring per trip.
+- [ ] S1 Spike (read-only): how to show a third-party app on the car surface on Android 17.
+      Options: (1) own VirtualDisplay plus accessibility `dispatchGesture` with a displayId,
+      (2) MediaProjection mirror like Fermata Mirror, (3) built-in Web tab.
 - [ ] T5 Delivery path: document and, if possible, script the release build plus the
       KingInstaller classic install, and verify the installer record via adb. Then
       test in the real car while driving.
@@ -100,4 +113,4 @@ checks, and the real-car drive test.
 
 ## Next step
 
-T4 (car ergonomics + runtime crash isolation), then T5 (KingInstaller install + car drive).
+T4 (writer) and S1 (read-only spike) in parallel; then T4b, T4c, T5.
