@@ -41,7 +41,21 @@ object VehicleMaintenancePolicy {
         "com.google.android.apps.maps",
         "com.spotify.music",
         "com.google.android.apps.youtube.music",
+        "com.google.android.youtube",
         "com.whatsapp",
+    )
+
+    private val CAR_AND_SYSTEM_TOKENS = listOf(
+        "radio", "car", "auto", "camera", "camara", "dvr", "bluetooth", "dialer",
+        "phone", "telefono", "settings", "ajustes", "config", "autokit", "zlink",
+        "carlink", "tlink", "aux", "equalizer", "dsp", "obd", "torque", "vehicle",
+        "vehiculo", "clima", "tpms", "canbus", "mirror",
+    )
+
+    private val NAV_AND_MEDIA_TOKENS = listOf(
+        "waze", "maps", "mapa", "youtube", "spotify", "music", "musica", "netflix",
+        "prime", "disney", "vlc", "plex", "podcast", "audible", "whatsapp",
+        "telegram", "tunein", "deezer", "tidal", "applemusic", "navigation",
     )
 
     private val STANDARD_VOICE_KEYCODES = setOf(
@@ -167,6 +181,20 @@ object VehicleMaintenancePolicy {
         if (target.length < 3 || connected.isEmpty()) return false
         return connected.equals(target, ignoreCase = true) ||
             connected.contains(target, ignoreCase = true)
+    }
+
+    /** True for factory head-unit, OEM car utilities, or preinstalled system apps. */
+    fun isCarOrSystemApp(app: CarQuickApp): Boolean {
+        if (app.isSystemApp) return true
+        val haystack = "${app.packageName} ${app.label}".lowercase()
+        return CAR_AND_SYSTEM_TOKENS.any { haystack.contains(it) }
+    }
+
+    /** True for navigation, audio/video streaming, and driver-friendly media apps. */
+    fun isNavOrMediaApp(app: CarQuickApp): Boolean {
+        if (app.packageName in PREFERRED_QUICK_APP_PACKAGES) return true
+        val haystack = "${app.packageName} ${app.label}".lowercase()
+        return NAV_AND_MEDIA_TOKENS.any { haystack.contains(it) }
     }
 
     fun formatKm(km: Int): String =

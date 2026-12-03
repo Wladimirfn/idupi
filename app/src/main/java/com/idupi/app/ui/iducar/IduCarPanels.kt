@@ -255,6 +255,7 @@ internal fun AlertsPanel(
     modifier: Modifier,
     palette: CockpitPalette,
     groups: List<CarAlertGroup>,
+    remoteReplyableKeys: Set<String>?,
     filteredNoiseCount: Int,
     compact: Boolean,
     onReadAlert: (CarAlertGroup) -> Unit,
@@ -313,10 +314,15 @@ internal fun AlertsPanel(
             } else {
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(groups, key = { it.conversationKey }) { group ->
+                        val canReply = if (remoteReplyableKeys != null) {
+                            group.conversationKey in remoteReplyableKeys
+                        } else {
+                            ReplyActionRegistry.has(group.conversationKey)
+                        }
                         DrivingAlertCard(
                             group = group,
                             palette = palette,
-                            canReply = ReplyActionRegistry.has(group.conversationKey),
+                            canReply = canReply,
                             compact = compact,
                             onRead = { onReadAlert(group) },
                             onReply = { onVoiceReplyAlert(group) },
@@ -366,8 +372,9 @@ private fun DrivingAlertCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            val effectiveCount = maxOf(group.count, group.newest.stackCount)
             Text(
-                text = if (group.count > 1) "${group.appLabel} · ${group.count}" else group.appLabel,
+                text = if (effectiveCount > 1) "${group.appLabel} · $effectiveCount" else group.appLabel,
                 color = if (isHigh) palette.danger else palette.textSecondary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,

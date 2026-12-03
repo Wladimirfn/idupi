@@ -64,12 +64,21 @@ data class MaintenanceRecord(
     val createdAtMillis: Long = 0L,
 )
 
-/** One Android app pinned to the IDUCar quick-launch touch rail. */
+/** One Android app pinned to the IDUCar quick-launch touch rail or drawer. */
 @Serializable
 data class CarQuickApp(
     val packageName: String,
     val label: String,
+    val isSystemApp: Boolean = false,
 )
+
+/** Role of this device in the local Wi-Fi/Hotspot IDUCar bridge. */
+@Serializable
+enum class IduCarBridgeRole(val label: String) {
+    STANDALONE("Autónomo"),
+    PHONE_HOST("Teléfono (Host)"),
+    CAR_CLIENT("Pantalla del auto (AI Box)"),
+}
 
 /** Local IDUCar cockpit configuration persisted alongside the garage. */
 @Serializable
@@ -82,6 +91,15 @@ data class IduCarConfig(
     val speakHighAlertsAutomatically: Boolean = true,
     val enableSteeringDoubleTap: Boolean = true,
     val nightMode: Boolean = true,
+    val launcherModeEnabled: Boolean = false,
+    val bridgeRole: IduCarBridgeRole = IduCarBridgeRole.STANDALONE,
+    /** One-time 6-digit pairing PIN shown on PHONE_HOST until paired or rotated. */
+    val bridgePin: String = "",
+    /** 256-bit hex session token exchanged via HMAC pairing; never sent raw after pair. */
+    val bridgeToken: String = "",
+    /** Paired phone host IPv4 address used when [bridgeRole] is [IduCarBridgeRole.CAR_CLIENT]. */
+    val bridgeHostIp: String = "",
+    val bridgePort: Int = 8791,
 )
 
 /** Full local-first garage + IDUCar state persisted in app-private storage. */

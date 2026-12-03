@@ -1,9 +1,11 @@
 package com.idupi.app.ui.iducar
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -66,6 +68,7 @@ import com.idupi.app.data.car.CarAlertGroup
 import com.idupi.app.data.lan.LanAction
 import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.vehicle.CarQuickApp
+import com.idupi.app.data.vehicle.IduCarBridgeRole
 import com.idupi.app.data.vehicle.IduCarConfig
 import com.idupi.app.data.vehicle.MaintenanceStatus
 import com.idupi.app.data.vehicle.VehicleGarageState
@@ -79,6 +82,7 @@ import kotlinx.coroutines.delay
 
 internal enum class CockpitTab {
     COCKPIT,
+    APPS,
     ALERTS,
     HOME,
 }
@@ -131,7 +135,12 @@ internal fun cockpitPalette(nightMode: Boolean): CockpitPalette = if (nightMode)
 internal fun IduCarCockpitScreen(
     garage: VehicleGarageState,
     groups: List<CarAlertGroup>,
+    remoteReplyableKeys: Set<String>?,
     filteredNoiseCount: Int,
+    bridgeStatusLabel: String?,
+    bridgeConnected: Boolean,
+    launcherEnabled: Boolean,
+    installedApps: List<CarQuickApp>,
     voiceState: CockpitVoiceState,
     liveTranscript: String,
     statusBanner: String,
@@ -151,6 +160,11 @@ internal fun IduCarCockpitScreen(
     onDismissAlert: (CarAlertGroup) -> Unit,
     onDismissAllAlerts: () -> Unit,
     onLaunchQuickApp: (CarQuickApp) -> Unit,
+    onTogglePinApp: (CarQuickApp) -> Unit,
+    onRefreshApps: () -> Unit,
+    onOpenMainApp: () -> Unit,
+    onOpenAndroidSettings: () -> Unit,
+    onOpenHomeSettings: () -> Unit,
     onToggleLearnKey: () -> Unit,
     onToggleNightMode: () -> Unit,
     onRunLanAction: (LanDevice, LanAction) -> Unit,
@@ -204,6 +218,8 @@ internal fun IduCarCockpitScreen(
                         vehicle = vehicle,
                         maintenanceStatus = maintenanceStatus,
                         config = garage.iduCarConfig,
+                        bridgeStatusLabel = bridgeStatusLabel,
+                        bridgeConnected = bridgeConnected,
                         learningSteeringKey = learningSteeringKey,
                         compact = compactWidth,
                         onToggleLearnKey = onToggleLearnKey,
@@ -260,6 +276,7 @@ internal fun IduCarCockpitScreen(
                                     .fillMaxHeight(),
                                 palette = palette,
                                 groups = groups,
+                                remoteReplyableKeys = remoteReplyableKeys,
                                 filteredNoiseCount = filteredNoiseCount,
                                 compact = compactHeight || compactWidth,
                                 onReadAlert = onReadAlert,
@@ -269,12 +286,30 @@ internal fun IduCarCockpitScreen(
                             )
                         }
 
+                        CockpitTab.APPS -> IduCarAppDrawerPanel(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            palette = palette,
+                            installedApps = installedApps,
+                            pinnedPackages = garage.iduCarConfig.quickApps.map { it.packageName }.toSet(),
+                            launcherEnabled = launcherEnabled,
+                            compact = compactHeight || compactWidth,
+                            onLaunchApp = onLaunchQuickApp,
+                            onTogglePinApp = onTogglePinApp,
+                            onRefreshApps = onRefreshApps,
+                            onOpenMainApp = onOpenMainApp,
+                            onOpenAndroidSettings = onOpenAndroidSettings,
+                            onOpenHomeSettings = onOpenHomeSettings,
+                        )
+
                         CockpitTab.ALERTS -> AlertsPanel(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),
                             palette = palette,
                             groups = groups,
+                            remoteReplyableKeys = remoteReplyableKeys,
                             filteredNoiseCount = filteredNoiseCount,
                             compact = false,
                             onReadAlert = onReadAlert,
@@ -325,6 +360,9 @@ private fun CockpitLeftRail(
         RailNavButton(Icons.Default.Mic, "Voz", activeTab == CockpitTab.COCKPIT, palette, buttonSize) {
             onSelectTab(CockpitTab.COCKPIT)
         }
+        RailNavButton(Icons.Default.Apps, "Apps", activeTab == CockpitTab.APPS, palette, buttonSize) {
+            onSelectTab(CockpitTab.APPS)
+        }
         RailNavButton(
             icon = Icons.Default.NotificationsActive,
             label = if (alertsCount > 0) "$alertsCount" else "Alertas",
@@ -342,11 +380,14 @@ private fun CockpitLeftRail(
         if (quickApps.isNotEmpty()) {
             HorizontalDivider(color = palette.border, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
             quickApps.forEach { app ->
-                val iconBitmap by produceState<ImageBitmap?>(initialValue = null, app.packageName) {
-                    value = withContext(Dispatchers.IO) {
-                        runCatching {
-                            context.packageManager.getApplicationIcon(app.packageName).toImageBitmap(96)
-                        }.getOrNull()
+                val iconBitmap by produceState<ImageBitmap?>(
+                    initialValue = IduCarIconCache.get(app.packageName),
+                    app.packageName,
+                ) {
+                    if (value == null) {
+                        value = withContext(Dispatchers.IO) {
+                            IduCarIconCache.load(context, app.packageName, 96)
+                        }
                     }
                 }
                 Box(
@@ -420,6 +461,8 @@ private fun CockpitTopBar(
     vehicle: VehicleProfile?,
     maintenanceStatus: MaintenanceStatus,
     config: IduCarConfig,
+    bridgeStatusLabel: String?,
+    bridgeConnected: Boolean,
     learningSteeringKey: Boolean,
     compact: Boolean,
     onToggleLearnKey: () -> Unit,
@@ -469,6 +512,28 @@ private fun CockpitTopBar(
             )
         }
 
+        if (config.bridgeRole != IduCarBridgeRole.STANDALONE && !bridgeStatusLabel.isNullOrBlank()) {
+            val pillColor = if (bridgeConnected) palette.success else palette.warning
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(pillColor.copy(alpha = 0.16f))
+                    .border(1.dp, pillColor.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = if (compact) 7.dp else 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(pillColor))
+                Text(
+                    text = bridgeStatusLabel,
+                    color = palette.textPrimary,
+                    fontSize = if (compact) 11.sp else 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+
         OutlinedButton(
             onClick = onToggleLearnKey,
             shape = RoundedCornerShape(12.dp),
@@ -515,7 +580,22 @@ private fun CockpitTopBar(
     }
 }
 
-private fun Drawable.toImageBitmap(sizePx: Int): ImageBitmap {
+internal object IduCarIconCache {
+    private val cache = LruCache<String, ImageBitmap>(48)
+
+    fun get(packageName: String): ImageBitmap? = synchronized(cache) { cache.get(packageName) }
+
+    fun load(context: Context, packageName: String, sizePx: Int): ImageBitmap? {
+        get(packageName)?.let { return it }
+        val decoded = runCatching {
+            context.packageManager.getApplicationIcon(packageName).toImageBitmap(sizePx)
+        }.getOrNull() ?: return null
+        synchronized(cache) { cache.put(packageName, decoded) }
+        return decoded
+    }
+}
+
+internal fun Drawable.toImageBitmap(sizePx: Int): ImageBitmap {
     if (this is BitmapDrawable && bitmap != null) return bitmap.asImageBitmap()
     val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)

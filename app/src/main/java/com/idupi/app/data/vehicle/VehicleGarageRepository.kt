@@ -2,10 +2,12 @@ package com.idupi.app.data.vehicle
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.util.AtomicFile
 import android.util.Log
 import com.idupi.app.IduPiApp
+import com.idupi.app.data.vehicle.bridge.IduCarBridgeProtocol
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.UUID
@@ -205,7 +207,69 @@ class VehicleGarageRepository(context: Context) {
         )
     }
 
-    /** Enumerates launchable apps on the device for the IDUCar quick-access picker. */
+    suspend fun setLauncherModeEnabled(enabled: Boolean) = updateIduCarConfig { config ->
+        config.copy(launcherModeEnabled = enabled)
+    }
+
+    suspend fun setBridgeRole(role: IduCarBridgeRole) = updateIduCarConfig { config ->
+        if (role == config.bridgeRole) return@updateIduCarConfig config
+        when (role) {
+            IduCarBridgeRole.PHONE_HOST -> config.copy(
+                bridgeRole = role,
+                bridgePin = IduCarBridgeProtocol.generatePin(),
+                bridgeToken = "",
+            )
+            IduCarBridgeRole.CAR_CLIENT -> config.copy(
+                bridgeRole = role,
+                bridgePin = "",
+            )
+            IduCarBridgeRole.STANDALONE -> config.copy(
+                bridgeRole = role,
+                bridgePin = "",
+            )
+        }
+    }
+
+    suspend fun rotateBridgePin(): String = mutate { current ->
+        val freshPin = IduCarBridgeProtocol.generatePin()
+        val next = current.copy(
+            iduCarConfig = current.iduCarConfig.copy(
+                bridgePin = freshPin,
+                bridgeToken = "",
+            )
+        )
+        next to freshPin
+    }
+
+    suspend fun saveHostPairedToken(token: String) = updateIduCarConfig { config ->
+        // Pairing PIN is single-use: clear it once a 256-bit session token is issued.
+        config.copy(bridgeToken = token, bridgePin = "")
+    }
+
+    suspend fun lockHostPairingPin() = updateIduCarConfig { config ->
+        config.copy(bridgePin = "")
+    }
+
+    suspend fun setBridgeClientPaired(
+        hostIp: String,
+        token: String,
+        port: Int = IduCarBridgeProtocol.DEFAULT_PORT,
+    ) = updateIduCarConfig { config ->
+        val safePort = port.takeIf { IduCarBridgeProtocol.isValidPort(it) }
+            ?: IduCarBridgeProtocol.DEFAULT_PORT
+        config.copy(
+            bridgeHostIp = hostIp.trim(),
+            bridgeToken = token.trim(),
+            bridgePin = "",
+            bridgePort = safePort,
+        )
+    }
+
+    suspend fun clearBridgeClientToken() = updateIduCarConfig { config ->
+        config.copy(bridgeToken = "")
+    }
+
+    /** Enumerates launchable apps on the device for the IDUCar quick-access picker & drawer. */
     fun loadInstalledLaunchableApps(): List<CarQuickApp> {
         val pm = appContext.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -214,14 +278,17 @@ class VehicleGarageRepository(context: Context) {
         }.getOrDefault(emptyList())
         return resolved
             .mapNotNull { info ->
-                val pkg = info.activityInfo?.packageName?.takeIf { it.isNotBlank() }
+                val activityInfo = info.activityInfo ?: return@mapNotNull null
+                val pkg = activityInfo.packageName?.takeIf { it.isNotBlank() }
                     ?: return@mapNotNull null
                 if (pkg == appContext.packageName) return@mapNotNull null
                 val label = runCatching { info.loadLabel(pm).toString().trim() }
                     .getOrNull()
                     ?.takeIf { it.isNotEmpty() }
                     ?: pkg
-                CarQuickApp(packageName = pkg, label = label)
+                val flags = activityInfo.applicationInfo?.flags ?: 0
+                val isSystem = (flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+                CarQuickApp(packageName = pkg, label = label, isSystemApp = isSystem)
             }
             .distinctBy { it.packageName }
             .sortedWith(

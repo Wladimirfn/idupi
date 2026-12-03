@@ -134,8 +134,18 @@ object CarAssistantCoordinator {
         }
     }
 
-    /** Executes a spoken command or question from Android Auto and returns a concise Spanish reply. */
-    suspend fun handlePrompt(context: Context, rawPrompt: String): String {
+    /**
+     * Executes a spoken command or question from Android Auto / IDUCar and returns
+     * a concise Spanish reply. When [fromRemoteBridge] is true (requests arriving
+     * from a paired AI Box over local Wi-Fi), privileged phone-control actions
+     * (accessibility executor, microphone recording, and destructive memory wipes)
+     * are strictly blocked.
+     */
+    suspend fun handlePrompt(
+        context: Context,
+        rawPrompt: String,
+        fromRemoteBridge: Boolean = false,
+    ): String {
         val prompt = rawPrompt.trim()
         if (prompt.isEmpty()) return "No entendí la consulta. Inténtalo de nuevo."
         _lastPrompt.value = prompt
@@ -146,6 +156,9 @@ object CarAssistantCoordinator {
         // Stage 0: Explicit memory & conversation lifecycle commands (Save, Recall, Forget, NewChat, CompactNow).
         val memoryCmd = PhoneMemoryPolicy.matchMemoryCommand(prompt)
         if (memoryCmd != null) {
+            if (fromRemoteBridge && (memoryCmd is MemoryCommand.ForgetAll || memoryCmd is MemoryCommand.Forget)) {
+                return "Por seguridad, borrar recuerdos solo está permitido directamente desde tu teléfono."
+            }
             val reply = executeMemoryCommand(memoryCmd, repo)
             val clean = CarAudioPolicy.cleanForCarTts(reply)
             _lastAnswer.value = clean
@@ -158,14 +171,20 @@ object CarAssistantCoordinator {
         val answer = try {
             // Stage 1: Deterministic offline personal assistant (instant, zero latency).
             val assistantIntent = OfflineAssistantPolicy.match(prompt)
-            val deterministic = assistantIntent?.let { executeCarAssistantIntent(appContext, it) }
+            val deterministic = assistantIntent?.let {
+                executeCarAssistantIntent(appContext, it, fromRemoteBridge = fromRemoteBridge)
+            }
             if (deterministic != null) {
                 deterministic
             } else {
                 // Stage 2: Instant local time/date or direct phone system control.
                 val localInfo = OfflinePhoneActionPolicy.matchLocalInfoReply(prompt)
-                val executor = IdupiAccessibilityService.activeExecutor
-                val direct = if (localInfo == null) OfflinePhoneActionPolicy.matchDirectCommand(prompt) else null
+                val executor = if (fromRemoteBridge) null else IdupiAccessibilityService.activeExecutor
+                val direct = if (localInfo == null && !fromRemoteBridge) {
+                    OfflinePhoneActionPolicy.matchDirectCommand(prompt)
+                } else {
+                    null
+                }
                 when {
                     localInfo != null -> localInfo
                     direct != null && executor != null -> {
@@ -239,15 +258,20 @@ object CarAssistantCoordinator {
     private suspend fun executeCarAssistantIntent(
         context: Context,
         intent: OfflineAssistantIntent,
+        fromRemoteBridge: Boolean = false,
     ): String? {
         val repo = PhoneMemoryProvider.getOrNull()
-        val executor = IdupiAccessibilityService.activeExecutor
+        val executor = if (fromRemoteBridge) null else IdupiAccessibilityService.activeExecutor
         return when (intent) {
-            OfflineAssistantIntent.StartRecording -> withContext(Dispatchers.IO) {
-                OfflineVoiceRecorder.start(context).message
+            OfflineAssistantIntent.StartRecording -> if (fromRemoteBridge) {
+                "Usa el botón Grabar directamente en la pantalla del auto para notas de voz locales."
+            } else {
+                withContext(Dispatchers.IO) { OfflineVoiceRecorder.start(context).message }
             }
-            OfflineAssistantIntent.StopRecording -> withContext(Dispatchers.IO) {
-                OfflineVoiceRecorder.stop(context).message
+            OfflineAssistantIntent.StopRecording -> if (fromRemoteBridge) {
+                "Usa el botón Parar directamente en la pantalla del auto."
+            } else {
+                withContext(Dispatchers.IO) { OfflineVoiceRecorder.stop(context).message }
             }
             OfflineAssistantIntent.RecordingStatus -> OfflineVoiceRecorder.statusMessage()
             is OfflineAssistantIntent.SaveNote -> {

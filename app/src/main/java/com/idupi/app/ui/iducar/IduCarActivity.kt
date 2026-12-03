@@ -8,6 +8,7 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
@@ -20,6 +21,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.idupi.app.MainActivity
 import com.idupi.app.data.car.CarAlertGroup
 import com.idupi.app.data.car.CarAlertThrottle
 import com.idupi.app.data.car.CarAssistantCoordinator
@@ -32,14 +34,23 @@ import com.idupi.app.data.lan.LanRepository
 import com.idupi.app.data.phone.offline.OfflineVoiceRecorder
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.vehicle.CarQuickApp
+import com.idupi.app.data.vehicle.IduCarBridgeRole
+import com.idupi.app.data.vehicle.IduCarConfig
+import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.VehicleGarageProvider
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
+import com.idupi.app.data.vehicle.bridge.BridgeCallResult
+import com.idupi.app.data.vehicle.bridge.IduCarBridgeClient
+import com.idupi.app.data.vehicle.bridge.IduCarBridgeProtocol
+import com.idupi.app.data.vehicle.bridge.IduCarBridgeServer
 import com.idupi.app.domain.model.InboxImportance
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -58,11 +69,25 @@ class IduCarActivity : ComponentActivity() {
     private val steeringDoubleTap = SteeringDoubleTapDetector()
     private val autoSpeakThrottle = CarAlertThrottle()
 
+    private data class RemoteBridgeSnapshot(
+        val connected: Boolean = false,
+        val groups: List<CarAlertGroup> = emptyList(),
+        val replyableKeys: Set<String> = emptySet(),
+        val filteredNoiseCount: Int = 0,
+        val statusLabel: String = "Sin enlace",
+    )
+
     private val statusBanner = MutableStateFlow("Toca el orbe o pulsa el botón del volante para hablar.")
     private val learningSteeringKey = MutableStateFlow(false)
     private val activeTab = MutableStateFlow(CockpitTab.COCKPIT)
     private val homeDevices = MutableStateFlow<List<LanDevice>>(emptyList())
     private val homeActionFeedback = MutableStateFlow<String?>(null)
+    private val installedApps = MutableStateFlow<List<CarQuickApp>>(emptyList())
+    private val remoteBridge = MutableStateFlow(RemoteBridgeSnapshot())
+    private val launcherEnabled = MutableStateFlow(false)
+    private var launchedAsHome: Boolean = false
+    private var pausedAuthForToken: String? = null
+    private var consecutiveAuthFailures: Int = 0
 
     private lateinit var voice: IduCarVoiceController
     private var activeVoiceJob: Job? = null
@@ -92,13 +117,33 @@ class IduCarActivity : ComponentActivity() {
         )
         voice.initTts()
 
-        if (intent?.getBooleanExtra(EXTRA_LEARN_STEERING_KEY, false) == true) {
+        launchedAsHome = isHomeLaunchIntent(intent)
+        if (isInternalLearnExtra(intent)) {
             learningSteeringKey.value = true
             statusBanner.value = "Presiona ahora el botón de voz de tu volante o control Bluetooth…"
         }
 
+        // M6: when running as the device's Home launcher, Back returns to the
+        // voice cockpit instead of calling finish() and flickering Home.
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (activeTab.value != CockpitTab.COCKPIT) {
+                        activeTab.value = CockpitTab.COCKPIT
+                    } else if (!launchedAsHome) {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+                }
+            },
+        )
+
         refreshHomeDevices()
+        refreshInstalledApps()
+        launcherEnabled.value = IduCarLauncherManager.isLauncherEnabled(this)
         observeUrgentIncomingAlerts()
+        observeRemoteBridgeLoop()
 
         setContent {
             val garage by garageRepo.state.collectAsState()
@@ -110,18 +155,41 @@ class IduCarActivity : ComponentActivity() {
             val tab by activeTab.collectAsState()
             val lanList by homeDevices.collectAsState()
             val homeMsg by homeActionFeedback.collectAsState()
+            val allApps by installedApps.collectAsState()
+            val remote by remoteBridge.collectAsState()
+            val hostStatus by IduCarBridgeServer.status.collectAsState()
+            val isLauncher by launcherEnabled.collectAsState()
             val recording by OfflineVoiceRecorder.isRecording.collectAsState()
             val emptyNotices = remember { MutableStateFlow<com.idupi.app.data.inbox.InboxLocalNoticeState?>(null) }
             val noticesState by (InboxLocalNoticesProvider.getOrNull()?.state ?: emptyNotices).collectAsState()
 
-            val partition = remember(noticesState?.revision, noticesState?.items) {
+            val localPartition = remember(noticesState?.revision, noticesState?.items) {
                 CarAudioPolicy.partitionDrivingAlerts(noticesState?.items.orEmpty())
+            }
+            val isCarClient = garage.iduCarConfig.bridgeRole == IduCarBridgeRole.CAR_CLIENT
+            val activeGroups = if (isCarClient) remote.groups else localPartition.groups
+            val activeNoiseCount = if (isCarClient) remote.filteredNoiseCount else localPartition.filteredNoiseCount
+            val remoteReplyableKeys = if (isCarClient) remote.replyableKeys else null
+            val bridgeLabel = when (garage.iduCarConfig.bridgeRole) {
+                IduCarBridgeRole.STANDALONE -> null
+                IduCarBridgeRole.PHONE_HOST -> if (hostStatus.running) "Host :${hostStatus.port}" else "Host off"
+                IduCarBridgeRole.CAR_CLIENT -> remote.statusLabel
+            }
+            val bridgeConnected = when (garage.iduCarConfig.bridgeRole) {
+                IduCarBridgeRole.STANDALONE -> false
+                IduCarBridgeRole.PHONE_HOST -> hostStatus.running
+                IduCarBridgeRole.CAR_CLIENT -> remote.connected
             }
 
             IduCarCockpitScreen(
                 garage = garage,
-                groups = partition.groups,
-                filteredNoiseCount = partition.filteredNoiseCount,
+                groups = activeGroups,
+                remoteReplyableKeys = remoteReplyableKeys,
+                filteredNoiseCount = activeNoiseCount,
+                bridgeStatusLabel = bridgeLabel,
+                bridgeConnected = bridgeConnected,
+                launcherEnabled = isLauncher,
+                installedApps = allApps,
                 voiceState = vState,
                 liveTranscript = transcript,
                 statusBanner = banner,
@@ -134,6 +202,7 @@ class IduCarActivity : ComponentActivity() {
                 onSelectTab = { selected ->
                     activeTab.value = selected
                     if (selected == CockpitTab.HOME) refreshHomeDevices()
+                    if (selected == CockpitTab.APPS && installedApps.value.isEmpty()) refreshInstalledApps()
                 },
                 onVoiceOrbClick = {
                     when (vState) {
@@ -158,6 +227,17 @@ class IduCarActivity : ComponentActivity() {
                 onDismissAlert = ::dismissGroup,
                 onDismissAllAlerts = ::dismissAllAlerts,
                 onLaunchQuickApp = ::launchQuickApp,
+                onTogglePinApp = { app ->
+                    lifecycleScope.launch { garageRepo.toggleQuickApp(app) }
+                },
+                onRefreshApps = ::refreshInstalledApps,
+                onOpenMainApp = {
+                    startActivity(
+                        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                },
+                onOpenAndroidSettings = { IduCarLauncherManager.openAndroidSettings(this) },
+                onOpenHomeSettings = { IduCarLauncherManager.openHomeLauncherSettings(this) },
                 onToggleLearnKey = {
                     val next = !learningSteeringKey.value
                     learningSteeringKey.value = next
@@ -173,17 +253,30 @@ class IduCarActivity : ComponentActivity() {
                     }
                 },
                 onRunLanAction = ::executeHomeAction,
-                onExit = { finish() },
+                onExit = {
+                    if (launchedAsHome) {
+                        IduCarLauncherManager.openHomeLauncherSettings(this)
+                    } else {
+                        finish()
+                    }
+                },
             )
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_LEARN_STEERING_KEY, false)) {
+        setIntent(intent)
+        if (isHomeLaunchIntent(intent)) launchedAsHome = true
+        if (isInternalLearnExtra(intent)) {
             learningSteeringKey.value = true
             statusBanner.value = "Presiona ahora el botón de voz de tu volante o control Bluetooth…"
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        launcherEnabled.value = IduCarLauncherManager.isLauncherEnabled(this)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -273,8 +366,16 @@ class IduCarActivity : ComponentActivity() {
         voice.setThinking()
         statusBanner.value = "Pensando…"
         activeVoiceJob = lifecycleScope.launch {
+            val cfg = garageRepo.state.value.iduCarConfig
             val answer = withContext(Dispatchers.IO) {
-                CarAssistantCoordinator.handlePrompt(applicationContext, spoken)
+                if (isBridgeClientReady(cfg)) {
+                    when (val remote = IduCarBridgeClient.askAssistant(cfg.bridgeHostIp, cfg.bridgePort, cfg.bridgeToken, spoken)) {
+                        is BridgeCallResult.Ok -> remote.data.message
+                        is BridgeCallResult.Error -> CarAssistantCoordinator.handlePrompt(applicationContext, spoken)
+                    }
+                } else {
+                    CarAssistantCoordinator.handlePrompt(applicationContext, spoken)
+                }
             }
             statusBanner.value = answer
             voice.speak(answer)
@@ -285,20 +386,46 @@ class IduCarActivity : ComponentActivity() {
         activeVoiceJob?.cancel()
         voice.setThinking()
         activeVoiceJob = lifecycleScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                CarAssistantCoordinator.replyToAlert(
-                    context = applicationContext,
-                    conversationKey = target.conversationKey,
-                    replyText = spokenText,
-                )
+            val cfg = garageRepo.state.value.iduCarConfig
+            val targetIds = target.group.items.map { it.id }.filter { it.isNotBlank() }
+            val (sent, msg) = withContext(Dispatchers.IO) {
+                if (isBridgeClientReady(cfg)) {
+                    when (
+                        val res = IduCarBridgeClient.sendReply(
+                            hostIp = cfg.bridgeHostIp,
+                            port = cfg.bridgePort,
+                            token = cfg.bridgeToken,
+                            conversationKey = target.conversationKey,
+                            replyText = spokenText,
+                            itemIds = targetIds,
+                        )
+                    ) {
+                        is BridgeCallResult.Ok -> res.data.ok to res.data.message
+                        is BridgeCallResult.Error -> false to res.message
+                    }
+                } else {
+                    val outcome = CarAssistantCoordinator.replyToAlert(
+                        context = applicationContext,
+                        conversationKey = target.conversationKey,
+                        replyText = spokenText,
+                    )
+                    outcome.sent to outcome.message
+                }
             }
-            if (outcome.sent) {
-                dismissGroup(target.group)
+            if (sent) {
+                if (cfg.bridgeRole == IduCarBridgeRole.CAR_CLIENT) {
+                    remoteBridge.value = remoteBridge.value.copy(
+                        groups = remoteBridge.value.groups.filterNot { it.conversationKey == target.conversationKey },
+                        replyableKeys = remoteBridge.value.replyableKeys - target.conversationKey,
+                    )
+                } else {
+                    dismissGroup(target.group)
+                }
                 statusBanner.value = "Respuesta enviada a ${target.senderLabel}: $spokenText"
                 voice.speak("Respuesta enviada a ${target.senderLabel}.")
             } else {
-                statusBanner.value = outcome.message
-                voice.speak(outcome.message)
+                statusBanner.value = msg
+                voice.speak(msg)
             }
         }
     }
@@ -309,12 +436,29 @@ class IduCarActivity : ComponentActivity() {
         voice.setThinking()
         statusBanner.value = "Preparando resumen de alertas…"
         activeVoiceJob = lifecycleScope.launch {
+            val cfg = garageRepo.state.value.iduCarConfig
             val script = withContext(Dispatchers.IO) {
-                val notices = InboxLocalNoticesProvider.getOrNull()?.load()?.items.orEmpty()
-                val silenced = runCatching {
-                    SettingsProvider.repository.inboxSettings.first().silencedConversations
-                }.getOrDefault(emptySet())
-                CarAssistantCoordinator.synthesizeAlertsBriefing(notices, silenced)
+                if (isBridgeClientReady(cfg)) {
+                    when (val res = IduCarBridgeClient.fetchBriefing(cfg.bridgeHostIp, cfg.bridgePort, cfg.bridgeToken)) {
+                        is BridgeCallResult.Ok -> res.data.message
+                        is BridgeCallResult.Error -> {
+                            val snap = remoteBridge.value
+                            CarAudioPolicy.buildGroupedBriefingFallback(
+                                com.idupi.app.data.car.DrivingAlertsPartition(
+                                    relevantItems = snap.groups.flatMap { it.items },
+                                    groups = snap.groups,
+                                    filteredNoiseCount = snap.filteredNoiseCount,
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    val notices = InboxLocalNoticesProvider.getOrNull()?.load()?.items.orEmpty()
+                    val silenced = runCatching {
+                        SettingsProvider.repository.inboxSettings.first().silencedConversations
+                    }.getOrDefault(emptySet())
+                    CarAssistantCoordinator.synthesizeAlertsBriefing(notices, silenced)
+                }
             }
             statusBanner.value = script
             voice.speak(script)
@@ -325,7 +469,8 @@ class IduCarActivity : ComponentActivity() {
         val newest = group.newest
         val body = newest.summary.ifBlank { newest.text }
         val clean = CarAudioPolicy.cleanForCarTts(body, maxChars = 320)
-        val countPrefix = if (group.count > 1) " (${group.count} mensajes)" else ""
+        val effectiveCount = maxOf(group.count, newest.stackCount)
+        val countPrefix = if (effectiveCount > 1) " ($effectiveCount mensajes)" else ""
         val script = "${group.senderLabel} en ${group.appLabel}$countPrefix: $clean"
         statusBanner.value = script
         voice.speak(script)
@@ -355,16 +500,136 @@ class IduCarActivity : ComponentActivity() {
     }
 
     private fun dismissGroup(group: CarAlertGroup) {
+        val cfg = garageRepo.state.value.iduCarConfig
+        if (cfg.bridgeRole == IduCarBridgeRole.CAR_CLIENT) {
+            val visibleIds = group.items.map { it.id }.filter { it.isNotBlank() }
+            remoteBridge.value = remoteBridge.value.copy(
+                groups = remoteBridge.value.groups.filterNot { it.conversationKey == group.conversationKey },
+                replyableKeys = remoteBridge.value.replyableKeys - group.conversationKey,
+            )
+            if (isBridgeClientReady(cfg) && visibleIds.isNotEmpty()) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    IduCarBridgeClient.dismiss(cfg.bridgeHostIp, cfg.bridgePort, cfg.bridgeToken, visibleIds, group.conversationKey)
+                }
+            }
+            return
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             InboxLocalNoticesProvider.getOrNull()?.dismiss(group.items)
         }
     }
 
     private fun dismissAllAlerts() {
+        val cfg = garageRepo.state.value.iduCarConfig
+        if (cfg.bridgeRole == IduCarBridgeRole.CAR_CLIENT) {
+            // M4: send ONLY the exact IDs currently visible on screen, never newly arrived unseen items.
+            val visibleIds = remoteBridge.value.groups
+                .flatMap { it.items }
+                .map { it.id }
+                .filter { it.isNotBlank() }
+                .distinct()
+            remoteBridge.value = remoteBridge.value.copy(groups = emptyList(), replyableKeys = emptySet())
+            if (isBridgeClientReady(cfg) && visibleIds.isNotEmpty()) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    IduCarBridgeClient.dismiss(cfg.bridgeHostIp, cfg.bridgePort, cfg.bridgeToken, visibleIds, null)
+                }
+            }
+            statusBanner.value = "Alertas despejadas."
+            return
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             InboxLocalNoticesProvider.getOrNull()?.dismissAll(emptyList())
         }
         statusBanner.value = "Alertas despejadas."
+    }
+
+    private fun refreshInstalledApps() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            installedApps.value = garageRepo.loadInstalledLaunchableApps()
+        }
+    }
+
+    private fun isHomeLaunchIntent(intent: Intent?): Boolean =
+        intent?.hasCategory(Intent.CATEGORY_HOME) == true ||
+            intent?.hasCategory(Intent.CATEGORY_CAR_DOCK) == true
+
+    /** Only honor steering-key learning when launched explicitly via the unexported activity. */
+    private fun isInternalLearnExtra(intent: Intent?): Boolean =
+        intent?.getBooleanExtra(EXTRA_LEARN_STEERING_KEY, false) == true &&
+            intent.component?.className == IduCarActivity::class.java.name
+
+    private fun isBridgeClientReady(cfg: IduCarConfig): Boolean =
+        cfg.bridgeRole == IduCarBridgeRole.CAR_CLIENT &&
+            IduCarBridgeProtocol.isAllowedBridgeHost(cfg.bridgeHostIp, allowTailscaleCgnat = true) &&
+            IduCarBridgeProtocol.isValidSessionToken(cfg.bridgeToken)
+
+    private fun observeRemoteBridgeLoop() {
+        lifecycleScope.launch {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (isActive) {
+                    val cfg = garageRepo.state.value.iduCarConfig
+                    if (cfg.bridgeRole != IduCarBridgeRole.CAR_CLIENT) {
+                        delay(BRIDGE_POLL_INTERVAL_MS)
+                        continue
+                    }
+                    if (!isBridgeClientReady(cfg)) {
+                        remoteBridge.value = remoteBridge.value.copy(
+                            connected = false,
+                            statusLabel = "Emparejar puente",
+                        )
+                        delay(BRIDGE_POLL_INTERVAL_MS)
+                        continue
+                    }
+                    // Pause background polling after an auth rejection until the owner re-pairs with a new token.
+                    if (pausedAuthForToken == cfg.bridgeToken) {
+                        delay(BRIDGE_POLL_INTERVAL_MS)
+                        continue
+                    }
+                    when (val res = IduCarBridgeClient.fetchAlerts(cfg.bridgeHostIp, cfg.bridgePort, cfg.bridgeToken)) {
+                        is BridgeCallResult.Ok -> {
+                            pausedAuthForToken = null
+                            consecutiveAuthFailures = 0
+                            val groups = res.data.groups.map { IduCarBridgeProtocol.mapDtoToGroup(it) }
+                            val replyable = res.data.groups.filter { it.canReply }.map { it.conversationKey }.toSet()
+                            remoteBridge.value = RemoteBridgeSnapshot(
+                                connected = true,
+                                groups = groups,
+                                replyableKeys = replyable,
+                                filteredNoiseCount = res.data.filteredNoiseCount,
+                                statusLabel = "Teléfono OK",
+                            )
+                            maybeSpeakUrgentGroup(cfg, groups)
+                        }
+                        is BridgeCallResult.Error -> {
+                            if (res.authFailed) {
+                                consecutiveAuthFailures += 1
+                                if (consecutiveAuthFailures >= MAX_CONSECUTIVE_AUTH_FAILURES) {
+                                    pausedAuthForToken = cfg.bridgeToken
+                                }
+                            } else {
+                                consecutiveAuthFailures = 0
+                            }
+                            remoteBridge.value = remoteBridge.value.copy(
+                                connected = false,
+                                statusLabel = if (pausedAuthForToken == cfg.bridgeToken) "Re-emparejar" else "Sin enlace",
+                            )
+                        }
+                    }
+                    delay(BRIDGE_POLL_INTERVAL_MS)
+                }
+            }
+        }
+    }
+
+    private fun maybeSpeakUrgentGroup(config: IduCarConfig, groups: List<CarAlertGroup>) {
+        if (!config.speakHighAlertsAutomatically) return
+        if (voice.voiceState.value != CockpitVoiceState.IDLE || OfflineVoiceRecorder.isRecording.value) return
+        val urgent = groups.firstOrNull { it.newest.importance == InboxImportance.HIGH } ?: return
+        val newestId = urgent.newest.id
+        if (newestId == lastAutoSpokenNoticeId) return
+        if (!autoSpeakThrottle.shouldAudiblyAlert(urgent.conversationKey, System.currentTimeMillis())) return
+        lastAutoSpokenNoticeId = newestId
+        speakSingleGroup(urgent)
     }
 
     private fun launchQuickApp(app: CarQuickApp) {
@@ -401,23 +666,9 @@ class IduCarActivity : ComponentActivity() {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 provider.state.collect { snapshot ->
                     val config = garageRepo.state.value.iduCarConfig
-                    if (!config.speakHighAlertsAutomatically) return@collect
-                    if (voice.voiceState.value != CockpitVoiceState.IDLE ||
-                        OfflineVoiceRecorder.isRecording.value
-                    ) {
-                        return@collect
-                    }
+                    if (config.bridgeRole == IduCarBridgeRole.CAR_CLIENT) return@collect
                     val partition = CarAudioPolicy.partitionDrivingAlerts(snapshot?.items.orEmpty())
-                    val urgent = partition.groups.firstOrNull {
-                        it.newest.importance == InboxImportance.HIGH
-                    } ?: return@collect
-                    val newestId = urgent.newest.id
-                    if (newestId == lastAutoSpokenNoticeId) return@collect
-                    if (!autoSpeakThrottle.shouldAudiblyAlert(urgent.conversationKey, System.currentTimeMillis())) {
-                        return@collect
-                    }
-                    lastAutoSpokenNoticeId = newestId
-                    speakSingleGroup(urgent)
+                    maybeSpeakUrgentGroup(config, partition.groups)
                 }
             }
         }
@@ -426,6 +677,8 @@ class IduCarActivity : ComponentActivity() {
     companion object {
         private const val TAG = "IduCar"
         const val EXTRA_LEARN_STEERING_KEY = "com.idupi.app.iducar.LEARN_STEERING_KEY"
+        private const val BRIDGE_POLL_INTERVAL_MS = 3_000L
+        private const val MAX_CONSECUTIVE_AUTH_FAILURES = 3
 
         /** System/volume keys that learning mode must never hijack. */
         private val UNLEARNABLE_KEYS = setOf(

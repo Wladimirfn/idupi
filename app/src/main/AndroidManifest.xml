@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -236,8 +237,34 @@
             android:exported="false"
             android:label="IDUCar"
             android:launchMode="singleTask"
+            android:taskAffinity="com.idupi.app.iducar"
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden" />
+
+        <!-- IDUCar Phase 2: Explicit foreground service hosting the local-only
+             Phone Host bridge when started by the owner in Vehículo. -->
+        <service
+            android:name="com.idupi.app.data.vehicle.bridge.IduCarBridgeService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- IDUCar Phase 2: Optional automotive Home/Car-Dock launcher alias.
+             Disabled by default so standard phones are never prompted with a
+             launcher chooser; enabled explicitly on an AI Box or car screen
+             via Vehículo > Modo Launcher del auto. -->
+        <activity-alias
+            android:name="com.idupi.app.ui.iducar.IduCarLauncherAlias"
+            android:targetActivity="com.idupi.app.ui.iducar.IduCarActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="IDUCar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.CAR_DOCK" />
+            </intent-filter>
+        </activity-alias>
 
         <!-- Offers 1-tap IDUCar launch when the owner's configured vehicle Bluetooth connects. -->
         <receiver

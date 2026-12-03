@@ -49,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.idupi.app.data.vehicle.IduCarBridgeRole
+import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
 import com.idupi.app.data.vehicle.VehicleProfile
 import com.idupi.app.ui.iducar.IduCarActivity
@@ -76,6 +78,11 @@ fun VehicleScreen(
     val state by viewModel.state.collectAsState()
     val installedApps by viewModel.installedApps.collectAsState()
     val bondedBt by viewModel.bondedBluetoothNames.collectAsState()
+    val launcherEnabled by viewModel.launcherEnabled.collectAsState()
+    val bridgeServerStatus by viewModel.bridgeServerStatus.collectAsState()
+    val discoveredHostIp by viewModel.discoveredHostIp.collectAsState()
+    val bridgeFeedback by viewModel.bridgeFeedback.collectAsState()
+    val bridgeBusy by viewModel.bridgeBusy.collectAsState()
     val context = LocalContext.current
     val todayIso = remember { LocalDate.now().toString() }
 
@@ -103,6 +110,21 @@ fun VehicleScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) viewModel.loadDeviceCatalogs(context)
+    }
+
+    val nearbyWifiLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        viewModel.refreshLocalIps()
+    }
+
+    fun requestNearbyWifiIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            nearbyWifiLauncher.launch(Manifest.permission.NEARBY_WIFI_DEVICES)
+        }
     }
 
     fun requestBluetoothConnectIfNeeded() {
@@ -283,6 +305,36 @@ fun VehicleScreen(
                     },
                     onToggleSpeakHigh = viewModel::setSpeakHighAlerts,
                     onToggleDoubleTap = viewModel::setSteeringDoubleTap,
+                )
+            }
+
+            item(key = "iducar-bridge-launcher") {
+                VehicleBridgeCard(
+                    config = state.iduCarConfig,
+                    launcherEnabled = launcherEnabled,
+                    serverStatus = bridgeServerStatus,
+                    discoveredHostIp = discoveredHostIp,
+                    bridgeFeedback = bridgeFeedback,
+                    bridgeBusy = bridgeBusy,
+                    onToggleLauncherMode = { enabled -> viewModel.setLauncherMode(context, enabled) },
+                    onOpenHomeSettings = { IduCarLauncherManager.openHomeLauncherSettings(context) },
+                    onSelectRole = { role ->
+                        if (role != IduCarBridgeRole.STANDALONE) requestNearbyWifiIfNeeded()
+                        viewModel.setBridgeRole(context, role)
+                    },
+                    onStartHostBridge = {
+                        requestNearbyWifiIfNeeded()
+                        viewModel.startHostBridge(context)
+                    },
+                    onStopHostBridge = { viewModel.stopHostBridge(context) },
+                    onRotatePin = { viewModel.rotateBridgePin(context) },
+                    onRefreshIps = viewModel::refreshLocalIps,
+                    onDiscoverPhone = {
+                        requestNearbyWifiIfNeeded()
+                        viewModel.discoverPhoneHost(context)
+                    },
+                    onPairAndTestClient = viewModel::pairAndTestBridgeClient,
+                    onTestPairedClient = viewModel::testPairedBridgeClient,
                 )
             }
 

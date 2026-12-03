@@ -10,11 +10,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idupi.app.IduPiApp
 import com.idupi.app.data.vehicle.CarQuickApp
+import com.idupi.app.data.vehicle.IduCarBridgeRole
+import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.MaintenanceCategory
 import com.idupi.app.data.vehicle.VehicleGarageProvider
 import com.idupi.app.data.vehicle.VehicleGarageRepository
 import com.idupi.app.data.vehicle.VehicleGarageState
 import com.idupi.app.data.vehicle.VehicleProfile
+import com.idupi.app.data.vehicle.bridge.BridgeCallResult
+import com.idupi.app.data.vehicle.bridge.IduCarBridgeClient
+import com.idupi.app.data.vehicle.bridge.IduCarBridgeProtocol
+import com.idupi.app.data.vehicle.bridge.IduCarBridgeServer
+import com.idupi.app.data.vehicle.bridge.IduCarBridgeServerStatus
+import com.idupi.app.data.vehicle.bridge.IduCarBridgeService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,10 +45,28 @@ class VehicleViewModel(
     private val _bondedBluetoothNames = MutableStateFlow<List<String>>(emptyList())
     val bondedBluetoothNames: StateFlow<List<String>> = _bondedBluetoothNames.asStateFlow()
 
+    private val _launcherEnabled = MutableStateFlow(false)
+    val launcherEnabled: StateFlow<Boolean> = _launcherEnabled.asStateFlow()
+
+    val bridgeServerStatus: StateFlow<IduCarBridgeServerStatus> = IduCarBridgeServer.status
+
+    private val _bridgeFeedback = MutableStateFlow<String?>(null)
+    val bridgeFeedback: StateFlow<String?> = _bridgeFeedback.asStateFlow()
+
+    private val _bridgeBusy = MutableStateFlow(false)
+    val bridgeBusy: StateFlow<Boolean> = _bridgeBusy.asStateFlow()
+
+    /** Candidate IPv4 discovered via mDNS awaiting explicit owner confirmation before pairing. */
+    private val _discoveredHostIp = MutableStateFlow<String?>(null)
+    val discoveredHostIp: StateFlow<String?> = _discoveredHostIp.asStateFlow()
+
     fun loadDeviceCatalogs(context: Context = IduPiApp.instance) {
         viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = context.applicationContext
             _installedApps.value = repository.loadInstalledLaunchableApps()
-            _bondedBluetoothNames.value = readBondedBluetoothNames(context.applicationContext)
+            _bondedBluetoothNames.value = readBondedBluetoothNames(appCtx)
+            _launcherEnabled.value = IduCarLauncherManager.isLauncherEnabled(appCtx)
+            IduCarBridgeServer.refreshLocalIps()
         }
     }
 
@@ -137,6 +163,133 @@ class VehicleViewModel(
     fun setSteeringDoubleTap(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateIduCarConfig { it.copy(enableSteeringDoubleTap = enabled) }
+        }
+    }
+
+    fun setLauncherMode(context: Context, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = context.applicationContext
+            val ok = IduCarLauncherManager.setLauncherEnabled(appCtx, enabled)
+            val actual = IduCarLauncherManager.isLauncherEnabled(appCtx)
+            _launcherEnabled.value = actual
+            if (ok) repository.setLauncherModeEnabled(actual)
+        }
+    }
+
+    fun setBridgeRole(context: Context, role: IduCarBridgeRole) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (role != IduCarBridgeRole.PHONE_HOST) {
+                IduCarBridgeService.stop(context.applicationContext)
+            }
+            repository.setBridgeRole(role)
+            _discoveredHostIp.value = null
+            _bridgeFeedback.value = null
+        }
+    }
+
+    fun startHostBridge(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cfg = repository.ensureLoaded().iduCarConfig
+            if (cfg.bridgeRole != IduCarBridgeRole.PHONE_HOST) return@launch
+            if (!IduCarBridgeProtocol.isValidPinFormat(cfg.bridgePin) &&
+                !IduCarBridgeProtocol.isValidSessionToken(cfg.bridgeToken)
+            ) {
+                repository.rotateBridgePin()
+            }
+            IduCarBridgeService.start(context.applicationContext)
+        }
+    }
+
+    fun stopHostBridge(context: Context) {
+        IduCarBridgeService.stop(context.applicationContext)
+    }
+
+    fun rotateBridgePin(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val freshPin = repository.rotateBridgePin()
+            IduCarBridgeServer.updateCredentials(pin = freshPin, token = "")
+            if (IduCarBridgeServer.status.value.running) {
+                IduCarBridgeService.start(context.applicationContext)
+            }
+        }
+    }
+
+    fun refreshLocalIps() {
+        viewModelScope.launch(Dispatchers.IO) {
+            IduCarBridgeServer.refreshLocalIps()
+        }
+    }
+
+    /** M3: discovers a candidate local phone via mDNS without auto-saving or sending credentials. */
+    fun discoverPhoneHost(context: Context) {
+        if (_bridgeBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _bridgeBusy.value = true
+            _bridgeFeedback.value = "Buscando teléfono en red local…"
+            try {
+                val found = IduCarBridgeClient.discoverPhoneHost(context.applicationContext)
+                if (found != null) {
+                    _discoveredHostIp.value = found.hostIp
+                    _bridgeFeedback.value = "Detectado ${found.hostIp}:${found.port}. Verifica que sea tu teléfono, ingresa el PIN y pulsa Emparejar."
+                } else {
+                    _bridgeFeedback.value = "No se encontró el teléfono por mDNS. Ingresa la IP manual del Hotspot/Wi-Fi."
+                }
+            } finally {
+                _bridgeBusy.value = false
+            }
+        }
+    }
+
+    /** Executes one-time challenge-response HMAC pairing and stores the resulting 256-bit token. */
+    fun pairAndTestBridgeClient(hostIp: String, pin: String) {
+        if (_bridgeBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _bridgeBusy.value = true
+            try {
+                val port = repository.state.value.iduCarConfig.bridgePort
+                    .takeIf { IduCarBridgeProtocol.isValidPort(it) }
+                    ?: IduCarBridgeProtocol.DEFAULT_PORT
+                when (val res = IduCarBridgeClient.pair(hostIp, port, pin)) {
+                    is BridgeCallResult.Ok -> {
+                        val paired = res.data
+                        if (IduCarBridgeProtocol.isValidSessionToken(paired.token)) {
+                            repository.setBridgeClientPaired(hostIp, paired.token, port)
+                            _discoveredHostIp.value = null
+                            _bridgeFeedback.value = "Conectado y emparejado con ${paired.deviceName} · v${paired.appVersion}"
+                        } else {
+                            _bridgeFeedback.value = "No se pudo derivar el token seguro de sesión."
+                        }
+                    }
+                    is BridgeCallResult.Error -> {
+                        _bridgeFeedback.value = res.message
+                    }
+                }
+            } finally {
+                _bridgeBusy.value = false
+            }
+        }
+    }
+
+    fun testPairedBridgeClient() {
+        if (_bridgeBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _bridgeBusy.value = true
+            try {
+                val cfg = repository.state.value.iduCarConfig
+                val port = cfg.bridgePort.takeIf { IduCarBridgeProtocol.isValidPort(it) }
+                    ?: IduCarBridgeProtocol.DEFAULT_PORT
+                when (val res = IduCarBridgeClient.ping(cfg.bridgeHostIp, port, cfg.bridgeToken)) {
+                    is BridgeCallResult.Ok -> {
+                        val ping = res.data
+                        _bridgeFeedback.value = "Conectado a ${ping.deviceName} · v${ping.appVersion} · ${ping.openAlertsCount} alertas"
+                    }
+                    is BridgeCallResult.Error -> {
+                        _bridgeFeedback.value = res.message
+                    }
+                }
+            } finally {
+                _bridgeBusy.value = false
+            }
         }
     }
 
