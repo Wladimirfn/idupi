@@ -3,10 +3,12 @@ package com.idupi.app.iducar.projection
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +47,12 @@ import com.idupi.app.ui.iducar.IduCarCockpitHostContent
 import com.idupi.app.ui.iducar.IduCarPlatform
 import com.idupi.app.ui.navigation.AppNavigationIntents
 import com.idupi.app.ui.navigation.Screen
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 /**
  * The car-screen activity for IDUCar's Android Auto PROJECTION mode.
@@ -71,6 +79,8 @@ class IduCarProjectionActivity :
     private val store = ViewModelStore()
 
     private var host: IduCarCockpitHost? = null
+    private var projectionScope: CoroutineScope? = null
+    private var sensors: IduCarProjectionSensors? = null
 
     override val lifecycle: Lifecycle
         get() = lifecycleRegistry
@@ -94,20 +104,29 @@ class IduCarProjectionActivity :
         // being recreated in the middle of a drive.
         setIgnoreConfigChanges(0xFFFFFFFF.toInt())
 
+        // Keep the car screen on while IDUCar is projected.
+        c()?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
         hideCarChrome()
 
+        val scope = createGuardedScope()
+        projectionScope = scope
         val platform = projectionPlatform()
         val created = runCatching {
-            IduCarCockpitHost(this, lifecycleScope, platform)
+            IduCarCockpitHost(this, scope, platform, guardActions = true)
         }
         host = created.getOrNull()
         val started = created.mapCatching { cockpitHost ->
             cockpitHost.setProjectedCarDisplay(true)
+            cockpitHost.setCarNightMode(nightConfigurationOrNull(resources.configuration))
             cockpitHost.start(lifecycle)
             cockpitHost
         }
         started.exceptionOrNull()?.let {
             Log.e(TAG, "IDUCar projection cockpit failed to start", it)
+        }
+        started.getOrNull()?.let { cockpitHost ->
+            sensors = IduCarProjectionSensors(this, cockpitHost).also { it.start() }
         }
 
         val content = ComposeView(this).apply {
@@ -192,6 +211,38 @@ class IduCarProjectionActivity :
         view.setViewTreeViewModelStoreOwner(this)
     }
 
+    /**
+     * Host coroutine scope: child failures are isolated by the SupervisorJob
+     * and delivered to the handler instead of the process's uncaught handler.
+     * The scope is a child of lifecycleScope, so it dies with the activity.
+     */
+    private fun createGuardedScope(): CoroutineScope {
+        val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+            Log.e(TAG, "Uncaught exception in the IDUCar projection host scope", throwable)
+            host?.setStatusBanner("IDUCar: ${throwable.javaClass.simpleName}")
+        }
+        return CoroutineScope(
+            SupervisorJob(lifecycleScope.coroutineContext[Job]) +
+                Dispatchers.Main.immediate +
+                exceptionHandler,
+        )
+    }
+
+    private fun nightConfigurationOrNull(config: Configuration): Boolean? =
+        when (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) {
+            Configuration.UI_MODE_NIGHT_YES -> true
+            Configuration.UI_MODE_NIGHT_NO -> false
+            // Undefined: keep the persisted preference / manual toggle.
+            else -> null
+        }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Android Auto signals the car's day/night through the display
+        // configuration; the host applies it as a non-persisted override.
+        host?.setCarNightMode(nightConfigurationOrNull(newConfig))
+    }
+
     override fun onStart() {
         super.onStart()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
@@ -213,9 +264,13 @@ class IduCarProjectionActivity :
     }
 
     override fun onDestroy() {
+        runCatching { sensors?.stop() }
+        sensors = null
         runCatching { host?.release() }
             .onFailure { Log.w(TAG, "projection host release failed", it) }
         host = null
+        projectionScope?.cancel()
+        projectionScope = null
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         store.clear()
         super.onDestroy()
@@ -227,8 +282,8 @@ class IduCarProjectionActivity :
     }
 
     // The SDK exposes onKeyDown/onKeyUp (not dispatchKeyEvent) on the hosted
-    // activity. Forward both to the shared key handler; T4 will extend the
-    // car-specific ergonomics.
+    // activity. Both actions reach the shared steering-key handler; D-pad
+    // focus/activation itself is handled by Compose.
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
         host?.handleKeyEvent(event) == true || super.onKeyDown(keyCode, event)
 

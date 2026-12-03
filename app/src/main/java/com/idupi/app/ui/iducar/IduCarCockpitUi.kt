@@ -7,9 +7,12 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.util.LruCache
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,8 +59,11 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -133,6 +140,22 @@ internal fun cockpitPalette(nightMode: Boolean): CockpitPalette = if (nightMode)
     )
 }
 
+/**
+ * Visual focus ring for D-pad/rotary navigation. Relies on the focus
+ * interactions emitted by `clickable`/Material buttons; drawing the border in
+ * the same modifier chain keeps it clipped to the control's shape.
+ */
+@Composable
+internal fun Modifier.carFocusRing(
+    interactionSource: MutableInteractionSource,
+    shape: Shape,
+    color: Color,
+    width: Dp = 2.dp,
+): Modifier {
+    val focused by interactionSource.collectIsFocusedAsState()
+    return if (focused) border(width, color, shape) else this
+}
+
 @Composable
 internal fun IduCarCockpitScreen(
     garage: VehicleGarageState,
@@ -142,6 +165,7 @@ internal fun IduCarCockpitScreen(
     bridgeStatusLabel: String?,
     bridgeConnected: Boolean,
     projectedCarDisplay: Boolean,
+    drivingState: IduCarDrivingState,
     launcherEnabled: Boolean,
     installedApps: List<CarQuickApp>,
     voiceState: CockpitVoiceState,
@@ -183,6 +207,15 @@ internal fun IduCarCockpitScreen(
             ?: MaintenanceStatus.OK
     }
 
+    // Give the D-pad/rotary a starting point on the car surface. The phone
+    // keeps its previous behaviour (no forced focus).
+    val initialFocus = remember { FocusRequester() }
+    LaunchedEffect(projectedCarDisplay) {
+        if (projectedCarDisplay) {
+            runCatching { initialFocus.requestFocus() }
+        }
+    }
+
     var clockText by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -205,6 +238,7 @@ internal fun IduCarCockpitScreen(
                     quickApps = if (projectedCarDisplay) emptyList() else garage.iduCarConfig.quickApps,
                     projectedCarDisplay = projectedCarDisplay,
                     compact = compactHeight || compactWidth,
+                    initialFocusRequester = initialFocus,
                     onSelectTab = onSelectTab,
                     onLaunchQuickApp = onLaunchQuickApp,
                 )
@@ -225,6 +259,7 @@ internal fun IduCarCockpitScreen(
                         bridgeStatusLabel = bridgeStatusLabel,
                         bridgeConnected = bridgeConnected,
                         projectedCarDisplay = projectedCarDisplay,
+                        drivingState = drivingState,
                         learningSteeringKey = learningSteeringKey,
                         compact = compactWidth,
                         onToggleLearnKey = onToggleLearnKey,
@@ -270,6 +305,7 @@ internal fun IduCarCockpitScreen(
                                 isRecording = isRecording,
                                 replyTarget = replyTarget,
                                 compact = compactHeight || compactWidth,
+                                projectedCarDisplay = projectedCarDisplay,
                                 onOrbClick = onVoiceOrbClick,
                                 onReadSummary = onReadSummary,
                                 onToggleRecorder = onToggleRecorder,
@@ -284,6 +320,7 @@ internal fun IduCarCockpitScreen(
                                 remoteReplyableKeys = remoteReplyableKeys,
                                 filteredNoiseCount = filteredNoiseCount,
                                 compact = compactHeight || compactWidth,
+                                projectedCarDisplay = projectedCarDisplay,
                                 onReadAlert = onReadAlert,
                                 onVoiceReplyAlert = onVoiceReplyAlert,
                                 onDismissAlert = onDismissAlert,
@@ -325,6 +362,7 @@ internal fun IduCarCockpitScreen(
                             remoteReplyableKeys = remoteReplyableKeys,
                             filteredNoiseCount = filteredNoiseCount,
                             compact = false,
+                            projectedCarDisplay = projectedCarDisplay,
                             onReadAlert = onReadAlert,
                             onVoiceReplyAlert = onVoiceReplyAlert,
                             onDismissAlert = onDismissAlert,
@@ -338,6 +376,7 @@ internal fun IduCarCockpitScreen(
                             palette = palette,
                             devices = homeDevices,
                             feedback = homeFeedback,
+                            projectedCarDisplay = projectedCarDisplay,
                             onRunAction = onRunLanAction,
                         )
                     }
@@ -355,11 +394,12 @@ private fun CockpitLeftRail(
     quickApps: List<CarQuickApp>,
     projectedCarDisplay: Boolean,
     compact: Boolean,
+    initialFocusRequester: FocusRequester?,
     onSelectTab: (CockpitTab) -> Unit,
     onLaunchQuickApp: (CarQuickApp) -> Unit,
 ) {
     val context = LocalContext.current
-    val buttonSize = if (compact) 48.dp else 56.dp
+    val buttonSize = if (projectedCarDisplay) 56.dp else if (compact) 48.dp else 56.dp
     Column(
         modifier = Modifier
             .width(if (compact) 68.dp else 80.dp)
@@ -371,7 +411,7 @@ private fun CockpitLeftRail(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        RailNavButton(Icons.Default.Mic, "Voz", activeTab == CockpitTab.COCKPIT, palette, buttonSize) {
+        RailNavButton(Icons.Default.Mic, "Voz", activeTab == CockpitTab.COCKPIT, palette, buttonSize, focusRequester = initialFocusRequester) {
             onSelectTab(CockpitTab.COCKPIT)
         }
         RailNavButton(Icons.Default.Public, "Web", activeTab == CockpitTab.WEB, palette, buttonSize) {
@@ -444,16 +484,25 @@ private fun RailNavButton(
     palette: CockpitPalette,
     size: Dp,
     badgeCount: Int = 0,
+    focusRequester: FocusRequester? = null,
     onClick: () -> Unit,
 ) {
     val bg = if (selected) palette.accent else palette.surfaceElevated
     val fg = if (selected) Color.White else palette.textSecondary
+    val shape = RoundedCornerShape(16.dp)
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .size(size)
-            .clip(RoundedCornerShape(16.dp))
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .clip(shape)
             .background(bg)
-            .clickable(onClick = onClick),
+            .then(Modifier.carFocusRing(interaction, shape, palette.accentSecondary))
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -483,6 +532,7 @@ private fun CockpitTopBar(
     bridgeStatusLabel: String?,
     bridgeConnected: Boolean,
     projectedCarDisplay: Boolean,
+    drivingState: IduCarDrivingState,
     learningSteeringKey: Boolean,
     compact: Boolean,
     onToggleLearnKey: () -> Unit,
@@ -532,7 +582,32 @@ private fun CockpitTopBar(
             )
         }
 
-        if (projectedCarDisplay) {
+        val drivingLabel = when (drivingState) {
+            IduCarDrivingState.Parked -> "Estacionado"
+            is IduCarDrivingState.Moving -> drivingState.speedKmh?.let { "En movimiento · $it km/h" } ?: "En movimiento"
+            IduCarDrivingState.Unknown -> null
+        }
+        if (projectedCarDisplay && drivingLabel != null) {
+            val pillColor = if (drivingState is IduCarDrivingState.Moving) palette.warning else palette.success
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(pillColor.copy(alpha = 0.16f))
+                    .border(1.dp, pillColor.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = if (compact) 7.dp else 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(pillColor))
+                Text(
+                    text = drivingLabel,
+                    color = palette.textPrimary,
+                    fontSize = if (compact) 11.sp else 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        } else if (projectedCarDisplay) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(14.dp))
@@ -573,10 +648,16 @@ private fun CockpitTopBar(
             }
         }
 
+        val learnShape = RoundedCornerShape(12.dp)
+        val learnInteraction = remember { MutableInteractionSource() }
         OutlinedButton(
             onClick = onToggleLearnKey,
-            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .then(if (projectedCarDisplay) Modifier.heightIn(min = 56.dp) else Modifier)
+                .then(Modifier.carFocusRing(learnInteraction, learnShape, palette.accentSecondary)),
+            shape = learnShape,
             contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 12.dp, vertical = 4.dp),
+            interactionSource = learnInteraction,
         ) {
             Icon(
                 Icons.Default.KeyboardVoice,
@@ -595,10 +676,17 @@ private fun CockpitTopBar(
             }
         }
 
-        val btnSize = if (compact) 38.dp else 44.dp
+        val btnSize = if (projectedCarDisplay) 56.dp else if (compact) 38.dp else 44.dp
+        val actionShape = RoundedCornerShape(12.dp)
+        val nightInteraction = remember { MutableInteractionSource() }
         IconButton(
             onClick = onToggleNightMode,
-            modifier = Modifier.size(btnSize).clip(RoundedCornerShape(12.dp)).background(palette.surface),
+            modifier = Modifier
+                .size(btnSize)
+                .clip(actionShape)
+                .background(palette.surface)
+                .then(Modifier.carFocusRing(nightInteraction, actionShape, palette.accentSecondary)),
+            interactionSource = nightInteraction,
         ) {
             Icon(
                 if (config.nightMode) Icons.Default.LightMode else Icons.Default.DarkMode,
@@ -607,12 +695,15 @@ private fun CockpitTopBar(
             )
         }
 
+        val exitInteraction = remember { MutableInteractionSource() }
         IconButton(
             onClick = onExit,
             modifier = Modifier
                 .size(btnSize)
-                .clip(RoundedCornerShape(12.dp))
-                .background(palette.danger.copy(alpha = 0.16f)),
+                .clip(actionShape)
+                .background(palette.danger.copy(alpha = 0.16f))
+                .then(Modifier.carFocusRing(exitInteraction, actionShape, palette.danger)),
+            interactionSource = exitInteraction,
         ) {
             Icon(Icons.Default.Close, contentDescription = "Salir de IDUCar", tint = palette.danger)
         }

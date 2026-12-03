@@ -76,6 +76,7 @@ internal class IduCarCockpitHost(
     private val context: Context,
     private val scope: CoroutineScope,
     val platform: IduCarPlatform,
+    private val guardActions: Boolean = false,
 ) {
 
     data class RemoteBridgeSnapshot(
@@ -110,6 +111,11 @@ internal class IduCarCockpitHost(
     val launcherEnabled: StateFlow<Boolean> = _launcherEnabled
     private val _projectedCarDisplay = MutableStateFlow(false)
     val projectedCarDisplay: StateFlow<Boolean> = _projectedCarDisplay
+    private val _drivingState = MutableStateFlow<IduCarDrivingState>(IduCarDrivingState.Unknown)
+    val drivingState: StateFlow<IduCarDrivingState> = _drivingState
+    private val _carNightMode = MutableStateFlow<Boolean?>(null)
+    val carNightMode: StateFlow<Boolean?> = _carNightMode
+    private var drivingSignals = IduCarDrivingSignals()
 
     val garageState: StateFlow<VehicleGarageState> = garageRepo.state
 
@@ -187,6 +193,65 @@ internal class IduCarCockpitHost(
 
     fun refreshLauncherEnabled() {
         _launcherEnabled.value = IduCarLauncherManager.isLauncherEnabled(context)
+    }
+
+    // --- Driving state (T4b) -------------------------------------------------
+
+    /** Car parking-brake sensor; null means the car reported no value. */
+    fun updateParkingBrake(engaged: Boolean?) {
+        drivingSignals = drivingSignals.copy(parkingBrakeEngaged = engaged)
+        recomputeDrivingState()
+    }
+
+    fun updateGear(gear: IduCarGear) {
+        drivingSignals = drivingSignals.copy(gear = gear)
+        recomputeDrivingState()
+    }
+
+    /** Car speed in km/h (the SDK reports m/s; the sensor source converts). */
+    fun updateCarSpeedKmh(speedKmh: Float?) {
+        drivingSignals = drivingSignals.copy(carSpeedKmh = speedKmh)
+        recomputeDrivingState()
+    }
+
+    /** Phone GPS fallback speed in km/h; only fed while the projection runs. */
+    fun updateGpsSpeedKmh(speedKmh: Float?) {
+        drivingSignals = drivingSignals.copy(gpsSpeedKmh = speedKmh)
+        recomputeDrivingState()
+    }
+
+    /** Android Auto DRIVING_STATUS bitmask; null means not reported. */
+    fun updateDriveRestrictions(restrictions: Int?) {
+        drivingSignals = drivingSignals.copy(driveRestrictions = restrictions)
+        recomputeDrivingState()
+    }
+
+    /** Day/night reported by the car; null keeps the persisted configuration. */
+    fun setCarNightMode(night: Boolean?) {
+        _carNightMode.value = night
+    }
+
+    private fun recomputeDrivingState() {
+        _drivingState.value = DrivingStatePolicy.reduce(drivingSignals)
+    }
+
+    /**
+     * Runs a UI callback from the cockpit. The projection sets [guardActions]
+     * so a synchronous throw becomes a logged status-banner message instead of
+     * reaching the Compose key/pointer dispatch (which would kill the process).
+     * The phone keeps the previous fail-fast behaviour.
+     */
+    fun runAction(label: String, action: () -> Unit) {
+        if (!guardActions) {
+            action()
+            return
+        }
+        try {
+            action()
+        } catch (t: Throwable) {
+            Log.e(TAG, "cockpit action failed: $label", t)
+            _statusBanner.value = "IDUCar: error en $label"
+        }
     }
 
     fun selectTab(tab: CockpitTab) {
@@ -663,9 +728,20 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     val hostStatus by IduCarBridgeServer.status.collectAsState()
     val isLauncher by host.launcherEnabled.collectAsState()
     val isProjected by host.projectedCarDisplay.collectAsState()
+    val driving by host.drivingState.collectAsState()
+    val carNight by host.carNightMode.collectAsState()
     val recording by OfflineVoiceRecorder.isRecording.collectAsState()
     val emptyNotices = remember { MutableStateFlow<InboxLocalNoticeState?>(null) }
     val noticesState by (InboxLocalNoticesProvider.getOrNull()?.state ?: emptyNotices).collectAsState()
+
+    // The car's day/night overrides the persisted preference while projected;
+    // copying the garage keeps the palette code (and the toggle icon) honest
+    // without writing the car's transient mode into the stored config.
+    val effectiveGarage = remember(garage, carNight) {
+        val night = carNight
+        if (night == null) garage
+        else garage.copy(iduCarConfig = garage.iduCarConfig.copy(nightMode = night))
+    }
 
     val localPartition = remember(noticesState?.revision, noticesState?.items) {
         CarAudioPolicy.partitionDrivingAlerts(noticesState?.items.orEmpty())
@@ -686,13 +762,14 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     }
 
     IduCarCockpitScreen(
-        garage = garage,
+        garage = effectiveGarage,
         groups = activeGroups,
         remoteReplyableKeys = remoteReplyableKeys,
         filteredNoiseCount = activeNoiseCount,
         bridgeStatusLabel = bridgeLabel,
         bridgeConnected = bridgeConnected,
         projectedCarDisplay = isProjected,
+        drivingState = driving,
         launcherEnabled = isLauncher,
         installedApps = allApps,
         voiceState = vState,
@@ -704,30 +781,32 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         replyTarget = replyTarget,
         homeDevices = lanList,
         homeFeedback = homeMsg,
-        onSelectTab = host::selectTab,
+        onSelectTab = { selected -> host.runAction("seleccionar pestaña") { host.selectTab(selected) } },
         onVoiceOrbClick = {
-            when (vState) {
-                CockpitVoiceState.LISTENING -> host.stopListening()
-                CockpitVoiceState.SPEAKING -> host.stopSpeaking()
-                else -> host.requestVoiceCapture(reply = null)
+            host.runAction("voz") {
+                when (vState) {
+                    CockpitVoiceState.LISTENING -> host.stopListening()
+                    CockpitVoiceState.SPEAKING -> host.stopSpeaking()
+                    else -> host.requestVoiceCapture(reply = null)
+                }
             }
         },
-        onReadSummary = host::runAlertsBriefing,
-        onToggleRecorder = host::toggleRecorder,
-        onVehicleStatus = host::speakVehicleBriefing,
-        onReadAlert = host::speakSingleGroup,
-        onVoiceReplyAlert = host::requestVoiceReply,
-        onDismissAlert = host::dismissGroup,
-        onDismissAllAlerts = host::dismissAllAlerts,
-        onLaunchQuickApp = host::launchQuickApp,
-        onTogglePinApp = host::togglePinApp,
-        onRefreshApps = host::refreshInstalledApps,
-        onOpenMainApp = { host.platform.openMainApp() },
-        onOpenAndroidSettings = { host.platform.openAndroidSettings() },
-        onOpenHomeSettings = { host.platform.openHomeSettings() },
-        onToggleLearnKey = host::toggleLearnKey,
-        onToggleNightMode = host::toggleNightMode,
-        onRunLanAction = host::executeHomeAction,
-        onExit = { host.platform.exit() },
+        onReadSummary = { host.runAction("resumen de alertas") { host.runAlertsBriefing() } },
+        onToggleRecorder = { host.runAction("grabadora") { host.toggleRecorder() } },
+        onVehicleStatus = { host.runAction("estado del vehículo") { host.speakVehicleBriefing() } },
+        onReadAlert = { group -> host.runAction("leer alerta") { host.speakSingleGroup(group) } },
+        onVoiceReplyAlert = { group -> host.runAction("responder alerta") { host.requestVoiceReply(group) } },
+        onDismissAlert = { group -> host.runAction("descartar alerta") { host.dismissGroup(group) } },
+        onDismissAllAlerts = { host.runAction("limpiar alertas") { host.dismissAllAlerts() } },
+        onLaunchQuickApp = { app -> host.runAction("abrir app") { host.launchQuickApp(app) } },
+        onTogglePinApp = { app -> host.runAction("fijar app") { host.togglePinApp(app) } },
+        onRefreshApps = { host.runAction("actualizar apps") { host.refreshInstalledApps() } },
+        onOpenMainApp = { host.runAction("abrir IDUPI") { host.platform.openMainApp() } },
+        onOpenAndroidSettings = { host.runAction("abrir ajustes") { host.platform.openAndroidSettings() } },
+        onOpenHomeSettings = { host.runAction("ajustes del launcher") { host.platform.openHomeSettings() } },
+        onToggleLearnKey = { host.runAction("aprendizaje del volante") { host.toggleLearnKey() } },
+        onToggleNightMode = { host.runAction("día o noche") { host.toggleNightMode() } },
+        onRunLanAction = { device, action -> host.runAction("acción del hogar") { host.executeHomeAction(device, action) } },
+        onExit = { host.runAction("salir") { host.platform.exit() } },
     )
 }

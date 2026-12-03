@@ -9,6 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +53,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,6 +81,7 @@ internal fun VoiceCoreStage(
     isRecording: Boolean,
     replyTarget: PendingVoiceReply?,
     compact: Boolean,
+    projectedCarDisplay: Boolean,
     onOrbClick: () -> Unit,
     onReadSummary: () -> Unit,
     onToggleRecorder: () -> Unit,
@@ -125,6 +130,7 @@ internal fun VoiceCoreStage(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
             ) {
+                val orbInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
                         .size(if (compact) 92.dp else 124.dp)
@@ -132,7 +138,12 @@ internal fun VoiceCoreStage(
                         .clip(CircleShape)
                         .background(Brush.radialGradient(listOf(orbColor, orbColor.copy(alpha = 0.35f))))
                         .border(2.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                        .clickable(onClick = onOrbClick),
+                        .then(Modifier.carFocusRing(orbInteraction, CircleShape, palette.accentSecondary, width = 3.dp))
+                        .clickable(
+                            interactionSource = orbInteraction,
+                            indication = LocalIndication.current,
+                            onClick = onOrbClick,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -191,6 +202,7 @@ internal fun VoiceCoreStage(
                     containerColor = palette.accent.copy(alpha = 0.2f),
                     contentColor = palette.textPrimary,
                     compact = compact,
+                    projectedCarDisplay = projectedCarDisplay,
                     onClick = onReadSummary,
                 )
                 CockpitActionPill(
@@ -200,6 +212,7 @@ internal fun VoiceCoreStage(
                     containerColor = if (isRecording) palette.danger else palette.surfaceElevated,
                     contentColor = if (isRecording) Color.White else palette.textPrimary,
                     compact = compact,
+                    projectedCarDisplay = projectedCarDisplay,
                     onClick = onToggleRecorder,
                 )
                 CockpitActionPill(
@@ -209,6 +222,7 @@ internal fun VoiceCoreStage(
                     containerColor = palette.surfaceElevated,
                     contentColor = palette.textPrimary,
                     compact = compact,
+                    projectedCarDisplay = projectedCarDisplay,
                     onClick = onVehicleStatus,
                 )
             }
@@ -224,14 +238,22 @@ private fun CockpitActionPill(
     containerColor: Color,
     contentColor: Color,
     compact: Boolean,
+    projectedCarDisplay: Boolean,
     onClick: () -> Unit,
 ) {
+    val shape = RoundedCornerShape(14.dp)
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
-            .height(if (compact) 44.dp else 50.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .height(if (projectedCarDisplay) 56.dp else if (compact) 44.dp else 50.dp)
+            .clip(shape)
             .background(containerColor)
-            .clickable(onClick = onClick)
+            .then(Modifier.carFocusRing(interaction, shape, contentColor))
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            )
             .padding(horizontal = if (compact) 6.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -258,6 +280,7 @@ internal fun AlertsPanel(
     remoteReplyableKeys: Set<String>?,
     filteredNoiseCount: Int,
     compact: Boolean,
+    projectedCarDisplay: Boolean,
     onReadAlert: (CarAlertGroup) -> Unit,
     onVoiceReplyAlert: (CarAlertGroup) -> Unit,
     onDismissAlert: (CarAlertGroup) -> Unit,
@@ -291,10 +314,16 @@ internal fun AlertsPanel(
                     }
                 }
                 if (groups.isNotEmpty()) {
+                    val clearShape = RoundedCornerShape(12.dp)
+                    val clearInteraction = remember { MutableInteractionSource() }
                     OutlinedButton(
                         onClick = onDismissAll,
-                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .then(if (projectedCarDisplay) Modifier.heightIn(min = 56.dp) else Modifier)
+                            .then(Modifier.carFocusRing(clearInteraction, clearShape, palette.accentSecondary)),
+                        shape = clearShape,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        interactionSource = clearInteraction,
                     ) {
                         Text("Limpiar", color = palette.textSecondary, fontSize = 12.sp)
                     }
@@ -324,6 +353,7 @@ internal fun AlertsPanel(
                             palette = palette,
                             canReply = canReply,
                             compact = compact,
+                            projectedCarDisplay = projectedCarDisplay,
                             onRead = { onReadAlert(group) },
                             onReply = { onVoiceReplyAlert(group) },
                             onDismiss = { onDismissAlert(group) },
@@ -341,6 +371,7 @@ private fun DrivingAlertCard(
     palette: CockpitPalette,
     canReply: Boolean,
     compact: Boolean,
+    projectedCarDisplay: Boolean,
     onRead: () -> Unit,
     onReply: () -> Unit,
     onDismiss: () -> Unit,
@@ -388,24 +419,36 @@ private fun DrivingAlertCard(
             overflow = TextOverflow.Ellipsis,
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val readShape = RoundedCornerShape(12.dp)
+            val readInteraction = remember { MutableInteractionSource() }
             Button(
                 onClick = onRead,
-                shape = RoundedCornerShape(12.dp),
+                shape = readShape,
                 contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 12.dp, vertical = 6.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.White),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .then(if (projectedCarDisplay) Modifier.heightIn(min = 56.dp) else Modifier)
+                    .then(Modifier.carFocusRing(readInteraction, readShape, palette.accentSecondary)),
+                interactionSource = readInteraction,
             ) {
                 Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("Leer", fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
             if (canReply) {
+                val replyShape = RoundedCornerShape(12.dp)
+                val replyInteraction = remember { MutableInteractionSource() }
                 Button(
                     onClick = onReply,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = replyShape,
                     contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 12.dp, vertical = 6.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = palette.success, contentColor = Color.White),
-                    modifier = Modifier.weight(1.1f),
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .then(if (projectedCarDisplay) Modifier.heightIn(min = 56.dp) else Modifier)
+                        .then(Modifier.carFocusRing(replyInteraction, replyShape, palette.accentSecondary)),
+                    interactionSource = replyInteraction,
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -418,9 +461,16 @@ private fun DrivingAlertCard(
                     )
                 }
             }
+            val dismissShape = RoundedCornerShape(12.dp)
+            val dismissInteraction = remember { MutableInteractionSource() }
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(if (compact) 38.dp else 44.dp).clip(RoundedCornerShape(12.dp)).background(palette.surface),
+                modifier = Modifier
+                    .size(if (projectedCarDisplay) 56.dp else if (compact) 38.dp else 44.dp)
+                    .clip(dismissShape)
+                    .background(palette.surface)
+                    .then(Modifier.carFocusRing(dismissInteraction, dismissShape, palette.accentSecondary)),
+                interactionSource = dismissInteraction,
             ) {
                 Icon(Icons.Default.Check, contentDescription = "Descartar", tint = palette.textSecondary)
             }
@@ -434,6 +484,7 @@ internal fun CarHomeControlPanel(
     palette: CockpitPalette,
     devices: List<LanDevice>,
     feedback: String?,
+    projectedCarDisplay: Boolean,
     onRunAction: (LanDevice, LanAction) -> Unit,
 ) {
     Card(
@@ -502,11 +553,17 @@ internal fun CarHomeControlPanel(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if ("power_on" in device.capabilities) {
+                                    val onShape = RoundedCornerShape(12.dp)
+                                    val onInteraction = remember { MutableInteractionSource() }
                                     Button(
                                         onClick = { onRunAction(device, LanAction.PowerOn) },
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = onShape,
                                         colors = ButtonDefaults.buttonColors(containerColor = palette.success, contentColor = Color.White),
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .then(if (projectedCarDisplay) Modifier.heightIn(min = 56.dp) else Modifier)
+                                            .then(Modifier.carFocusRing(onInteraction, onShape, palette.accentSecondary)),
+                                        interactionSource = onInteraction,
                                     ) {
                                         Icon(Icons.Default.Power, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
@@ -514,11 +571,17 @@ internal fun CarHomeControlPanel(
                                     }
                                 }
                                 if ("power_off" in device.capabilities) {
+                                    val offShape = RoundedCornerShape(12.dp)
+                                    val offInteraction = remember { MutableInteractionSource() }
                                     Button(
                                         onClick = { onRunAction(device, LanAction.PowerOff) },
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = offShape,
                                         colors = ButtonDefaults.buttonColors(containerColor = palette.surface, contentColor = palette.textPrimary),
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .then(if (projectedCarDisplay) Modifier.heightIn(min = 56.dp) else Modifier)
+                                            .then(Modifier.carFocusRing(offInteraction, offShape, palette.accentSecondary)),
+                                        interactionSource = offInteraction,
                                     ) {
                                         Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(4.dp))

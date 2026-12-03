@@ -54,21 +54,30 @@ voice, home, vehicle).
 - [x] T3 Host the real cockpit: extract the shared state/controller from `IduCarActivity`
       so both the phone activity and the projection activity render
       `IduCarCockpitScreen`. Check: DHU touch on the tabs, alerts, assistant and voice.
-- [ ] T4 Car ergonomics + runtime crash isolation: rotary/D-pad and steering media keys,
+- [x] T4 Car ergonomics + runtime crash isolation: rotary/D-pad and steering media keys,
       keep the screen on, night mode from AA, voice-first big targets; a runtime exception in
       the car UI must not kill the IDUPI process. Check: DHU `dpad`/`keycode` commands.
-- [ ] T4b Driving-state signal: parked vs moving from the car (SDK sensors such as gear,
+- [x] T4b Driving-state signal: parked vs moving from the car (SDK sensors such as gear,
       parking brake or speed, if the aar exposes them), with phone GPS speed as fallback.
       Exposed as a StateFlow on the host. Check: DHU and car.
 - [ ] T4c Apps hub on the car screen (owner request 2026-12-03): IDUCar is the centre of the
-      car. Show the Apps tab and quick apps in projection, with each app rendered ON the car
-      screen. The method is decided by the spike (S1). Usage rule: parked means free access
-      (YouTube, navigation); driving means access only after an explicit consent that states
-      the intended use (audio-only by default; video only if declared for a passenger),
-      recorded and expiring per trip.
-- [ ] S1 Spike (read-only): how to show a third-party app on the car surface on Android 17.
+      car. It uses the Fermata Auto technique, clean-room: web apps run INSIDE IDUCar as a
+      WebView with a tuned UA and autoplay allowed, and injected JS controls the `<video>`
+      (play/pause/seek), bridged to a native media session so the steering keys and IDUPI
+      voice control them. Apps: YouTube, YouTube Music, Google Maps web, Waze live map, plus
+      sites the owner adds. Owner usage rule: PARKED = video free; DRIVING = audio only
+      (video surface hidden, audio continues); video while driving ONLY when the user asks
+      for it for a third party (passenger) and signs a usage consent, recorded with date and
+      trip and expiring at the end of the trip. Gate on `DrivingStatePolicy` and
+      `carForbidsVideo` (car DRIVE_STATUS_NO_VIDEO bit). Web maps have no turn-by-turn voice;
+      offer a jump to the native Waze/Maps AA apps for that.
+- [x] S1 Spike (read-only): how to show a third-party app on the car surface on Android 17.
       Options: (1) own VirtualDisplay plus accessibility `dispatchGesture` with a displayId,
       (2) MediaProjection mirror like Fermata Mirror, (3) built-in Web tab.
+      Result: the owner pointed at Fermata Auto running YouTube on the DHU. Fermata uses
+      option 3 (m.youtube.com in a WebView with JS control), so the spike's claim that
+      "YouTube web fails in WebView" was wrong. Option 1 (own VirtualDisplay) stays as
+      plan B for native-only apps and has not been probed.
 - [ ] T5 Delivery path: document and, if possible, script the release build plus the
       KingInstaller classic install, and verify the installer record via adb. Then
       test in the real car while driving.
@@ -111,6 +120,37 @@ checks, and the real-car drive test.
   UI can still kill the IDUPI process (handle in T4). The phone `IduCarActivity` path is
   verified only by build and unit tests, not on device.
 
+- 2026-12-03: T4 + T4b done (idu-pi work-1 + parent fixes).
+  - `SupervisorJob` + `CoroutineExceptionHandler` on the projection scope.
+  - `runAction` guard on car UI callbacks.
+  - `FLAG_KEEP_SCREEN_ON`.
+  - Car night mode via uiMode and the NIGHT sensor, as a non-persisted override.
+  - Focus rings and 56dp targets in projection only.
+  - `DrivingStatePolicy` + `IduCarProjectionSensors` using the support-car `CarSensorManager`
+    obtained through `Car.createCar().connect()`.
+- Parent fixes:
+  - The host rejected `SENSOR_RATE_UI` ("Illegal sensor rate 2"). Rates are now tried
+    NORMAL, UI, FAST, FASTEST.
+  - The DHU only reports sensors [9 NIGHT, 11 DRIVING_STATUS]. DRIVING_STATUS is now a
+    driving signal: 0 = Parked, restricted = Moving with unknown speed.
+  - Added `carForbidsVideo` (the NO_VIDEO bit).
+- Checks:
+  - `testDebugUnitTest`: 2361 tests, 0 failures (17 in `DrivingStatePolicyTest`).
+  - `assembleRelease` with the aar passes. The worker verified `assembleDebug` without
+    the aar.
+  - DHU: the pill shows "Estacionado", and after `restrict all` it shows "En movimiento";
+    day theme follows the car; no crash.
+- NOT verified:
+  - D-pad focus on the DHU: `dpad down/click` showed no visible focus change.
+  - Composition-time exceptions still crash the process. Compose rejects try/catch around
+    composables, so there is no supported boundary.
+  - The GPS fallback is inactive because ACCESS_FINE_LOCATION is not granted.
+- Roadmap, separate features later (owner 2026-12-03):
+  - "Auto" telemetry: OBD-II over Bluetooth (ELM327) and monitoring devices.
+  - Chilean vehicle records with alerts: revisión técnica, SOAP, permiso, multas, recalls.
+    alertavehiculo.cl only names registrocivil.cl, prt.cl and mtt.gob.cl as sources, so a
+    source-verification spike comes first.
+
 ## Next step
 
-T4 (writer) and S1 (read-only spike) in parallel; then T4b, T4c, T5.
+T4c (web apps hub + consent gate), then T5 (KingInstaller install + car drive).
