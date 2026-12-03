@@ -296,8 +296,10 @@ internal fun IduCarConfigCard(
                             nightMode = false,
                             speedKmh = 0f,
                             health = IduCarCarHealth(),
-                            palette = cockpitPalette(nightMode = false),
+                            palette = cockpitPalette(nightMode = false).copy(surface = SlateCard),
                             modifier = Modifier.fillMaxSize(),
+                            loadingText = "Cargando modelo…",
+                            failedText = "No se pudo mostrar el modelo",
                         )
                         val credit = listOfNotNull(
                             carModelAuthor.takeIf { it.isNotBlank() },

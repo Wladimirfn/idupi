@@ -20,8 +20,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +36,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -61,6 +67,8 @@ import com.google.android.filament.gltfio.UbershaderProvider
 import com.idupi.app.data.vehicle.IduCarCarHealth
 import com.idupi.app.data.vehicle.IduCarCarSeverity
 import com.idupi.app.data.vehicle.IduCarCarZone
+import com.idupi.app.data.vehicle.IduCarGlbValidation
+import com.idupi.app.data.vehicle.IduCarGlbValidator
 import com.idupi.app.ui.iducar.CockpitPalette
 import java.io.File
 import java.nio.ByteBuffer
@@ -69,6 +77,7 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -101,6 +110,8 @@ internal fun IduCarModelView(
     health: IduCarCarHealth,
     palette: CockpitPalette,
     modifier: Modifier = Modifier,
+    loadingText: String? = null,
+    failedText: String? = null,
     fallback: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -132,16 +143,49 @@ internal fun IduCarModelView(
                 .fillMaxSize()
                 .alpha(if (state is IduCarModelState.Ready) 1f else 0f),
         )
-        if (state !is IduCarModelState.Ready) {
-            fallback()
-        } else {
-            IduCarAlertMarkers(
+        when (val current = state) {
+            IduCarModelState.Ready -> IduCarAlertMarkers(
                 anchors = anchors,
                 health = health,
                 palette = palette,
                 modifier = Modifier.fillMaxSize(),
             )
+            IduCarModelState.Loading -> {
+                val text = loadingText
+                if (text != null) {
+                    ModelStatusText(text, palette)
+                } else {
+                    fallback()
+                }
+            }
+            IduCarModelState.Failed -> {
+                val text = failedText
+                if (text != null) {
+                    ModelStatusText(text, palette)
+                } else {
+                    fallback()
+                }
+            }
         }
+    }
+}
+
+/** Opaque enough to cover the SurfaceView hole while there is no frame yet. */
+@Composable
+private fun ModelStatusText(text: String, palette: CockpitPalette) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.surface),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = palette.textSecondary,
+            fontSize = 11.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
     }
 }
 
@@ -240,7 +284,7 @@ internal class IduCarModelController(
         started = true
         if (!supportsGles3(context)) {
             Log.w(TAG, "GLES3 is not advertised; using the Canvas fallback")
-            _state.value = IduCarModelState.Failed
+            setState(IduCarModelState.Failed)
             return
         }
         val view = if (projected) {
@@ -357,22 +401,30 @@ internal class IduCarModelController(
             // Engine.create() otherwise fails with "No implementation found".
             com.google.android.filament.Filament.init()
             com.google.android.filament.gltfio.Gltfio.init()
-            val created = Engine.create()
+            // GLES is the best-tested backend for this renderer; fall back to
+            // Filament's default only if OpenGL is unavailable.
+            val created = runCatching {
+                Engine.create(Engine.Backend.OPENGL)
+            }.getOrElse {
+                Log.w(TAG, "OpenGL backend unavailable; trying the default", it)
+                Engine.create()
+            }
             engine = created
             renderer = created.createRenderer()
             val scene = created.createScene()
             this.scene = scene
             val view = created.createView()
             this.view = view
+            view.scene = scene
             val cameraEntity = EntityManager.get().create()
             val camera = created.createCamera(cameraEntity)
             this.camera = camera
-            camera.setExposure(16f, 1f / 125f, 100f)
+            camera.setExposure(16f, 1f / 400f, 100f)
             view.camera = camera
             view.antiAliasing = View.AntiAliasing.FXAA
             val bloom = View.BloomOptions()
             bloom.enabled = true
-            bloom.strength = 0.15f
+            bloom.strength = 0.04f
             bloom.threshold = true
             view.bloomOptions = bloom
             view.renderQuality = View.RenderQuality().apply {
@@ -384,7 +436,7 @@ internal class IduCarModelController(
             sunEntity = EntityManager.get().create()
             LightManager.Builder(LightManager.Type.DIRECTIONAL)
                 .color(1f, 0.97f, 0.92f)
-                .intensity(90_000f)
+                .intensity(55_000f)
                 .direction(-0.35f, -1f, -0.45f)
                 .castShadows(false)
                 .build(created, sunEntity)
@@ -423,7 +475,7 @@ internal class IduCarModelController(
         val faces = 6
         repeat(faces) {
             val pixel = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
-            pixel.put(0x7A.toByte()).put(0x7E.toByte()).put(0x86.toByte()).put(0xFF.toByte())
+            pixel.put(0x22.toByte()).put(0x24.toByte()).put(0x28.toByte()).put(0xFF.toByte())
             pixel.rewind()
             retainedBuffers += pixel
             cube.setImage(
@@ -438,11 +490,11 @@ internal class IduCarModelController(
                 Texture.PixelBufferDescriptor(pixel, Texture.Format.RGBA, Texture.Type.UBYTE),
             )
         }
-        val sh = floatArrayOf(0.42f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+        val sh = floatArrayOf(0.6f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
         return IndirectLight.Builder()
             .reflections(cube)
             .irradiance(3, sh)
-            .intensity(20_000f)
+            .intensity(6_000f)
             .build(engine)
     }
 
@@ -450,8 +502,12 @@ internal class IduCarModelController(
         try {
             val engine = engine ?: return
             val loader = assetLoader ?: return
-            val asset = loader.createAsset(ByteBuffer.wrap(bytes))
-                ?: return fail("gltfio could not parse the model")
+            // gltfio parses through JNI: the buffer must be direct.
+            val direct = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
+            direct.put(bytes)
+            direct.rewind()
+            val asset = loader.createAsset(direct)
+                ?: return fail("gltfio could not parse the model (null asset)")
             this.asset = asset
             val scene = scene ?: return
             scene.addEntities(asset.entities)
@@ -504,11 +560,134 @@ internal class IduCarModelController(
             }
 
             buildLightInstances(asset, engine)
+            val hidden = hideNonModelRenderables(asset, engine)
             assetLoaded = true
             applyEmissive(nightMode)
+            val triangles = runCatching {
+                (IduCarGlbValidator.inspect(bytes) as? IduCarGlbValidation.Valid)?.triangles
+            }.getOrNull()
+            Log.i(
+                TAG,
+                "model ready: tris=$triangles hidden=$hidden bbox=${box.halfExtentX * 2f}x" +
+                    "${box.halfExtentY * 2f}x${box.halfExtentZ * 2f} scale=$pivotScale",
+            )
         } catch (error: Throwable) {
             fail("asset load failed: ${error.message}")
         }
+    }
+
+    /**
+     * Hides baked decal/shadow sheets and showroom planes that some imported
+     * GLBs ship inside the car. The rules are geometric, so they also clean
+     * models imported before the pipeline learned to drop these primitives:
+     *  - a flat renderable whose longest axis spans >=85% of the car length;
+     *  - a flat renderable at least 6x larger than the median car part;
+     *  - a flat renderable lying entirely below the body, under the wheels.
+     */
+    private fun hideNonModelRenderables(asset: FilamentAsset, engine: Engine): Int {
+        val rm = engine.renderableManager
+        val tm = engine.transformManager
+        val world = FloatArray(16)
+        val corners = arrayOf(
+            floatArrayOf(-1f, -1f, -1f),
+            floatArrayOf(1f, -1f, -1f),
+            floatArrayOf(-1f, 1f, -1f),
+            floatArrayOf(1f, 1f, -1f),
+            floatArrayOf(-1f, -1f, 1f),
+            floatArrayOf(1f, -1f, 1f),
+            floatArrayOf(-1f, 1f, 1f),
+            floatArrayOf(1f, 1f, 1f),
+        )
+        var carMinX = Float.MAX_VALUE
+        var carMinY = Float.MAX_VALUE
+        var carMinZ = Float.MAX_VALUE
+        var carMaxX = -Float.MAX_VALUE
+        var carMaxY = -Float.MAX_VALUE
+        var carMaxZ = -Float.MAX_VALUE
+        val boxes = mutableListOf<Pair<Int, FloatArray>>()
+        asset.renderableEntities.forEach { entity ->
+            val ri = rm.getInstance(entity)
+            if (ri == 0) return@forEach
+            val instance = tm.getInstance(entity)
+            if (instance == 0) return@forEach
+            tm.getWorldTransform(instance, world)
+            val box = rm.getAxisAlignedBoundingBox(ri)
+            var minX = Float.MAX_VALUE
+            var minY = Float.MAX_VALUE
+            var minZ = Float.MAX_VALUE
+            var maxX = -Float.MAX_VALUE
+            var maxY = -Float.MAX_VALUE
+            var maxZ = -Float.MAX_VALUE
+            for (corner in corners) {
+                val x = box.centerX + corner[0] * box.halfExtentX
+                val y = box.centerY + corner[1] * box.halfExtentY
+                val z = box.centerZ + corner[2] * box.halfExtentZ
+                val wx = world[0] * x + world[4] * y + world[8] * z + world[12]
+                val wy = world[1] * x + world[5] * y + world[9] * z + world[13]
+                val wz = world[2] * x + world[6] * y + world[10] * z + world[14]
+                minX = min(minX, wx)
+                minY = min(minY, wy)
+                minZ = min(minZ, wz)
+                maxX = max(maxX, wx)
+                maxY = max(maxY, wy)
+                maxZ = max(maxZ, wz)
+            }
+            val bounds = floatArrayOf(minX, minY, minZ, maxX, maxY, maxZ)
+            boxes += ri to bounds
+            carMinX = min(carMinX, minX)
+            carMinY = min(carMinY, minY)
+            carMinZ = min(carMinZ, minZ)
+            carMaxX = max(carMaxX, maxX)
+            carMaxY = max(carMaxY, maxY)
+            carMaxZ = max(carMaxZ, maxZ)
+        }
+        if (boxes.isEmpty()) return 0
+
+        val dims = boxes.map { b ->
+            floatArrayOf(b.second[3] - b.second[0], b.second[4] - b.second[1], b.second[5] - b.second[2])
+        }
+        val maxDims = dims.map { d -> max(d[0], max(d[1], d[2])) }
+        val carMaxDim = max(carMaxX - carMinX, max(carMaxY - carMinY, carMaxZ - carMinZ))
+        val median = run {
+            val sorted = maxDims.sorted()
+            sorted[sorted.size / 2]
+        }
+        // Body bbox: only non-flat renderables, so sheets do not define it.
+        var bodyMinY = Float.MAX_VALUE
+        var bodyMaxY = -Float.MAX_VALUE
+        val nonFlat = boxes.indices.filter { i ->
+            val d = dims[i]
+            min(d[0], min(d[1], d[2])) > maxDims[i] * 0.05f
+        }
+        if (nonFlat.isEmpty()) {
+            bodyMinY = carMinY
+            bodyMaxY = carMaxY
+        } else {
+            nonFlat.forEach { i ->
+                bodyMinY = min(bodyMinY, boxes[i].second[1])
+                bodyMaxY = max(bodyMaxY, boxes[i].second[4])
+            }
+        }
+        val bodyHeight = max(0.001f, bodyMaxY - bodyMinY)
+
+        var hidden = 0
+        boxes.forEach { (ri, b) ->
+            val dx = b[3] - b[0]
+            val dy = b[4] - b[1]
+            val dz = b[5] - b[2]
+            val maxD = max(dx, max(dy, dz))
+            val minD = min(dx, min(dy, dz))
+            val flat = minD <= maxD * 0.05f
+            if (!flat) return@forEach
+            val spansCar = maxD >= carMaxDim * 0.85f
+            val huge = maxD >= median * 6f
+            val belowBody = b[4] <= bodyMinY + bodyHeight * 0.02f
+            if (spansCar || huge || belowBody) {
+                rm.setLayerMask(ri, 0, 0xFF)
+                hidden++
+            }
+        }
+        return hidden
     }
 
     private fun buildLightInstances(asset: FilamentAsset, engine: Engine) {
@@ -562,13 +741,13 @@ internal class IduCarModelController(
         val length = box.halfExtentZ * 2f * scale
         val height = box.halfExtentY * 2f * scale
         val eye = doubleArrayOf(
-            length * 0.55,
-            height * 0.9 + length * 0.28,
-            length * 1.05,
+            length * 0.66,
+            height * 0.75 + length * 0.23,
+            length * 1.24,
         )
         camera.lookAt(
             eye[0], eye[1], eye[2],
-            0.0, height * 0.45, 0.0,
+            0.0, height * 0.19, 0.0,
             0.0, 1.0, 0.0,
         )
         camera.setProjection(
@@ -594,8 +773,23 @@ internal class IduCarModelController(
             if (pivotInstance == 0) tm.create(pivotEntity)
             pivotInstance = tm.getInstance(pivotEntity)
             val root = asset.root
+            if (tm.getInstance(root) == 0) tm.create(root)
             val rootInstance = tm.getInstance(root)
-            if (rootInstance != 0) tm.setParent(rootInstance, pivotInstance)
+            if (rootInstance != 0) {
+                tm.setParent(rootInstance, pivotInstance)
+            } else {
+                Log.e(TAG, "asset root has no transform component; pivot cannot reach it")
+            }
+            // Some glTF exports have several top-level transform roots. Parent
+            // every top-level asset transform to the pivot, otherwise the
+            // scale only reaches an empty scene root.
+            asset.entities.forEach { entity ->
+                val instance = tm.getInstance(entity)
+                if (instance == 0) return@forEach
+                if (tm.getParent(instance) == 0) {
+                    tm.setParent(instance, pivotInstance)
+                }
+            }
         }
         val angle = Math.toRadians(angleDegrees.toDouble())
         val c = cos(angle).toFloat()
@@ -745,7 +939,7 @@ internal class IduCarModelController(
             renderer.endFrame()
             if (assetLoaded && !firstFrameRendered) {
                 firstFrameRendered = true
-                _state.value = IduCarModelState.Ready
+                setState(IduCarModelState.Ready)
             }
         }
         recordFrame(durationNanos)
@@ -794,7 +988,12 @@ internal class IduCarModelController(
     private fun fail(message: String) {
         Log.e(TAG, message)
         failed = true
-        _state.value = IduCarModelState.Failed
+        setState(IduCarModelState.Failed)
+    }
+
+    private fun setState(next: IduCarModelState) {
+        if (_state.value == next) return
+        _state.value = next
     }
 
     private fun releaseAll() {

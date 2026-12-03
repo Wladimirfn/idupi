@@ -116,6 +116,115 @@ function findNode(root, regex) {
   return root.listNodes().find((node) => regex.test(node.getName())) || null;
 }
 
+/**
+ * Drops primitives that are not car parts: baked decal/shadow sheets and
+ * showroom planes. Rules are geometric so they work for any imported model:
+ *  1. flat sheet: spans >= 85% of the car's longest axis in its longest
+ *     dimension while its thinnest dimension is <= 5% of that length;
+ *  2. flat plane entirely below the wheels (ground/shadow card);
+ *  3. primitive extending beyond the carbody bbox by more than 25% on any side.
+ * Every drop is logged by node, mesh, material and bounds, and recorded in
+ * the report.
+ */
+function dropSheetPrimitives(document) {
+  const root = document.getRoot();
+  const items = [];
+  const carMin = [Infinity, Infinity, Infinity];
+  const carMax = [-Infinity, -Infinity, -Infinity];
+  const bodyMin = [Infinity, Infinity, Infinity];
+  const bodyMax = [-Infinity, -Infinity, -Infinity];
+  const bodyNode = findNode(root, /CARBODY_MESH$/i);
+  let hasBody = false;
+
+  for (const node of root.listNodes()) {
+    const mesh = node.getMesh();
+    if (!mesh) continue;
+    const m = node.getWorldMatrix();
+    const isBody = bodyNode !== null && node === bodyNode;
+    for (const prim of mesh.listPrimitives()) {
+      const position = prim.getAttribute('POSITION');
+      if (!position) continue;
+      const mn = position.getMin([]);
+      const mx = position.getMax([]);
+      const a = [Infinity, Infinity, Infinity];
+      const b = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < 8; i++) {
+        const p = [i & 1 ? mx[0] : mn[0], i & 2 ? mx[1] : mn[1], i & 4 ? mx[2] : mn[2]];
+        const q = [
+          m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+          m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+          m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+        ];
+        for (let k = 0; k < 3; k++) {
+          a[k] = Math.min(a[k], q[k]);
+          b[k] = Math.max(b[k], q[k]);
+        }
+      }
+      items.push({ node, mesh, prim, a, b });
+      for (let k = 0; k < 3; k++) {
+        carMin[k] = Math.min(carMin[k], a[k]);
+        carMax[k] = Math.max(carMax[k], b[k]);
+        if (isBody) {
+          bodyMin[k] = Math.min(bodyMin[k], a[k]);
+          bodyMax[k] = Math.max(bodyMax[k], b[k]);
+          hasBody = true;
+        }
+      }
+    }
+  }
+
+  const carDim = carMax.map((v, k) => v - carMin[k]);
+  const carMaxDim = Math.max(...carDim);
+  const wheelBottom = carMin[1] + carDim[1] * 0.02;
+  const bodyDim = bodyMax.map((v, k) => v - bodyMin[k]);
+  const bodyBox = hasBody ? { min: bodyMin, max: bodyMax, dim: bodyDim } : null;
+
+  const dropped = [];
+  for (const item of items) {
+    const d = item.b.map((v, k) => v - item.a[k]);
+    const maxD = Math.max(...d);
+    const minD = Math.min(...d);
+    const spansCar = maxD >= carMaxDim * 0.85;
+    const flat = minD <= maxD * 0.05;
+    const belowWheels = item.b[1] <= wheelBottom && flat;
+    let reason = null;
+    if (belowWheels) {
+      reason = 'flat plane below the wheels';
+    } else if (spansCar && flat) {
+      reason = 'flat sheet spanning the car';
+    } else if (bodyBox) {
+      const margin = bodyBox.dim.map((v) => v * 0.25);
+      const outside = [0, 1, 2].some(
+        (k) => item.a[k] < bodyBox.min[k] - margin[k] || item.b[k] > bodyBox.max[k] + margin[k],
+      );
+      if (outside) reason = 'extends beyond the carbody bbox by >25%';
+    }
+    if (!reason) continue;
+    dropped.push({
+      node: item.node.getName(),
+      mesh: item.mesh.getName(),
+      material: item.prim.getMaterial()?.getName() || null,
+      dims: d.map((v) => Number(v.toFixed(5))),
+      min: item.a.map((v) => Number(v.toFixed(5))),
+      max: item.b.map((v) => Number(v.toFixed(5))),
+      reason,
+    });
+    item.mesh.removePrimitive(item.prim);
+    item.prim.dispose();
+  }
+  for (const mesh of root.listMeshes()) {
+    if (mesh.listPrimitives().length === 0) mesh.dispose();
+  }
+  for (const entry of dropped) {
+    log(
+      `sheet dropped: node=${entry.node} mesh=${entry.mesh} material=${entry.material} ` +
+        `dims=[${entry.dims.join(',')}] reason=${entry.reason}`,
+    );
+  }
+  log(`non-model primitives dropped: ${dropped.length}`);
+  return dropped;
+}
+
 function renameNode(root, regex, name) {
   const node = findNode(root, regex);
   if (node) {
@@ -334,6 +443,7 @@ async function main() {
   scene.listChildren().forEach((node) => printTree(node));
 
   removeInteriors(document);
+  const droppedPrimitives = dropSheetPrimitives(document);
 
   // Front wheels are already separate nodes at the axle centre.
   const fl = normalizeFrontWheel(
@@ -482,6 +592,7 @@ async function main() {
     textures: root.listTextures().length,
     meshes: root.listMeshes().length,
     nodes: root.listNodes().length,
+    droppedPrimitives,
   };
   if (reportPath) {
     fs.mkdirSync(path.dirname(reportPath), { recursive: true });
