@@ -220,6 +220,15 @@ class VehicleGarageRepository(context: Context) {
         config.copy(immersiveWeb = enabled)
     }
 
+    /** Persisted once per drag end; the fraction is clamped to 0..1. */
+    suspend fun setImmersiveBubblePosition(edge: IduCarBubbleEdge, yFraction: Float) =
+        updateIduCarConfig { config ->
+            config.copy(
+                immersiveBubbleEdge = edge,
+                immersiveBubbleYFraction = yFraction.coerceIn(0f, 1f),
+            )
+        }
+
     /** Adds an owner site to the projected Apps hub, deduplicated by URL. */
     suspend fun addCustomWebApp(app: CarWebApp) = updateIduCarConfig { config ->
         val exists = config.customWebApps.any { it.url.equals(app.url, ignoreCase = true) }

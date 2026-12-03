@@ -13,6 +13,8 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -65,6 +68,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -79,12 +83,21 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.idupi.app.data.car.CarAlertGroup
@@ -93,12 +106,15 @@ import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.vehicle.CarQuickApp
 import com.idupi.app.data.vehicle.CarWebApp
 import com.idupi.app.data.vehicle.IduCarBridgeRole
+import com.idupi.app.data.vehicle.IduCarBubbleEdge
+import com.idupi.app.data.vehicle.IduCarBubbleGeometry
 import com.idupi.app.data.vehicle.IduCarConfig
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarSignal
 import com.idupi.app.data.vehicle.IduCarSignalBus
 import com.idupi.app.data.vehicle.IduCarSignalSource
 import com.idupi.app.data.vehicle.IduCarThemeMode
+import com.idupi.app.data.vehicle.IduCarWebAppIconMap
 import com.idupi.app.data.vehicle.VideoConsent
 import com.idupi.app.data.vehicle.VideoConsentPurpose
 import com.idupi.app.data.vehicle.MaintenanceStatus
@@ -198,6 +214,7 @@ internal fun IduCarCockpitScreen(
     activeConsent: VideoConsent?,
     webMediaState: WebMediaState,
     webApps: List<CarWebApp>,
+    currentWebApp: CarWebApp?,
     pendingWebUrl: String?,
     launcherEnabled: Boolean,
     installedApps: List<CarQuickApp>,
@@ -236,6 +253,8 @@ internal fun IduCarCockpitScreen(
     onRemoveCustomWebApp: (String) -> Unit,
     onOpenNativeNavigation: (IduCarNativeNavTarget) -> Unit,
     onEnterImmersive: () -> Unit,
+    onExitImmersive: () -> Unit,
+    onImmersiveBubblePositionChanged: (IduCarBubbleEdge, Float) -> Unit,
     onWebMediaToggle: () -> Unit,
     onWebMediaSeek: (Long) -> Unit,
     onWebMediaNext: () -> Unit,
@@ -314,13 +333,12 @@ internal fun IduCarCockpitScreen(
                             activeTab = activeTab,
                             alertsCount = groups.size,
                             quickApps = if (projectedCarDisplay) emptyList() else garage.iduCarConfig.quickApps,
-                            projectedWebApps = if (projectedCarDisplay) webApps else emptyList(),
+                            currentWebApp = currentWebApp,
                             projectedCarDisplay = projectedCarDisplay,
                             compact = compactHeight || compactWidth,
                             initialFocusRequester = initialFocus,
                             onSelectTab = onSelectTab,
                             onLaunchQuickApp = onLaunchQuickApp,
-                            onLaunchWebApp = onOpenWebApp,
                         )
                     }
                 }
@@ -567,17 +585,20 @@ internal fun IduCarCockpitScreen(
             }
 
             if (immersive && !consentSheetVisible) {
-                ImmersiveWebPill(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(
-                            top = if (immersiveChromeVisible) 64.dp else 8.dp,
-                            end = 8.dp,
-                        ),
+                val density = LocalDensity.current
+                val containerWidthPx = with(density) { maxWidth.toPx() }
+                val containerHeightPx = with(density) { maxHeight.toPx() }
+                ImmersiveBubble(
+                    containerWidthPx = containerWidthPx,
+                    containerHeightPx = containerHeightPx,
                     palette = palette,
+                    app = currentWebApp,
                     playing = webMediaState.playing,
                     chromeVisible = immersiveChromeVisible,
-                    onExit = { onSelectTab(CockpitTab.COCKPIT) },
+                    edge = garage.iduCarConfig.immersiveBubbleEdge,
+                    yFraction = garage.iduCarConfig.immersiveBubbleYFraction,
+                    onPositionChanged = onImmersiveBubblePositionChanged,
+                    onExit = onExitImmersive,
                     onToggleMedia = onWebMediaToggle,
                     onToggleChrome = {
                         immersiveChromeVisible = !immersiveChromeVisible
@@ -601,82 +622,265 @@ internal fun IduCarCockpitScreen(
     }
 }
 
+/**
+ * Translucent floating bubble (T4i). Collapsed: one 56 dp circle with the
+ * current web app icon and a play/pause dot. A tap expands it to the
+ * [Salir] [play/pause] [chrome] row; four seconds after the last interaction it
+ * collapses again. Dragging snaps it to the nearest side edge on release, and
+ * only then is the edge + vertical fraction persisted.
+ */
 @Composable
-private fun ImmersiveWebPill(
-    modifier: Modifier,
+private fun ImmersiveBubble(
+    containerWidthPx: Float,
+    containerHeightPx: Float,
     palette: CockpitPalette,
+    app: CarWebApp?,
     playing: Boolean,
     chromeVisible: Boolean,
+    edge: IduCarBubbleEdge,
+    yFraction: Float,
+    onPositionChanged: (IduCarBubbleEdge, Float) -> Unit,
     onExit: () -> Unit,
     onToggleMedia: () -> Unit,
     onToggleChrome: () -> Unit,
 ) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(30.dp))
-            .background(palette.surface.copy(alpha = 0.88f))
-            .border(1.dp, palette.border, RoundedCornerShape(30.dp))
-            .padding(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .height(56.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(palette.danger.copy(alpha = 0.16f))
-                .clickable(onClick = onExit)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = null,
-                tint = palette.danger,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = "Salir",
-                color = palette.textPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+    var expanded by remember { mutableStateOf(false) }
+    var interactionAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(expanded, interactionAt) {
+        if (expanded) {
+            delay(4_000L)
+            expanded = false
         }
-        IconButton(
-            onClick = onToggleMedia,
-            modifier = Modifier
-                .size(56.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(palette.accent),
-        ) {
-            Icon(
-                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = "Reproducir o pausar",
-                tint = Color.White,
-            )
-        }
-        IconButton(
-            onClick = onToggleChrome,
-            modifier = Modifier
-                .size(56.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(
-                    if (chromeVisible) {
-                        palette.accentSecondary.copy(alpha = 0.25f)
-                    } else {
-                        palette.surfaceElevated
+    }
+
+    var bubbleSize by remember { mutableStateOf(IntSize.Zero) }
+    var dragX by remember { mutableStateOf<Float?>(null) }
+    var dragY by remember { mutableStateOf<Float?>(null) }
+    // The persisted position arrives asynchronously after a drag; once it does,
+    // drop the local copy and let the config drive the position again.
+    LaunchedEffect(edge, yFraction) {
+        dragX = null
+        dragY = null
+    }
+
+    val density = LocalDensity.current
+    val fallbackSizePx = with(density) { 56.dp.toPx() }
+    val bubbleWidthPx = bubbleSize.width.takeIf { it > 0 }?.toFloat() ?: fallbackSizePx
+    val bubbleHeightPx = bubbleSize.height.takeIf { it > 0 }?.toFloat() ?: fallbackSizePx
+    val x = dragX ?: IduCarBubbleGeometry.edgeToX(edge, containerWidthPx, bubbleWidthPx)
+    val y = dragY ?: IduCarBubbleGeometry.fractionToY(yFraction, containerHeightPx, bubbleHeightPx)
+
+    val latestX by rememberUpdatedState(x)
+    val latestY by rememberUpdatedState(y)
+    val latestWidth by rememberUpdatedState(bubbleWidthPx)
+    val latestHeight by rememberUpdatedState(bubbleHeightPx)
+
+    val appIcon = rememberWebAppIcon(app, sizePx = 96)
+    val bubbleAlpha by animateFloatAsState(
+        targetValue = if (expanded) 0.85f else 0.55f,
+        animationSpec = tween(durationMillis = 180),
+        label = "bubbleAlpha",
+    )
+    val shape = if (expanded) RoundedCornerShape(30.dp) else CircleShape
+    val interaction = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
+            .onSizeChanged { bubbleSize = it }
+            .alpha(bubbleAlpha)
+            .clip(shape)
+            .background(if (expanded) palette.surface else palette.surfaceElevated)
+            .border(1.dp, palette.border, shape)
+            .pointerInput(containerWidthPx, containerHeightPx) {
+                detectDragGestures(
+                    onDragStart = {
+                        expanded = false
+                        interactionAt = System.currentTimeMillis()
+                        dragX = latestX
+                        dragY = latestY
                     },
-                ),
-        ) {
-            Icon(
-                Icons.Default.Tune,
-                contentDescription = "Mostrar u ocultar controles",
-                tint = palette.textPrimary,
-            )
+                    onDrag = { change, amount ->
+                        change.consume()
+                        dragX = IduCarBubbleGeometry.clampX(
+                            (dragX ?: latestX) + amount.x,
+                            containerWidthPx,
+                            latestWidth,
+                        )
+                        dragY = IduCarBubbleGeometry.clampY(
+                            (dragY ?: latestY) + amount.y,
+                            containerHeightPx,
+                            latestHeight,
+                        )
+                    },
+                    onDragEnd = {
+                        val finalX = dragX ?: latestX
+                        val finalY = dragY ?: latestY
+                        val snapped = IduCarBubbleGeometry.snapEdge(
+                            finalX + latestWidth / 2f,
+                            containerWidthPx,
+                        )
+                        dragX = IduCarBubbleGeometry.edgeToX(
+                            snapped,
+                            containerWidthPx,
+                            latestWidth,
+                        )
+                        dragY = finalY
+                        onPositionChanged(
+                            snapped,
+                            IduCarBubbleGeometry.yToFraction(
+                                finalY,
+                                containerHeightPx,
+                                latestHeight,
+                            ),
+                        )
+                    },
+                    onDragCancel = {
+                        dragX = null
+                        dragY = null
+                    },
+                )
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+            ) {
+                if (!expanded) {
+                    expanded = true
+                    interactionAt = System.currentTimeMillis()
+                }
+            },
+    ) {
+        if (!expanded) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .padding(10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (appIcon != null) {
+                    Image(
+                        bitmap = appIcon,
+                        contentDescription = app?.label ?: "Apps web",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(12.dp)),
+                    )
+                } else {
+                    Icon(
+                        Icons.Default.Public,
+                        contentDescription = app?.label ?: "Apps web",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(palette.surfaceElevated)
+                        .border(1.dp, palette.border, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (playing) "Reproduciendo" else "En pausa",
+                        tint = if (playing) palette.success else palette.textSecondary,
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.padding(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .height(56.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(palette.danger.copy(alpha = 0.18f))
+                        .consumeTap {
+                            interactionAt = System.currentTimeMillis()
+                            onExit()
+                        }
+                        .semantics {
+                            role = Role.Button
+                            onClick(label = "Salir") {
+                                onExit()
+                                true
+                            }
+                        }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = null,
+                        tint = palette.danger,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "Salir",
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        interactionAt = System.currentTimeMillis()
+                        onToggleMedia()
+                    },
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(palette.accent),
+                ) {
+                    Icon(
+                        if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "Reproducir o pausar",
+                        tint = Color.White,
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        interactionAt = System.currentTimeMillis()
+                        onToggleChrome()
+                    },
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(
+                            if (chromeVisible) {
+                                palette.accentSecondary.copy(alpha = 0.25f)
+                            } else {
+                                palette.surfaceElevated
+                            },
+                        ),
+                ) {
+                    Icon(
+                        Icons.Default.Tune,
+                        contentDescription = "Mostrar u ocultar controles",
+                        tint = palette.textPrimary,
+                    )
+                }
+            }
         }
     }
 }
+
+/**
+ * Consumes the whole tap (down to up) so the release cannot be delivered again
+ * to the top bar that appears under the exit control (T4i/d).
+ */
+private fun Modifier.consumeTap(onTap: () -> Unit): Modifier =
+    pointerInput(onTap) {
+        detectTapGestures(onTap = { onTap() })
+    }
 
 @Composable
 private fun ImmersiveToast(
@@ -849,16 +1053,16 @@ private fun CockpitLeftRail(
     activeTab: CockpitTab,
     alertsCount: Int,
     quickApps: List<CarQuickApp>,
-    projectedWebApps: List<CarWebApp>,
+    currentWebApp: CarWebApp?,
     projectedCarDisplay: Boolean,
     compact: Boolean,
     initialFocusRequester: FocusRequester?,
     onSelectTab: (CockpitTab) -> Unit,
     onLaunchQuickApp: (CarQuickApp) -> Unit,
-    onLaunchWebApp: (CarWebApp) -> Unit,
 ) {
     val context = LocalContext.current
     val buttonSize = if (projectedCarDisplay) 56.dp else if (compact) 48.dp else 56.dp
+    val webIcon = rememberWebAppIcon(currentWebApp, sizePx = 96)
     Column(
         modifier = Modifier
             .width(if (compact) 68.dp else 80.dp)
@@ -873,7 +1077,14 @@ private fun CockpitLeftRail(
         RailNavButton(Icons.Default.Mic, "Voz", activeTab == CockpitTab.COCKPIT, palette, buttonSize, focusRequester = initialFocusRequester) {
             onSelectTab(CockpitTab.COCKPIT)
         }
-        RailNavButton(Icons.Default.Public, "Web", activeTab == CockpitTab.WEB, palette, buttonSize) {
+        RailNavButton(
+            icon = Icons.Default.Public,
+            iconBitmap = webIcon,
+            label = currentWebApp?.let(IduCarWebAppIconMap::railLabel) ?: "Web",
+            selected = activeTab == CockpitTab.WEB,
+            palette = palette,
+            size = buttonSize,
+        ) {
             onSelectTab(CockpitTab.WEB)
         }
         RailNavButton(Icons.Default.Apps, "Apps", activeTab == CockpitTab.APPS, palette, buttonSize) {
@@ -891,15 +1102,6 @@ private fun CockpitLeftRail(
         }
         RailNavButton(Icons.Default.Home, "Hogar", activeTab == CockpitTab.HOME, palette, buttonSize) {
             onSelectTab(CockpitTab.HOME)
-        }
-
-        if (projectedCarDisplay && projectedWebApps.isNotEmpty()) {
-            HorizontalDivider(color = palette.border, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
-            projectedWebApps.forEach { app ->
-                RailNavButton(Icons.Default.Public, app.label, false, palette, buttonSize) {
-                    onLaunchWebApp(app)
-                }
-            }
         }
 
         if (quickApps.isNotEmpty()) {
@@ -949,6 +1151,7 @@ private fun RailNavButton(
     selected: Boolean,
     palette: CockpitPalette,
     size: Dp,
+    iconBitmap: ImageBitmap? = null,
     badgeCount: Int = 0,
     focusRequester: FocusRequester? = null,
     onClick: () -> Unit,
@@ -972,7 +1175,17 @@ private fun RailNavButton(
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(24.dp))
+            if (iconBitmap != null) {
+                Image(
+                    bitmap = iconBitmap,
+                    contentDescription = label,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(6.dp)),
+                )
+            } else {
+                Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(24.dp))
+            }
             Text(text = label, color = fg, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
         if (badgeCount > 0 && !selected) {

@@ -176,6 +176,14 @@
         <!-- Server link (phone-shell T9): TailscaleLink checks that the VPN app
              is installed before sending its explicit CONNECT_VPN broadcast. -->
         <package android:name="com.tailscale.ipn" />
+        <!-- IDUCar web app tiles (T4i): read the installed app icon for the
+             known YouTube/Maps/Waze/Google hosts on Android 11+. -->
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.waze" />
+        <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.google.android.apps.magazines" />
     </queries>
 
     <!-- Phone status reporting (phone-agent T2): usage minutes per app and the

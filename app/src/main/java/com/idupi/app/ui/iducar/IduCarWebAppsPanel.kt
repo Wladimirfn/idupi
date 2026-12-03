@@ -1,7 +1,5 @@
 package com.idupi.app.ui.iducar
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,15 +31,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -51,10 +44,6 @@ import com.idupi.app.data.vehicle.CarWebApp
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarWebApps
 import com.idupi.app.data.vehicle.IduCarWebPolicy
-import java.net.URL
-import javax.net.ssl.HttpsURLConnection
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
  * Projected Apps hub: built-in web apps plus the owner's custom sites.
@@ -208,17 +197,7 @@ internal fun IduCarWebAppsPanel(
 
 @Composable
 private fun WebAppMark(app: CarWebApp, palette: CockpitPalette, size: Dp) {
-    val host = IduCarWebPolicy.extractNormalizedHost(app.url).orEmpty()
-    val custom = !IduCarWebApps.isBuiltIn(app.id)
-    val favicon by produceState<ImageBitmap?>(
-        initialValue = if (custom) IduCarFaviconCache.get(host) else null,
-        host,
-        custom,
-    ) {
-        if (custom && value == null && host.isNotBlank()) {
-            value = withContext(Dispatchers.IO) { IduCarFaviconCache.load(host, 96) }
-        }
-    }
+    val favicon = rememberWebAppIcon(app, sizePx = 96)
     val brand = when (app.id) {
         "youtube" -> Color(0xFFFF1744)
         "youtube_music" -> Color(0xFFD32F2F)
@@ -268,34 +247,4 @@ private fun WebAppMark(app: CarWebApp, palette: CockpitPalette, size: Dp) {
     }
 }
 
-/**
- * In-memory favicon cache. Only fetches https://<host>/favicon.ico from the
- * site itself; no third-party favicon service. Failures are remembered for the
- * process lifetime to avoid refetching on every recomposition.
- */
-internal object IduCarFaviconCache {
-    private val cache = android.util.LruCache<String, ImageBitmap>(32)
-    private val attempted = mutableSetOf<String>()
 
-    fun get(host: String): ImageBitmap? = synchronized(cache) { cache.get(host) }
-
-    fun load(host: String, sizePx: Int): ImageBitmap? {
-        if (host.isBlank()) return null
-        synchronized(cache) { cache.get(host)?.let { return it } }
-        synchronized(attempted) { if (!attempted.add(host)) return null }
-        val decoded = runCatching {
-            val connection = URL("https://" + host + "/favicon.ico").openConnection() as HttpsURLConnection
-            connection.connectTimeout = 3_000
-            connection.readTimeout = 3_000
-            connection.instanceFollowRedirects = true
-            connection.useCaches = true
-            connection.inputStream.use { BitmapFactory.decodeStream(it) }
-        }.getOrNull() ?: return null
-        val scaled = runCatching {
-            Bitmap.createScaledBitmap(decoded, sizePx, sizePx, true)
-        }.getOrDefault(decoded)
-        val image = scaled.asImageBitmap()
-        synchronized(cache) { cache.put(host, image) }
-        return image
-    }
-}

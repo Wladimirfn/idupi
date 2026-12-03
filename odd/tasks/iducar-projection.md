@@ -102,7 +102,7 @@ voice, home, vehicle).
       - Risk: Google may block sign-in in embedded WebViews ("este navegador no es
         seguro"). The owner verifies on the phone; if it is blocked, report the
         alternatives instead of faking it.
-- [ ] T4i Web apps polish (owner DHU review 2026-12-03, after signing in to YouTube Premium
+- [x] T4i Web apps polish (owner DHU review 2026-12-03, after signing in to YouTube Premium
       on the phone; the shared session works in the car).
       (a) Real icons. Priority order:
           1. the installed native app's icon from PackageManager (YouTube, YouTube Music,
@@ -311,9 +311,48 @@ checks, and the real-car drive test.
   - PENDING (owner): a real sign-in on the phone. Google may block embedded-WebView
     sign-in.
 
-## Next step
+- 2026-12-03: T4i (idu-pi work-1).
+  - Icons: IduCarWebAppIcons = native app icon (host->package pure map) ->
+    custom-site /favicon.ico then /apple-touch-icon.png (own site, HTTPS,
+    cacheDir disk cache) -> existing brand mark. Manifest <queries> gains the six
+    packages. Apps grid, Web rail button and immersive bubble share it.
+  - Rail: removed the repeated projected web-app list. The Web button shows the
+    current/last app icon and a short label (fallback globe + "Web").
+  - Immersive bubble: collapsed 56 dp circle (alpha 0.55) with app icon and
+    play/pause dot; tap expands to [Salir][play/pause][chrome] (alpha 0.85, 56 dp
+    targets), auto-collapses 4 s after the last interaction; draggable with
+    snap-to-edge + vertical clamp; edge + y fraction persisted once on drag end
+    (default right, y=0.45). Hidden while the consent sheet is open.
+  - Tap-through: top-bar actions ignore input for 400 ms after Salir/BACK leaves
+    immersive; Salir consumes its whole gesture.
+  - Tests: 2441, 0 failures (16 new). Release OK; debug without the aar OK; aar
+    sha256 unchanged.
+  - Not verified on the DHU: icon appearance, bubble drag/snap, and the guard in
+    the real projection input path.
 
-Owner tries the T4h sign-in; meanwhile odd/tasks/iducar-auto-telemetry.md A1-A3, then T5: release build installed with KingInstaller CLASSIC, verify
+- 2026-12-03: T4i (idu-pi work-1).
+  - Icons: the native app icon via PackageManager (6 packages added to <queries>), else
+    the site's own favicon/apple-touch-icon disk-cached, else the brand mark.
+  - The rail repeat list was removed; the Web button shows the current app's icon and
+    label.
+  - Translucent bubble:
+    - collapsed 56dp at alpha 0.55, expanded row at 0.85;
+    - auto-collapses after 4 s;
+    - drag snaps to the nearest edge and is persisted once, as fractions;
+    - default position: right edge at 0.45.
+  - `IduCarTapThroughGuard` blocks the top bar for 400 ms after leaving immersive.
+  - Tests: 2441, 0 failures.
+  - DHU verified:
+    - real icons for YouTube, YT Music, Maps, Waze and Google; Noticias falls back to
+      "N" because the app is not installed;
+    - YouTube Premium is signed in through the shared phone session;
+    - the bubble no longer covers search, expands on tap and can be dragged down;
+    - "Salir" returns to the cockpit without triggering learning mode;
+    - the rail Web button shows the YouTube icon;
+    - no crash.
+
+Owner tries the T4h sign-in and the T4i web-app polish on the DHU; meanwhile
+odd/tasks/iducar-auto-telemetry.md A2-A3, then T5: release build installed with KingInstaller CLASSIC, verify
 `installerPackageName=com.android.vending`, enable IDUCar in AA "Personalizar launcher",
 then a drive test in the Suzuki.
 

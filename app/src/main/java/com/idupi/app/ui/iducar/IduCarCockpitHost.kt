@@ -30,6 +30,7 @@ import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.vehicle.CarQuickApp
 import com.idupi.app.data.vehicle.CarWebApp
 import com.idupi.app.data.vehicle.IduCarBridgeRole
+import com.idupi.app.data.vehicle.IduCarBubbleEdge
 import com.idupi.app.data.vehicle.IduCarConfig
 import com.idupi.app.data.vehicle.IduCarHeardAlertsStore
 import com.idupi.app.data.vehicle.IduCarLauncherManager
@@ -161,7 +162,10 @@ internal class IduCarCockpitHost(
     private var mediaKeyTimeoutJob: Job? = null
     private val _pendingWebUrl = MutableStateFlow<String?>(null)
     val pendingWebUrl: StateFlow<String?> = _pendingWebUrl
+    private val _currentWebApp = MutableStateFlow<CarWebApp?>(null)
+    val currentWebApp: StateFlow<CarWebApp?> = _currentWebApp
     private var webCurrentUrl: String = ""
+    private var immersiveExitAtMillis = 0L
 
     val garageState: StateFlow<VehicleGarageState> = garageRepo.state
 
@@ -396,6 +400,7 @@ internal class IduCarCockpitHost(
         IduCarWebApps.all(garageRepo.state.value.iduCarConfig.customWebApps)
 
     fun openWebApp(app: CarWebApp) {
+        _currentWebApp.value = app
         _pendingWebUrl.value = app.url
         _activeTab.value = CockpitTab.WEB
     }
@@ -417,11 +422,13 @@ internal class IduCarCockpitHost(
             label = host,
             url = safe,
         )
+        _currentWebApp.value = app
         scope.launch { garageRepo.addCustomWebApp(app) }
         _statusBanner.value = "Sitio agregado: $host"
     }
 
     fun removeCustomWebApp(id: String) {
+        if (_currentWebApp.value?.id == id) _currentWebApp.value = null
         scope.launch { garageRepo.removeCustomWebApp(id) }
     }
 
@@ -438,6 +445,29 @@ internal class IduCarCockpitHost(
         setImmersiveWeb(true)
     }
 
+    /** Persisted once per drag end (T4i); never called during the drag. */
+    fun setImmersiveBubblePosition(edge: IduCarBubbleEdge, yFraction: Float) {
+        scope.launch { garageRepo.setImmersiveBubblePosition(edge, yFraction) }
+    }
+
+    /**
+     * Arms the tap-through guard whenever the immersive overlay goes away.
+     * The DHU delivered the exit pointer-up again over the newly composed top
+     * bar, so top-bar actions ignore input for [IduCarTapThroughGuard.WINDOW_MS].
+     */
+    private fun noteImmersiveExit() {
+        immersiveExitAtMillis = System.currentTimeMillis()
+    }
+
+    fun allowTopBarInput(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        !IduCarTapThroughGuard.isBlocked(immersiveExitAtMillis, nowMillis)
+
+    /** "Salir" in the immersive bubble: cockpit tab, preference unchanged. */
+    fun leaveImmersiveForCockpit() {
+        noteImmersiveExit()
+        _activeTab.value = CockpitTab.COCKPIT
+    }
+
     /**
      * BACK/steering-back in immersive leaves immersive first (and persists the
      * owner's choice) while staying on the Web tab. Returns true when handled.
@@ -450,6 +480,7 @@ internal class IduCarCockpitHost(
         ) {
             return false
         }
+        noteImmersiveExit()
         setImmersiveWeb(false)
         _statusBanner.value = "Vista normal."
         return true
@@ -1077,6 +1108,7 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     val activeConsent by host.activeConsent.collectAsState()
     val webMediaState by host.webMediaState.collectAsState()
     val pendingWebUrl by host.pendingWebUrl.collectAsState()
+    val currentWebApp by host.currentWebApp.collectAsState()
     val webApps = remember(garage.iduCarConfig.customWebApps) {
         IduCarWebApps.all(garage.iduCarConfig.customWebApps)
     }
@@ -1134,6 +1166,7 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         activeConsent = activeConsent,
         webMediaState = webMediaState,
         webApps = webApps,
+        currentWebApp = currentWebApp,
         pendingWebUrl = pendingWebUrl,
         launcherEnabled = isLauncher,
         installedApps = allApps,
@@ -1169,8 +1202,16 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         onOpenMainApp = { host.runAction("abrir IDUPI") { host.platform.openMainApp() } },
         onOpenAndroidSettings = { host.runAction("abrir ajustes") { host.platform.openAndroidSettings() } },
         onOpenHomeSettings = { host.runAction("ajustes del launcher") { host.platform.openHomeSettings() } },
-        onToggleLearnKey = { host.runAction("aprendizaje del volante") { host.toggleLearnKey() } },
-        onCycleThemeMode = { host.runAction("tema") { host.cycleThemeMode() } },
+        onToggleLearnKey = {
+            if (host.allowTopBarInput()) {
+                host.runAction("aprendizaje del volante") { host.toggleLearnKey() }
+            }
+        },
+        onCycleThemeMode = {
+            if (host.allowTopBarInput()) {
+                host.runAction("tema") { host.cycleThemeMode() }
+            }
+        },
         onConsumePendingWebUrl = { host.consumePendingWebUrl() },
         onSignVideoConsent = { purpose, url ->
             host.runAction("consentimiento") { host.signVideoConsent(purpose, url) }
@@ -1186,11 +1227,19 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
             host.runAction("navegación nativa") { host.openNativeNavigation(target) }
         },
         onEnterImmersive = { host.runAction("pantalla completa") { host.enterImmersive() } },
+        onExitImmersive = { host.leaveImmersiveForCockpit() },
+        onImmersiveBubblePositionChanged = { edge, fraction ->
+            host.setImmersiveBubblePosition(edge, fraction)
+        },
         onWebMediaToggle = { host.runAction("media") { host.webMediaToggle() } },
         onWebMediaSeek = { delta -> host.runAction("media") { host.webMediaSeek(delta) } },
         onWebMediaNext = { host.runAction("media") { host.webMediaNext() } },
         onWebMediaPrevious = { host.runAction("media") { host.webMediaPrevious() } },
         onRunLanAction = { device, action -> host.runAction("acción del hogar") { host.executeHomeAction(device, action) } },
-        onExit = { host.runAction("salir") { host.platform.exit() } },
+        onExit = {
+            if (host.allowTopBarInput()) {
+                host.runAction("salir") { host.platform.exit() }
+            }
+        },
     )
 }

@@ -122,6 +122,9 @@ data class IduCarConfig(
     val customWebApps: List<CarWebApp> = emptyList(),
     /** Last chosen Web surface mode: true = full-screen immersive, false = cockpit chrome. */
     val immersiveWeb: Boolean = true,
+    /** Immersive bubble edge (T4i); the vertical position is a 0..1 fraction. */
+    val immersiveBubbleEdge: IduCarBubbleEdge = IduCarBubbleEdge.RIGHT,
+    val immersiveBubbleYFraction: Float = IduCarBubbleGeometry.DEFAULT_Y_FRACTION,
     val launcherModeEnabled: Boolean = false,
     val bridgeRole: IduCarBridgeRole = IduCarBridgeRole.STANDALONE,
     /** One-time 6-digit pairing PIN shown on PHONE_HOST until paired or rotated. */
