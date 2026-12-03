@@ -1,6 +1,7 @@
 package com.idupi.app.ui.screens.vehicle
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,6 +32,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.idupi.app.data.vehicle.IduCarConfig
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
+import com.idupi.app.data.vehicle.obd.ObdBondedDevice
+import com.idupi.app.data.vehicle.obd.ObdErrorKind
+import com.idupi.app.data.vehicle.obd.ObdState
 import com.idupi.app.ui.theme.AppShapes
 import com.idupi.app.ui.theme.AppSpacing
 import com.idupi.app.ui.theme.AppTypography
@@ -54,6 +59,14 @@ internal fun IduCarConfigCard(
     webAccountConnected: Boolean,
     onConnectWebAccount: () -> Unit,
     onSignOutWebAccount: () -> Unit,
+    obdEnabled: Boolean,
+    obdDeviceAddress: String?,
+    obdBondedDevices: List<ObdBondedDevice>,
+    obdBluetoothPermissionGranted: Boolean,
+    obdState: ObdState,
+    onToggleObd: (Boolean) -> Unit,
+    onSelectObdDevice: (String) -> Unit,
+    onRequestBluetoothPermission: () -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateCard),
@@ -133,6 +146,94 @@ internal fun IduCarConfigCard(
                     }
                     TextButton(onClick = onSignOutWebAccount, enabled = webAccountConnected) {
                         Text("Cerrar sesión", style = AppTypography.bodySmall, color = TextSecondary)
+                    }
+                }
+            }
+
+            HorizontalDivider(color = SlateBorder)
+
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                Text(
+                    "Adaptador OBD2 (ELM327)",
+                    style = AppTypography.bodyLarge,
+                    color = TextPrimary,
+                )
+                Text(
+                    obdStateText(obdState),
+                    style = AppTypography.bodySmall,
+                    color = if (obdState is ObdState.On) PrimaryIndigo else TextSecondary,
+                )
+                Text(
+                    "Enciende el auto y empareja el adaptador en Ajustes de Bluetooth (PIN 1234 o 0000).",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary,
+                )
+                if (!obdBluetoothPermissionGranted) {
+                    OutlinedButton(
+                        onClick = onRequestBluetoothPermission,
+                        shape = AppShapes.button,
+                    ) {
+                        Text("Conceder permiso de Bluetooth", style = AppTypography.bodySmall)
+                    }
+                } else {
+                    if (obdBondedDevices.isEmpty()) {
+                        Text(
+                            "Sin dispositivos emparejados.",
+                            style = AppTypography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    } else {
+                        obdBondedDevices.forEach { device ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(AppShapes.button)
+                                    .clickable { onSelectObdDevice(device.address) }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                            ) {
+                                RadioButton(
+                                    selected = device.address == obdDeviceAddress,
+                                    onClick = { onSelectObdDevice(device.address) },
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        device.name,
+                                        style = AppTypography.bodyLarge,
+                                        color = TextPrimary,
+                                    )
+                                    Text(
+                                        device.address,
+                                        style = AppTypography.bodySmall,
+                                        color = TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Usar adaptador OBD2",
+                                style = AppTypography.bodyLarge,
+                                color = TextPrimary,
+                            )
+                            Text(
+                                "Solo se conecta mientras IDUCar está abierto.",
+                                style = AppTypography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = obdEnabled,
+                            onCheckedChange = onToggleObd,
+                            enabled = obdDeviceAddress != null,
+                        )
                     }
                 }
             }
@@ -224,5 +325,30 @@ private fun ConfigToggleRow(
             Text(subtitle, style = AppTypography.bodySmall, color = TextSecondary)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private fun obdStateText(state: ObdState): String = when (state) {
+    ObdState.Off -> "Desconectado"
+    ObdState.Connecting -> "Conectando…"
+    is ObdState.On -> {
+        // ATDPN answers "A6" (auto, protocol 6); show the protocol number.
+        val protocol = state.protocol.removePrefix("A").ifBlank { "?" }
+        "Conectado · ${state.adapterVersion} · protocolo $protocol"
+    }
+    is ObdState.Error -> when (state.kind) {
+        ObdErrorKind.BLUETOOTH_OFF -> "Bluetooth apagado. Actívalo en el teléfono."
+        ObdErrorKind.NO_PERMISSION ->
+            "Falta el permiso de Bluetooth. Concédelo para usar el adaptador."
+        ObdErrorKind.NOT_PAIRED ->
+            "El adaptador no está emparejado. Empareja el ELM327 en Ajustes de Bluetooth."
+        ObdErrorKind.ADAPTER_UNREACHABLE ->
+            "No se pudo conectar. Revisa que el adaptador esté encendido y cerca."
+        ObdErrorKind.ADAPTER_SILENT ->
+            "El adaptador no responde. Desconéctalo y vuelve a probar."
+        ObdErrorKind.CAR_SILENT ->
+            "El adaptador responde, pero el auto no. Enciende el contacto."
+        ObdErrorKind.CONNECTION_LOST ->
+            "Se perdió la conexión. Se reintentará solo."
     }
 }

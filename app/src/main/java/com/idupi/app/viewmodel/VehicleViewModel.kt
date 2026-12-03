@@ -18,6 +18,7 @@ import com.idupi.app.data.vehicle.VehicleGarageRepository
 import com.idupi.app.data.vehicle.VehicleGarageState
 import com.idupi.app.data.vehicle.VehicleProfile
 import com.idupi.app.data.vehicle.bridge.BridgeCallResult
+import com.idupi.app.data.vehicle.obd.ObdBondedDevice
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeClient
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeProtocol
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeServer
@@ -45,6 +46,9 @@ class VehicleViewModel(
     private val _bondedBluetoothNames = MutableStateFlow<List<String>>(emptyList())
     val bondedBluetoothNames: StateFlow<List<String>> = _bondedBluetoothNames.asStateFlow()
 
+    private val _obdBondedDevices = MutableStateFlow<List<ObdBondedDevice>>(emptyList())
+    val obdBondedDevices: StateFlow<List<ObdBondedDevice>> = _obdBondedDevices.asStateFlow()
+
     private val _launcherEnabled = MutableStateFlow(false)
     val launcherEnabled: StateFlow<Boolean> = _launcherEnabled.asStateFlow()
 
@@ -65,6 +69,7 @@ class VehicleViewModel(
             val appCtx = context.applicationContext
             _installedApps.value = repository.loadInstalledLaunchableApps()
             _bondedBluetoothNames.value = readBondedBluetoothNames(appCtx)
+            _obdBondedDevices.value = readBondedObdDevices(appCtx)
             _launcherEnabled.value = IduCarLauncherManager.isLauncherEnabled(appCtx)
             IduCarBridgeServer.refreshLocalIps()
         }
@@ -164,6 +169,14 @@ class VehicleViewModel(
         viewModelScope.launch {
             repository.updateIduCarConfig { it.copy(enableSteeringDoubleTap = enabled) }
         }
+    }
+
+    fun setObdEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setObdEnabled(enabled) }
+    }
+
+    fun selectObdDevice(address: String) {
+        viewModelScope.launch { repository.setObdDeviceAddress(address) }
     }
 
     fun setLauncherMode(context: Context, enabled: Boolean) {
@@ -291,6 +304,27 @@ class VehicleViewModel(
                 _bridgeBusy.value = false
             }
         }
+    }
+
+    private fun readBondedObdDevices(context: Context): List<ObdBondedDevice> {
+        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) return emptyList()
+        val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            ?: return emptyList()
+        return runCatching {
+            manager.adapter?.bondedDevices
+                ?.map { device ->
+                    ObdBondedDevice(
+                        name = device.name?.trim().takeUnless { it.isNullOrEmpty() }
+                            ?: device.address,
+                        address = device.address,
+                    )
+                }
+                ?.sortedBy { it.name.lowercase() }
+                .orEmpty()
+        }.getOrDefault(emptyList())
     }
 
     private fun readBondedBluetoothNames(context: Context): List<String> {

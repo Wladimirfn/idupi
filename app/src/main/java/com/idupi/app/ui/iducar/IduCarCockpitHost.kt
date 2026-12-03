@@ -43,6 +43,8 @@ import com.idupi.app.data.vehicle.IduCarVideoConsentLog
 import com.idupi.app.data.vehicle.IduCarWebApps
 import com.idupi.app.data.vehicle.IduCarWebPolicy
 import com.idupi.app.data.vehicle.VehicleGarageProvider
+import com.idupi.app.data.vehicle.obd.ObdRepositoryProvider
+import com.idupi.app.data.vehicle.obd.ObdState
 import com.idupi.app.data.vehicle.VehicleGarageState
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
 import com.idupi.app.data.vehicle.VideoConsent
@@ -144,6 +146,10 @@ internal class IduCarCockpitHost(
     private val _gpsSpeedPermissionGranted = MutableStateFlow(false)
     val gpsSpeedPermissionGranted: StateFlow<Boolean> = _gpsSpeedPermissionGranted
 
+    /** OBD2 adapter state, shared process-wide by the repository. */
+    val obdState: StateFlow<ObdState>
+        get() = ObdRepositoryProvider.get(context).state
+
     private val consentLog by lazy { IduCarVideoConsentLog(context) }
     private val _videoAccess = MutableStateFlow(VideoAccess.SHOW_VIDEO)
     val videoAccess: StateFlow<VideoAccess> = _videoAccess
@@ -208,6 +214,7 @@ internal class IduCarCockpitHost(
         refreshHomeDevices()
         refreshInstalledApps()
         _launcherEnabled.value = IduCarLauncherManager.isLauncherEnabled(context)
+        ObdRepositoryProvider.get(context).attachBus(signalBus)
         observeUrgentIncomingAlerts(lifecycle)
         observeRemoteBridgeLoop(lifecycle)
         tripJob = scope.launch {
@@ -219,6 +226,7 @@ internal class IduCarCockpitHost(
     fun release() {
         if (released) return
         released = true
+        runCatching { ObdRepositoryProvider.get(context).detachBus(signalBus) }
         activeVoiceJob?.cancel()
         activeVoiceJob = null
         urgentAlertsJob?.cancel()
@@ -1102,6 +1110,7 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     val isProjected by host.projectedCarDisplay.collectAsState()
     val driving by host.drivingState.collectAsState()
     val gpsSpeedGranted by host.gpsSpeedPermissionGranted.collectAsState()
+    val obd by host.obdState.collectAsState()
     val carNight by host.carNightMode.collectAsState()
     val lastLocation by host.lastLocation.collectAsState()
     val videoAccess by host.videoAccess.collectAsState()
@@ -1160,6 +1169,10 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         drivingState = driving,
         signalBus = host.signalBus,
         gpsSpeedPermissionGranted = gpsSpeedGranted,
+        obdState = obd.takeIf {
+            garage.iduCarConfig.obdEnabled &&
+                garage.iduCarConfig.obdDeviceAddress != null
+        },
         themeMode = garage.iduCarConfig.themeMode,
         nightMode = nightMode,
         videoAccess = videoAccess,

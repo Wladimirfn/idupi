@@ -125,6 +125,10 @@ data class IduCarConfig(
     /** Immersive bubble edge (T4i); the vertical position is a 0..1 fraction. */
     val immersiveBubbleEdge: IduCarBubbleEdge = IduCarBubbleEdge.RIGHT,
     val immersiveBubbleYFraction: Float = IduCarBubbleGeometry.DEFAULT_Y_FRACTION,
+    /** Owner-enabled ELM327 OBD2 adapter (A2). Connects only on visible surfaces. */
+    val obdEnabled: Boolean = false,
+    /** Bonded Bluetooth MAC of the chosen ELM327 adapter; null = none chosen. */
+    val obdDeviceAddress: String? = null,
     val launcherModeEnabled: Boolean = false,
     val bridgeRole: IduCarBridgeRole = IduCarBridgeRole.STANDALONE,
     /** One-time 6-digit pairing PIN shown on PHONE_HOST until paired or rotated. */

@@ -115,6 +115,7 @@ import com.idupi.app.data.vehicle.IduCarSignalBus
 import com.idupi.app.data.vehicle.IduCarSignalSource
 import com.idupi.app.data.vehicle.IduCarThemeMode
 import com.idupi.app.data.vehicle.IduCarWebAppIconMap
+import com.idupi.app.data.vehicle.obd.ObdState
 import com.idupi.app.data.vehicle.VideoConsent
 import com.idupi.app.data.vehicle.VideoConsentPurpose
 import com.idupi.app.data.vehicle.MaintenanceStatus
@@ -208,6 +209,7 @@ internal fun IduCarCockpitScreen(
     drivingState: IduCarDrivingState,
     signalBus: IduCarSignalBus,
     gpsSpeedPermissionGranted: Boolean,
+    obdState: ObdState?,
     themeMode: IduCarThemeMode,
     nightMode: Boolean,
     videoAccess: VideoAccess,
@@ -489,6 +491,7 @@ internal fun IduCarCockpitScreen(
                                                 bus = signalBus,
                                                 palette = palette,
                                                 gpsPermissionGranted = gpsSpeedPermissionGranted,
+                                                obdState = obdState,
                                                 compact = compactHeight || compactWidth,
                                                 modifier = Modifier.fillMaxWidth(),
                                             )
@@ -917,6 +920,7 @@ private fun IduCarSpeedometer(
     gpsPermissionGranted: Boolean,
     compact: Boolean,
     modifier: Modifier = Modifier,
+    obdState: ObdState? = null,
 ) {
     val snapshot by bus.snapshot.collectAsState()
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -995,6 +999,31 @@ private fun IduCarSpeedometer(
             )
         } else {
             Spacer(modifier = Modifier.weight(1f))
+        }
+        if (obdState != null) {
+            val on = obdState is ObdState.On
+            val badgeColor = if (on) palette.success else palette.warning
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(badgeColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(badgeColor),
+                )
+                Text(
+                    text = "OBD",
+                    color = palette.textPrimary,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
     }
 }

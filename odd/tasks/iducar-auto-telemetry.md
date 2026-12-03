@@ -61,7 +61,7 @@ Give IDUCar an "Auto" data layer and gauges.
       - A speedometer gauge in the projected cockpit: big number plus km/h plus a source
         tag "GPS"/"OBD"/"AUTO", and "—" when there is no data.
       - JVM tests.
-- [ ] A2 ELM327 core + Bluetooth SPP link + OBD repository (ready for a future dongle).
+- [x] A2 ELM327 core + Bluetooth SPP link + OBD repository (ready for a future dongle).
       - AT init: ATZ, ATE0, ATL0, ATS0, ATH0, ATAT1, ATSP0, then a 0100 probe with a long
         deadline extended on SEARCHING/BUS INIT. Resync is silence followed by ATI.
       - Supported-PID page walk; ATDPN and ATRV.
@@ -75,12 +75,56 @@ Give IDUCar an "Auto" data layer and gauges.
         connect/disconnect, status.
       - Cockpit pill: OBD state.
       - Tests run the core against a fake link.
-- [ ] A3 Gauge family + cockpit design pass.
-      - Design tokens with contrast clamping.
-      - A gauge composable: animated fraction drawn in `drawWithCache` with no
-        recomposition per reading; arc and compact one-row ring below 130dp; digital.
-      - Cockpit gauge column: speed always; RPM/coolant/voltage only while OBD is on.
-      - Fit-to-box text helper.
+- [ ] A3 "Mi Auto" home (owner request 2026-12-03).
+      In IDUCar the centre is the user's car. The rail "Voz" tab becomes "Auto", with a
+      car+AI icon; voice stays as the AI inside that tab, as a compact orb.
+      - The home shows the car in the centre: the 3D model from A5 when imported,
+        otherwise our own flat car illustration.
+      - Status around the car:
+        - speed;
+        - OBD live values when connected (coolant, voltage, RPM);
+        - alerts count;
+        - next maintenance from the garage;
+        - km;
+        - a check-engine/DTC state.
+      - The existing "Auto" quick button opens this view.
+      - A "Ver detalle" entry goes to A4.
+      - Includes the gauge component: animated fraction in `drawWithCache`, compact ring
+        below 130dp, design tokens with contrast clamping, fit text.
+- [ ] A4 Car detail screen, in BOTH IDUCar (car screen, parked only for the deep parts)
+      and IDUPI (phone, Vehículo).
+      - Live OBD values: speed, RPM, coolant, intake air, battery/module voltage, engine
+        load, throttle, fuel level when PID 2F is supported, run time.
+      - Check-engine (MIL); DTC read (modes 03/07/0A) with our own Spanish explanation per
+        code family; DTC clear with confirmation, parked only.
+      - Readiness monitors, useful before the revisión técnica.
+      - Trip log: distance, time, average speed; fuel when MAF/5E is available.
+      - Only PIDs the car reports as supported are shown.
+      - Note: lights, doors and seatbelts are NOT in standard OBD; they need
+        manufacturer CAN and are out of scope. "Lights on" in the 3D view follows the
+        car's NIGHT sensor or the theme.
+- [ ] S2 Spike (read-only): a 3D renderer usable inside the aauto CarActivity, which is a
+      ContextWrapper and not an Activity, and inside the phone app.
+      - Compare SceneView/Filament vs `<model-viewer>` in a WebView.
+      - Criteria: license, APK size, FPS on the car surface, node access (wheels,
+        lights, body), emissive materials, TextureView vs SurfaceView in projection.
+      - Also the offline optimisation pipeline (gltf-transform: simplify, texture
+        resize, meshopt/draco) and what Filament's gltfio decodes.
+- [ ] A5 3D car.
+      - The owner's model is "2024 Suzuki Celerio GL" by Ddiaz Design on Sketchfab:
+        CC BY-NC-SA 4.0, about 1.02M faces, no animations.
+        - Personal use only, with credit shown in the app.
+        - NEVER bundle it in the repo or a Play build.
+        - The owner imports the (optimised) GLB from the phone: Vehículo -> "Modelo 3D
+          de mi auto"; it is stored in the app's files.
+      - A PC script optimises it to about 80k faces and 1k textures.
+      - Procedural animation:
+        - wheels spin with speed;
+        - an idle turntable while parked;
+        - headlights emissive at night;
+        - alert zones glow: engine (DTC), battery (low voltage), coolant (hot),
+          tyres (later TPMS).
+      - The credit line shows on the model view.
 
 ## Checks
 
@@ -98,6 +142,12 @@ chain is decided by the owner when they want to merge.
 
 ## Progress
 
+- 2026-12-03: the owner wants a full car view, not just the speedometer.
+  - The IDUCar centre must be "my car" with its state.
+  - Details live in both IDUCar and IDUPI.
+  - Making IDUCar the default system launcher is noted for later.
+  - Model license checked via the Sketchfab API: CC BY-NC-SA 4.0, so it is imported at
+    runtime and never bundled.
 - 2026-12-03: doc created after the LiteDash study. The owner has no dongle yet.
 
 - 2026-12-03: A1 (idu-pi work-1).
@@ -119,7 +169,41 @@ chain is decided by the owner when they want to merge.
   - DHU verified at 800x400: the card shows a live "0 km/h · GPS" reading from the
     phone above the alerts; no crash. Not verified: 533x320, and a moving speed.
 
+- 2026-12-03: A2 (idu-pi work-1).
+  - New `data.vehicle.obd` package: `ObdLink`, `FakeObdLink` (tests),
+    `Elm327Session` + parser, `ObdPids`, `ObdRetryPolicy`/`ObdState`,
+    `ObdBondedDevice`, `ObdPollingEngine`, `BluetoothSppObdLink` + factory,
+    `ObdRepository` + provider.
+  - Session: ATZ 4 s (ATI fallback), ATE0/ATL0/ATS0/ATH0/ATAT1/ATSP0 2 s each,
+    0100 10 s extended up to 3x on SEARCHING/BUS INIT, ATDPN/ATRV 2 s, PID 2 s.
+    `supportedPids` walks 0100..01E0 while the page's last bit is set. Resync is
+    150 ms of silence (max 1.5 s) then ATI. Echo/spaces/prompt/frames are parsed;
+    NO DATA is a miss, `?`/ERROR a failure.
+  - Poll: demand from `IduCarSignalBus.wanted`; fast 0D/0C/11 every round with a
+    60 ms gap; slow 05 and 42/ATRV every 2 s; three consecutive failures are
+    swallowed with a resync, the fourth declares the link lost, clears OBD values
+    and closes. A Mutex serializes link access.
+  - Retry: 8 s for five attempts, then 15/30/60 s capped; NO_PERMISSION and
+    NOT_PAIRED stop. Bluetooth STATE_ON reconnects after a 2 s settle.
+  - Config: `obdEnabled = false`, `obdDeviceAddress = null`, migration test added.
+  - Phone: Vehiculo -> IDUCar "Adaptador OBD2 (ELM327)" with bonded devices (name
+    + MAC), radio pick, on/off switch, live Spanish state, BLUETOOTH_CONNECT
+    runtime request, and the pairing hint. The manifest already had
+    BLUETOOTH_CONNECT and the legacy BLUETOOTH/ADMIN capped at 30.
+  - Cockpit: OBD badge in the speedometer card (green when ON, amber otherwise,
+    hidden when disabled); OBD speed already shows the "OBD" source tag.
+  - Repository runs only while the phone or projection surface is resumed; no
+    service. Host attaches/detaches its bus.
+  - Tests: 2471, 0 failures (30 new). Release OK; debug without the aar OK; aar
+    sha256 unchanged.
+  - Not verifiable without hardware: the real SPP sockets/flavor fallback, real
+    ELM timings/replies, and the ECU's actual supported PIDs and polling cadence.
+
 ## Next step
 
-Projection T4i (web app icons, translucent draggable bubble), then A2 (ELM327 core,
-Bluetooth SPP link, OBD repository).
+- S2 renderer spike: running.
+- The owner downloads the Celerio GLB (1k).
+- Then A3 (Mi Auto home), A4 (detail screen in IDUCar and IDUPI) and A5 (3D car).
+- The DHU check of A2 passed: the cockpit is unchanged, the OBD badge is hidden while
+  disabled, and there was no crash. The phone OBD card and a real dongle are still
+  unverified.

@@ -48,6 +48,8 @@ import com.idupi.app.MainActivity
 import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarNativeNavigation
+import com.idupi.app.data.vehicle.obd.ObdRepository
+import com.idupi.app.data.vehicle.obd.ObdRepositoryProvider
 import com.idupi.app.ui.iducar.CockpitTab
 import com.idupi.app.ui.iducar.IduCarCockpitHost
 import com.idupi.app.ui.iducar.IduCarCockpitHostContent
@@ -275,9 +277,13 @@ class IduCarProjectionActivity :
         // Starts the GPS fallback when the phone UI granted location after the
         // projection had already started (foreground while-in-use only).
         sensors?.onResume()
+        ObdRepositoryProvider.get(this)
+            .setActive(ObdRepository.OWNER_PROJECTION, active = true)
     }
 
     override fun onPause() {
+        ObdRepositoryProvider.get(this)
+            .setActive(ObdRepository.OWNER_PROJECTION, active = false)
         sensors?.onPause()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         super.onPause()

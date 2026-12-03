@@ -23,6 +23,8 @@ import com.idupi.app.MainActivity
 import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarNativeNavigation
+import com.idupi.app.data.vehicle.obd.ObdRepository
+import com.idupi.app.data.vehicle.obd.ObdRepositoryProvider
 
 /**
  * Full-screen landscape automotive cockpit ("IDUCar" Phase 1), phone side.
@@ -133,6 +135,14 @@ class IduCarActivity : ComponentActivity() {
         super.onResume()
         host.refreshLauncherEnabled()
         updateLastKnownLocation()
+        ObdRepositoryProvider.get(this)
+            .setActive(ObdRepository.OWNER_PHONE, active = true)
+    }
+
+    override fun onPause() {
+        ObdRepositoryProvider.get(this)
+            .setActive(ObdRepository.OWNER_PHONE, active = false)
+        super.onPause()
     }
 
     /**

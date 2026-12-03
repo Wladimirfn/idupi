@@ -229,6 +229,20 @@ class VehicleGarageRepository(context: Context) {
             )
         }
 
+    suspend fun setObdEnabled(enabled: Boolean) = updateIduCarConfig { config ->
+        config.copy(obdEnabled = enabled)
+    }
+
+    /** Normalizes the MAC casing; blank clears the selection. */
+    suspend fun setObdDeviceAddress(address: String?) = updateIduCarConfig { config ->
+        config.copy(
+            obdDeviceAddress = address
+                ?.trim()
+                ?.uppercase()
+                ?.takeIf { it.isNotEmpty() },
+        )
+    }
+
     /** Adds an owner site to the projected Apps hub, deduplicated by URL. */
     suspend fun addCustomWebApp(app: CarWebApp) = updateIduCarConfig { config ->
         val exists = config.customWebApps.any { it.url.equals(app.url, ignoreCase = true) }

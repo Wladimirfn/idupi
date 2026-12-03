@@ -58,6 +58,7 @@ import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.IduCarWebAccountManager
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
 import com.idupi.app.data.vehicle.VehicleProfile
+import com.idupi.app.data.vehicle.obd.ObdRepositoryProvider
 import com.idupi.app.ui.iducar.IduCarActivity
 import com.idupi.app.ui.iducar.IduCarWebAccountActivity
 import com.idupi.app.ui.theme.AppShapes
@@ -84,12 +85,15 @@ fun VehicleScreen(
     val state by viewModel.state.collectAsState()
     val installedApps by viewModel.installedApps.collectAsState()
     val bondedBt by viewModel.bondedBluetoothNames.collectAsState()
+    val obdBondedDevices by viewModel.obdBondedDevices.collectAsState()
     val launcherEnabled by viewModel.launcherEnabled.collectAsState()
     val bridgeServerStatus by viewModel.bridgeServerStatus.collectAsState()
     val discoveredHostIp by viewModel.discoveredHostIp.collectAsState()
     val bridgeFeedback by viewModel.bridgeFeedback.collectAsState()
     val bridgeBusy by viewModel.bridgeBusy.collectAsState()
     val context = LocalContext.current
+    val obdRepository = remember(context) { ObdRepositoryProvider.get(context) }
+    val obdState by obdRepository.state.collectAsState()
     val todayIso = remember { LocalDate.now().toString() }
 
     LaunchedEffect(Unit) {
@@ -140,6 +144,22 @@ fun VehicleScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
     }
+    var bluetoothConnectGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                ) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    val bluetoothConnectLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        bluetoothConnectGranted = granted
+        if (granted) viewModel.loadDeviceCatalogs(context)
+    }
+
     var webAccountConnected by remember {
         mutableStateOf(IduCarWebAccountManager.isConnected())
     }
@@ -159,6 +179,12 @@ fun VehicleScreen(
                         Manifest.permission.ACCESS_FINE_LOCATION,
                     ) == PackageManager.PERMISSION_GRANTED
                 webAccountConnected = IduCarWebAccountManager.isConnected()
+                bluetoothConnectGranted =
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.BLUETOOTH_CONNECT,
+                    ) == PackageManager.PERMISSION_GRANTED
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -370,6 +396,16 @@ fun VehicleScreen(
                     onSignOutWebAccount = {
                         IduCarWebAccountManager.clearGoogleAndYouTubeCookies()
                         webAccountConnected = false
+                    },
+                    obdEnabled = state.iduCarConfig.obdEnabled,
+                    obdDeviceAddress = state.iduCarConfig.obdDeviceAddress,
+                    obdBondedDevices = obdBondedDevices,
+                    obdBluetoothPermissionGranted = bluetoothConnectGranted,
+                    obdState = obdState,
+                    onToggleObd = viewModel::setObdEnabled,
+                    onSelectObdDevice = viewModel::selectObdDevice,
+                    onRequestBluetoothPermission = {
+                        bluetoothConnectLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
                     },
                 )
             }
