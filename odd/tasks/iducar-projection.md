@@ -102,6 +102,31 @@ voice, home, vehicle).
       - Risk: Google may block sign-in in embedded WebViews ("este navegador no es
         seguro"). The owner verifies on the phone; if it is blocked, report the
         alternatives instead of faking it.
+- [ ] T4i Web apps polish (owner DHU review 2026-12-03, after signing in to YouTube Premium
+      on the phone; the shared session works in the car).
+      (a) Real icons. Priority order:
+          1. the installed native app's icon from PackageManager (YouTube, YouTube Music,
+             Google Maps, Waze, Google);
+          2. the site's own /favicon.ico or apple-touch-icon, fetched from the site and
+             disk-cached;
+          3. the brand-colour mark.
+          The rail, the Apps grid and the immersive pill all use the same icons.
+      (b) "YouTube appears twice": the projected rail repeats every web app below the
+          separator with a generic globe (`projectedWebApps` in `IduCarCockpitUi`).
+          Remove that list. The Web rail button shows the current web app's real icon
+          and label.
+      (c) The immersive pill covers YouTube's search/cast buttons (top-end). Make it a
+          translucent floating bubble:
+          - collapsed by default to one 56dp semi-transparent bubble with the app icon
+            or a play state;
+          - tap expands it to [Salir] [play/pause] [⚙], and it auto-collapses after 4 s;
+          - draggable anywhere, snapping to the nearest screen edge, with the position
+            persisted in IduCarConfig.
+      (d) Bug seen on the DHU: tapping "Salir" leaves immersive and the same tap
+          position lands on the top-bar "Volante" button, which started the
+          steering-key learning mode. Guard against tap-through: ignore top-bar input
+          for ~400 ms after leaving immersive, or make sure the exit control never sits
+          over a top-bar action.
 - [ ] T5 Delivery path: document and, if possible, script the release build plus the
       KingInstaller classic install, and verify the installer record via adb. Then
       test in the real car while driving.

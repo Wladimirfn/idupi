@@ -53,7 +53,7 @@ Give IDUCar an "Auto" data layer and gauges.
 
 ## Tasks
 
-- [ ] A1 Signal bus + GPS speedometer (works now).
+- [x] A1 Signal bus + GPS speedometer (works now).
       - `IduCarSignals`: signal ids; sources GPS < OBD < CAR with a priority; publish and
         clear per source; value and source per signal; refcounted `want`/`unwant`.
       - GPS speed and the car sensors publish to the bus; the driving-state signals read
@@ -100,6 +100,26 @@ chain is decided by the owner when they want to merge.
 
 - 2026-12-03: doc created after the LiteDash study. The owner has no dongle yet.
 
+- 2026-12-03: A1 (idu-pi work-1).
+  - `IduCarSignals`: SPEED_KMH plus RPM/COOLANT_C/VOLTAGE_V/THROTTLE_PCT;
+    sources GPS(1) < OBD(2) < CAR(3). publish(null) removes only that source;
+    value/source/reading apply a 5 s staleness check; clear(source); refcounted
+    want/unwant; StateFlow snapshot with the reading timestamp for Compose.
+    NaN/Inf/negative values and speed > 300 km/h are rejected.
+  - Host: updateGpsSpeedKmh publishes GPS and updateCarSpeedKmh publishes CAR;
+    DrivingStatePolicy and its reducer tests are unchanged. The projection
+    reports the phone GPS permission to the host for the "no data" hint.
+  - Projected cockpit: compact 46 dp speedometer card above the alerts column
+    (COCKPIT tab only; hidden in immersive, absent on the phone). Big number
+    animated with animateFloatAsState (250 ms), "km/h", source tag
+    GPS/AUTO/OBD, "—" plus hint when stale or missing, want/unwant in a
+    DisposableEffect. Previews at 800x400 and 533x320.
+  - Tests: 2425, 0 failures (9 new for IduCarSignalBusTest). Release OK; debug
+    without the aar OK; aar sha256 unchanged.
+  - DHU verified at 800x400: the card shows a live "0 km/h · GPS" reading from the
+    phone above the alerts; no crash. Not verified: 533x320, and a moving speed.
+
 ## Next step
 
-A1, after projection T4f/T4g.
+Projection T4i (web app icons, translucent draggable bubble), then A2 (ELM327 core,
+Bluetooth SPP link, OBD repository).

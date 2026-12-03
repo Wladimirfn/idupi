@@ -34,6 +34,9 @@ import com.idupi.app.data.vehicle.IduCarConfig
 import com.idupi.app.data.vehicle.IduCarHeardAlertsStore
 import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
+import com.idupi.app.data.vehicle.IduCarSignal
+import com.idupi.app.data.vehicle.IduCarSignalBus
+import com.idupi.app.data.vehicle.IduCarSignalSource
 import com.idupi.app.data.vehicle.IduCarThemeMode
 import com.idupi.app.data.vehicle.IduCarVideoConsentLog
 import com.idupi.app.data.vehicle.IduCarWebApps
@@ -133,6 +136,12 @@ internal class IduCarCockpitHost(
     private val _lastLocation = MutableStateFlow<IduCarSolarLocation?>(null)
     val lastLocation: StateFlow<IduCarSolarLocation?> = _lastLocation
     private var drivingSignals = IduCarDrivingSignals()
+
+    // Additive signal layer (A1). DrivingStatePolicy still reads the same
+    // `drivingSignals` fields; the bus only feeds the cockpit gauges.
+    val signalBus = IduCarSignalBus()
+    private val _gpsSpeedPermissionGranted = MutableStateFlow(false)
+    val gpsSpeedPermissionGranted: StateFlow<Boolean> = _gpsSpeedPermissionGranted
 
     private val consentLog by lazy { IduCarVideoConsentLog(context) }
     private val _videoAccess = MutableStateFlow(VideoAccess.SHOW_VIDEO)
@@ -257,13 +266,30 @@ internal class IduCarCockpitHost(
     /** Car speed in km/h (the SDK reports m/s; the sensor source converts). */
     fun updateCarSpeedKmh(speedKmh: Float?) {
         drivingSignals = drivingSignals.copy(carSpeedKmh = speedKmh)
+        signalBus.publish(
+            IduCarSignal.SPEED_KMH,
+            speedKmh,
+            IduCarSignalSource.CAR,
+            System.currentTimeMillis(),
+        )
         recomputeDrivingState()
     }
 
     /** Phone GPS fallback speed in km/h; only fed while the projection runs. */
     fun updateGpsSpeedKmh(speedKmh: Float?) {
         drivingSignals = drivingSignals.copy(gpsSpeedKmh = speedKmh)
+        signalBus.publish(
+            IduCarSignal.SPEED_KMH,
+            speedKmh,
+            IduCarSignalSource.GPS,
+            System.currentTimeMillis(),
+        )
         recomputeDrivingState()
+    }
+
+    /** Phone GPS permission; drives the speedometer hint when no data arrives. */
+    fun setGpsSpeedPermissionGranted(granted: Boolean) {
+        _gpsSpeedPermissionGranted.value = granted
     }
 
     /** Android Auto DRIVING_STATUS bitmask; null means not reported. */
@@ -1044,6 +1070,7 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     val isLauncher by host.launcherEnabled.collectAsState()
     val isProjected by host.projectedCarDisplay.collectAsState()
     val driving by host.drivingState.collectAsState()
+    val gpsSpeedGranted by host.gpsSpeedPermissionGranted.collectAsState()
     val carNight by host.carNightMode.collectAsState()
     val lastLocation by host.lastLocation.collectAsState()
     val videoAccess by host.videoAccess.collectAsState()
@@ -1099,6 +1126,8 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         bridgeConnected = bridgeConnected,
         projectedCarDisplay = isProjected,
         drivingState = driving,
+        signalBus = host.signalBus,
+        gpsSpeedPermissionGranted = gpsSpeedGranted,
         themeMode = garage.iduCarConfig.themeMode,
         nightMode = nightMode,
         videoAccess = videoAccess,

@@ -6,6 +6,8 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.util.LruCache
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -55,8 +57,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -76,7 +81,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,6 +95,9 @@ import com.idupi.app.data.vehicle.CarWebApp
 import com.idupi.app.data.vehicle.IduCarBridgeRole
 import com.idupi.app.data.vehicle.IduCarConfig
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
+import com.idupi.app.data.vehicle.IduCarSignal
+import com.idupi.app.data.vehicle.IduCarSignalBus
+import com.idupi.app.data.vehicle.IduCarSignalSource
 import com.idupi.app.data.vehicle.IduCarThemeMode
 import com.idupi.app.data.vehicle.VideoConsent
 import com.idupi.app.data.vehicle.VideoConsentPurpose
@@ -99,6 +109,7 @@ import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 internal enum class CockpitTab {
@@ -179,6 +190,8 @@ internal fun IduCarCockpitScreen(
     bridgeConnected: Boolean,
     projectedCarDisplay: Boolean,
     drivingState: IduCarDrivingState,
+    signalBus: IduCarSignalBus,
+    gpsSpeedPermissionGranted: Boolean,
     themeMode: IduCarThemeMode,
     nightMode: Boolean,
     videoAccess: VideoAccess,
@@ -443,21 +456,57 @@ internal fun IduCarCockpitScreen(
                                         onToggleRecorder = onToggleRecorder,
                                         onVehicleStatus = onVehicleStatus,
                                     )
-                                    AlertsPanel(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight(),
-                                        palette = palette,
-                                        groups = groups,
-                                        remoteReplyableKeys = remoteReplyableKeys,
-                                        filteredNoiseCount = filteredNoiseCount,
-                                        compact = compactHeight || compactWidth,
-                                        projectedCarDisplay = projectedCarDisplay,
-                                        onReadAlert = onReadAlert,
-                                        onVoiceReplyAlert = onVoiceReplyAlert,
-                                        onDismissAlert = onDismissAlert,
-                                        onDismissAll = onDismissAllAlerts,
-                                    )
+                                    if (projectedCarDisplay && !immersive) {
+                                        // Projected only: the gauge sits above the
+                                        // alerts, so the voice orb keeps its size.
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight(),
+                                            verticalArrangement = Arrangement.spacedBy(
+                                                if (compactHeight) 6.dp else 10.dp,
+                                            ),
+                                        ) {
+                                            IduCarSpeedometer(
+                                                bus = signalBus,
+                                                palette = palette,
+                                                gpsPermissionGranted = gpsSpeedPermissionGranted,
+                                                compact = compactHeight || compactWidth,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                            AlertsPanel(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxWidth(),
+                                                palette = palette,
+                                                groups = groups,
+                                                remoteReplyableKeys = remoteReplyableKeys,
+                                                filteredNoiseCount = filteredNoiseCount,
+                                                compact = compactHeight || compactWidth,
+                                                projectedCarDisplay = projectedCarDisplay,
+                                                onReadAlert = onReadAlert,
+                                                onVoiceReplyAlert = onVoiceReplyAlert,
+                                                onDismissAlert = onDismissAlert,
+                                                onDismissAll = onDismissAllAlerts,
+                                            )
+                                        }
+                                    } else {
+                                        AlertsPanel(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight(),
+                                            palette = palette,
+                                            groups = groups,
+                                            remoteReplyableKeys = remoteReplyableKeys,
+                                            filteredNoiseCount = filteredNoiseCount,
+                                            compact = compactHeight || compactWidth,
+                                            projectedCarDisplay = projectedCarDisplay,
+                                            onReadAlert = onReadAlert,
+                                            onVoiceReplyAlert = onVoiceReplyAlert,
+                                            onDismissAlert = onDismissAlert,
+                                            onDismissAll = onDismissAllAlerts,
+                                        )
+                                    }
                                 }
 
                                 CockpitTab.APPS -> if (projectedCarDisplay) {
@@ -649,6 +698,149 @@ private fun ImmersiveToast(
             .border(1.dp, palette.border, RoundedCornerShape(14.dp))
             .padding(horizontal = 10.dp, vertical = 6.dp),
     )
+}
+
+/**
+ * Speed during driving, from the signal bus (GPS now, OBD in A2, car sensors
+ * when Android Auto reports them). The number is smoothed for ~250 ms; a
+ * once-a-second tick only drops the value when no new sample arrives, so the
+ * bus does not need to publish anything to age a reading out.
+ */
+@Composable
+private fun IduCarSpeedometer(
+    bus: IduCarSignalBus,
+    palette: CockpitPalette,
+    gpsPermissionGranted: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val snapshot by bus.snapshot.collectAsState()
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+    val reading = snapshot.fresh(IduCarSignal.SPEED_KMH, nowMillis)
+    val animatedKmh by animateFloatAsState(
+        targetValue = reading?.value ?: 0f,
+        animationSpec = tween(durationMillis = 250),
+        label = "speedKmh",
+    )
+    // A2 polls only the signals the cockpit is showing.
+    DisposableEffect(bus) {
+        bus.want(IduCarSignal.SPEED_KMH)
+        onDispose { bus.unwant(IduCarSignal.SPEED_KMH) }
+    }
+
+    val sourceTag = when (reading?.source) {
+        IduCarSignalSource.GPS -> "GPS" to palette.accentSecondary
+        IduCarSignalSource.OBD -> "OBD" to palette.accent
+        IduCarSignalSource.CAR -> "AUTO" to palette.success
+        null -> null
+    }
+    val cardShape = RoundedCornerShape(if (compact) 12.dp else 16.dp)
+    Row(
+        modifier = modifier
+            .heightIn(min = if (compact) 46.dp else 56.dp)
+            .clip(cardShape)
+            .background(palette.surface)
+            .border(1.dp, palette.border, cardShape)
+            .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
+    ) {
+        Text(
+            text = if (reading == null) "—" else animatedKmh.roundToInt().toString(),
+            color = palette.textPrimary,
+            fontSize = if (compact) 30.sp else 38.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = "km/h",
+                color = palette.textSecondary,
+                fontSize = if (compact) 10.sp else 12.sp,
+                maxLines = 1,
+            )
+            if (sourceTag != null) {
+                Text(
+                    text = sourceTag.first,
+                    color = sourceTag.second,
+                    fontSize = if (compact) 10.sp else 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (reading == null) {
+            Text(
+                text = if (gpsPermissionGranted) {
+                    "Esperando GPS"
+                } else {
+                    "Activa la velocidad por GPS en el teléfono"
+                },
+                color = palette.textSecondary,
+                fontSize = if (compact) 10.sp else 11.sp,
+                textAlign = TextAlign.End,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Preview(name = "Speedometer 800x400 · GPS", widthDp = 800, heightDp = 400, showBackground = true)
+@Composable
+private fun IduCarSpeedometerGpsPreview() {
+    IduCarSpeedometerPreview(columnWidth = 354, speedKmh = 47f, gpsPermissionGranted = true)
+}
+
+@Preview(name = "Speedometer 533x320 · sin GPS", widthDp = 533, heightDp = 320, showBackground = true)
+@Composable
+private fun IduCarSpeedometerNoGpsPreview() {
+    IduCarSpeedometerPreview(columnWidth = 220, speedKmh = null, gpsPermissionGranted = false)
+}
+
+@Composable
+private fun IduCarSpeedometerPreview(
+    columnWidth: Int,
+    speedKmh: Float?,
+    gpsPermissionGranted: Boolean,
+) {
+    val palette = cockpitPalette(nightMode = false)
+    val bus = remember {
+        IduCarSignalBus().apply {
+            if (speedKmh != null) {
+                publish(
+                    IduCarSignal.SPEED_KMH,
+                    speedKmh,
+                    IduCarSignalSource.GPS,
+                    System.currentTimeMillis(),
+                )
+            }
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.bg)
+            .padding(10.dp),
+        contentAlignment = Alignment.TopStart,
+    ) {
+        IduCarSpeedometer(
+            bus = bus,
+            palette = palette,
+            gpsPermissionGranted = gpsPermissionGranted,
+            compact = true,
+            modifier = Modifier.width(columnWidth.dp),
+        )
+    }
 }
 
 @Composable

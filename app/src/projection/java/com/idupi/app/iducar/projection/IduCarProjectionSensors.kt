@@ -196,6 +196,7 @@ internal class IduCarProjectionSensors(
             context,
             Manifest.permission.ACCESS_FINE_LOCATION,
         ) == PackageManager.PERMISSION_GRANTED
+        host.setGpsSpeedPermissionGranted(granted)
         if (!granted) {
             Log.i(TAG, "ACCESS_FINE_LOCATION not granted; no GPS speed fallback")
             return
