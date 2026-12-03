@@ -27,10 +27,28 @@ if (!input || !output) {
   process.exit(1);
 }
 
-const TARGET_TRIS = 120_000;
-const TARGET_BYTES = 8 * 1024 * 1024;
-const BODY_RATIO_MAX = 0.08;
-const WHEEL_RATIO = 0.3;
+const TARGET_TRIS = 150_000;
+const TARGET_BYTES = 12 * 1024 * 1024;
+const MIN_PRIMITIVE_TRIS = 500;
+const MIN_KEEP_FRACTION = 0.1; // quality gate: >1% of surface must keep >10%
+const MIN_PRIMITIVE_AREA_SHARE = 0.01;
+
+/**
+ * Per-category simplification policy. `floor` is the minimum share of source
+ * triangles a primitive keeps (tyres and wheel rims are allowed lower), and
+ * `error` is meshoptimizer's target error as a fraction of the mesh radius:
+ * simplification stops when the error bound is reached, so panels keep their
+ * shape instead of collapsing into slivers.
+ */
+const CATEGORY = {
+  body: { weight: 3.0, floor: 0.18, error: 0.004 },
+  glass: { weight: 2.0, floor: 0.25, error: 0.01 },
+  lights: { weight: 2.0, floor: 0.22, error: 0.008 },
+  trim: { weight: 1.2, floor: 0.14, error: 0.03 },
+  wheel: { weight: 1.0, floor: 0.115, error: 0.03, lockBorder: true },
+  tyre: { weight: 0.5, floor: 0.12, error: 0.2, lockBorder: false },
+  other: { weight: 1.0, floor: 0.12, error: 0.03 },
+};
 
 const log = (...values) => console.log('[iducar-model]', ...values);
 
@@ -68,14 +86,201 @@ function countTriangles(document) {
   let tris = 0;
   for (const mesh of document.getRoot().listMeshes()) {
     for (const prim of mesh.listPrimitives()) {
-      const indices = prim.getIndices();
-      const position = prim.getAttribute('POSITION');
-      if (!position) continue;
-      tris += indices ? indices.getCount() / 3 : position.getCount() / 3;
+      tris += triangleCount(prim);
     }
   }
   return Math.round(tris);
 }
+
+function triangleCount(prim) {
+  const indices = prim.getIndices();
+  const position = prim.getAttribute('POSITION');
+  return indices ? indices.getCount() / 3 : (position?.getCount() || 0) / 3;
+}
+
+/** Conservative triangle-area sum, in the primitive's local space. */
+function surfaceArea(prim) {
+  const position = prim.getAttribute('POSITION');
+  const indices = prim.getIndices();
+  if (!position) return 0;
+  const array = position.getArray();
+  if (!(array instanceof Float32Array)) return 0;
+  const index = indices ? indices.getArray() : null;
+  const count = index ? index.length : position.getCount();
+  let area = 0;
+  for (let i = 0; i + 2 < count; i += 3) {
+    const a = (index ? index[i] : i) * 3;
+    const b = (index ? index[i + 1] : i + 1) * 3;
+    const c = (index ? index[i + 2] : i + 2) * 3;
+    const ux = array[b] - array[a];
+    const uy = array[b + 1] - array[a + 1];
+    const uz = array[b + 2] - array[a + 2];
+    const vx = array[c] - array[a];
+    const vy = array[c + 1] - array[a + 1];
+    const vz = array[c + 2] - array[a + 2];
+    const cx = uy * vz - uz * vy;
+    const cy = uz * vx - ux * vz;
+    const cz = ux * vy - uy * vx;
+    area += Math.sqrt(cx * cx + cy * cy + cz * cz) / 2;
+  }
+  return area;
+}
+
+/**
+ * Softens the glass so the windshield does not mirror the sun/IBL into a
+ * white wedge, and makes it more tinted so the light stage panel does not
+ * show straight through the cabin.
+ */
+function tuneGlassMaterials(root) {
+  const glass = /^(Windows|Glass_light|Glass_Reflector|Froasted_glass|Red_Glass)$/;
+  for (const mat of root.listMaterials()) {
+    const name = mat.getName() || '';
+    if (!glass.test(name)) continue;
+    if (/^(Windows|Glass_light|Red_Glass)$/.test(name)) {
+      const base = mat.getBaseColorFactor();
+      mat.setBaseColorFactor([base[0], base[1], base[2], 0.55]);
+    }
+    mat.setMetallicFactor(0);
+    mat.setRoughnessFactor(0.4);
+    log(`glass tuned: ${name} alpha=${mat.getBaseColorFactor()[3].toFixed(2)} rough=0.4`);
+  }
+}
+
+function isInteriorMaterial(name) {
+  return /^In_|^YNC_ZXIP_IN_|_In_Plas|_In_Plastic|_In_Silver/i.test(name || '');
+}
+
+/** Budget bucket for a primitive, based on its material and node ancestry. */
+function categorize(node, material, wheel, light) {
+  if (/Tire_Rubber/.test(material)) return 'tyre';
+  if (wheel) return 'wheel';
+  if (/EXT_CarPaint|EXT_Plastic/.test(material)) return 'body';
+  if (/Windows|Glass_|Froasted_glass|Red_Glass|Bulb/.test(material)) return 'glass';
+  if (light || /LIGHT|TAILLIGHT|BREAKLIGHT/.test(material)) return 'lights';
+  if (/EXT_Chrome|EXT_Metal|EXT_Black_Plas_S|Fill|Mirror|Decals|Door_Pattern|Stripe_/.test(material)) {
+    return 'trim';
+  }
+  return 'other';
+}
+
+/**
+ * Removes interior leftovers that survived the node-name pass: the door cards
+ * and trim are parented to exterior door meshes but use interior materials.
+ */
+function dropInteriorPrimitives(document) {
+  const root = document.getRoot();
+  const dropped = [];
+  for (const mesh of root.listMeshes()) {
+    for (const prim of [...mesh.listPrimitives()]) {
+      const material = prim.getMaterial()?.getName() || '';
+      if (!isInteriorMaterial(material)) continue;
+      dropped.push({
+        mesh: mesh.getName(),
+        material,
+        triangles: Math.round(triangleCount(prim)),
+      });
+      mesh.removePrimitive(prim);
+      prim.dispose();
+    }
+  }
+  for (const mesh of root.listMeshes()) {
+    if (mesh.listPrimitives().length === 0) mesh.dispose();
+  }
+  log(
+    `interior primitives dropped: ${dropped.length} ` +
+      `(${Math.round(dropped.reduce((sum, item) => sum + item.triangles, 0))} tris)`,
+  );
+  return dropped;
+}
+
+/**
+ * Drops tiny mechanical leftovers that sit fully inside the body volume and
+ * are not exterior paint, glass, chrome, lights, badges or wheels.
+ */
+function dropTinyHidden(document) {
+  const root = document.getRoot();
+  const nodes = root.listNodes().filter((node) => node.getMesh());
+  const items = [];
+  const carMin = [Infinity, Infinity, Infinity];
+  const carMax = [-Infinity, -Infinity, -Infinity];
+  const isWheelNode = (node) => {
+    for (let p = node; p; p = p.getParentNode()) {
+      if (/^(wheel_(fl|fr|rl|rr)|REAR_TYRE|REAR_WHEELS|.*RIMS_MESH)$/i.test(p.getName())) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const isVisibleMaterial = (name) =>
+    /EXT_CarPaint|EXT_Plastic|Windows|Glass_|Froasted|Red_Glass|Bulb|EXT_Chrome|Mirror|Decals|Door_Pattern|Stripe_|Tire_Rubber|LIGHT|TAILLIGHT|BREAKLIGHT/i.test(
+      name,
+    );
+
+  for (const node of nodes) {
+    const mesh = node.getMesh();
+    const matrix = node.getWorldMatrix();
+    for (const prim of mesh.listPrimitives()) {
+      const position = prim.getAttribute('POSITION');
+      if (!position) continue;
+      const mn = position.getMin([]);
+      const mx = position.getMax([]);
+      const a = [Infinity, Infinity, Infinity];
+      const b = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < 8; i++) {
+        const p = [i & 1 ? mx[0] : mn[0], i & 2 ? mx[1] : mn[1], i & 4 ? mx[2] : mn[2]];
+        const q = [
+          matrix[0] * p[0] + matrix[4] * p[1] + matrix[8] * p[2] + matrix[12],
+          matrix[1] * p[0] + matrix[5] * p[1] + matrix[9] * p[2] + matrix[13],
+          matrix[2] * p[0] + matrix[6] * p[1] + matrix[10] * p[2] + matrix[14],
+        ];
+        for (let k = 0; k < 3; k++) {
+          a[k] = Math.min(a[k], q[k]);
+          b[k] = Math.max(b[k], q[k]);
+        }
+      }
+      const tris = Math.round(triangleCount(prim));
+      items.push({ node, mesh, prim, a, b, tris });
+      for (let k = 0; k < 3; k++) {
+        carMin[k] = Math.min(carMin[k], a[k]);
+        carMax[k] = Math.max(carMax[k], b[k]);
+      }
+    }
+  }
+  const shrink = [0.08, 0.08, 0.08];
+  const insideMin = carMin.map((v, k) => v + (carMax[k] - v) * shrink[k]);
+  const insideMax = carMax.map((v, k) => v - (carMax[k] - v) * shrink[k]);
+  const dropped = [];
+  for (const item of items) {
+    if (item.tris >= MIN_PRIMITIVE_TRIS) continue;
+    if (isWheelNode(item.node)) continue;
+    const material = item.prim.getMaterial()?.getName() || '';
+    if (isVisibleMaterial(material)) continue;
+    const inside = [0, 1, 2].every(
+      (k) => item.a[k] >= insideMin[k] && item.b[k] <= insideMax[k],
+    );
+    if (!inside) continue;
+    dropped.push({
+      node: item.node.getName(),
+      material,
+      triangles: item.tris,
+      reason: 'tiny part fully inside the body',
+    });
+    item.mesh.removePrimitive(item.prim);
+    item.prim.dispose();
+  }
+  for (const mesh of root.listMeshes()) {
+    if (mesh.listPrimitives().length === 0) mesh.dispose();
+  }
+  for (const entry of dropped) {
+    log(
+      `tiny hidden dropped: node=${entry.node} material=${entry.material} ` +
+        `tris=${entry.triangles}`,
+    );
+  }
+  log(`tiny hidden primitives dropped: ${dropped.length}`);
+  return dropped;
+}
+
 
 function rotateVector([x, y, z, w], [vx, vy, vz]) {
   const tx = 2 * (y * vz - z * vy);
@@ -443,7 +648,10 @@ async function main() {
   scene.listChildren().forEach((node) => printTree(node));
 
   removeInteriors(document);
+  const droppedInterior = dropInteriorPrimitives(document);
+  const droppedTiny = dropTinyHidden(document);
   const droppedPrimitives = dropSheetPrimitives(document);
+  tuneGlassMaterials(root);
 
   // Front wheels are already separate nodes at the axle centre.
   const fl = normalizeFrontWheel(
@@ -475,72 +683,125 @@ async function main() {
 
   await MeshoptSimplifier.ready;
 
-  // Map mesh -> wheel/brake group so the two ratios stay separated.
-  const wheelMeshes = new Set();
-  for (const node of root.listNodes()) {
-    let isWheel = false;
+  const isWheelNode = (node) => {
     for (let p = node; p; p = p.getParentNode()) {
-      if (/^wheel_(fl|fr|rl|rr)$/.test(p.getName())) {
-        isWheel = true;
-        break;
-      }
+      if (/^wheel_(fl|fr|rl|rr)$/.test(p.getName())) return true;
     }
-    if (isWheel && node.getMesh()) wheelMeshes.add(node.getMesh());
-  }
-
-  const bodyPrims = [];
-  const wheelPrims = [];
-  for (const mesh of root.listMeshes()) {
-    for (const prim of mesh.listPrimitives()) {
-      (wheelMeshes.has(mesh) ? wheelPrims : bodyPrims).push(prim);
-    }
-  }
-  const countPrimTris = (prims) => {
-    let tris = 0;
-    for (const prim of prims) {
-      const indices = prim.getIndices();
-      const position = prim.getAttribute('POSITION');
-      tris += indices ? indices.getCount() / 3 : (position?.getCount() || 0) / 3;
-    }
-    return Math.round(tris);
+    return false;
   };
-  const beforeBody = countPrimTris(bodyPrims);
-  const beforeWheels = countPrimTris(wheelPrims);
-  log(`triangles before simplify: body=${beforeBody} wheels=${beforeWheels} total=${beforeBody + beforeWheels}`);
+  const isLightNode = (node) => {
+    for (let p = node; p; p = p.getParentNode()) {
+      if (/^light_/.test(p.getName())) return true;
+    }
+    return false;
+  };
 
-  const wheelAfter = Math.round(beforeWheels * WHEEL_RATIO);
-  const bodyBudget = Math.max(10_000, TARGET_TRIS - wheelAfter);
-  let bodyRatio = Math.min(BODY_RATIO_MAX, Math.max(0.01, bodyBudget / Math.max(1, beforeBody)));
-  log(`simplify ratios: body=${bodyRatio.toFixed(4)} wheels=${WHEEL_RATIO}`);
-
-  for (const prim of wheelPrims) {
-    simplifyPrimitive(prim, {
-      simplifier: MeshoptSimplifier,
-      ratio: WHEEL_RATIO,
-      error: 0.01,
-    });
-  }
-  const simplifyBody = (ratio) => {
-    for (const prim of bodyPrims) {
-      simplifyPrimitive(prim, {
-        simplifier: MeshoptSimplifier,
-        ratio,
-        error: 0.02,
+  const primInfo = [];
+  for (const node of root.listNodes()) {
+    const mesh = node.getMesh();
+    if (!mesh) continue;
+    for (const prim of mesh.listPrimitives()) {
+      const material = prim.getMaterial()?.getName() || '';
+      const category = categorize(node, material, isWheelNode(node), isLightNode(node));
+      primInfo.push({
+        prim,
+        node: node.getName(),
+        material,
+        category,
+        srcTris: Math.round(triangleCount(prim)),
+        srcArea: surfaceArea(prim),
       });
     }
-  };
-  simplifyBody(bodyRatio);
-
-  let afterTotal = countTriangles(document);
-  let pass = 0;
-  while (afterTotal > TARGET_TRIS && pass < 3) {
-    pass += 1;
-    bodyRatio *= 0.7;
-    log(`second body pass (${pass}) ratio=${bodyRatio.toFixed(4)} total=${afterTotal}`);
-    simplifyBody(0.7);
-    afterTotal = countTriangles(document);
   }
-  log(`triangles after simplify: ${afterTotal}`);
+  const sourceTriangles = primInfo.reduce((sum, item) => sum + item.srcTris, 0);
+  const sourceArea = primInfo.reduce((sum, item) => sum + item.srcArea, 0);
+  log(`visible source: ${sourceTriangles} tris in ${primInfo.length} primitives`);
+
+  // Tyres first: the tread is thousands of disconnected islands, so meshopt
+  // cannot reach the nominal 0.12 target. Measure their real floor and spend
+  // the rest of the budget around it.
+  const tyres = primInfo.filter((item) => item.category === 'tyre');
+  const others = primInfo.filter((item) => item.category !== 'tyre');
+  for (const item of tyres) {
+    const target =
+      item.srcTris <= MIN_PRIMITIVE_TRIS
+        ? item.srcTris
+        : Math.max(MIN_PRIMITIVE_TRIS, Math.ceil(item.srcTris * CATEGORY.tyre.floor));
+    if (item.srcTris > MIN_PRIMITIVE_TRIS && target < item.srcTris) {
+      simplifyPrimitive(item.prim, {
+        simplifier: MeshoptSimplifier,
+        ratio: target / item.srcTris,
+        error: CATEGORY.tyre.error,
+        lockBorder: false,
+      });
+    }
+    item.target = target;
+    item.outTris = Math.round(triangleCount(item.prim));
+  }
+  const tyreActual = tyres.reduce((sum, item) => sum + item.outTris, 0);
+  const remainingBudget = Math.max(0, TARGET_TRIS - tyreActual);
+  log(
+    `tyres: source=${tyres.reduce((sum, item) => sum + item.srcTris, 0)} ` +
+      `actual=${tyreActual} remainingBudget=${remainingBudget}`,
+  );
+
+  // Source-based floors (never below 500 triangles).
+  for (const item of others) {
+    const config = CATEGORY[item.category];
+    item.floor =
+      item.srcTris <= MIN_PRIMITIVE_TRIS
+        ? item.srcTris
+        : Math.max(MIN_PRIMITIVE_TRIS, Math.ceil(item.srcTris * config.floor));
+    item.outTris = item.srcTris;
+  }
+  const floorOther = others.reduce((sum, item) => sum + item.floor, 0);
+  const weightTotal = others.reduce(
+    (sum, item) => sum + CATEGORY[item.category].weight * item.srcTris,
+    0,
+  );
+
+  // Some categories (tyres, small trim) are topology-bound and cannot spend
+  // their share. Feed the overrun back into the next pass so the ratio-bound
+  // body absorbs it instead of blowing the 150k budget.
+  let budget = remainingBudget;
+  for (let pass = 1; pass <= 3; pass += 1) {
+    let floorTotal = Math.min(floorOther, budget);
+    let scale = 1;
+    if (floorOther > budget && floorOther > 0) {
+      scale = budget / floorOther;
+      log(`budget tight: scaling floors by ${scale.toFixed(3)} (pass ${pass})`);
+    }
+    const extraBudget = Math.max(0, budget - floorTotal);
+    const simplifiedThisPass = new Set();
+    for (const item of others) {
+      if (simplifiedThisPass.has(item.prim)) {
+        item.outTris = Math.round(triangleCount(item.prim));
+        continue;
+      }
+      const weight = CATEGORY[item.category].weight * item.srcTris;
+      const floor = Math.floor(item.floor * scale);
+      const extra = weightTotal > 0 ? (extraBudget * weight) / weightTotal : 0;
+      const target = Math.min(item.srcTris, Math.max(floor, Math.round(floor + extra)));
+      if (item.srcTris > MIN_PRIMITIVE_TRIS && target < item.outTris) {
+        simplifyPrimitive(item.prim, {
+          simplifier: MeshoptSimplifier,
+          ratio: target / Math.max(1, item.outTris),
+          error: CATEGORY[item.category].error,
+          lockBorder: CATEGORY[item.category].lockBorder !== false,
+        });
+        item.outTris = Math.round(triangleCount(item.prim));
+      }
+      item.target = target;
+      simplifiedThisPass.add(item.prim);
+    }
+    const total = primInfo.reduce((sum, item) => sum + item.outTris, 0);
+    log(`budget pass ${pass}: budget=${Math.round(budget)} total=${total}`);
+    if (total <= TARGET_TRIS || budget <= floorOther + 1) break;
+    budget = Math.max(floorOther, budget - (total - TARGET_TRIS));
+  }
+
+  let afterTotal = primInfo.reduce((sum, item) => sum + item.outTris, 0);
+  log(`triangles after simplify: ${afterTotal} (target ${TARGET_TRIS})`);
 
   await document.transform(
     textureCompress({ encoder: sharp, resize: [1024, 1024], quality: 92 }),
@@ -576,23 +837,70 @@ async function main() {
     .map((node) => ({ name: node.getName(), children: node.listChildren().length }));
 
   const triangles = countTriangles(document);
+  const totalArea = primInfo.reduce((sum, item) => sum + item.srcArea, 0);
+  const areaBased = totalArea > 1e-6;
+  const failures = [];
+  for (const item of primInfo) {
+    const share = areaBased
+      ? item.srcArea / totalArea
+      : item.srcTris / Math.max(1, sourceTriangles);
+    item.surfaceShare = Number(share.toFixed(5));
+    if (
+      share > MIN_PRIMITIVE_AREA_SHARE &&
+      item.outTris < item.srcTris * MIN_KEEP_FRACTION
+    ) {
+      failures.push({
+        node: item.node,
+        material: item.material,
+        sourceTris: item.srcTris,
+        outputTris: item.outTris,
+        keptPct: Number(((item.outTris / Math.max(1, item.srcTris)) * 100).toFixed(2)),
+        surfaceShare: item.surfaceShare,
+      });
+    }
+  }
+  const qualityGate = {
+    passed: failures.length === 0,
+    areaBased,
+    minKeepFraction: MIN_KEEP_FRACTION,
+    minSurfaceShare: MIN_PRIMITIVE_AREA_SHARE,
+    failures,
+  };
+  const primitives = primInfo
+    .map((item) => ({
+      node: item.node,
+      material: item.material,
+      category: item.category,
+      sourceTris: item.srcTris,
+      outputTris: item.outTris,
+      keptPct: Number(((item.outTris / Math.max(1, item.srcTris)) * 100).toFixed(1)),
+      surfaceShare: item.surfaceShare,
+    }))
+    .sort((a, b) => b.sourceTris - a.sourceTris);
+  const topPrimitives = primitives.slice(0, 10);
+
   const report = {
     input,
     output,
     bytes,
     mb: Number((bytes / (1024 * 1024)).toFixed(2)),
+    sourceTriangles,
     triangles,
     targetTriangles: TARGET_TRIS,
     targetBytes: TARGET_BYTES,
-    bodyRatio: Number(bodyRatio.toFixed(4)),
-    wheelRatio: WHEEL_RATIO,
+    floorTotal: floorOther,
+    qualityGate,
+    topPrimitives,
+    primitives,
+    droppedPrimitives,
+    droppedInterior,
+    droppedTiny,
     wheels,
     rearWheelsSplit: rear !== null,
     lights,
     textures: root.listTextures().length,
     meshes: root.listMeshes().length,
     nodes: root.listNodes().length,
-    droppedPrimitives,
   };
   if (reportPath) {
     fs.mkdirSync(path.dirname(reportPath), { recursive: true });
@@ -600,6 +908,20 @@ async function main() {
     log(`report: ${reportPath}`);
   }
   log(`DONE ${output} ${report.mb} MB, ${triangles} triangles`);
+  if (!qualityGate.passed) {
+    log(
+      `QUALITY GATE FAILED: ${failures.length} primitive(s) above ` +
+        `${MIN_PRIMITIVE_AREA_SHARE * 100}% surface kept <${MIN_KEEP_FRACTION * 100}%`,
+    );
+    for (const failure of failures) {
+      log(
+        `  gate: node=${failure.node} material=${failure.material} ` +
+          `source=${failure.sourceTris} output=${failure.outputTris} ` +
+          `kept=${failure.keptPct}% share=${failure.surfaceShare}`,
+      );
+    }
+    process.exitCode = 1;
+  }
   console.log(JSON.stringify(report, null, 2));
 }
 

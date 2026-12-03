@@ -56,7 +56,6 @@ import com.google.android.filament.RenderableManager
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.SwapChain
-import com.google.android.filament.Texture
 import com.google.android.filament.TransformManager
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
@@ -277,7 +276,6 @@ internal class IduCarModelController(
     private var started = false
 
     private val loadExecutor = Executors.newSingleThreadExecutor()
-    private val retainedBuffers = mutableListOf<ByteBuffer>()
 
     fun start() {
         if (started) return
@@ -369,8 +367,6 @@ internal class IduCarModelController(
     private var assetLoader: AssetLoader? = null
     private var resourceLoader: ResourceLoader? = null
     private var asset: FilamentAsset? = null
-    private var pivotEntity: Int = 0
-    private var pivotInstance = 0
     private var widthPx = 1
     private var heightPx = 1
     private var assetLoaded = false
@@ -383,6 +379,7 @@ internal class IduCarModelController(
     private var wheelAngle = 0f
     private var emissiveNight = false
     private var spinInstances: List<Int> = emptyList()
+    private val spinBaseMatrices = mutableMapOf<Int, FloatArray>()
     private val lightInstances = mutableMapOf<LightKind, MutableList<MaterialInstance>>()
     private val baseAnchors = mutableListOf<Pair<IduCarCarZone, FloatArray>>()
     private var pivotScale = 1f
@@ -436,7 +433,7 @@ internal class IduCarModelController(
             sunEntity = EntityManager.get().create()
             LightManager.Builder(LightManager.Type.DIRECTIONAL)
                 .color(1f, 0.97f, 0.92f)
-                .intensity(55_000f)
+                .intensity(45_000f)
                 .direction(-0.35f, -1f, -0.45f)
                 .castShadows(false)
                 .build(created, sunEntity)
@@ -465,36 +462,13 @@ internal class IduCarModelController(
     }
 
     private fun createNeutralIbl(engine: Engine): IndirectLight {
-        val cube = Texture.Builder()
-            .width(1)
-            .height(1)
-            .levels(1)
-            .sampler(Texture.Sampler.SAMPLER_CUBEMAP)
-            .format(Texture.InternalFormat.RGBA8)
-            .build(engine)
-        val faces = 6
-        repeat(faces) {
-            val pixel = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
-            pixel.put(0x22.toByte()).put(0x24.toByte()).put(0x28.toByte()).put(0xFF.toByte())
-            pixel.rewind()
-            retainedBuffers += pixel
-            cube.setImage(
-                engine,
-                0,
-                0,
-                0,
-                it,
-                1,
-                1,
-                1,
-                Texture.PixelBufferDescriptor(pixel, Texture.Format.RGBA, Texture.Type.UBYTE),
-            )
-        }
-        val sh = floatArrayOf(0.6f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+        // The old 1x1 reflection cubemap has no mip chain; at high intensity
+        // Filament sampled garbage from it. Keep only the SH irradiance: the
+        // sun provides the specular, the SH provides an even ambient fill.
+        val sh = floatArrayOf(0.5f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
         return IndirectLight.Builder()
-            .reflections(cube)
             .irradiance(3, sh)
-            .intensity(6_000f)
+            .intensity(10_000f)
             .build(engine)
     }
 
@@ -557,6 +531,10 @@ internal class IduCarModelController(
                 val entity = asset.getFirstEntityByName(name)
                 if (entity == 0) return@mapNotNull null
                 tm.getInstance(entity).takeIf { it != 0 }
+            }
+            spinBaseMatrices.clear()
+            spinInstances.forEach { instance ->
+                spinBaseMatrices[instance] = tm.getTransform(instance, FloatArray(16))
             }
 
             buildLightInstances(asset, engine)
@@ -683,7 +661,7 @@ internal class IduCarModelController(
             val huge = maxD >= median * 6f
             val belowBody = b[4] <= bodyMinY + bodyHeight * 0.02f
             if (spansCar || huge || belowBody) {
-                rm.setLayerMask(ri, 0, 0xFF)
+                rm.setLayerMask(ri, 0xFF, 0)
                 hidden++
             }
         }
@@ -759,38 +737,9 @@ internal class IduCarModelController(
         )
     }
 
-    private fun applyPivot(angleDegrees: Float) {
-        val engine = engine ?: return
-        val asset = asset ?: return
-        val tm = engine.transformManager
-        if (pivotEntity == 0) {
-            pivotEntity = EntityManager.get().create()
-            tm.create(pivotEntity)
-            scene?.addEntity(pivotEntity)
-        }
-        if (pivotInstance == 0) {
-            pivotInstance = tm.getInstance(pivotEntity)
-            if (pivotInstance == 0) tm.create(pivotEntity)
-            pivotInstance = tm.getInstance(pivotEntity)
-            val root = asset.root
-            if (tm.getInstance(root) == 0) tm.create(root)
-            val rootInstance = tm.getInstance(root)
-            if (rootInstance != 0) {
-                tm.setParent(rootInstance, pivotInstance)
-            } else {
-                Log.e(TAG, "asset root has no transform component; pivot cannot reach it")
-            }
-            // Some glTF exports have several top-level transform roots. Parent
-            // every top-level asset transform to the pivot, otherwise the
-            // scale only reaches an empty scene root.
-            asset.entities.forEach { entity ->
-                val instance = tm.getInstance(entity)
-                if (instance == 0) return@forEach
-                if (tm.getParent(instance) == 0) {
-                    tm.setParent(instance, pivotInstance)
-                }
-            }
-        }
+
+
+    private fun pivotTransform(angleDegrees: Float): FloatArray {
         val angle = Math.toRadians(angleDegrees.toDouble())
         val c = cos(angle).toFloat()
         val s = sin(angle).toFloat()
@@ -820,8 +769,29 @@ internal class IduCarModelController(
         matrix[12] = offset[0]
         matrix[13] = offset[1]
         matrix[14] = offset[2]
+        return matrix
+    }
+
+    /** Inverse of a column-major affine 4x4 with an invertible 3x3 part. */
+
+    private fun applyPivot(angleDegrees: Float) {
+        val engine = engine ?: return
+        val asset = asset ?: return
+        val tm = engine.transformManager
+        // Use the asset root as the pivot target. Creating a separate pivot
+        // entity can collide with a gltfio entity id (the FL black rim got the
+        // same transform instance as the pivot, so the pivot matrix was written
+        // into the rim's local transform and it rendered 97x too large).
+        val root = asset.root
+        if (tm.getInstance(root) == 0) tm.create(root)
+        val rootInstance = tm.getInstance(root)
+        if (rootInstance == 0) {
+            Log.e(TAG, "asset root has no transform component; pivot cannot reach it")
+            return
+        }
+        val matrix = pivotTransform(angleDegrees)
         pivotMatrix = matrix
-        tm.setTransform(pivotInstance, matrix)
+        tm.setTransform(rootInstance, matrix)
     }
 
     private fun attachSurface(
@@ -922,7 +892,13 @@ internal class IduCarModelController(
             wheelAngle = (wheelAngle + revolutions * 360f * dt) % 360f
             val wheelMatrix = rotationXMatrix(wheelAngle)
             spinInstances.forEach { instance ->
-                engine?.transformManager?.setTransform(instance, wheelMatrix)
+                val base = spinBaseMatrices[instance]
+                val matrix = if (base != null) {
+                    IduCarModelProjection.multiply(base, wheelMatrix)
+                } else {
+                    wheelMatrix
+                }
+                engine?.transformManager?.setTransform(instance, matrix)
             }
             if (nightMode != emissiveNight) applyEmissive(nightMode)
             resourceLoader?.asyncUpdateLoad()
@@ -1011,7 +987,6 @@ internal class IduCarModelController(
         materialProvider = null
         runCatching { engine?.destroy() }
         engine = null
-        retainedBuffers.clear()
         renderer = null
         scene = null
         view = null
