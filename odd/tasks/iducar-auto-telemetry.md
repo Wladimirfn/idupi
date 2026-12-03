@@ -399,6 +399,29 @@ chain is decided by the owner when they want to merge.
   black and the DHU stage is blank, although frames render. Suspected camera framing
   or scale: the Sketchfab model is tiny, with a bbox of about 0.02 units.
 
+- 2026-12-03: A5 on-device bugs 2-4.
+  - 41f448a: the View was never bound to the Scene, and gltfio got a heap buffer.
+    The decal sheet spanning the car is now hidden.
+  - Pipeline v3:
+    - error-bounded meshopt with lockBorder plus a quality gate;
+    - the body went from 1,214 back to 12k triangles; 149,983 triangles total,
+      9.2 MB;
+    - tyres are limited by about 1.3-5.5k disconnected tread islands.
+  - Owner idea: a clean Blender re-export (scratchpad scripts/clean_export.py):
+    - one `car` root, applied transforms, metres (3.695 m);
+    - spin_* empties at the wheel centres;
+    - delivered as "Celerio 3D limpio" (dlv-c3e8d7ff1452), imported by the owner.
+  - 95039c3: root cause of the "giant tyre", proven with a transform log. The
+    separate pivot entity's transform instance (145) collided with the FL rim's
+    instance, so the 97.5x pivot matrix was written into the rim's local transform.
+    - The pivot is now asset.root.
+    - The wheel spin composes with the cached base matrix.
+  - Phone after the fix: four normal wheels and a clean background; the body glows
+    neon (lighting/emissive still to tune).
+  - The DHU after the fix is NOT verified: adb wireless dropped and the phone is
+    disconnected.
+- TODO: fold the Blender clean-export step into tools/iducar-model.
+
 ## Next step
 
 - A4 (detail screen in IDUCar and IDUPI).
