@@ -80,6 +80,33 @@ enum class IduCarBridgeRole(val label: String) {
     CAR_CLIENT("Pantalla del auto (AI Box)"),
 }
 
+/**
+ * Persisted day/night preference for the IDUCar cockpit.
+ *
+ * AUTO follows the car's night signal, then the sunrise/sunset at the last
+ * known location, then the 19:00-07:00 local time rule.
+ */
+@Serializable
+enum class IduCarThemeMode(val label: String) {
+    AUTO("Auto"),
+    DAY("Día"),
+    NIGHT("Noche"),
+}
+
+/**
+ * Resolves the persisted theme mode for files written before
+ * [IduCarConfig.themeMode] existed: an explicit stored mode wins; otherwise the
+ * legacy night flag maps to NIGHT/DAY and a missing flag means AUTO.
+ */
+internal fun migratedThemeMode(
+    stored: IduCarThemeMode?,
+    legacyNightMode: Boolean?,
+): IduCarThemeMode = stored ?: when (legacyNightMode) {
+    true -> IduCarThemeMode.NIGHT
+    false -> IduCarThemeMode.DAY
+    null -> IduCarThemeMode.AUTO
+}
+
 /** Local IDUCar cockpit configuration persisted alongside the garage. */
 @Serializable
 data class IduCarConfig(
@@ -90,7 +117,7 @@ data class IduCarConfig(
     val autoNotifyOnCarBluetooth: Boolean = true,
     val speakHighAlertsAutomatically: Boolean = true,
     val enableSteeringDoubleTap: Boolean = true,
-    val nightMode: Boolean = true,
+    val themeMode: IduCarThemeMode = IduCarThemeMode.AUTO,
     val launcherModeEnabled: Boolean = false,
     val bridgeRole: IduCarBridgeRole = IduCarBridgeRole.STANDALONE,
     /** One-time 6-digit pairing PIN shown on PHONE_HOST until paired or rotated. */

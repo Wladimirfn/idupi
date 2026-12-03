@@ -22,6 +22,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Local-first persistence for the owner's garage, maintenance history, and
@@ -207,6 +210,11 @@ class VehicleGarageRepository(context: Context) {
         )
     }
 
+    /** Persists the AUTO/DAY/NIGHT cockpit preference for both phone and car. */
+    suspend fun setThemeMode(mode: IduCarThemeMode) = updateIduCarConfig { config ->
+        config.copy(themeMode = mode)
+    }
+
     suspend fun setLauncherModeEnabled(enabled: Boolean) = updateIduCarConfig { config ->
         config.copy(launcherModeEnabled = enabled)
     }
@@ -317,12 +325,33 @@ class VehicleGarageRepository(context: Context) {
 
     private fun readSync(): VehicleGarageState = try {
         val text = file.readFully().decodeToString()
-        json.decodeFromString(VehicleGarageState.serializer(), text)
+        val decoded = json.decodeFromString(VehicleGarageState.serializer(), text)
+        migrateThemeMode(decoded, text)
     } catch (_: FileNotFoundException) {
         VehicleGarageState()
     } catch (error: Exception) {
         Log.w(TAG, "failed to read vehicle garage: ${error.javaClass.simpleName}")
         VehicleGarageState()
+    }
+
+    /**
+     * Pre-theme files stored only `iduCarConfig.nightMode`. The legacy flag is
+     * read from the raw JSON so a missing field means AUTO instead of the
+     * decoded default; new files carry `themeMode` and win.
+     */
+    private fun migrateThemeMode(state: VehicleGarageState, raw: String): VehicleGarageState {
+        val configJson = runCatching {
+            json.parseToJsonElement(raw).jsonObject["iduCarConfig"]?.jsonObject
+        }.getOrNull() ?: return state
+        val stored = if (configJson.containsKey("themeMode")) state.iduCarConfig.themeMode else null
+        val legacyNightMode = runCatching {
+            configJson["nightMode"]?.jsonPrimitive?.booleanOrNull
+        }.getOrNull()
+        return state.copy(
+            iduCarConfig = state.iduCarConfig.copy(
+                themeMode = migratedThemeMode(stored, legacyNightMode),
+            ),
+        )
     }
 
     private fun writeSync(value: VehicleGarageState) {

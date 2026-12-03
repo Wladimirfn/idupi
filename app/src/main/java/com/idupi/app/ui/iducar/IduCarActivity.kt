@@ -3,6 +3,8 @@ package com.idupi.app.ui.iducar
 import android.Manifest
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.view.Display
@@ -12,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -123,6 +126,26 @@ class IduCarActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         host.refreshLauncherEnabled()
+        updateLastKnownLocation()
+    }
+
+    /**
+     * One-shot foreground read for AUTO sunrise/sunset. Never requests the
+     * permission and never registers updates; the vehicle settings row owns
+     * the grant.
+     */
+    private fun updateLastKnownLocation() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val manager = getSystemService(LocationManager::class.java) ?: return
+        val location = runCatching {
+            manager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                ?: manager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+        }.getOrNull() ?: return
+        host.updateLastLocation(location.latitude, location.longitude)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

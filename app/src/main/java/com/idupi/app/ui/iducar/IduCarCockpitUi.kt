@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Home
@@ -78,6 +79,7 @@ import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.vehicle.CarQuickApp
 import com.idupi.app.data.vehicle.IduCarBridgeRole
 import com.idupi.app.data.vehicle.IduCarConfig
+import com.idupi.app.data.vehicle.IduCarThemeMode
 import com.idupi.app.data.vehicle.MaintenanceStatus
 import com.idupi.app.data.vehicle.VehicleGarageState
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
@@ -166,6 +168,8 @@ internal fun IduCarCockpitScreen(
     bridgeConnected: Boolean,
     projectedCarDisplay: Boolean,
     drivingState: IduCarDrivingState,
+    themeMode: IduCarThemeMode,
+    nightMode: Boolean,
     launcherEnabled: Boolean,
     installedApps: List<CarQuickApp>,
     voiceState: CockpitVoiceState,
@@ -193,12 +197,12 @@ internal fun IduCarCockpitScreen(
     onOpenAndroidSettings: () -> Unit,
     onOpenHomeSettings: () -> Unit,
     onToggleLearnKey: () -> Unit,
-    onToggleNightMode: () -> Unit,
+    onCycleThemeMode: () -> Unit,
     onRunLanAction: (LanDevice, LanAction) -> Unit,
     onExit: () -> Unit,
 ) {
-    val palette = remember(garage.iduCarConfig.nightMode) {
-        cockpitPalette(garage.iduCarConfig.nightMode)
+    val palette = remember(nightMode) {
+        cockpitPalette(nightMode)
     }
     val vehicle = garage.activeVehicle
     val todayIso = remember { LocalDate.now().toString() }
@@ -260,10 +264,11 @@ internal fun IduCarCockpitScreen(
                         bridgeConnected = bridgeConnected,
                         projectedCarDisplay = projectedCarDisplay,
                         drivingState = drivingState,
+                        themeMode = themeMode,
                         learningSteeringKey = learningSteeringKey,
                         compact = compactWidth,
                         onToggleLearnKey = onToggleLearnKey,
-                        onToggleNightMode = onToggleNightMode,
+                        onCycleThemeMode = onCycleThemeMode,
                         onExit = onExit,
                     )
 
@@ -533,10 +538,11 @@ private fun CockpitTopBar(
     bridgeConnected: Boolean,
     projectedCarDisplay: Boolean,
     drivingState: IduCarDrivingState,
+    themeMode: IduCarThemeMode,
     learningSteeringKey: Boolean,
     compact: Boolean,
     onToggleLearnKey: () -> Unit,
-    onToggleNightMode: () -> Unit,
+    onCycleThemeMode: () -> Unit,
     onExit: () -> Unit,
 ) {
     val maintColor = when (maintenanceStatus) {
@@ -678,21 +684,35 @@ private fun CockpitTopBar(
 
         val btnSize = if (projectedCarDisplay) 56.dp else if (compact) 38.dp else 44.dp
         val actionShape = RoundedCornerShape(12.dp)
-        val nightInteraction = remember { MutableInteractionSource() }
+        val themeInteraction = remember { MutableInteractionSource() }
+        val themeIcon = when (themeMode) {
+            IduCarThemeMode.AUTO -> Icons.Default.BrightnessAuto
+            IduCarThemeMode.DAY -> Icons.Default.LightMode
+            IduCarThemeMode.NIGHT -> Icons.Default.DarkMode
+        }
         IconButton(
-            onClick = onToggleNightMode,
+            onClick = onCycleThemeMode,
             modifier = Modifier
                 .size(btnSize)
                 .clip(actionShape)
                 .background(palette.surface)
-                .then(Modifier.carFocusRing(nightInteraction, actionShape, palette.accentSecondary)),
-            interactionSource = nightInteraction,
+                .then(Modifier.carFocusRing(themeInteraction, actionShape, palette.accentSecondary)),
+            interactionSource = themeInteraction,
         ) {
-            Icon(
-                if (config.nightMode) Icons.Default.LightMode else Icons.Default.DarkMode,
-                contentDescription = "Día o noche",
-                tint = palette.textPrimary,
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    themeIcon,
+                    contentDescription = "Tema: ${themeMode.label}",
+                    tint = palette.textPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = themeMode.label,
+                    color = palette.textSecondary,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                )
+            }
         }
 
         val exitInteraction = remember { MutableInteractionSource() }

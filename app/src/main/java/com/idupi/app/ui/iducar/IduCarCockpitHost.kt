@@ -9,6 +9,7 @@ import android.view.KeyEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -29,6 +30,7 @@ import com.idupi.app.data.vehicle.CarQuickApp
 import com.idupi.app.data.vehicle.IduCarBridgeRole
 import com.idupi.app.data.vehicle.IduCarConfig
 import com.idupi.app.data.vehicle.IduCarLauncherManager
+import com.idupi.app.data.vehicle.IduCarThemeMode
 import com.idupi.app.data.vehicle.VehicleGarageProvider
 import com.idupi.app.data.vehicle.VehicleGarageState
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
@@ -38,6 +40,7 @@ import com.idupi.app.data.vehicle.bridge.IduCarBridgeProtocol
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeServer
 import com.idupi.app.domain.model.InboxImportance
 import java.time.LocalDate
+import java.time.ZonedDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -115,6 +118,8 @@ internal class IduCarCockpitHost(
     val drivingState: StateFlow<IduCarDrivingState> = _drivingState
     private val _carNightMode = MutableStateFlow<Boolean?>(null)
     val carNightMode: StateFlow<Boolean?> = _carNightMode
+    private val _lastLocation = MutableStateFlow<IduCarSolarLocation?>(null)
+    val lastLocation: StateFlow<IduCarSolarLocation?> = _lastLocation
     private var drivingSignals = IduCarDrivingSignals()
 
     val garageState: StateFlow<VehicleGarageState> = garageRepo.state
@@ -231,6 +236,11 @@ internal class IduCarCockpitHost(
         _carNightMode.value = night
     }
 
+    /** Last known position, used by AUTO for sunrise/sunset. */
+    fun updateLastLocation(latitude: Double, longitude: Double) {
+        _lastLocation.value = IduCarSolarLocation(latitude, longitude)
+    }
+
     private fun recomputeDrivingState() {
         _drivingState.value = DrivingStatePolicy.reduce(drivingSignals)
     }
@@ -264,9 +274,16 @@ internal class IduCarCockpitHost(
         scope.launch { garageRepo.toggleQuickApp(app) }
     }
 
-    fun toggleNightMode() {
+    fun cycleThemeMode() {
         scope.launch {
-            garageRepo.updateIduCarConfig { it.copy(nightMode = !it.nightMode) }
+            garageRepo.updateIduCarConfig { config ->
+                val next = when (config.themeMode) {
+                    IduCarThemeMode.AUTO -> IduCarThemeMode.DAY
+                    IduCarThemeMode.DAY -> IduCarThemeMode.NIGHT
+                    IduCarThemeMode.NIGHT -> IduCarThemeMode.AUTO
+                }
+                config.copy(themeMode = next)
+            }
         }
     }
 
@@ -730,18 +747,25 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     val isProjected by host.projectedCarDisplay.collectAsState()
     val driving by host.drivingState.collectAsState()
     val carNight by host.carNightMode.collectAsState()
+    val lastLocation by host.lastLocation.collectAsState()
     val recording by OfflineVoiceRecorder.isRecording.collectAsState()
     val emptyNotices = remember { MutableStateFlow<InboxLocalNoticeState?>(null) }
     val noticesState by (InboxLocalNoticesProvider.getOrNull()?.state ?: emptyNotices).collectAsState()
 
-    // The car's day/night overrides the persisted preference while projected;
-    // copying the garage keeps the palette code (and the toggle icon) honest
-    // without writing the car's transient mode into the stored config.
-    val effectiveGarage = remember(garage, carNight) {
-        val night = carNight
-        if (night == null) garage
-        else garage.copy(iduCarConfig = garage.iduCarConfig.copy(nightMode = night))
+    // Re-evaluate AUTO at least once a minute so the cockpit switches by
+    // itself at dawn/dusk; the 30 s tick keeps a minute boundary worst-case.
+    val now by produceState(initialValue = ZonedDateTime.now()) {
+        while (true) {
+            delay(30_000L)
+            value = ZonedDateTime.now()
+        }
     }
+    val nightMode = IduCarThemePolicy.isNight(
+        mode = garage.iduCarConfig.themeMode,
+        carNight = carNight,
+        location = lastLocation,
+        now = now,
+    )
 
     val localPartition = remember(noticesState?.revision, noticesState?.items) {
         CarAudioPolicy.partitionDrivingAlerts(noticesState?.items.orEmpty())
@@ -762,7 +786,7 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     }
 
     IduCarCockpitScreen(
-        garage = effectiveGarage,
+        garage = garage,
         groups = activeGroups,
         remoteReplyableKeys = remoteReplyableKeys,
         filteredNoiseCount = activeNoiseCount,
@@ -770,6 +794,8 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         bridgeConnected = bridgeConnected,
         projectedCarDisplay = isProjected,
         drivingState = driving,
+        themeMode = garage.iduCarConfig.themeMode,
+        nightMode = nightMode,
         launcherEnabled = isLauncher,
         installedApps = allApps,
         voiceState = vState,
@@ -805,7 +831,7 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         onOpenAndroidSettings = { host.runAction("abrir ajustes") { host.platform.openAndroidSettings() } },
         onOpenHomeSettings = { host.runAction("ajustes del launcher") { host.platform.openHomeSettings() } },
         onToggleLearnKey = { host.runAction("aprendizaje del volante") { host.toggleLearnKey() } },
-        onToggleNightMode = { host.runAction("día o noche") { host.toggleNightMode() } },
+        onCycleThemeMode = { host.runAction("tema") { host.cycleThemeMode() } },
         onRunLanAction = { device, action -> host.runAction("acción del hogar") { host.executeHomeAction(device, action) } },
         onExit = { host.runAction("salir") { host.platform.exit() } },
     )

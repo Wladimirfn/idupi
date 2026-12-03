@@ -52,11 +52,25 @@ internal class IduCarProjectionSensors(
         connectCar()
     }
 
+    /** Re-checks location permission when the car surface comes back to the foreground. */
+    fun onResume() {
+        if (gpsManager == null) startGpsFallback()
+    }
+
+    /** While-in-use location only: stop GPS updates as soon as the surface pauses. */
+    fun onPause() {
+        stopGpsFallback()
+    }
+
     fun stop() {
         runCatching { sensorManager?.removeListener(sensorListener) }
         sensorManager = null
         runCatching { car?.disconnect() }
         car = null
+        stopGpsFallback()
+    }
+
+    private fun stopGpsFallback() {
         runCatching {
             val manager = gpsManager
             val listener = gpsListener
@@ -190,6 +204,8 @@ internal class IduCarProjectionSensors(
             val manager = context.getSystemService(LocationManager::class.java) ?: return
             val listener = object : LocationListener {
                 override fun onLocationChanged(location: Location) {
+                    // Same fix feeds the speed fallback and AUTO sunrise/sunset.
+                    host.updateLastLocation(location.latitude, location.longitude)
                     host.updateGpsSpeedKmh(
                         if (location.hasSpeed()) location.speed * MPS_TO_KMH else null,
                     )

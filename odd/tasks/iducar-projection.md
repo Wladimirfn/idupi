@@ -151,6 +151,26 @@ checks, and the real-car drive test.
     alertavehiculo.cl only names registrocivil.cl, prt.cl and mtt.gob.cl as sources, so a
     source-verification spike comes first.
 
+- 2026-12-03: T4d (owner-reported fixes, idu-pi work-1).
+  - Web tab crash fixed: `No OnBackPressedDispatcherOwner` came from `BackHandler` in
+    IduCarParkedWebPanel. The projection activity now owns an `OnBackPressedDispatcher`,
+    installed on the view tree and provided as a CompositionLocal, and the car BACK key is
+    routed to it. An audit found no other Activity-only API reachable from the car UI.
+  - Theme: persisted `IduCarThemeMode` AUTO/DAY/NIGHT replaces `nightMode`, migrated from
+    the legacy key (existing installs keep NIGHT/DAY). AUTO uses the car NIGHT signal, then
+    NOAA sunrise/sunset at the last location, then 19:00-07:00. It is re-evaluated every
+    30 s, and the button cycles the modes.
+  - GPS fallback: FINE/COARSE location uncapped (the cap came from the Xiaomi scale BLE
+    scan, which still requests it only on SDK <= 30). Requested from Vehículo ->
+    Configuración de IDUCar only; while-in-use only; starts on the next resume after a late
+    grant.
+  - Checks: 2375 tests, 0 failures; `assembleRelease` with the aar; `assembleDebug` without
+    it (sha256 unchanged).
+  - DHU: Web tab opens YouTube inside IDUCar with no crash; theme cycles
+    Noche -> Auto (light at midday) -> Día.
+  - Not verified: dusk auto-switch, GPS permission flow on the phone, WebView fullscreen
+    and IME on the car display.
+
 ## Next step
 
 T4c (web apps hub + consent gate), then T5 (KingInstaller install + car drive).

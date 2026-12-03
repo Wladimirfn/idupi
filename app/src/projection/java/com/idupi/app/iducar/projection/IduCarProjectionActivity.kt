@@ -9,6 +9,10 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -72,11 +77,13 @@ class IduCarProjectionActivity :
     CarActivity(),
     LifecycleOwner,
     SavedStateRegistryOwner,
-    ViewModelStoreOwner {
+    ViewModelStoreOwner,
+    OnBackPressedDispatcherOwner {
 
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateController = SavedStateRegistryController.create(this)
     private val store = ViewModelStore()
+    private val backDispatcher = OnBackPressedDispatcher()
 
     private var host: IduCarCockpitHost? = null
     private var projectionScope: CoroutineScope? = null
@@ -90,6 +97,9 @@ class IduCarProjectionActivity :
 
     override val viewModelStore: ViewModelStore
         get() = store
+
+    override val onBackPressedDispatcher: OnBackPressedDispatcher
+        get() = backDispatcher
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -132,11 +142,15 @@ class IduCarProjectionActivity :
         val content = ComposeView(this).apply {
             installViewTreeOwners(this)
             setContent {
-                val cockpitHost = started.getOrNull()
-                if (cockpitHost != null) {
-                    IduCarCockpitHostContent(cockpitHost)
-                } else {
-                    IduCarProjectionStartupError(started.exceptionOrNull())
+                CompositionLocalProvider(
+                    LocalOnBackPressedDispatcherOwner provides this@IduCarProjectionActivity,
+                ) {
+                    val cockpitHost = started.getOrNull()
+                    if (cockpitHost != null) {
+                        IduCarCockpitHostContent(cockpitHost)
+                    } else {
+                        IduCarProjectionStartupError(started.exceptionOrNull())
+                    }
                 }
             }
         }
@@ -209,6 +223,7 @@ class IduCarProjectionActivity :
         view.setViewTreeLifecycleOwner(this)
         view.setViewTreeSavedStateRegistryOwner(this)
         view.setViewTreeViewModelStoreOwner(this)
+        view.setViewTreeOnBackPressedDispatcherOwner(this)
     }
 
     /**
@@ -251,9 +266,13 @@ class IduCarProjectionActivity :
     override fun onResume() {
         super.onResume()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        // Starts the GPS fallback when the phone UI granted location after the
+        // projection had already started (foreground while-in-use only).
+        sensors?.onResume()
     }
 
     override fun onPause() {
+        sensors?.onPause()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         super.onPause()
     }
@@ -282,10 +301,21 @@ class IduCarProjectionActivity :
     }
 
     // The SDK exposes onKeyDown/onKeyUp (not dispatchKeyEvent) on the hosted
-    // activity. Both actions reach the shared steering-key handler; D-pad
-    // focus/activation itself is handled by Compose.
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
-        host?.handleKeyEvent(event) == true || super.onKeyDown(keyCode, event)
+    // activity. BACK goes to Compose's dispatcher (web panel history, future
+    // dialogs) when it has enabled callbacks; otherwise it returns to the
+    // COCKPIT tab. Steering-key learning keeps BACK first: it cancels learning.
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && event.repeatCount == 0) {
+            if (host?.handleKeyEvent(event) == true) return true
+            if (backDispatcher.hasEnabledCallbacks()) {
+                backDispatcher.onBackPressed()
+            } else {
+                host?.selectTab(CockpitTab.COCKPIT)
+            }
+            return true
+        }
+        return host?.handleKeyEvent(event) == true || super.onKeyDown(keyCode, event)
+    }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
         host?.handleKeyEvent(event) == true || super.onKeyUp(keyCode, event)

@@ -43,6 +43,8 @@ import com.idupi.app.ui.theme.TextSecondary
 @Composable
 internal fun IduCarConfigCard(
     config: IduCarConfig,
+    gpsSpeedPermissionGranted: Boolean,
+    onRequestGpsSpeedPermission: () -> Unit,
     onPickApps: () -> Unit,
     onLearnSteeringKey: () -> Unit,
     onClearSteeringKey: () -> Unit,
@@ -123,6 +125,30 @@ internal fun IduCarConfigCard(
                         TextButton(onClick = onClearSteeringKey) {
                             Text("Restablecer", style = AppTypography.bodySmall, color = TextSecondary)
                         }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = SlateBorder)
+
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                Text(
+                    "Velocidad por GPS (respaldo cuando el auto no entrega velocidad)",
+                    style = AppTypography.bodyLarge,
+                    color = TextPrimary,
+                )
+                Text(
+                    if (gpsSpeedPermissionGranted) {
+                        "Permiso concedido. Solo se usa mientras IDUCar está abierto."
+                    } else {
+                        "Sin permiso. IDUCar usa la velocidad del auto cuando está disponible."
+                    },
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary,
+                )
+                if (!gpsSpeedPermissionGranted) {
+                    OutlinedButton(onClick = onRequestGpsSpeedPermission, shape = AppShapes.button) {
+                        Text("Conceder permiso de ubicación", style = AppTypography.bodySmall)
                     }
                 }
             }
