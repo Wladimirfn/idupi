@@ -55,9 +55,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.idupi.app.data.vehicle.IduCarBridgeRole
 import com.idupi.app.data.vehicle.IduCarLauncherManager
+import com.idupi.app.data.vehicle.IduCarWebAccountManager
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
 import com.idupi.app.data.vehicle.VehicleProfile
 import com.idupi.app.ui.iducar.IduCarActivity
+import com.idupi.app.ui.iducar.IduCarWebAccountActivity
 import com.idupi.app.ui.theme.AppShapes
 import com.idupi.app.ui.theme.AppSpacing
 import com.idupi.app.ui.theme.AppTypography
@@ -138,6 +140,15 @@ fun VehicleScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
     }
+    var webAccountConnected by remember {
+        mutableStateOf(IduCarWebAccountManager.isConnected())
+    }
+    val webAccountLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        webAccountConnected = IduCarWebAccountManager.isConnected()
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -147,6 +158,7 @@ fun VehicleScreen(
                         context,
                         Manifest.permission.ACCESS_FINE_LOCATION,
                     ) == PackageManager.PERMISSION_GRANTED
+                webAccountConnected = IduCarWebAccountManager.isConnected()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -349,6 +361,16 @@ fun VehicleScreen(
                     },
                     onToggleSpeakHigh = viewModel::setSpeakHighAlerts,
                     onToggleDoubleTap = viewModel::setSteeringDoubleTap,
+                    webAccountConnected = webAccountConnected,
+                    onConnectWebAccount = {
+                        webAccountLauncher.launch(
+                            Intent(context, IduCarWebAccountActivity::class.java),
+                        )
+                    },
+                    onSignOutWebAccount = {
+                        IduCarWebAccountManager.clearGoogleAndYouTubeCookies()
+                        webAccountConnected = false
+                    },
                 )
             }
 

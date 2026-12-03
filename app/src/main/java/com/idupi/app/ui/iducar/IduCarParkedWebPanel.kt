@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.util.LruCache
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -203,6 +204,12 @@ internal fun IduCarParkedWebPanel(
                 loadWithOverviewMode = true
                 userAgentString = IduCarWebMediaPolicy.tunedUserAgent(userAgentString ?: "")
             }
+            // The phone sign-in (T4h) and the car panel share CookieManager;
+            // accepting the same cookies keeps the Google/YouTube session
+            // available on the car surface.
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.setAcceptCookie(true)
+            cookieManager.setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val target = request?.url?.toString().orEmpty()

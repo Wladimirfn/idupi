@@ -51,6 +51,9 @@ internal fun IduCarConfigCard(
     onToggleAutoBluetooth: (Boolean) -> Unit,
     onToggleSpeakHigh: (Boolean) -> Unit,
     onToggleDoubleTap: (Boolean) -> Unit,
+    webAccountConnected: Boolean,
+    onConnectWebAccount: () -> Unit,
+    onSignOutWebAccount: () -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateCard),
@@ -103,6 +106,33 @@ internal fun IduCarConfigCard(
                                 Text(app.label, style = AppTypography.labelSmall, color = PrimaryIndigo)
                             }
                         }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = SlateBorder)
+
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                Text(
+                    "Cuenta para apps web (YouTube, Google)",
+                    style = AppTypography.bodyLarge,
+                    color = TextPrimary,
+                )
+                Text(
+                    if (webAccountConnected) {
+                        "Conectada. El auto usa la misma sesión, sin volver a pedirla."
+                    } else {
+                        "Sin conectar. Inicia sesión una vez en el teléfono y el auto la comparte."
+                    },
+                    style = AppTypography.bodySmall,
+                    color = if (webAccountConnected) PrimaryIndigo else TextSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                    OutlinedButton(onClick = onConnectWebAccount, shape = AppShapes.button) {
+                        Text("Conectar cuenta", style = AppTypography.bodySmall)
+                    }
+                    TextButton(onClick = onSignOutWebAccount, enabled = webAccountConnected) {
+                        Text("Cerrar sesión", style = AppTypography.bodySmall, color = TextSecondary)
                     }
                 }
             }

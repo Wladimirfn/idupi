@@ -474,6 +474,15 @@
              hint. Transparent, history-free and with its own empty task
              affinity so it never drags MainActivity up behind the bubble
              (phone-bubble T20). -->
+        <!-- Phone-side Google/YouTube sign-in for the projected car web apps
+             (T4h). Internal, full screen, and it only hosts the standard
+             Google sign-in page with the shared CookieManager. -->
+        <activity
+            android:name="com.idupi.app.ui.iducar.IduCarWebAccountActivity"
+            android:exported="false"
+            android:label="Conectar cuenta"
+            android:windowSoftInputMode="adjustResize" />
+
         <activity
             android:name="com.idupi.app.data.phone.bubble.AssistEntryActivity"
             android:exported="true"

@@ -93,7 +93,7 @@ voice, home, vehicle).
       - When an alert finished speaking in the car (TTS utterance done, not interrupted),
         dismiss it automatically, both local notices and bridge mode.
       - Pure policy plus tests.
-- [ ] T4h YouTube/Google account for the car web apps (owner request 2026-12-03): sign in
+- [x] T4h YouTube/Google account for the car web apps (owner request 2026-12-03): sign in
       once on the phone and have the car ready.
       - The projection WebView shares the app's CookieManager, so a phone-side "Conectar
         cuenta" screen in Vehículo -> IDUCar opens a full-screen WebView at the Google
@@ -272,8 +272,42 @@ checks, and the real-car drive test.
   - Not verified: heard ids across a real car restart; the BACK key path on a real head
     unit.
 
+- 2026-12-03: T4h (idu-pi work-1).
+  - Phone row in Vehículo -> Configuración de IDUCar: "Cuenta para apps web (YouTube,
+    Google)", with Conectar cuenta / Cerrar sesión and a status line.
+  - `IduCarWebAccountActivity`: a WebView with the tuned UA at the Google
+    ServiceLogin -> m.youtube.com.
+    - Success = a YouTube page with SAPISID/SID/__Secure-3PSID, then flush.
+    - Blocked = /signin/rejected, disallowed_useragent, or the "no seguro" text; shows
+      a clear Spanish message. No bypass is attempted.
+  - Sign-out expires only the Google/YouTube auth cookies.
+  - The car WebView accepts cookies and third-party cookies.
+  - Tests: 2416, 0 failures. The app launches without crash.
+  - PENDING (owner): a real sign-in on the phone. Google may block embedded-WebView
+    sign-in.
+
 ## Next step
 
-T4h (YouTube account sign-in on the phone), then odd/tasks/iducar-auto-telemetry.md A1-A3, then T5: release build installed with KingInstaller CLASSIC, verify
+Owner tries the T4h sign-in; meanwhile odd/tasks/iducar-auto-telemetry.md A1-A3, then T5: release build installed with KingInstaller CLASSIC, verify
 `installerPackageName=com.android.vending`, enable IDUCar in AA "Personalizar launcher",
 then a drive test in the Suzuki.
+
+- 2026-12-03: T4h (idu-pi work-1).
+  - Vehiculo -> IDUCar gains "Cuenta para apps web (YouTube, Google)" with the
+    Conectada/Sin conectar status, "Conectar cuenta" and "Cerrar sesion".
+  - The phone sign-in is a full-screen activity WebView with the car panel's tuned
+    Chrome-Mobile UA (no "wv"), JS/DOM storage on, third-party cookies accepted, https
+    only and no file access. It loads the YouTube ServiceLogin and succeeds on a
+    YouTube URL with Google auth cookies (SAPISID/SID/__Secure-3PSID + Google session
+    names); then CookieManager.flush() and "Cuenta conectada".
+  - Google block: URL contains /signin/rejected or disallowed_useragent, or the page
+    text matches (English/Spanish); it shows the fixed message and never loops.
+  - "Cerrar sesion" expires the Google/YouTube cookie names on .google.com,
+    .youtube.com, accounts.google.com and m.youtube.com (plus host-only variants),
+    then flushes; removeAllCookies is not used.
+  - Car panel now calls setAcceptCookie(true) and acceptThirdPartyCookies(webView,
+    true) so it consumes the same session.
+  - Tests: 2416, 0 failures (8 new for IduCarGoogleSessionPolicy). Release OK; debug
+    without the aar OK; aar sha256 unchanged.
+  - Not verified on the owner phone: whether Google allows the sign-in inside this
+    WebView, and the car YouTube account end to end.
