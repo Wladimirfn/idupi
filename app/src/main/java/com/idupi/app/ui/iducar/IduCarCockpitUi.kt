@@ -41,7 +41,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Home
@@ -134,6 +136,7 @@ internal enum class CockpitTab {
     APPS,
     WEB,
     ALERTS,
+    DETAIL,
     HOME,
 }
 
@@ -455,63 +458,56 @@ internal fun IduCarCockpitScreen(
 
                         if (activeTab != CockpitTab.WEB) {
                             when (activeTab) {
-                                CockpitTab.COCKPIT -> Row(
-                                    modifier = Modifier.fillMaxSize(),
-                                    horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 8.dp else 14.dp),
-                                ) {
-                                    VoiceCoreStage(
-                                        modifier = Modifier
-                                            .weight(1.05f)
-                                            .fillMaxHeight(),
+                                CockpitTab.COCKPIT -> if (projectedCarDisplay) {
+                                    // A3: the car is the hero; voice is a compact
+                                    // dock and the alerts column moves to its tab.
+                                    IduCarAutoHome(
+                                        modifier = Modifier.fillMaxSize(),
+                                        bus = signalBus,
                                         palette = palette,
+                                        nightMode = nightMode,
+                                        obdEnabled = garage.iduCarConfig.obdEnabled,
+                                        obdState = obdState,
+                                        gpsSpeedPermissionGranted = gpsSpeedPermissionGranted,
+                                        vehicle = vehicle,
+                                        records = garage.records,
+                                        todayIso = todayIso,
+                                        alertsCount = groups.size,
                                         voiceState = voiceState,
                                         liveTranscript = liveTranscript,
                                         statusBanner = statusBanner,
                                         isRecording = isRecording,
                                         replyTarget = replyTarget,
-                                        compact = compactHeight || compactWidth,
-                                        projectedCarDisplay = projectedCarDisplay,
+                                        onSelectTab = onSelectTab,
                                         onOrbClick = onVoiceOrbClick,
                                         onReadSummary = onReadSummary,
                                         onToggleRecorder = onToggleRecorder,
                                         onVehicleStatus = onVehicleStatus,
                                     )
-                                    if (projectedCarDisplay && !immersive) {
-                                        // Projected only: the gauge sits above the
-                                        // alerts, so the voice orb keeps its size.
-                                        Column(
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxSize(),
+                                        horizontalArrangement = Arrangement.spacedBy(
+                                            if (compactWidth) 8.dp else 14.dp,
+                                        ),
+                                    ) {
+                                        VoiceCoreStage(
                                             modifier = Modifier
-                                                .weight(1f)
+                                                .weight(1.05f)
                                                 .fillMaxHeight(),
-                                            verticalArrangement = Arrangement.spacedBy(
-                                                if (compactHeight) 6.dp else 10.dp,
-                                            ),
-                                        ) {
-                                            IduCarSpeedometer(
-                                                bus = signalBus,
-                                                palette = palette,
-                                                gpsPermissionGranted = gpsSpeedPermissionGranted,
-                                                obdState = obdState,
-                                                compact = compactHeight || compactWidth,
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                            AlertsPanel(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxWidth(),
-                                                palette = palette,
-                                                groups = groups,
-                                                remoteReplyableKeys = remoteReplyableKeys,
-                                                filteredNoiseCount = filteredNoiseCount,
-                                                compact = compactHeight || compactWidth,
-                                                projectedCarDisplay = projectedCarDisplay,
-                                                onReadAlert = onReadAlert,
-                                                onVoiceReplyAlert = onVoiceReplyAlert,
-                                                onDismissAlert = onDismissAlert,
-                                                onDismissAll = onDismissAllAlerts,
-                                            )
-                                        }
-                                    } else {
+                                            palette = palette,
+                                            voiceState = voiceState,
+                                            liveTranscript = liveTranscript,
+                                            statusBanner = statusBanner,
+                                            isRecording = isRecording,
+                                            replyTarget = replyTarget,
+                                            compact = compactHeight || compactWidth,
+                                            projectedCarDisplay = projectedCarDisplay,
+                                            onOrbClick = onVoiceOrbClick,
+                                            onReadSummary = onReadSummary,
+                                            onToggleRecorder = onToggleRecorder,
+                                            onVehicleStatus = onVehicleStatus,
+                                        )
                                         AlertsPanel(
                                             modifier = Modifier
                                                 .weight(1f)
@@ -569,6 +565,16 @@ internal fun IduCarCockpitScreen(
                                     onVoiceReplyAlert = onVoiceReplyAlert,
                                     onDismissAlert = onDismissAlert,
                                     onDismissAll = onDismissAllAlerts,
+                                )
+
+                                CockpitTab.DETAIL -> IduCarAutoDetailPanel(
+                                    modifier = Modifier.fillMaxSize(),
+                                    bus = signalBus,
+                                    palette = palette,
+                                    compact = compactHeight || compactWidth,
+                                    obdEnabled = garage.iduCarConfig.obdEnabled,
+                                    obdState = obdState,
+                                    onBack = { onSelectTab(CockpitTab.COCKPIT) },
                                 )
 
                                 CockpitTab.HOME -> CarHomeControlPanel(
@@ -907,175 +913,6 @@ private fun ImmersiveToast(
     )
 }
 
-/**
- * Speed during driving, from the signal bus (GPS now, OBD in A2, car sensors
- * when Android Auto reports them). The number is smoothed for ~250 ms; a
- * once-a-second tick only drops the value when no new sample arrives, so the
- * bus does not need to publish anything to age a reading out.
- */
-@Composable
-private fun IduCarSpeedometer(
-    bus: IduCarSignalBus,
-    palette: CockpitPalette,
-    gpsPermissionGranted: Boolean,
-    compact: Boolean,
-    modifier: Modifier = Modifier,
-    obdState: ObdState? = null,
-) {
-    val snapshot by bus.snapshot.collectAsState()
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1_000L)
-            nowMillis = System.currentTimeMillis()
-        }
-    }
-    val reading = snapshot.fresh(IduCarSignal.SPEED_KMH, nowMillis)
-    val animatedKmh by animateFloatAsState(
-        targetValue = reading?.value ?: 0f,
-        animationSpec = tween(durationMillis = 250),
-        label = "speedKmh",
-    )
-    // A2 polls only the signals the cockpit is showing.
-    DisposableEffect(bus) {
-        bus.want(IduCarSignal.SPEED_KMH)
-        onDispose { bus.unwant(IduCarSignal.SPEED_KMH) }
-    }
-
-    val sourceTag = when (reading?.source) {
-        IduCarSignalSource.GPS -> "GPS" to palette.accentSecondary
-        IduCarSignalSource.OBD -> "OBD" to palette.accent
-        IduCarSignalSource.CAR -> "AUTO" to palette.success
-        null -> null
-    }
-    val cardShape = RoundedCornerShape(if (compact) 12.dp else 16.dp)
-    Row(
-        modifier = modifier
-            .heightIn(min = if (compact) 46.dp else 56.dp)
-            .clip(cardShape)
-            .background(palette.surface)
-            .border(1.dp, palette.border, cardShape)
-            .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
-    ) {
-        Text(
-            text = if (reading == null) "—" else animatedKmh.roundToInt().toString(),
-            color = palette.textPrimary,
-            fontSize = if (compact) 30.sp else 38.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(
-                text = "km/h",
-                color = palette.textSecondary,
-                fontSize = if (compact) 10.sp else 12.sp,
-                maxLines = 1,
-            )
-            if (sourceTag != null) {
-                Text(
-                    text = sourceTag.first,
-                    color = sourceTag.second,
-                    fontSize = if (compact) 10.sp else 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-            }
-        }
-        if (reading == null) {
-            Text(
-                text = if (gpsPermissionGranted) {
-                    "Esperando GPS"
-                } else {
-                    "Activa la velocidad por GPS en el teléfono"
-                },
-                color = palette.textSecondary,
-                fontSize = if (compact) 10.sp else 11.sp,
-                textAlign = TextAlign.End,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        } else {
-            Spacer(modifier = Modifier.weight(1f))
-        }
-        if (obdState != null) {
-            val on = obdState is ObdState.On
-            val badgeColor = if (on) palette.success else palette.warning
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(badgeColor.copy(alpha = 0.16f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(badgeColor),
-                )
-                Text(
-                    text = "OBD",
-                    color = palette.textPrimary,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-    }
-}
-
-@Preview(name = "Speedometer 800x400 · GPS", widthDp = 800, heightDp = 400, showBackground = true)
-@Composable
-private fun IduCarSpeedometerGpsPreview() {
-    IduCarSpeedometerPreview(columnWidth = 354, speedKmh = 47f, gpsPermissionGranted = true)
-}
-
-@Preview(name = "Speedometer 533x320 · sin GPS", widthDp = 533, heightDp = 320, showBackground = true)
-@Composable
-private fun IduCarSpeedometerNoGpsPreview() {
-    IduCarSpeedometerPreview(columnWidth = 220, speedKmh = null, gpsPermissionGranted = false)
-}
-
-@Composable
-private fun IduCarSpeedometerPreview(
-    columnWidth: Int,
-    speedKmh: Float?,
-    gpsPermissionGranted: Boolean,
-) {
-    val palette = cockpitPalette(nightMode = false)
-    val bus = remember {
-        IduCarSignalBus().apply {
-            if (speedKmh != null) {
-                publish(
-                    IduCarSignal.SPEED_KMH,
-                    speedKmh,
-                    IduCarSignalSource.GPS,
-                    System.currentTimeMillis(),
-                )
-            }
-        }
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.bg)
-            .padding(10.dp),
-        contentAlignment = Alignment.TopStart,
-    ) {
-        IduCarSpeedometer(
-            bus = bus,
-            palette = palette,
-            gpsPermissionGranted = gpsPermissionGranted,
-            compact = true,
-            modifier = Modifier.width(columnWidth.dp),
-        )
-    }
-}
-
 @Composable
 private fun CockpitLeftRail(
     palette: CockpitPalette,
@@ -1103,7 +940,16 @@ private fun CockpitLeftRail(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        RailNavButton(Icons.Default.Mic, "Voz", activeTab == CockpitTab.COCKPIT, palette, buttonSize, focusRequester = initialFocusRequester) {
+        RailNavButton(
+            icon = if (projectedCarDisplay) Icons.Default.DirectionsCar else Icons.Default.Mic,
+            iconBitmap = null,
+            overlayIcon = if (projectedCarDisplay) Icons.Default.AutoAwesome else null,
+            label = "Auto",
+            selected = activeTab == CockpitTab.COCKPIT || activeTab == CockpitTab.DETAIL,
+            palette = palette,
+            size = buttonSize,
+            focusRequester = initialFocusRequester,
+        ) {
             onSelectTab(CockpitTab.COCKPIT)
         }
         RailNavButton(
@@ -1181,6 +1027,7 @@ private fun RailNavButton(
     palette: CockpitPalette,
     size: Dp,
     iconBitmap: ImageBitmap? = null,
+    overlayIcon: ImageVector? = null,
     badgeCount: Int = 0,
     focusRequester: FocusRequester? = null,
     onClick: () -> Unit,
@@ -1212,6 +1059,18 @@ private fun RailNavButton(
                         .size(24.dp)
                         .clip(RoundedCornerShape(6.dp)),
                 )
+            } else if (overlayIcon != null) {
+                Box(modifier = Modifier.size(24.dp)) {
+                    Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(24.dp))
+                    Icon(
+                        overlayIcon,
+                        contentDescription = null,
+                        tint = palette.accentSecondary,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(11.dp),
+                    )
+                }
             } else {
                 Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(24.dp))
             }

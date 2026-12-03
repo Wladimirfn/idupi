@@ -75,7 +75,7 @@ Give IDUCar an "Auto" data layer and gauges.
         connect/disconnect, status.
       - Cockpit pill: OBD state.
       - Tests run the core against a fake link.
-- [ ] A3 "Mi Auto" home (owner request 2026-12-03).
+- [x] A3 "Mi Auto" home (owner request 2026-12-03).
       In IDUCar the centre is the user's car. The rail "Voz" tab becomes "Auto", with a
       car+AI icon; voice stays as the AI inside that tab, as a compact orb.
       - The home shows the car in the centre: the 3D model from A5 when imported,
@@ -110,6 +110,28 @@ Give IDUCar an "Auto" data layer and gauges.
         lights, body), emissive materials, TextureView vs SurfaceView in projection.
       - Also the offline optimisation pipeline (gltf-transform: simplify, texture
         resize, meshopt/draco) and what Filament's gltfio decodes.
+- [ ] A6 Trips, automatic odometer and maintenance reminders (owner idea 2026-12-03).
+      - Trip detection from the bus speed (any source):
+        - per trip: start/end, moving time vs stopped time, distance, average and max
+          speed;
+        - persisted log; parked stops shorter than N minutes stay in the same trip.
+      - Distance: GPS fix-to-fix distance, filtered by accuracy and by tiny moves while
+        parked; OBD speed integration when connected; OBD PID A6 (odometer) when the car
+        supports it, which then wins.
+      - Odometer: the owner's last confirmed odometer plus accumulated trip km, labelled
+        "estimado". It only counts while IDUPI/IDUCar runs in the car, so after about 30
+        days, or on a big jump, ask "¿Cuánto marca tu odómetro?". A confirmation
+        re-anchors it.
+      - Maintenance onboarding: ask once for the last oil change, brakes, tyre rotation,
+        air filter, coolant, battery, revisión técnica, SOAP and permiso de circulación
+        (date and km). Intervals are editable; generic defaults only, no
+        manufacturer-specific claims unless verified. Reuse the existing
+        MaintenanceRecord nextDueKm/nextDueDate.
+      - Reminders:
+        - in IDUCar, spoken only while parked or at trip end ("Te faltan 500 km para el
+          cambio de aceite");
+        - an IDUPI phone notification;
+        - shown on the Mi Auto home chips (A3).
 - [ ] A5 3D car.
       - The owner's model is "2024 Suzuki Celerio GL" by Ddiaz Design on Sketchfab:
         CC BY-NC-SA 4.0, about 1.02M faces, no animations.
@@ -142,6 +164,13 @@ chain is decided by the owner when they want to merge.
 
 ## Progress
 
+- 2026-12-03: the GLB was downloaded to the PC Downloads folder: 2024_suzuki_celerio_gl.glb,
+  47 MB.
+  - gltf-transform inspect: a Sketchfab configurator export with 50 named parts, about
+    695k upload vertices and 28 textures at 1024 px.
+  - Separate nodes for: YNC_ZXIP_EX_FL_RIMS, YNC_ZXIP_EX_FR_RIMS, EX_HEAD_LAMPS,
+    EX_FOG_LAMPS, REAR_BREAKLIGHT_GLOW, ORVM light glow, doors.
+  - 25 interior parts can be dropped. The rear wheels' naming is still to be located.
 - 2026-12-03: the owner wants a full car view, not just the speedometer.
   - The IDUCar centre must be "my car" with its state.
   - Details live in both IDUCar and IDUPI.
@@ -199,11 +228,49 @@ chain is decided by the owner when they want to merge.
   - Not verifiable without hardware: the real SPP sockets/flavor fallback, real
     ELM timings/replies, and the ECU's actual supported PIDs and polling cadence.
 
+- 2026-12-03: A3 "Mi Auto" home (idu-pi work-1).
+  - Rail: the first tab is "Auto" (DirectionsCar + AutoAwesome badge in
+    projection; the Mic stays on the phone), still the default. The Auto tab is
+    also selected while the new detail view is open.
+  - Home (projected COCKPIT): the car stage takes the content width; a compact
+    56 dp orb, one-line strip and [Resumen][Grabar][Auto] row sit over the stage
+    bottom; the right column holds the compact speed gauge (A1 value/source/hint)
+    and the status chips (alerts, MIL, maintenance, OBD state, coolant, voltage,
+    rpm, km). Four chips at 533x320, up to seven at 800x400; "Ver detalle" opens
+    the DETAIL tab.
+  - The big alerts column left the home only. The alerts tab, the rail badge and
+    the auto-speak are unchanged; the "Alertas N" chip opens the tab.
+  - Car stage: own Canvas hatchback; wheels spin from the bus with a 0.29 m
+    radius (clamped), 4 s idle bob while parked, night headlight glow, pulsing
+    halos for engine/battery/coolant/tyres. Thresholds: coolant >105 C WARN and
+    >115 C DANGER; battery <11.8 V engine off, <13.0 V running WARN, <11.0 V
+    DANGER; MIL DANGER; tyre input WARN.
+  - IduCarGauge: arc dial, compact ring below 130 dp, fraction animated in the
+    draw phase, "—" without data. IduCarTokens adds radii/type and a tested WCAG
+    contrast helper.
+  - Detail: every bus signal with value/unit/source/freshness, OBD state and
+    protocol. A4 seam: extraSections. A5 seam: modelRenderer on the stage.
+  - Demand: home wants speed/coolant/voltage/rpm; detail wants all signals.
+  - Previews: 800x400 and 533x320 parked-GPS, moving-OBD and coolant-hot.
+  - Tests: 2498, 0 failures (27 new). Release OK; debug without the aar OK; aar
+    sha256 unchanged.
+  - Not verified on the DHU: both layouts, animation smoothness and the real car
+    stage look.
+
+- 2026-12-03: A3 DHU verified at 800x400.
+  - Rail "Auto" with the car+AI icon; the Canvas car hero.
+  - Right column: speed ring "0 km/h GPS", chips Alertas 2 / Mantención Al día /
+    Kilometraje 24.532 km, and "Ver detalle".
+  - Compact voice dock with Resumen/Grabar/Auto.
+  - The detail panel shows the 4 gauges, "OBD: deshabilitado en el teléfono" and the
+    signal table with source and freshness.
+  - No crash. Not verified: 533x320, wheel spin at a real speed.
+
 ## Next step
 
 - S2 renderer spike: running.
 - The owner downloads the Celerio GLB (1k).
-- Then A3 (Mi Auto home), A4 (detail screen in IDUCar and IDUPI) and A5 (3D car).
+- Then A4 (detail screen in IDUCar and IDUPI) and A5 (3D car).
 - The DHU check of A2 passed: the cockpit is unchanged, the OBD badge is hidden while
   disabled, and there was no crash. The phone OBD card and a real dongle are still
   unverified.
