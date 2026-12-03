@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.idupi.app.data.vehicle.IduCarCarHealth
 import com.idupi.app.data.vehicle.IduCarConfig
@@ -297,20 +298,6 @@ internal fun IduCarConfigCard(
                             health = IduCarCarHealth(),
                             palette = cockpitPalette(nightMode = false),
                             modifier = Modifier.fillMaxSize(),
-                            fallback = {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(SlateCard),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        "Cargando modelo…",
-                                        style = AppTypography.bodySmall,
-                                        color = TextSecondary,
-                                    )
-                                }
-                            },
                         )
                         val credit = listOfNotNull(
                             carModelAuthor.takeIf { it.isNotBlank() },
@@ -329,6 +316,22 @@ internal fun IduCarConfigCard(
                                     .padding(horizontal = 4.dp, vertical = 1.dp),
                             )
                         }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(170.dp)
+                            .background(SlateCard),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "Importa el modelo 3D de tu auto en Vehículo → Configuración de IDUCar",
+                            style = AppTypography.bodySmall,
+                            color = TextSecondary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 24.dp),
+                        )
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
@@ -489,3 +492,4 @@ private fun obdStateText(state: ObdState): String = when (state) {
             "Se perdió la conexión. Se reintentará solo."
     }
 }
+

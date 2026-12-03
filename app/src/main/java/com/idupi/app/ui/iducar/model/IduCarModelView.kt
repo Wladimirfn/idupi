@@ -101,7 +101,7 @@ internal fun IduCarModelView(
     health: IduCarCarHealth,
     palette: CockpitPalette,
     modifier: Modifier = Modifier,
-    fallback: @Composable () -> Unit,
+    fallback: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
     val container = remember(modelPath, modelVersion, projectedCarDisplay) { FrameLayout(context) }
@@ -353,6 +353,10 @@ internal class IduCarModelController(
 
     private fun initEngine() {
         try {
+            // Without filament-utils nothing loads the JNI libraries for us;
+            // Engine.create() otherwise fails with "No implementation found".
+            com.google.android.filament.Filament.init()
+            com.google.android.filament.gltfio.Gltfio.init()
             val created = Engine.create()
             engine = created
             renderer = created.createRenderer()

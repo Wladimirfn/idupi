@@ -132,7 +132,46 @@ Give IDUCar an "Auto" data layer and gauges.
           cambio de aceite");
         - an IDUPI phone notification;
         - shown on the Mi Auto home chips (A3).
-- [x] A5 3D car.
+- [x] A7 Home v2 (owner request 2026-12-03, after the litedash.dev review).
+      - Three panels: a large car stage, a small status panel on the side, and a mini
+        map under it.
+      - Remove the A3 Canvas car: with no model the stage stays blank, and the phone
+        keeps only a short import hint.
+      - Voice: ONE mic button. Grabar (offline voice note), Resumen and Auto become
+        voice commands.
+- [ ] A8 Mini map: the web version of the owner's preferred map inside our WebView.
+      - Waze has an official embed: embed.waze.com/iframe?zoom&lat&lon&pin, HTTP 200.
+      - Google Maps web loads as a top-level page. X-Frame-Options only blocks
+        iframes, not a WebView.
+      - Position from our GPS; geolocation bridged in the WebView.
+      - View-only while moving; a tap opens the native app for navigation.
+      - Watch data use and the memory of a second WebView.
+- [ ] A9 Charts: live line charts (speed; rpm/coolant/voltage with OBD) over 5/15
+      min, plus per-trip charts from A6. Own Canvas.
+- [ ] A10 Ficha técnica per vehicle in IDUPI Vehículo, shared with IDUCar and the
+      agent.
+      - Paste text, the AI extracts the fields, the owner confirms; manual editing too.
+      - The owner's car is the Celerio 5MT GL:
+        - factory economy 20.1 city / 22.7 mixed / 24.6 highway km/l (20.3 is the AMT
+          city figure);
+        - 32 L tank, 165/70 R14 tyres, final drive 4.471, gears 3.545/1.864/1.240/
+          0.906/0.718;
+        - K10C engine, 998 cc, 65 hp, Euro 6c.
+      - Uses: range, wheel radius, a gear estimate from OBD rpm and speed, agent
+        context.
+- [ ] A11 Car analyst agent.
+      - The question sends a structured snapshot (spec sheet, live signals, trips,
+        real consumption, maintenance, DTCs) to a large model with a car skill. The
+        owner requires DeepSeek V4.1 Flash or better; the PC agent default is already
+        opencode-go/deepseek-v4.1-flash.
+      - Real consumption: a fill-up log without OBD; MAF with OBD.
+      - Laboratory figures are optimistic. Injector claims need OBD fuel trims and
+        misfire data; otherwise list possible causes only.
+      - Owner decision 2026-12-03: when the PC is unreachable, run through the agent
+        CLIs in the phone shell (opencode, cmdc, claude, ...) with the owner's own
+        providers and keys. This is the planned IDUPI improvement "agents work
+        directly from the phone"; A11 depends on it.
+- [ ] A5 3D car (code committed 89a94d7; the on-device render check is pending).
       - The owner's model is "2024 Suzuki Celerio GL" by Ddiaz Design on Sketchfab:
         CC BY-NC-SA 4.0, about 1.02M faces, no animations.
         - Personal use only, with credit shown in the app.
@@ -338,8 +377,27 @@ chain is decided by the owner when they want to merge.
   - DHU: the app starts with Filament linked, the home is unchanged without a model,
     no crash.
   - NOT verified: the real render after import (the phone was locked). The optimised
-    GLB was pushed to the phone at Download/celerio-iducar.glb for the owner to
+    GLB was sent to the phone through Entregas (dlv-a7896c065689) for the owner to
     import.
+
+- 2026-12-03: A7 Home v2 (idu-pi work-1).
+  - Three panels, sized for 800x400 and 533x320 (stage 482x326, status 220x212, map
+    220x100 dp).
+  - IduCarCarStage (Canvas car) deleted: the stage is blank without a model.
+  - The dock is the mic orb plus a status line. CarVoiceCommandIntentParser handles
+    the recorder ("graba una nota"), the vehicle briefing ("cómo está mi auto") and the
+    alerts summary ("dame el resumen") before the media/general assistant.
+  - Tests: 2517, 0 failures. Release OK; debug without the aar OK; aar sha unchanged.
+  - DHU verified: three panels, one mic, credit line, empty "Mapa" slot, no crash.
+- 2026-12-03: A5 on-device bug 1, fixed.
+  - Engine.create failed with "No implementation found ... nCreateBuilder": no JNI
+    libs were loaded once filament-utils was dropped.
+  - Added Filament.init() and Gltfio.init() before Engine.create().
+  - Both renderers now run on the phone (Adreno 750, GLES 3.2): p50 about 8-17 ms,
+    p95 about 18 ms.
+- 2026-12-03: A5 on-device bug 2, open: the car is not visible. The phone preview is
+  black and the DHU stage is blank, although frames render. Suspected camera framing
+  or scale: the Sketchfab model is tiny, with a bbox of about 0.02 units.
 
 ## Next step
 

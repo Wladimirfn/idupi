@@ -72,3 +72,63 @@ internal object CarMediaVoiceIntentParser {
         .trimEnd('.', ',', ';', '!', '?', '¡', '¿')
         .trim()
 }
+
+/** In-car actions that used to live in the voice dock's action row (A7). */
+internal sealed interface CarVoiceCommandIntent {
+    data object ToggleRecording : CarVoiceCommandIntent
+    data object ReadAlertsSummary : CarVoiceCommandIntent
+    data object VehicleBriefing : CarVoiceCommandIntent
+}
+
+/**
+ * Pure Spanish parser for the one-mic voice dock. Unknown phrases return null
+ * so the host can forward them to the general assistant as before.
+ */
+internal object CarVoiceCommandIntentParser {
+
+    fun parse(spoken: String): CarVoiceCommandIntent? {
+        val normalized = normalize(spoken)
+        if (normalized.isEmpty()) return null
+
+        if (containsAny(
+                normalized,
+                "graba una nota", "grabar una nota", "graba nota", "grabar nota",
+                "deten la grabacion", "detener la grabacion", "para la grabacion",
+                "parar la grabacion",
+            )
+        ) {
+            return CarVoiceCommandIntent.ToggleRecording
+        }
+
+        if (containsAny(
+                normalized,
+                "como esta mi auto", "estado del auto", "informe del auto",
+                "estado de mi auto", "informe de mi auto",
+            )
+        ) {
+            return CarVoiceCommandIntent.VehicleBriefing
+        }
+
+        if (containsAny(
+                normalized,
+                "resumen", "leeme las alertas", "lee las alertas", "leer las alertas",
+                "resumen de alertas",
+            )
+        ) {
+            return CarVoiceCommandIntent.ReadAlertsSummary
+        }
+
+        return null
+    }
+
+    private fun containsAny(normalized: String, vararg phrases: String): Boolean =
+        phrases.any { normalized.contains(it) }
+
+    internal fun normalize(value: String): String =
+        java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+            .replace(Regex("""\p{Mn}+"""), "")
+            .lowercase()
+            .replace(Regex("""[^a-z0-9]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+}

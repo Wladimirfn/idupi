@@ -529,6 +529,24 @@ internal class IduCarCockpitHost(
         }
     }
 
+    private fun handleVoiceCommandIntent(intent: CarVoiceCommandIntent?): Boolean {
+        when (intent) {
+            null -> return false
+            CarVoiceCommandIntent.ToggleRecording -> {
+                runAction("grabadora") { toggleRecorder() }
+                return true
+            }
+            CarVoiceCommandIntent.ReadAlertsSummary -> {
+                runAction("resumen de alertas") { runAlertsBriefing() }
+                return true
+            }
+            CarVoiceCommandIntent.VehicleBriefing -> {
+                runAction("estado del vehículo") { speakVehicleBriefing() }
+                return true
+            }
+        }
+    }
+
     private fun handleMediaVoiceIntent(intent: CarMediaVoiceIntent?): Boolean {
         when (intent) {
             null -> return false
@@ -757,6 +775,8 @@ internal class IduCarCockpitHost(
     }
 
     private fun dispatchAssistantPrompt(spoken: String) {
+        // A7: the one-mic dock's actions are voice intents now.
+        if (handleVoiceCommandIntent(CarVoiceCommandIntentParser.parse(spoken))) return
         // Spanish media commands are handled before the general assistant.
         if (handleMediaVoiceIntent(CarMediaVoiceIntentParser.parse(spoken))) return
 

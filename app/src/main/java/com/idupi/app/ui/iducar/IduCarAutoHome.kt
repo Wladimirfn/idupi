@@ -98,11 +98,9 @@ internal fun IduCarAutoHome(
     modelVersion: Long = 0L,
     modelCredit: String? = null,
     modelRenderer: (@Composable (IduCarCarHealth, Float?) -> Unit)? = null,
+    mapContent: (@Composable () -> Unit)? = null,
     onSelectTab: (CockpitTab) -> Unit,
     onOrbClick: () -> Unit,
-    onReadSummary: () -> Unit,
-    onToggleRecorder: () -> Unit,
-    onVehicleStatus: () -> Unit,
 ) {
     val snapshot by bus.snapshot.collectAsState()
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -168,15 +166,6 @@ internal fun IduCarAutoHome(
                 health = healthState,
                 palette = palette,
                 modifier = Modifier.fillMaxSize(),
-                fallback = {
-                    IduCarCarStage(
-                        modifier = Modifier.fillMaxSize(),
-                        palette = palette,
-                        health = healthState,
-                        speedKmh = speedState,
-                        nightMode = nightMode,
-                    )
-                },
             )
         }
         else -> null
@@ -185,108 +174,169 @@ internal fun IduCarAutoHome(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val compactWidth = maxWidth < 680.dp
         val compactHeight = maxHeight < 500.dp
-        val visibleChips = chips.take(
-            if (compactWidth) IduCarHomeStatus.COMPACT_CHIP_LIMIT else 7,
-        )
-        val dockHeight = if (compactHeight) 104.dp else 110.dp
+        val gap = if (compactWidth) 8.dp else 14.dp
+        val maxChips = if (compactWidth) 3 else 4
         Row(
             modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 8.dp else 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(gap),
         ) {
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                Card(
-                    modifier = Modifier.fillMaxSize(),
-                    shape = RoundedCornerShape(IduCarTokens.stageRadius),
-                    colors = CardDefaults.cardColors(containerColor = palette.surface),
-                ) {
-                    IduCarCarStage(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(bottom = dockHeight + 4.dp),
-                        palette = palette,
-                        health = health,
-                        speedKmh = speed?.value,
-                        nightMode = nightMode,
-                        modelRenderer = stageRenderer,
-                    )
-                }
-                if (!modelCredit.isNullOrBlank() && modelPath != null) {
-                    Text(
-                        text = "Modelo: $modelCredit",
-                        color = palette.textSecondary,
-                        fontSize = 9.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            // LARGE left panel: the car stage (blank until a model renders).
+            Card(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                shape = RoundedCornerShape(IduCarTokens.stageRadius),
+                colors = CardDefaults.cardColors(containerColor = palette.surface),
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (stageRenderer != null) {
+                        stageRenderer(health, speed?.value)
+                    }
+                    VoiceDock(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(start = 8.dp, bottom = dockHeight + 10.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(palette.bg.copy(alpha = 0.55f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .fillMaxWidth()
+                            .padding(if (compactWidth) 6.dp else 8.dp),
+                        palette = palette,
+                        voiceState = voiceState,
+                        liveTranscript = liveTranscript,
+                        statusBanner = statusBanner,
+                        isRecording = isRecording,
+                        replyTarget = replyTarget,
+                        onOrbClick = onOrbClick,
                     )
+                    if (!modelCredit.isNullOrBlank() && stageRenderer != null) {
+                        Text(
+                            text = "Modelo: $modelCredit",
+                            color = palette.textSecondary,
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(
+                                    end = if (compactWidth) 8.dp else 10.dp,
+                                    bottom = if (compactWidth) 82.dp else 88.dp,
+                                )
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.bg.copy(alpha = 0.55f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                 }
-                VoiceDock(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(if (compactWidth) 6.dp else 8.dp),
-                    palette = palette,
-                    voiceState = voiceState,
-                    liveTranscript = liveTranscript,
-                    statusBanner = statusBanner,
-                    isRecording = isRecording,
-                    replyTarget = replyTarget,
-                    onOrbClick = onOrbClick,
-                    onReadSummary = onReadSummary,
-                    onToggleRecorder = onToggleRecorder,
-                    onVehicleStatus = onVehicleStatus,
-                )
             }
 
             Column(
                 modifier = Modifier
                     .width(if (compactWidth) 172.dp else 220.dp)
                     .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(if (compactHeight) 3.dp else 4.dp),
+                verticalArrangement = Arrangement.spacedBy(gap),
             ) {
-                IduCarGauge(
-                    value = speed?.value,
-                    maxValue = 200f,
-                    label = "Velocidad",
-                    unit = "km/h",
+                StatusPanel(
+                    modifier = Modifier.weight(0.68f).fillMaxWidth(),
                     palette = palette,
-                    tag = speedChip.tag,
-                    hint = speedChip.hint,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (compactHeight) 52.dp else 64.dp),
+                    speed = speed?.value,
+                    speedChip = speedChip,
+                    chips = chips.take(maxChips),
+                    compact = compactHeight,
+                    onAlerts = { onSelectTab(CockpitTab.ALERTS) },
+                    onDetail = { onSelectTab(CockpitTab.DETAIL) },
                 )
-                visibleChips.forEach { chip ->
-                    HomeChipRow(
-                        chip = chip,
-                        palette = palette,
-                        compact = compactHeight,
-                        onClick = if (chip.id == "alerts") {
-                            { onSelectTab(CockpitTab.ALERTS) }
-                        } else {
-                            null
-                        },
-                    )
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                OutlinedButton(
-                    onClick = { onSelectTab(CockpitTab.DETAIL) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (compactHeight) 34.dp else 44.dp),
-                    shape = RoundedCornerShape(IduCarTokens.chipRadius),
-                    contentPadding = PaddingValues(0.dp),
-                ) {
-                    Text(
-                        text = "Ver detalle",
-                        fontSize = if (compactHeight) 11.sp else 12.sp,
-                    )
-                }
+                MapPanel(
+                    modifier = Modifier.weight(0.32f).fillMaxWidth(),
+                    palette = palette,
+                    content = mapContent,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusPanel(
+    modifier: Modifier,
+    palette: CockpitPalette,
+    speed: Float?,
+    speedChip: IduCarHomeChip,
+    chips: List<IduCarHomeChip>,
+    compact: Boolean,
+    onAlerts: () -> Unit,
+    onDetail: () -> Unit,
+) {
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(IduCarTokens.chipRadius),
+        colors = CardDefaults.cardColors(containerColor = palette.surface),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(if (compact) 6.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp),
+        ) {
+            IduCarGauge(
+                value = speed,
+                maxValue = 200f,
+                label = "Velocidad",
+                unit = "km/h",
+                palette = palette,
+                tag = speedChip.tag,
+                hint = speedChip.hint,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+            )
+            chips.forEach { chip ->
+                HomeChipRow(
+                    chip = chip,
+                    palette = palette,
+                    compact = compact,
+                    onClick = if (chip.id == "alerts") onAlerts else null,
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            // A small chip keeps the status panel compact (Material buttons
+            // force a 48 dp touch target and would overflow at 533x320).
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (compact) 22.dp else 24.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.surfaceElevated)
+                    .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                    .clickable(onClick = onDetail),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Ver detalle",
+                    color = palette.textPrimary,
+                    fontSize = if (compact) 9.sp else 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MapPanel(
+    modifier: Modifier,
+    palette: CockpitPalette,
+    content: (@Composable () -> Unit)?,
+) {
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(IduCarTokens.chipRadius),
+        colors = CardDefaults.cardColors(containerColor = palette.surface),
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (content != null) {
+                content()
+            } else {
+                Text(
+                    text = "Mapa",
+                    color = palette.textSecondary.copy(alpha = 0.45f),
+                    fontSize = 10.sp,
+                    modifier = Modifier.align(Alignment.Center),
+                )
             }
         }
     }
@@ -302,9 +352,6 @@ private fun VoiceDock(
     isRecording: Boolean,
     replyTarget: PendingVoiceReply?,
     onOrbClick: () -> Unit,
-    onReadSummary: () -> Unit,
-    onToggleRecorder: () -> Unit,
-    onVehicleStatus: () -> Unit,
 ) {
     val orbColor = when {
         isRecording -> palette.danger
@@ -368,69 +415,6 @@ private fun VoiceDock(
                 modifier = Modifier.weight(1f),
             )
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            VoiceDockAction(
-                modifier = Modifier.weight(1f),
-                icon = Icons.AutoMirrored.Filled.VolumeUp,
-                label = "Resumen",
-                palette = palette,
-                onClick = onReadSummary,
-            )
-            VoiceDockAction(
-                modifier = Modifier.weight(1f),
-                icon = if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
-                label = if (isRecording) "Parar" else "Grabar",
-                palette = palette,
-                active = isRecording,
-                onClick = onToggleRecorder,
-            )
-            VoiceDockAction(
-                modifier = Modifier.weight(1f),
-                icon = Icons.Default.DirectionsCar,
-                label = "Auto",
-                palette = palette,
-                onClick = onVehicleStatus,
-            )
-        }
-    }
-}
-
-@Composable
-private fun VoiceDockAction(
-    modifier: Modifier,
-    icon: ImageVector,
-    label: String,
-    palette: CockpitPalette,
-    active: Boolean = false,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = modifier
-            .heightIn(min = 30.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (active) palette.danger else palette.surfaceElevated)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = if (active) Color.White else palette.textPrimary,
-            modifier = Modifier.size(13.dp),
-        )
-        Text(
-            text = label,
-            color = if (active) Color.White else palette.textPrimary,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -488,85 +472,83 @@ private fun HomeChipRow(
 
 // --- Previews ---------------------------------------------------------------
 
-@Preview(name = "Mi Auto 800x400 · estacionado GPS", widthDp = 800, heightDp = 400, showBackground = true)
+@Preview(name = "Home v2 800x400 · con modelo", widthDp = 800, heightDp = 400, showBackground = true)
 @Composable
-private fun IduCarAutoHomeParkedWidePreview() {
-    AutoHomePreview(speedKmh = 0f, source = SignalSource.GPS, obd = false)
+private fun IduCarAutoHomeWithModelWidePreview() {
+    AutoHomePreview(model = true)
 }
 
-@Preview(name = "Mi Auto 533x320 · estacionado GPS", widthDp = 533, heightDp = 320, showBackground = true)
+@Preview(name = "Home v2 800x400 · sin modelo", widthDp = 800, heightDp = 400, showBackground = true)
 @Composable
-private fun IduCarAutoHomeParkedCompactPreview() {
-    AutoHomePreview(speedKmh = 0f, source = SignalSource.GPS, obd = false)
+private fun IduCarAutoHomeBlankWidePreview() {
+    AutoHomePreview(model = false)
 }
 
-@Preview(name = "Mi Auto 800x400 · andando OBD", widthDp = 800, heightDp = 400, showBackground = true)
+@Preview(name = "Home v2 533x320 · con modelo", widthDp = 533, heightDp = 320, showBackground = true)
 @Composable
-private fun IduCarAutoHomeMovingWidePreview() {
-    AutoHomePreview(speedKmh = 47f, source = SignalSource.OBD, obd = true)
+private fun IduCarAutoHomeWithModelCompactPreview() {
+    AutoHomePreview(model = true)
 }
 
-@Preview(name = "Mi Auto 533x320 · andando OBD", widthDp = 533, heightDp = 320, showBackground = true)
+@Preview(name = "Home v2 533x320 · sin modelo", widthDp = 533, heightDp = 320, showBackground = true)
 @Composable
-private fun IduCarAutoHomeMovingCompactPreview() {
-    AutoHomePreview(speedKmh = 47f, source = SignalSource.OBD, obd = true)
-}
-
-@Preview(name = "Mi Auto 800x400 · refrigerante caliente", widthDp = 800, heightDp = 400, showBackground = true)
-@Composable
-private fun IduCarAutoHomeHotWidePreview() {
-    AutoHomePreview(speedKmh = 62f, source = SignalSource.OBD, obd = true, coolantC = 118f)
-}
-
-@Preview(name = "Mi Auto 533x320 · refrigerante caliente", widthDp = 533, heightDp = 320, showBackground = true)
-@Composable
-private fun IduCarAutoHomeHotCompactPreview() {
-    AutoHomePreview(speedKmh = 62f, source = SignalSource.OBD, obd = true, coolantC = 118f)
+private fun IduCarAutoHomeBlankCompactPreview() {
+    AutoHomePreview(model = false)
 }
 
 @Composable
-private fun AutoHomePreview(
-    speedKmh: Float,
-    source: SignalSource,
-    obd: Boolean,
-    coolantC: Float = 88f,
-) {
+private fun AutoHomePreview(model: Boolean) {
     val now = remember { System.currentTimeMillis() }
     val bus = remember {
         IduCarSignalBus().apply {
-            publish(IduCarSignal.SPEED_KMH, speedKmh, source, now)
-            if (obd) {
-                publish(IduCarSignal.COOLANT_C, coolantC, SignalSource.OBD, now)
-                publish(IduCarSignal.VOLTAGE_V, 13.8f, SignalSource.OBD, now)
-                publish(IduCarSignal.RPM, 2100f, SignalSource.OBD, now)
-            }
+            publish(IduCarSignal.SPEED_KMH, 47f, SignalSource.OBD, now)
+            publish(IduCarSignal.COOLANT_C, 88f, SignalSource.OBD, now)
+            publish(IduCarSignal.VOLTAGE_V, 13.8f, SignalSource.OBD, now)
+            publish(IduCarSignal.RPM, 2100f, SignalSource.OBD, now)
         }
     }
     val palette = cockpitPalette(nightMode = false)
     val vehicle = remember {
         VehicleProfile(id = "veh-preview", name = "Celerio", odometerKm = 12_340)
     }
+    val fakeModel: @Composable (IduCarCarHealth, Float?) -> Unit = { _, _ ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.linearGradient(
+                        listOf(palette.surfaceElevated, palette.surface),
+                    ),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Default.DirectionsCar,
+                contentDescription = null,
+                tint = palette.accent.copy(alpha = 0.55f),
+                modifier = Modifier.size(120.dp),
+            )
+        }
+    }
     IduCarAutoHome(
         modifier = Modifier.fillMaxSize(),
         bus = bus,
         palette = palette,
         nightMode = false,
-        obdEnabled = obd,
-        obdState = if (obd) ObdState.On("ELM327 v1.5", "A6") else null,
+        obdEnabled = true,
+        obdState = ObdState.On("ELM327 v1.5", "A6"),
         gpsSpeedPermissionGranted = true,
         vehicle = vehicle,
         records = emptyList(),
         todayIso = "2026-12-03",
-        alertsCount = if (obd) 2 else 0,
+        alertsCount = 2,
         voiceState = CockpitVoiceState.IDLE,
         liveTranscript = "",
         statusBanner = "Toca el orbe o el botón del volante",
         isRecording = false,
         replyTarget = null,
+        modelRenderer = if (model) fakeModel else null,
         onSelectTab = {},
         onOrbClick = {},
-        onReadSummary = {},
-        onToggleRecorder = {},
-        onVehicleStatus = {},
     )
 }

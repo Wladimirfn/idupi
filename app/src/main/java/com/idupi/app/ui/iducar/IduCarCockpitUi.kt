@@ -496,9 +496,6 @@ internal fun IduCarCockpitScreen(
                                         modelCredit = carModelCredit,
                                         onSelectTab = onSelectTab,
                                         onOrbClick = onVoiceOrbClick,
-                                        onReadSummary = onReadSummary,
-                                        onToggleRecorder = onToggleRecorder,
-                                        onVehicleStatus = onVehicleStatus,
                                     )
                                 } else {
                                     Row(
