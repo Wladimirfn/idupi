@@ -118,6 +118,8 @@ data class IduCarConfig(
     val speakHighAlertsAutomatically: Boolean = true,
     val enableSteeringDoubleTap: Boolean = true,
     val themeMode: IduCarThemeMode = IduCarThemeMode.AUTO,
+    /** Owner-added web apps for the projected Apps hub. */
+    val customWebApps: List<CarWebApp> = emptyList(),
     val launcherModeEnabled: Boolean = false,
     val bridgeRole: IduCarBridgeRole = IduCarBridgeRole.STANDALONE,
     /** One-time 6-digit pairing PIN shown on PHONE_HOST until paired or rotated. */

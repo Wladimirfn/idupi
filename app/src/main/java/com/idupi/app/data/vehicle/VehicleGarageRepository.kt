@@ -215,6 +215,23 @@ class VehicleGarageRepository(context: Context) {
         config.copy(themeMode = mode)
     }
 
+    /** Adds an owner site to the projected Apps hub, deduplicated by URL. */
+    suspend fun addCustomWebApp(app: CarWebApp) = updateIduCarConfig { config ->
+        val exists = config.customWebApps.any { it.url.equals(app.url, ignoreCase = true) }
+        if (exists) {
+            config
+        } else {
+            config.copy(
+                customWebApps = (config.customWebApps + app)
+                    .take(IduCarWebApps.MAX_CUSTOM_WEB_APPS),
+            )
+        }
+    }
+
+    suspend fun removeCustomWebApp(id: String) = updateIduCarConfig { config ->
+        config.copy(customWebApps = config.customWebApps.filterNot { it.id == id })
+    }
+
     suspend fun setLauncherModeEnabled(enabled: Boolean) = updateIduCarConfig { config ->
         config.copy(launcherModeEnabled = enabled)
     }

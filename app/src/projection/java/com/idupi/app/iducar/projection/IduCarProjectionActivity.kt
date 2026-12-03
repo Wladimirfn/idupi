@@ -46,6 +46,8 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.google.android.apps.auto.sdk.CarActivity
 import com.idupi.app.MainActivity
 import com.idupi.app.data.vehicle.IduCarLauncherManager
+import com.idupi.app.data.vehicle.IduCarNativeNavTarget
+import com.idupi.app.data.vehicle.IduCarNativeNavigation
 import com.idupi.app.ui.iducar.CockpitTab
 import com.idupi.app.ui.iducar.IduCarCockpitHost
 import com.idupi.app.ui.iducar.IduCarCockpitHostContent
@@ -216,6 +218,10 @@ class IduCarProjectionActivity :
         override fun openHomeSettings() {
             IduCarLauncherManager.openHomeLauncherSettings(this@IduCarProjectionActivity)
         }
+
+        override fun openNavigation(target: IduCarNativeNavTarget) {
+            IduCarNativeNavigation.open(this@IduCarProjectionActivity, target)
+        }
     }
 
     /** CarActivity has no Activity-provided view tree owners; supply ours. */
@@ -285,6 +291,8 @@ class IduCarProjectionActivity :
     override fun onDestroy() {
         runCatching { sensors?.stop() }
         sensors = null
+        runCatching { host?.endProjectionSession() }
+            .onFailure { Log.w(TAG, "projection session end failed", it) }
         runCatching { host?.release() }
             .onFailure { Log.w(TAG, "projection host release failed", it) }
         host = null

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import androidx.compose.runtime.Composable
@@ -27,13 +28,20 @@ import com.idupi.app.data.lan.LanRepository
 import com.idupi.app.data.phone.offline.OfflineVoiceRecorder
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.vehicle.CarQuickApp
+import com.idupi.app.data.vehicle.CarWebApp
 import com.idupi.app.data.vehicle.IduCarBridgeRole
 import com.idupi.app.data.vehicle.IduCarConfig
 import com.idupi.app.data.vehicle.IduCarLauncherManager
+import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarThemeMode
+import com.idupi.app.data.vehicle.IduCarVideoConsentLog
+import com.idupi.app.data.vehicle.IduCarWebApps
+import com.idupi.app.data.vehicle.IduCarWebPolicy
 import com.idupi.app.data.vehicle.VehicleGarageProvider
 import com.idupi.app.data.vehicle.VehicleGarageState
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
+import com.idupi.app.data.vehicle.VideoConsent
+import com.idupi.app.data.vehicle.VideoConsentPurpose
 import com.idupi.app.data.vehicle.bridge.BridgeCallResult
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeClient
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeProtocol
@@ -41,6 +49,7 @@ import com.idupi.app.data.vehicle.bridge.IduCarBridgeServer
 import com.idupi.app.domain.model.InboxImportance
 import java.time.LocalDate
 import java.time.ZonedDateTime
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,6 +73,7 @@ internal interface IduCarPlatform {
     fun openMainApp()
     fun openAndroidSettings()
     fun openHomeSettings()
+    fun openNavigation(target: com.idupi.app.data.vehicle.IduCarNativeNavTarget)
 }
 
 /**
@@ -122,6 +132,26 @@ internal class IduCarCockpitHost(
     val lastLocation: StateFlow<IduCarSolarLocation?> = _lastLocation
     private var drivingSignals = IduCarDrivingSignals()
 
+    private val consentLog by lazy { IduCarVideoConsentLog(context) }
+    private val _videoAccess = MutableStateFlow(VideoAccess.SHOW_VIDEO)
+    val videoAccess: StateFlow<VideoAccess> = _videoAccess
+    private val _activeConsent = MutableStateFlow<VideoConsent?>(null)
+    val activeConsent: StateFlow<VideoConsent?> = _activeConsent
+    private val _currentTripId = MutableStateFlow<String?>(null)
+    val currentTripId: StateFlow<String?> = _currentTripId
+    private var tripState = TripLifecycleState()
+    private var tripJob: Job? = null
+    private var tripParkedCheckJob: Job? = null
+
+    private val _webMediaState = MutableStateFlow(WebMediaState())
+    val webMediaState: StateFlow<WebMediaState> = _webMediaState
+    private var webMediaController: IduCarWebMediaController? = null
+    private var mediaKeyState = MediaKeyPressState()
+    private var mediaKeyTimeoutJob: Job? = null
+    private val _pendingWebUrl = MutableStateFlow<String?>(null)
+    val pendingWebUrl: StateFlow<String?> = _pendingWebUrl
+    private var webCurrentUrl: String = ""
+
     val garageState: StateFlow<VehicleGarageState> = garageRepo.state
 
     private var pausedAuthForToken: String? = null
@@ -165,6 +195,9 @@ internal class IduCarCockpitHost(
         _launcherEnabled.value = IduCarLauncherManager.isLauncherEnabled(context)
         observeUrgentIncomingAlerts(lifecycle)
         observeRemoteBridgeLoop(lifecycle)
+        tripJob = scope.launch {
+            drivingState.collect { state -> onDrivingStateChanged(state) }
+        }
     }
 
     /** Cancels pending work and releases TTS. Safe if [start] failed or never ran. */
@@ -177,6 +210,12 @@ internal class IduCarCockpitHost(
         urgentAlertsJob = null
         bridgeLoopJob?.cancel()
         bridgeLoopJob = null
+        tripJob?.cancel()
+        tripJob = null
+        tripParkedCheckJob?.cancel()
+        tripParkedCheckJob = null
+        mediaKeyTimeoutJob?.cancel()
+        mediaKeyTimeoutJob = null
         if (started && ::voice.isInitialized) voice.release()
     }
 
@@ -243,6 +282,183 @@ internal class IduCarCockpitHost(
 
     private fun recomputeDrivingState() {
         _drivingState.value = DrivingStatePolicy.reduce(drivingSignals)
+        recomputeVideoAccess()
+    }
+
+    // --- Video consent / trip lifecycle (T4c P1) ----------------------------
+
+    private fun onDrivingStateChanged(state: IduCarDrivingState) {
+        val now = System.currentTimeMillis()
+        val newTripId = "trip-" + UUID.randomUUID().toString().take(8)
+        val decision = TripLifecyclePolicy.reduce(
+            current = tripState,
+            drivingState = state,
+            nowMillis = now,
+            newTripId = newTripId,
+        )
+        tripState = decision.next
+        _currentTripId.value = decision.next.tripId
+        // A consent belongs to one trip only.
+        if (decision.startedTrip || decision.endedTrip) {
+            _activeConsent.value = null
+        }
+        recomputeVideoAccess()
+
+        // The state flow only emits on changes; schedule the 10-minute parked
+        // expiry explicitly while the car stays parked.
+        tripParkedCheckJob?.cancel()
+        tripParkedCheckJob = null
+        val parkedTripId = decision.next.tripId
+        val parkedSince = decision.next.parkedSinceMillis
+        if (state == IduCarDrivingState.Parked && parkedTripId != null && parkedSince != null) {
+            val remaining = TripLifecyclePolicy.PARKED_END_WINDOW_MILLIS - (now - parkedSince)
+            tripParkedCheckJob = scope.launch {
+                delay(remaining.coerceAtLeast(1L))
+                onDrivingStateChanged(IduCarDrivingState.Parked)
+            }
+        }
+    }
+
+    private fun recomputeVideoAccess() {
+        _videoAccess.value = VideoAccessPolicy.evaluate(
+            drivingState = _drivingState.value,
+            carForbidsVideo = DrivingStatePolicy.carForbidsVideo(drivingSignals),
+            activeConsent = _activeConsent.value,
+            currentTripId = _currentTripId.value,
+        )
+    }
+
+    /** Owner signs the passenger-video consent for the current trip. */
+    fun signVideoConsent(purpose: VideoConsentPurpose, appUrl: String) {
+        val now = System.currentTimeMillis()
+        val tripId = _currentTripId.value ?: ("trip-" + UUID.randomUUID().toString().take(8)).also {
+            tripState = TripLifecycleState(tripId = it)
+            _currentTripId.value = it
+        }
+        val vehicle = garageRepo.state.value.activeVehicle
+        val consent = VideoConsent(
+            id = "consent-" + UUID.randomUUID().toString().take(8),
+            signedAtMillis = now,
+            tripId = tripId,
+            declaredPurpose = purpose,
+            signerLabel = "Conductor",
+            vehicleId = vehicle?.id.orEmpty(),
+            vehicleLabel = vehicle?.displayTitle.orEmpty(),
+            appHost = IduCarWebPolicy.extractNormalizedHost(appUrl).orEmpty(),
+        )
+        _activeConsent.value = consent
+        recomputeVideoAccess()
+        _statusBanner.value = "Video habilitado por consentimiento (pasajero)."
+        scope.launch(Dispatchers.IO) { consentLog.append(consent) }
+    }
+
+    /** Ends the projection session: the trip and its consent die with it. */
+    fun endProjectionSession() {
+        tripParkedCheckJob?.cancel()
+        tripParkedCheckJob = null
+        tripState = TripLifecyclePolicy.endSession(tripState).next
+        _currentTripId.value = null
+        _activeConsent.value = null
+        recomputeVideoAccess()
+    }
+
+    // --- Web apps and media (T4c P2/P3) --------------------------------------
+
+    fun webApps(): List<CarWebApp> =
+        IduCarWebApps.all(garageRepo.state.value.iduCarConfig.customWebApps)
+
+    fun openWebApp(app: CarWebApp) {
+        _pendingWebUrl.value = app.url
+        _activeTab.value = CockpitTab.WEB
+    }
+
+    fun requestWebUrl(url: String) {
+        _pendingWebUrl.value = url
+        _activeTab.value = CockpitTab.WEB
+    }
+
+    fun consumePendingWebUrl() {
+        _pendingWebUrl.value = null
+    }
+
+    fun addCurrentWebSite(url: String) {
+        val safe = IduCarWebPolicy.normalizeUserInputToHttps(url) ?: return
+        val host = IduCarWebPolicy.displayHost(safe)
+        val app = CarWebApp(
+            id = "custom-" + UUID.randomUUID().toString().take(8),
+            label = host,
+            url = safe,
+        )
+        scope.launch { garageRepo.addCustomWebApp(app) }
+        _statusBanner.value = "Sitio agregado: $host"
+    }
+
+    fun removeCustomWebApp(id: String) {
+        scope.launch { garageRepo.removeCustomWebApp(id) }
+    }
+
+    fun openNativeNavigation(target: IduCarNativeNavTarget) {
+        platform.openNavigation(target)
+    }
+
+    fun setWebMediaController(controller: IduCarWebMediaController?) {
+        webMediaController = controller
+    }
+
+    fun updateWebMediaState(state: WebMediaState) {
+        _webMediaState.value = state
+    }
+
+    fun webMediaToggle() {
+        webMediaController?.toggle()
+    }
+
+    fun webMediaSeek(deltaMs: Long) {
+        webMediaController?.seekBy(deltaMs)
+    }
+
+    fun webMediaNext() {
+        webMediaController?.next()
+    }
+
+    fun webMediaPrevious() {
+        webMediaController?.previous()
+    }
+
+    private fun executeWebMediaCommand(command: WebMediaCommand) {
+        val controller = webMediaController ?: return
+        when (command) {
+            WebMediaCommand.TOGGLE -> controller.toggle()
+            WebMediaCommand.PLAY -> controller.play()
+            WebMediaCommand.PAUSE -> controller.pause()
+            WebMediaCommand.NEXT -> controller.next()
+            WebMediaCommand.PREVIOUS -> controller.previous()
+        }
+    }
+
+    private fun handleMediaVoiceIntent(intent: CarMediaVoiceIntent?): Boolean {
+        when (intent) {
+            null -> return false
+
+            is CarMediaVoiceIntent.Search -> {
+                requestWebUrl(CarMediaVoiceIntentParser.searchUrl(intent.target, intent.query))
+                _statusBanner.value = "Abriendo ${intent.target.label}…"
+                voice.speak("Abriendo ${intent.target.label}.")
+                return true
+            }
+
+            is CarMediaVoiceIntent.Transport -> {
+                executeWebMediaCommand(intent.command)
+                val message = when (intent.command) {
+                    WebMediaCommand.PAUSE -> "Pausa."
+                    WebMediaCommand.PLAY, WebMediaCommand.TOGGLE -> "Reproduciendo."
+                    WebMediaCommand.NEXT -> "Siguiente."
+                    WebMediaCommand.PREVIOUS -> "Anterior."
+                }
+                _statusBanner.value = message
+                return true
+            }
+        }
     }
 
     /**
@@ -360,6 +576,50 @@ internal class IduCarCockpitHost(
         val config = garageRepo.state.value.iduCarConfig
         val isSteeringKey = VehicleMaintenancePolicy.isSteeringVoiceTrigger(code, config)
 
+        // Web media owns single MEDIA_PLAY_PAUSE/NEXT/PREVIOUS presses while a
+        // page has media. The single action is delayed 850 ms so a second press
+        // still becomes the existing steering double-tap-for-voice gesture.
+        val webCommand = MediaKeyDebouncePolicy.commandFor(code)
+        val webMediaActive = webMediaController != null && _webMediaState.value.hasMedia
+        if (!_learningSteeringKey.value && webMediaActive && webCommand != null) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (!config.enableSteeringDoubleTap) {
+                    executeWebMediaCommand(webCommand)
+                    return true
+                }
+                val (nextState, decision) = MediaKeyDebouncePolicy.onPress(
+                    mediaKeyState,
+                    code,
+                    event.eventTime,
+                )
+                mediaKeyState = nextState
+                when (decision) {
+                    is MediaKeyDecision.Pending -> {
+                        mediaKeyTimeoutJob?.cancel()
+                        mediaKeyTimeoutJob = scope.launch {
+                            delay(MediaKeyDebouncePolicy.WINDOW_MILLIS)
+                            val (timeoutState, command) = MediaKeyDebouncePolicy.onTimeout(
+                                mediaKeyState,
+                                SystemClock.uptimeMillis(),
+                            )
+                            mediaKeyState = timeoutState
+                            command?.let(::executeWebMediaCommand)
+                        }
+                    }
+
+                    MediaKeyDecision.VoiceDoubleTap -> {
+                        mediaKeyTimeoutJob?.cancel()
+                        mediaKeyTimeoutJob = null
+                        requestVoiceCapture(reply = null)
+                    }
+
+                    MediaKeyDecision.Ignored -> Unit
+                }
+            }
+            // Consume repeats/ACTION_UP so the system media player never acts.
+            return true
+        }
+
         // Consume repeat and ACTION_UP for intercepted steering keys so a long
         // press (e.g. HEADSETHOOK) never leaks out to the system assistant.
         if (!_learningSteeringKey.value && isSteeringKey) {
@@ -404,6 +664,9 @@ internal class IduCarCockpitHost(
     }
 
     private fun dispatchAssistantPrompt(spoken: String) {
+        // Spanish media commands are handled before the general assistant.
+        if (handleMediaVoiceIntent(CarMediaVoiceIntentParser.parse(spoken))) return
+
         activeVoiceJob?.cancel()
         voice.setThinking()
         _statusBanner.value = "Pensando…"
@@ -748,6 +1011,13 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     val driving by host.drivingState.collectAsState()
     val carNight by host.carNightMode.collectAsState()
     val lastLocation by host.lastLocation.collectAsState()
+    val videoAccess by host.videoAccess.collectAsState()
+    val activeConsent by host.activeConsent.collectAsState()
+    val webMediaState by host.webMediaState.collectAsState()
+    val pendingWebUrl by host.pendingWebUrl.collectAsState()
+    val webApps = remember(garage.iduCarConfig.customWebApps) {
+        IduCarWebApps.all(garage.iduCarConfig.customWebApps)
+    }
     val recording by OfflineVoiceRecorder.isRecording.collectAsState()
     val emptyNotices = remember { MutableStateFlow<InboxLocalNoticeState?>(null) }
     val noticesState by (InboxLocalNoticesProvider.getOrNull()?.state ?: emptyNotices).collectAsState()
@@ -796,6 +1066,11 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         drivingState = driving,
         themeMode = garage.iduCarConfig.themeMode,
         nightMode = nightMode,
+        videoAccess = videoAccess,
+        activeConsent = activeConsent,
+        webMediaState = webMediaState,
+        webApps = webApps,
+        pendingWebUrl = pendingWebUrl,
         launcherEnabled = isLauncher,
         installedApps = allApps,
         voiceState = vState,
@@ -832,6 +1107,24 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         onOpenHomeSettings = { host.runAction("ajustes del launcher") { host.platform.openHomeSettings() } },
         onToggleLearnKey = { host.runAction("aprendizaje del volante") { host.toggleLearnKey() } },
         onCycleThemeMode = { host.runAction("tema") { host.cycleThemeMode() } },
+        onConsumePendingWebUrl = { host.consumePendingWebUrl() },
+        onSignVideoConsent = { purpose, url ->
+            host.runAction("consentimiento") { host.signVideoConsent(purpose, url) }
+        },
+        onWebMediaStateChanged = { state ->
+            host.runAction("estado de media") { host.updateWebMediaState(state) }
+        },
+        onWebControllerChanged = { controller -> host.setWebMediaController(controller) },
+        onAddCurrentSite = { url -> host.runAction("agregar sitio") { host.addCurrentWebSite(url) } },
+        onOpenWebApp = { app -> host.runAction("abrir web") { host.openWebApp(app) } },
+        onRemoveCustomWebApp = { id -> host.runAction("quitar sitio") { host.removeCustomWebApp(id) } },
+        onOpenNativeNavigation = { target ->
+            host.runAction("navegación nativa") { host.openNativeNavigation(target) }
+        },
+        onWebMediaToggle = { host.runAction("media") { host.webMediaToggle() } },
+        onWebMediaSeek = { delta -> host.runAction("media") { host.webMediaSeek(delta) } },
+        onWebMediaNext = { host.runAction("media") { host.webMediaNext() } },
+        onWebMediaPrevious = { host.runAction("media") { host.webMediaPrevious() } },
         onRunLanAction = { device, action -> host.runAction("acción del hogar") { host.executeHomeAction(device, action) } },
         onExit = { host.runAction("salir") { host.platform.exit() } },
     )

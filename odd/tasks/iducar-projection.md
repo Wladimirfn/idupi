@@ -60,7 +60,7 @@ voice, home, vehicle).
 - [x] T4b Driving-state signal: parked vs moving from the car (SDK sensors such as gear,
       parking brake or speed, if the aar exposes them), with phone GPS speed as fallback.
       Exposed as a StateFlow on the host. Check: DHU and car.
-- [ ] T4c Apps hub on the car screen (owner request 2026-12-03): IDUCar is the centre of the
+- [x] T4c Apps hub on the car screen (owner request 2026-12-03): IDUCar is the centre of the
       car. It uses the Fermata Auto technique, clean-room: web apps run INSIDE IDUCar as a
       WebView with a tuned UA and autoplay allowed, and injected JS controls the `<video>`
       (play/pause/seek), bridged to a native media session so the steering keys and IDUPI
@@ -171,6 +171,36 @@ checks, and the real-car drive test.
   - Not verified: dusk auto-switch, GPS permission flow on the phone, WebView fullscreen
     and IME on the car display.
 
+- 2026-12-03: T4c (idu-pi work-1).
+  - VideoAccessPolicy + TripLifecyclePolicy: a trip ends after 10 min parked or at session
+    end, and the consent dies with it.
+  - Append-only consent log at `noBackupFilesDir/iduCar-video-consents.jsonl` (never
+    uploaded).
+  - Projected Apps grid: YouTube, YouTube Music, Google Maps, Waze live map, Google,
+    Noticias, plus owner-added sites; native nav handoff.
+  - Own JS media bridge (`window.__idupiMedia`, re-injected every 4 s for SPAs) with a
+    native transport bar.
+  - Chrome-Mobile UA (no `wv` token).
+  - Steering single-press debounced after the 850 ms double-tap window.
+  - Spanish voice intents ("pon X en YouTube", pausa, siguiente...).
+  - Checks: 2402 tests, 0 failures; release with the aar and debug without it pass.
+  - DHU: Apps grid renders and YouTube opens. `restrict all` covers the video with
+    "Solo audio mientras manejas" plus transport and "Habilitar video para un pasajero";
+    the consent sheet opens.
+  - BUGS found on DHU (800x400 car surface):
+    (a) the "Firmar consentimiento" button is below the fold and unreachable;
+    (b) the web toolbar plus transport bar leave YouTube about 130 px tall;
+    (c) the tiles use a generic globe icon.
+  - Not exercised: actual playback, the JS transport on a real video, voice intents,
+    native nav handoff, custom-site add/remove.
+  - Safety note: `Unknown` state with no car DRIVING_STATUS returns SHOW_VIDEO. Real AA
+    head units report DRIVING_STATUS (the DHU does), so the car signal normally decides.
+    If the car does not report it, only GPS speed > 5 km/h gates video.
+- [ ] T4e Compact car layout for 800x400/800x480:
+      - one-row web toolbar with the transport merged in, or an auto-hiding overlay;
+      - consent sheet with an always-visible sign button (no scrolling needed);
+      - favicons on the tiles.
+
 ## Next step
 
-T4c (web apps hub + consent gate), then T5 (KingInstaller install + car drive).
+T4e (compact layout), then T5 (KingInstaller install + car drive).

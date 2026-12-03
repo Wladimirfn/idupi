@@ -59,6 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -77,9 +78,13 @@ import com.idupi.app.data.car.CarAlertGroup
 import com.idupi.app.data.lan.LanAction
 import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.vehicle.CarQuickApp
+import com.idupi.app.data.vehicle.CarWebApp
 import com.idupi.app.data.vehicle.IduCarBridgeRole
 import com.idupi.app.data.vehicle.IduCarConfig
+import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarThemeMode
+import com.idupi.app.data.vehicle.VideoConsent
+import com.idupi.app.data.vehicle.VideoConsentPurpose
 import com.idupi.app.data.vehicle.MaintenanceStatus
 import com.idupi.app.data.vehicle.VehicleGarageState
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
@@ -170,6 +175,11 @@ internal fun IduCarCockpitScreen(
     drivingState: IduCarDrivingState,
     themeMode: IduCarThemeMode,
     nightMode: Boolean,
+    videoAccess: VideoAccess,
+    activeConsent: VideoConsent?,
+    webMediaState: WebMediaState,
+    webApps: List<CarWebApp>,
+    pendingWebUrl: String?,
     launcherEnabled: Boolean,
     installedApps: List<CarQuickApp>,
     voiceState: CockpitVoiceState,
@@ -198,6 +208,18 @@ internal fun IduCarCockpitScreen(
     onOpenHomeSettings: () -> Unit,
     onToggleLearnKey: () -> Unit,
     onCycleThemeMode: () -> Unit,
+    onConsumePendingWebUrl: () -> Unit,
+    onSignVideoConsent: (VideoConsentPurpose, String) -> Unit,
+    onWebMediaStateChanged: (WebMediaState) -> Unit,
+    onWebControllerChanged: (IduCarWebMediaController?) -> Unit,
+    onAddCurrentSite: (String) -> Unit,
+    onOpenWebApp: (CarWebApp) -> Unit,
+    onRemoveCustomWebApp: (String) -> Unit,
+    onOpenNativeNavigation: (IduCarNativeNavTarget) -> Unit,
+    onWebMediaToggle: () -> Unit,
+    onWebMediaSeek: (Long) -> Unit,
+    onWebMediaNext: () -> Unit,
+    onWebMediaPrevious: () -> Unit,
     onRunLanAction: (LanDevice, LanAction) -> Unit,
     onExit: () -> Unit,
 ) {
@@ -240,11 +262,13 @@ internal fun IduCarCockpitScreen(
                     activeTab = activeTab,
                     alertsCount = groups.size,
                     quickApps = if (projectedCarDisplay) emptyList() else garage.iduCarConfig.quickApps,
+                    projectedWebApps = if (projectedCarDisplay) webApps else emptyList(),
                     projectedCarDisplay = projectedCarDisplay,
                     compact = compactHeight || compactWidth,
                     initialFocusRequester = initialFocus,
                     onSelectTab = onSelectTab,
                     onLaunchQuickApp = onLaunchQuickApp,
+                    onLaunchWebApp = onOpenWebApp,
                 )
 
                 Column(
@@ -292,98 +316,135 @@ internal fun IduCarCockpitScreen(
                         }
                     }
 
-                    when (activeTab) {
-                        CockpitTab.COCKPIT -> Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 8.dp else 14.dp),
-                        ) {
-                            VoiceCoreStage(
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        // Projection keeps the WebView composed on every tab so
+                        // page audio continues across tab switches. The phone
+                        // keeps its on-demand web panel.
+                        if (projectedCarDisplay || activeTab == CockpitTab.WEB) {
+                            Box(
                                 modifier = Modifier
-                                    .weight(1.05f)
-                                    .fillMaxHeight(),
-                                palette = palette,
-                                voiceState = voiceState,
-                                liveTranscript = liveTranscript,
-                                statusBanner = statusBanner,
-                                isRecording = isRecording,
-                                replyTarget = replyTarget,
-                                compact = compactHeight || compactWidth,
-                                projectedCarDisplay = projectedCarDisplay,
-                                onOrbClick = onVoiceOrbClick,
-                                onReadSummary = onReadSummary,
-                                onToggleRecorder = onToggleRecorder,
-                                onVehicleStatus = onVehicleStatus,
-                            )
-                            AlertsPanel(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(),
-                                palette = palette,
-                                groups = groups,
-                                remoteReplyableKeys = remoteReplyableKeys,
-                                filteredNoiseCount = filteredNoiseCount,
-                                compact = compactHeight || compactWidth,
-                                projectedCarDisplay = projectedCarDisplay,
-                                onReadAlert = onReadAlert,
-                                onVoiceReplyAlert = onVoiceReplyAlert,
-                                onDismissAlert = onDismissAlert,
-                                onDismissAll = onDismissAllAlerts,
-                            )
+                                    .fillMaxSize()
+                                    .alpha(if (activeTab == CockpitTab.WEB) 1f else 0f),
+                            ) {
+                                IduCarParkedWebPanel(
+                                    modifier = Modifier.fillMaxSize(),
+                                    palette = palette,
+                                    compact = compactHeight || compactWidth,
+                                    projectedCarDisplay = projectedCarDisplay,
+                                    videoAccess = videoAccess,
+                                    activeConsent = activeConsent,
+                                    webMediaState = webMediaState,
+                                    pendingWebUrl = pendingWebUrl,
+                                    onConsumePendingWebUrl = onConsumePendingWebUrl,
+                                    onSignVideoConsent = onSignVideoConsent,
+                                    onWebMediaStateChanged = onWebMediaStateChanged,
+                                    onWebControllerChanged = onWebControllerChanged,
+                                    onAddCurrentSite = onAddCurrentSite,
+                                    onMediaToggle = onWebMediaToggle,
+                                    onMediaSeek = onWebMediaSeek,
+                                    onMediaNext = onWebMediaNext,
+                                    onMediaPrevious = onWebMediaPrevious,
+                                )
+                            }
                         }
 
-                        CockpitTab.APPS -> IduCarAppDrawerPanel(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            palette = palette,
-                            installedApps = installedApps,
-                            pinnedPackages = garage.iduCarConfig.quickApps.map { it.packageName }.toSet(),
-                            launcherEnabled = launcherEnabled,
-                            compact = compactHeight || compactWidth,
-                            onLaunchApp = onLaunchQuickApp,
-                            onTogglePinApp = onTogglePinApp,
-                            onRefreshApps = onRefreshApps,
-                            onOpenMainApp = onOpenMainApp,
-                            onOpenAndroidSettings = onOpenAndroidSettings,
-                            onOpenHomeSettings = onOpenHomeSettings,
-                        )
+                        if (activeTab != CockpitTab.WEB) {
+                            when (activeTab) {
+                                CockpitTab.COCKPIT -> Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 8.dp else 14.dp),
+                                ) {
+                                    VoiceCoreStage(
+                                        modifier = Modifier
+                                            .weight(1.05f)
+                                            .fillMaxHeight(),
+                                        palette = palette,
+                                        voiceState = voiceState,
+                                        liveTranscript = liveTranscript,
+                                        statusBanner = statusBanner,
+                                        isRecording = isRecording,
+                                        replyTarget = replyTarget,
+                                        compact = compactHeight || compactWidth,
+                                        projectedCarDisplay = projectedCarDisplay,
+                                        onOrbClick = onVoiceOrbClick,
+                                        onReadSummary = onReadSummary,
+                                        onToggleRecorder = onToggleRecorder,
+                                        onVehicleStatus = onVehicleStatus,
+                                    )
+                                    AlertsPanel(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight(),
+                                        palette = palette,
+                                        groups = groups,
+                                        remoteReplyableKeys = remoteReplyableKeys,
+                                        filteredNoiseCount = filteredNoiseCount,
+                                        compact = compactHeight || compactWidth,
+                                        projectedCarDisplay = projectedCarDisplay,
+                                        onReadAlert = onReadAlert,
+                                        onVoiceReplyAlert = onVoiceReplyAlert,
+                                        onDismissAlert = onDismissAlert,
+                                        onDismissAll = onDismissAllAlerts,
+                                    )
+                                }
 
-                        CockpitTab.WEB -> IduCarParkedWebPanel(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            palette = palette,
-                            compact = compactHeight || compactWidth,
-                        )
+                                CockpitTab.APPS -> if (projectedCarDisplay) {
+                                    IduCarWebAppsPanel(
+                                        modifier = Modifier.fillMaxSize(),
+                                        palette = palette,
+                                        apps = webApps,
+                                        compact = compactHeight || compactWidth,
+                                        onOpenApp = onOpenWebApp,
+                                        onRemoveCustomApp = onRemoveCustomWebApp,
+                                        onOpenNativeNavigation = onOpenNativeNavigation,
+                                    )
+                                } else {
+                                    IduCarAppDrawerPanel(
+                                        modifier = Modifier.fillMaxSize(),
+                                        palette = palette,
+                                        installedApps = installedApps,
+                                        pinnedPackages = garage.iduCarConfig.quickApps.map { it.packageName }.toSet(),
+                                        launcherEnabled = launcherEnabled,
+                                        compact = compactHeight || compactWidth,
+                                        onLaunchApp = onLaunchQuickApp,
+                                        onTogglePinApp = onTogglePinApp,
+                                        onRefreshApps = onRefreshApps,
+                                        onOpenMainApp = onOpenMainApp,
+                                        onOpenAndroidSettings = onOpenAndroidSettings,
+                                        onOpenHomeSettings = onOpenHomeSettings,
+                                    )
+                                }
 
-                        CockpitTab.ALERTS -> AlertsPanel(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            palette = palette,
-                            groups = groups,
-                            remoteReplyableKeys = remoteReplyableKeys,
-                            filteredNoiseCount = filteredNoiseCount,
-                            compact = false,
-                            projectedCarDisplay = projectedCarDisplay,
-                            onReadAlert = onReadAlert,
-                            onVoiceReplyAlert = onVoiceReplyAlert,
-                            onDismissAlert = onDismissAlert,
-                            onDismissAll = onDismissAllAlerts,
-                        )
+                                CockpitTab.ALERTS -> AlertsPanel(
+                                    modifier = Modifier.fillMaxSize(),
+                                    palette = palette,
+                                    groups = groups,
+                                    remoteReplyableKeys = remoteReplyableKeys,
+                                    filteredNoiseCount = filteredNoiseCount,
+                                    compact = false,
+                                    projectedCarDisplay = projectedCarDisplay,
+                                    onReadAlert = onReadAlert,
+                                    onVoiceReplyAlert = onVoiceReplyAlert,
+                                    onDismissAlert = onDismissAlert,
+                                    onDismissAll = onDismissAllAlerts,
+                                )
 
-                        CockpitTab.HOME -> CarHomeControlPanel(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            palette = palette,
-                            devices = homeDevices,
-                            feedback = homeFeedback,
-                            projectedCarDisplay = projectedCarDisplay,
-                            onRunAction = onRunLanAction,
-                        )
+                                CockpitTab.HOME -> CarHomeControlPanel(
+                                    modifier = Modifier.fillMaxSize(),
+                                    palette = palette,
+                                    devices = homeDevices,
+                                    feedback = homeFeedback,
+                                    projectedCarDisplay = projectedCarDisplay,
+                                    onRunAction = onRunLanAction,
+                                )
+
+                                CockpitTab.WEB -> Unit
+                            }
+                        }
                     }
                 }
             }
@@ -397,11 +458,13 @@ private fun CockpitLeftRail(
     activeTab: CockpitTab,
     alertsCount: Int,
     quickApps: List<CarQuickApp>,
+    projectedWebApps: List<CarWebApp>,
     projectedCarDisplay: Boolean,
     compact: Boolean,
     initialFocusRequester: FocusRequester?,
     onSelectTab: (CockpitTab) -> Unit,
     onLaunchQuickApp: (CarQuickApp) -> Unit,
+    onLaunchWebApp: (CarWebApp) -> Unit,
 ) {
     val context = LocalContext.current
     val buttonSize = if (projectedCarDisplay) 56.dp else if (compact) 48.dp else 56.dp
@@ -422,10 +485,8 @@ private fun CockpitLeftRail(
         RailNavButton(Icons.Default.Public, "Web", activeTab == CockpitTab.WEB, palette, buttonSize) {
             onSelectTab(CockpitTab.WEB)
         }
-        if (!projectedCarDisplay) {
-            RailNavButton(Icons.Default.Apps, "Apps", activeTab == CockpitTab.APPS, palette, buttonSize) {
-                onSelectTab(CockpitTab.APPS)
-            }
+        RailNavButton(Icons.Default.Apps, "Apps", activeTab == CockpitTab.APPS, palette, buttonSize) {
+            onSelectTab(CockpitTab.APPS)
         }
         RailNavButton(
             icon = Icons.Default.NotificationsActive,
@@ -439,6 +500,15 @@ private fun CockpitLeftRail(
         }
         RailNavButton(Icons.Default.Home, "Hogar", activeTab == CockpitTab.HOME, palette, buttonSize) {
             onSelectTab(CockpitTab.HOME)
+        }
+
+        if (projectedCarDisplay && projectedWebApps.isNotEmpty()) {
+            HorizontalDivider(color = palette.border, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
+            projectedWebApps.forEach { app ->
+                RailNavButton(Icons.Default.Public, app.label, false, palette, buttonSize) {
+                    onLaunchWebApp(app)
+                }
+            }
         }
 
         if (quickApps.isNotEmpty()) {

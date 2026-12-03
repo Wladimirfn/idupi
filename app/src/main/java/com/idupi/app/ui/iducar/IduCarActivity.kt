@@ -21,6 +21,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.idupi.app.MainActivity
 import com.idupi.app.data.vehicle.IduCarLauncherManager
+import com.idupi.app.data.vehicle.IduCarNativeNavTarget
+import com.idupi.app.data.vehicle.IduCarNativeNavigation
 
 /**
  * Full-screen landscape automotive cockpit ("IDUCar" Phase 1), phone side.
@@ -82,6 +84,10 @@ class IduCarActivity : ComponentActivity() {
 
                 override fun openHomeSettings() {
                     IduCarLauncherManager.openHomeLauncherSettings(this@IduCarActivity)
+                }
+
+                override fun openNavigation(target: IduCarNativeNavTarget) {
+                    IduCarNativeNavigation.open(this@IduCarActivity, target)
                 }
             },
         )
