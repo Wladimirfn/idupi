@@ -2,4 +2,9 @@
 <automotiveApp>
     <uses name="media" />
     <uses name="notification" />
+    <!-- IDUCar PROJECTION (T1): offers the full-screen projection app in the
+         Android Auto launcher and keeps it on screen while driving. The
+         manifest service that consumes it is opt-in, enabled only when the
+         local aauto.aar exists at build time. -->
+    <uses name="projection" />
 </automotiveApp>

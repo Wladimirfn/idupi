@@ -499,6 +499,26 @@
             </intent-filter>
         </service>
 
+        <!-- IDUCar Android Auto PROJECTION (T1): opt-in personal build only.
+             The projection SDK is the unpublished aauto.aar, which lives in
+             the git-ignored local-libs/ directory and exists only on this
+             machine. The build sets iducarProjectionEnabled from that file:
+             with it the service is enabled and Android Auto starts the
+             full-screen IDUCar activity on the car display (and keeps it
+             alive while driving); without it the entry is inert. -->
+        <service
+            android:name="com.idupi.app.iducar.projection.IduCarProjectionService"
+            android:enabled="${iducarProjectionEnabled}"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="IDUCar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="com.google.android.gms.car.category.CATEGORY_PROJECTION" />
+                <category android:name="com.google.android.gms.car.category.CATEGORY_PROJECTION_OEM" />
+            </intent-filter>
+        </service>
+
         <!-- Phase 3: Android Auto MessagingStyle reply & mark-as-read actions.
              Unexported because only IDUPI's own notification PendingIntents
              target this receiver explicitly. -->

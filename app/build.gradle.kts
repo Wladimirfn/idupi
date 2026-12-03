@@ -25,6 +25,13 @@ val keystoreProps = Properties().apply {
 fun signingValue(key: String, env: String): String? =
     keystoreProps.getProperty(key)?.takeIf { it.isNotBlank() } ?: System.getenv(env)?.takeIf { it.isNotBlank() }
 
+// IDUCar Android Auto PROJECTION (T1): the projection entry points come from
+// the unpublished 2019 `aauto.aar`. It only exists on the owner's machine
+// (local-libs/ is git-ignored and must never be committed), so a normal
+// checkout builds exactly as before, without the projection source set.
+val iducarAautoAar = rootProject.file("local-libs/aauto.aar")
+val iducarProjectionEnabled = iducarAautoAar.exists()
+
 android {
     namespace = "com.idupi.app"
     compileSdk {
@@ -41,10 +48,27 @@ android {
         // "which APK am I running" is answerable from the system settings.
         // Same-versionCode installs get silently skipped by some phone
         // installers -- that is how a stale build masqueraded as the new one.
-        versionCode = 133
-        versionName = "2.32"
+        versionCode = 134
+        versionName = "2.33"
+
+        // IDUCar projection (T1): the manifest keeps one service entry whose
+        // android:enabled value follows this placeholder. Without the optional
+        // aauto.aar the service stays disabled and no projection class is
+        // compiled into the APK.
+        manifestPlaceholders["iducarProjectionEnabled"] = iducarProjectionEnabled.toString()
+        buildConfigField("boolean", "IDUCAR_PROJECTION", iducarProjectionEnabled.toString())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    sourceSets {
+        // AGP 9 built-in Kotlin compiles the `kotlin` source directories; a
+        // srcDir on `java` alone would leave the projection .kt files out.
+        getByName("main") {
+            if (iducarProjectionEnabled) {
+                kotlin.srcDir("src/projection/java")
+            }
+        }
     }
 
     signingConfigs {
@@ -160,6 +184,13 @@ dependencies {
     // CarConnection projection detection + Car MessagingStyle voice replies).
     implementation(libs.androidx.media)
     implementation(libs.androidx.car.app)
+
+    // IDUCar Android Auto PROJECTION (T1): opt-in only. The unpublished
+    // aauto.aar provides CarActivityService/CarActivity; it is git-ignored, so
+    // an ordinary checkout has neither the dependency nor the source set.
+    if (iducarProjectionEnabled) {
+        implementation(files(iducarAautoAar))
+    }
 
     // In-app adb client (phone-shell T2): pairing + `shell:` over the phone's
     // own Wireless debugging. Dual licensed GPL-3.0-or-later OR Apache-2.0;
