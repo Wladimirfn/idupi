@@ -11,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -18,11 +19,20 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** A place resolved by Nominatim, with the short label to read aloud. */
+/**
+ * A place resolved by Nominatim or Photon, with the short label to read aloud.
+ * The extra fields are Photon metadata used to match POIs, streets and
+ * addresses; Nominatim results leave them null.
+ */
 data class IduCarGeocodedPlace(
     val latitude: Double,
     val longitude: Double,
     val label: String,
+    val houseNumber: String? = null,
+    val street: String? = null,
+    val city: String? = null,
+    val osmKey: String? = null,
+    val osmValue: String? = null,
 ) {
     fun toPoint(): IduCarRoutePoint = IduCarRoutePoint(latitude, longitude)
 }
@@ -41,6 +51,14 @@ data class IduCarGeocodedPlace(
  * becomes the last resort after a Photon lookup, which tolerates a small edit
  * distance. The parsers and the selection rules are pure so the JVM tests
  * cover them.
+ *
+ * R8c: a destination can be a mall, a street or an address, not only a city.
+ * Photon now runs without `osm_tag`, so one call returns any feature, and a
+ * feature is accepted when its name, street and city tokens cover at least
+ * 60 % of the meaningful query tokens (or the R8b fuzzy rule holds). A query
+ * with a house number prefers the matching address feature over the bare
+ * street. The fused call also covers the misspelled-city case, so a miss
+ * still costs one Photon request.
  */
 internal object IduCarGeocoder {
 
@@ -81,6 +99,24 @@ internal object IduCarGeocoder {
     )
 
     private val COMBINING_MARKS = Regex("\\p{M}+")
+
+    /** Words that carry no destination identity in a spoken query. */
+    private val STOPWORDS = setOf(
+        "a", "al", "de", "del", "el", "en", "la", "las", "los",
+        "para", "por", "un", "una", "unas", "unos", "y",
+    )
+
+    private val TOKEN_SPLIT = Regex("[^a-z0-9]+")
+
+    /** A house number, used only when the query asks for an address. */
+    private val HOUSE_NUMBER = Regex("""\b\d{1,6}[a-z]?\b""")
+
+    /** OSM highway values that mean "this feature is a street". */
+    private val STREET_OSM_VALUES = setOf(
+        "motorway", "trunk", "primary", "secondary", "tertiary",
+        "unclassified", "residential", "living_street", "pedestrian",
+        "service", "track", "road", "street",
+    )
 
     private val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -154,10 +190,13 @@ internal object IduCarGeocoder {
     }
 
     /**
-     * R8b: Photon tolerates a misspelling, so it runs only when neither
-     * Nominatim source produced a name match. The Chile bbox keeps the result
-     * in the country; [near] biases it around the car when the position is
-     * known. It shares the client (and therefore the timeouts) of Nominatim.
+     * R8b/R8c: Photon tolerates a misspelling and also returns POIs, streets
+     * and addresses, so it runs only when neither Nominatim source produced a
+     * name match. No `osm_tag`: the fused call covers both the misspelled-city
+     * case and the POI/address case, so a miss costs one Photon request. The
+     * Chile bbox keeps the result in the country; [near] biases it around the
+     * car when the position is known. It shares the client (and therefore the
+     * timeouts) of Nominatim.
      */
     fun photonUrl(query: String, near: IduCarRoutePoint?): String = buildString {
         append(PHOTON_ENDPOINT)
@@ -165,7 +204,7 @@ internal object IduCarGeocoder {
         append(encode(query))
         append("&limit=")
         append(PHOTON_LIMIT)
-        append("&osm_tag=place&bbox=")
+        append("&bbox=")
         append(CHILE_BBOX)
         if (near != null) {
             append("&lat=")
@@ -301,12 +340,72 @@ internal object IduCarGeocoder {
         return editDistance(candidate, wanted) <= allowedEdits
     }
 
-    /** First Photon feature accepted by [photonAccepts], in Photon's own order. */
+    /**
+     * R8c: a Photon feature matches a POI, street or address when at least
+     * 60 % of the meaningful query tokens appear in its name + street + city,
+     * or when the R8b fuzzy name rule holds. Stopwords and numbers never count
+     * as query tokens; the number is handled as a house number instead.
+     */
+    fun photonMatches(place: IduCarGeocodedPlace, cleanedQuery: String): Boolean {
+        val wanted = meaningfulTokens(cleanedQuery)
+        if (wanted.isEmpty()) return false
+        val candidate = featureTokens(place)
+        val matched = wanted.count { it in candidate }
+        return matched * 5 >= wanted.size * 3 || photonAccepts(place.label, cleanedQuery)
+    }
+
+    /**
+     * Picks the Photon feature that best answers the query. A fuzzy full-name
+     * match wins over token coverage, so "punta arena" keeps resolving to
+     * Punta Arenas instead of any place that merely repeats both words. With
+     * a house number, a matching address feature beats the bare street.
+     */
     fun selectPhoton(
         results: List<IduCarGeocodedPlace>,
         cleanedQuery: String,
-    ): IduCarGeocodedPlace? =
-        results.firstOrNull { photonAccepts(it.label, cleanedQuery) }
+    ): IduCarGeocodedPlace? {
+        val wanted = meaningfulTokens(cleanedQuery)
+        if (wanted.isEmpty()) return null
+        val accepted = results.filter { photonMatches(it, cleanedQuery) }
+        if (accepted.isEmpty()) return null
+        val fuzzy = accepted
+            .filter { photonAccepts(it.label, cleanedQuery) }
+            .minByOrNull { editDistance(normalizeForCompare(it.label), normalizeForCompare(cleanedQuery)) }
+        val winner = fuzzy ?: accepted.maxByOrNull { matchedTokens(it, wanted) } ?: return null
+        return preferHouseNumber(winner, accepted, cleanedQuery)
+    }
+
+    /** The accepted feature with a matching house number, when one exists. */
+    private fun preferHouseNumber(
+        winner: IduCarGeocodedPlace,
+        accepted: List<IduCarGeocodedPlace>,
+        cleanedQuery: String,
+    ): IduCarGeocodedPlace {
+        val wantedHouse = HOUSE_NUMBER.find(cleanedQuery)?.value ?: return winner
+        if (!winner.isStreet()) return winner
+        return accepted.firstOrNull { candidate ->
+            candidate.houseNumber != null &&
+                normalizeForCompare(candidate.houseNumber) == normalizeForCompare(wantedHouse)
+        } ?: winner
+    }
+
+    private fun matchedTokens(place: IduCarGeocodedPlace, wanted: List<String>): Int {
+        val candidate = featureTokens(place)
+        return wanted.count { it in candidate }
+    }
+
+    private fun IduCarGeocodedPlace.isStreet(): Boolean =
+        osmKey == "highway" || osmValue in STREET_OSM_VALUES
+
+    private fun featureTokens(place: IduCarGeocodedPlace): Set<String> =
+        meaningfulTokens(
+            listOfNotNull(place.label, place.street, place.city).joinToString(" "),
+        ).toSet()
+
+    private fun meaningfulTokens(value: String): List<String> =
+        normalizeForCompare(value)
+            .split(TOKEN_SPLIT)
+            .filter { it.isNotEmpty() && it !in STOPWORDS && it.toLongOrNull() == null }
 
     /** Levenshtein distance; two rows, no allocations inside the loops. */
     fun editDistance(a: String, b: String): Int {
@@ -364,11 +463,19 @@ internal object IduCarGeocoder {
 
     private fun parsePhotonFeature(element: JsonElement): IduCarGeocodedPlace? {
         val feature = element.jsonObject
-        val label = feature["properties"]?.jsonObject
-            ?.get("name")?.jsonPrimitive?.contentOrNull
-            ?.trim()
-            .orEmpty()
-        if (label.isEmpty()) return null
+        val properties = feature["properties"]?.jsonObject ?: return null
+        val name = properties.string("name")
+        val street = properties.string("street")
+        val city = properties.string("city")
+        val houseNumber = properties.string("housenumber")
+        val baseLabel = name ?: street ?: return null
+        // Address features carry the house number separately; keep it in the
+        // spoken label when the name does not already include it.
+        val label = if (houseNumber != null && !baseLabel.contains(houseNumber)) {
+            "$baseLabel $houseNumber"
+        } else {
+            baseLabel
+        }
         val coordinates = feature["geometry"]?.jsonObject
             ?.get("coordinates")?.jsonArray
             ?: return null
@@ -381,8 +488,16 @@ internal object IduCarGeocoder {
             latitude = latitude,
             longitude = longitude,
             label = label.take(80),
+            houseNumber = houseNumber,
+            street = street,
+            city = city,
+            osmKey = properties.string("osm_key"),
+            osmValue = properties.string("osm_value"),
         )
     }
+
+    private fun JsonObject.string(key: String): String? =
+        get(key)?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
 
     private data class GeocodeBatch(
         val places: List<IduCarGeocodedPlace>,

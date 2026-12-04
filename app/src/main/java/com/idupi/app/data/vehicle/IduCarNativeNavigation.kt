@@ -51,6 +51,39 @@ object IduCarNativeNavigation {
             "&navigate=yes",
     )
 
+    /** Waze's public deep link that searches by text and starts navigating. */
+    fun wazeSearchUri(query: String): Uri = Uri.parse(
+        "https://waze.com/ul?q=" + Uri.encode(query) + "&navigate=yes",
+    )
+
+    /** A maps search URI understood by Waze, Google Maps and similar apps. */
+    fun geoSearchUri(query: String): Uri = Uri.parse("geo:0,0?q=" + Uri.encode(query))
+
+    /**
+     * R8c: when the own geocoder finds nothing, the destination text goes to
+     * the navigation app's own search. Waze first, then any maps app that
+     * understands a geo: query. The query is never logged.
+     */
+    fun searchDestination(context: Context, query: String): Boolean = runCatching {
+        val waze = Intent(Intent.ACTION_VIEW, wazeSearchUri(query)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            setPackage(WAZE_PACKAGE)
+        }
+        if (runCatching { context.startActivity(waze) }.isSuccess) {
+            Log.i(TAG, "searchDestination started via waze-search")
+            return@runCatching true
+        }
+        val fallback = Intent(Intent.ACTION_VIEW, geoSearchUri(query)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(fallback)
+        Log.i(TAG, "searchDestination started via geo-search")
+        true
+    }.onFailure {
+        // Class only: a throwable message can echo the intent URI with the query.
+        Log.w(TAG, "could not search a destination in native navigation: ${it.javaClass.simpleName}")
+    }.getOrDefault(false)
+
     fun navigateTo(context: Context, latitude: Double, longitude: Double): Boolean = runCatching {
         val uri = wazeUri(latitude, longitude)
         val direct = Intent(Intent.ACTION_VIEW, uri).apply {
