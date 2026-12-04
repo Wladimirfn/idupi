@@ -15,7 +15,8 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -30,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
@@ -92,6 +94,78 @@ data class IduCarProjectedAnchor(
     val point: IduCarScreenPoint,
 )
 
+/** R8b: the parked-car drag a stage-level gesture forwards to the renderer. */
+internal interface IduCarModelDragTarget {
+    fun onModelDragStart()
+    fun onModelDrag(deltaXPx: Float)
+    fun onModelDragEnd()
+}
+
+/**
+ * R8b: the bridge between the stage that owns the drag gesture and the
+ * controller that turns the car. The stage sets [target] while the model view
+ * is composed; the gesture reads it when a touch starts.
+ */
+internal class IduCarStageDrag {
+    @Volatile
+    var target: IduCarModelDragTarget? = null
+}
+
+/**
+ * R8b: one horizontal drag detector for the parked car, attached to the stage
+ * Box that wraps the model surface and its overlays.
+ *
+ * R8 put the detector on the AndroidView node itself. In projection the model
+ * is a TextureView inside the interop host: that host dispatches the touch
+ * stream on its own, and a Compose detector on the same node never qualified
+ * the slop, so `onModelDragStart` did not run on the DHU. An ancestor gesture
+ * claiming in [PointerEventPass.Initial] sees every event on the way down,
+ * before the interop host and before any child.
+ *
+ * It claims only after the horizontal touch slop, so taps on the chips, the
+ * markers and the voice dock still reach them, and it yields the dock band
+ * ([dockTopPx]) so the dock keeps its swipe-to-cancel gesture.
+ */
+internal fun Modifier.iduCarStageDrag(
+    drag: IduCarStageDrag,
+    dockTopPx: () -> Float,
+): Modifier = pointerInput(drag) {
+    awaitEachGesture {
+        val down = awaitFirstDown(
+            requireUnconsumed = false,
+            pass = PointerEventPass.Initial,
+        )
+        val target = drag.target ?: return@awaitEachGesture
+        if (down.position.y >= dockTopPx()) return@awaitEachGesture
+        var dragging = false
+        var lastX = down.position.x
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) break
+            if (!dragging) {
+                val dx = change.position.x - down.position.x
+                val dy = change.position.y - down.position.y
+                if (abs(dx) > viewConfiguration.touchSlop && abs(dx) > abs(dy)) {
+                    dragging = true
+                    target.onModelDragStart()
+                    target.onModelDrag(dx)
+                    lastX = change.position.x
+                    change.consume()
+                }
+            } else {
+                val step = change.position.x - lastX
+                lastX = change.position.x
+                if (step != 0f) {
+                    target.onModelDrag(step)
+                    change.consume()
+                }
+            }
+        }
+        if (dragging) target.onModelDragEnd()
+    }
+}
+
 /**
  * A5 model surface. It hosts a TextureView in projection and a SurfaceView on
  * the phone; [IduCarModelController] owns Filament on one render thread. While
@@ -110,6 +184,8 @@ internal fun IduCarModelView(
     paint: IduCarPaint = IduCarPaint.SILVER,
     loadingText: String? = null,
     failedText: String? = null,
+    /** R8b: when the cockpit stage owns the drag gesture, it passes its bridge here. */
+    modelDragTarget: IduCarStageDrag? = null,
     fallback: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -125,36 +201,34 @@ internal fun IduCarModelView(
     }
     val state by controller.state.collectAsState()
     val anchors by controller.anchors.collectAsState()
+    // The settings preview has no cockpit stage, so it keeps its own stage drag.
+    val stageDrag = modelDragTarget ?: remember { IduCarStageDrag() }
 
-    DisposableEffect(controller) {
+    DisposableEffect(controller, stageDrag) {
         controller.start()
-        onDispose { controller.dispose() }
+        stageDrag.target = controller
+        onDispose {
+            if (stageDrag.target === controller) stageDrag.target = null
+            controller.dispose()
+        }
     }
     LaunchedEffect(controller, nightMode) { controller.nightMode = nightMode }
     LaunchedEffect(controller, speedKmh) { controller.speedKmh = speedKmh }
     LaunchedEffect(controller, health) { controller.health = health }
     LaunchedEffect(controller, paint) { controller.paint = paint }
 
-    Box(modifier = modifier) {
+    Box(
+        modifier = if (modelDragTarget == null) {
+            modifier.iduCarStageDrag(stageDrag) { Float.MAX_VALUE }
+        } else {
+            modifier
+        },
+    ) {
         AndroidView(
             factory = { container },
             modifier = Modifier
                 .fillMaxSize()
-                .alpha(if (state is IduCarModelState.Ready) 1f else 0f)
-                // R8: a horizontal drag turns the parked car. The detector only
-                // wins after horizontal touch slop, so taps on the voice dock and
-                // vertical scrolling around the stage keep working.
-                .pointerInput(controller) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { controller.onModelDragStart() },
-                        onDragEnd = { controller.onModelDragEnd() },
-                        onDragCancel = { controller.onModelDragEnd() },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            controller.onModelDrag(dragAmount)
-                        },
-                    )
-                },
+                .alpha(if (state is IduCarModelState.Ready) 1f else 0f),
         )
         when (val current = state) {
             IduCarModelState.Ready -> IduCarAlertMarkers(
@@ -255,7 +329,7 @@ internal class IduCarModelController(
     private val modelPath: String,
     private val projected: Boolean,
     private val background: Color,
-) {
+) : IduCarModelDragTarget {
     private val _state = MutableStateFlow<IduCarModelState>(IduCarModelState.Loading)
     val state: StateFlow<IduCarModelState> = _state.asStateFlow()
     private val _anchors = MutableStateFlow<List<IduCarProjectedAnchor>>(emptyList())
@@ -1251,7 +1325,10 @@ internal class IduCarModelController(
     // --- drag, from the UI thread ------------------------------------------
 
     /** Horizontal drag started on the model surface; only parked turns the car. */
-    fun onModelDragStart() {
+    override fun onModelDragStart() {
+        // R8b debug line for the parent: proves the stage gesture reached the
+        // renderer on the DHU. No data.
+        Log.d(RENDER_TAG, "drag start")
         lastDragNanos = 0L
         dragVelocityDps = 0f
         handler?.post {
@@ -1261,7 +1338,7 @@ internal class IduCarModelController(
     }
 
     /** Horizontal drag delta in pixels, about 0.4 degrees of car per pixel. */
-    fun onModelDrag(deltaXPx: Float) {
+    override fun onModelDrag(deltaXPx: Float) {
         if (!deltaXPx.isFinite()) return
         val now = System.nanoTime()
         if (lastDragNanos != 0L) {
@@ -1274,7 +1351,8 @@ internal class IduCarModelController(
     }
 
     /** Drag released: keep a short inertia and paint the last delta. */
-    fun onModelDragEnd() {
+    override fun onModelDragEnd() {
+        Log.d(RENDER_TAG, "drag end")
         val inertia = IduCarParkedPose.inertia(dragVelocityDps)
         dragVelocityDps = 0f
         lastDragNanos = 0L
