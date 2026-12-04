@@ -52,11 +52,15 @@ import com.idupi.app.data.vehicle.VideoConsentPurpose
 import com.idupi.app.data.vehicle.bridge.BridgeCallResult
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeClient
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeProtocol
+import com.idupi.app.data.vehicle.nav.IduCarGeocodedPlace
 import com.idupi.app.data.vehicle.nav.IduCarGeocoder
 import com.idupi.app.data.vehicle.nav.IduCarNavReplyPolicy
 import com.idupi.app.data.vehicle.nav.IduCarNavRouteHandoff
 import com.idupi.app.data.vehicle.nav.IduCarNavVoiceCommand
 import com.idupi.app.data.vehicle.nav.IduCarNavVoicePolicy
+import com.idupi.app.data.vehicle.nav.IduCarPlacesClient
+import com.idupi.app.data.vehicle.nav.IduCarPlacesKeyStore
+import com.idupi.app.data.vehicle.nav.IduCarPlacesQuotaStore
 import com.idupi.app.data.vehicle.nav.IduCarRouteDestination
 import com.idupi.app.data.vehicle.nav.IduCarRoutePoint
 import com.idupi.app.data.vehicle.nav.IduCarRouteSession
@@ -68,13 +72,18 @@ import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.cancel
 
 /**
  * Platform-specific seam of the IDUCar cockpit: the things only an Activity
@@ -203,6 +212,26 @@ internal class IduCarCockpitHost(
 
     private lateinit var voice: IduCarVoiceController
     private var activeVoiceJob: Job? = null
+
+    /**
+     * R9a: destination work (geocode, OSRM, navigateTo) runs on the host's own
+     * scope, not on the Activity lifecycle scope. A car surface pause or stop,
+     * or Waze coming to the front, must never cancel a route that is already
+     * being resolved. The scope is cancelled only when the host itself is
+     * released.
+     */
+    private val voiceHostScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var activeNavJob: Job? = null
+    private val placesClient by lazy {
+        IduCarPlacesClient(IduCarPlacesKeyStore(context), IduCarPlacesQuotaStore(context))
+    }
+
+    /** R9a/R9b: destination candidates offered after a navigation search. */
+    private val _placeOptions = MutableStateFlow<List<IduCarPlaceOption>>(emptyList())
+    val placeOptions: StateFlow<List<IduCarPlaceOption>> = _placeOptions
+    private var placeCandidates: List<IduCarGeocodedPlace> = emptyList()
+    private var placeOptionsJob: Job? = null
+
     private var lastAutoSpokenNoticeId: String? = null
     private var urgentAlertsJob: Job? = null
     private var bridgeLoopJob: Job? = null
@@ -250,8 +279,10 @@ internal class IduCarCockpitHost(
         if (released) return
         released = true
         runCatching { ObdRepositoryProvider.get(context).detachBus(signalBus) }
-        activeVoiceJob?.cancel()
-        activeVoiceJob = null
+        cancelVoiceWork(IduCarVoiceCancelReason.LIFECYCLE)
+        // The host is going away; nothing can finish after this point.
+        voiceHostScope.cancel()
+        clearPlaceOptions()
         urgentAlertsJob?.cancel()
         urgentAlertsJob = null
         bridgeLoopJob?.cancel()
@@ -688,9 +719,10 @@ internal class IduCarCockpitHost(
         // R7d: a tap while the cockpit is thinking, or while a route/assistant
         // job is still running, cancels the request instead of starting a new one.
         if (activeVoiceJob?.isActive == true ||
+            activeNavJob?.isActive == true ||
             voice.voiceState.value == CockpitVoiceState.THINKING
         ) {
-            cancelActiveRequest()
+            cancelActiveRequest(IduCarVoiceCancelReason.ORB_TAP)
             return
         }
         when (voice.voiceState.value) {
@@ -705,14 +737,39 @@ internal class IduCarCockpitHost(
      * closes the bridge call and reaches the LiteRT cancel path), returns the
      * dock to IDLE and leaves a short banner: no long spoken reply.
      */
-    fun cancelActiveRequest() {
-        val job = activeVoiceJob
-        activeVoiceJob = null
-        job?.cancel()
+    fun cancelActiveRequest(
+        reason: IduCarVoiceCancelReason = IduCarVoiceCancelReason.ORB_TAP,
+    ) {
+        cancelVoiceWork(reason)
         voice.stopListening(releaseFocus = false)
         voice.stopSpeaking()
         voice.setIdle()
         _statusBanner.value = CANCELLED_STATUS_BANNER
+    }
+
+    /**
+     * R9a: the one cancellation path. It logs only the reason, never the words,
+     * and it never kills a navigation that already started for an event
+     * unrelated to it (see [IduCarVoiceCancelPolicy]).
+     */
+    private fun cancelVoiceWork(reason: IduCarVoiceCancelReason) {
+        val voiceJob = activeVoiceJob
+        val navJob = activeNavJob
+        if (voiceJob == null && navJob == null) {
+            clearPlaceOptions()
+            return
+        }
+        Log.i(VOICE_LOG_TAG, IduCarVoiceCancelPolicy.logLine(reason))
+        activeVoiceJob = null
+        voiceJob?.cancel()
+        val keepNavigation = navJob != null &&
+            navJob.isActive &&
+            !IduCarVoiceCancelPolicy.shouldCancelNavigation(reason)
+        if (!keepNavigation) {
+            activeNavJob = null
+            navJob?.cancel()
+        }
+        clearPlaceOptions()
     }
 
     fun stopListening() {
@@ -736,8 +793,7 @@ internal class IduCarCockpitHost(
     fun requestVoiceCapture(reply: PendingVoiceReply?) {
         // Cancel any in-flight prompt/briefing job so a delayed TTS reply never
         // plays into an open microphone and creates a self-echo loop.
-        activeVoiceJob?.cancel()
-        activeVoiceJob = null
+        cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
         voice.setPendingReply(reply)
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
@@ -909,7 +965,7 @@ internal class IduCarCockpitHost(
         spoken: String,
         startedAt: Long,
     ) {
-        activeVoiceJob?.cancel()
+        cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
         voice.setThinking()
         _statusBanner.value = "Pensando…"
         activeVoiceJob = scope.launch {
@@ -955,9 +1011,11 @@ internal class IduCarCockpitHost(
                 if (place != null) {
                     // R7d: the on-device model handed a destination to the own
                     // route; start it instead of reading "RUTA: …" aloud.
+                    // R9a: the route runs on the host scope, so finishing this
+                    // assistant job never cancels it.
                     voice.setThinking()
                     _statusBanner.value = "Buscando $place…"
-                    activeVoiceJob = scope.launch { runOwnRoute(place) }
+                    startNavJob { runOwnRoute(place) }
                 } else {
                     _statusBanner.value = answer
                     voice.speak(answer)
@@ -980,44 +1038,73 @@ internal class IduCarCockpitHost(
     }
 
     /**
-     * Geocodes the spoken destination, fetches the OSRM route, draws it on the
-     * mini map and opens Waze navigating to it. The reply stays short and
-     * neutral because the owner is driving.
+     * R9a: navigation work runs on [voiceHostScope] and is tracked apart from
+     * the cancellable assistant job. The decision log covers both the spoken
+     * prompt and the local-AI hand-off.
      */
-    private fun startOwnRoute(query: String, startedAt: Long = SystemClock.elapsedRealtime()) {
-        activeVoiceJob?.cancel()
-        voice.setThinking()
-        _statusBanner.value = "Buscando $query…"
-        activeVoiceJob = scope.launch {
+    private fun startNavJob(
+        startedAt: Long = SystemClock.elapsedRealtime(),
+        block: suspend () -> Unit,
+    ) {
+        activeNavJob = voiceHostScope.launch {
             try {
-                runOwnRoute(query)
+                block()
             } finally {
                 logVoiceDecision(IduCarVoiceDecision.NAV_ROUTE, startedAt)
             }
         }
     }
 
+    /**
+     * Geocodes the spoken destination, fetches the OSRM route, draws it on the
+     * mini map and opens Waze navigating to it. The reply stays short and
+     * neutral because the owner is driving.
+     */
+    private fun startOwnRoute(query: String, startedAt: Long = SystemClock.elapsedRealtime()) {
+        cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
+        voice.setThinking()
+        _statusBanner.value = "Buscando $query…"
+        startNavJob(startedAt) { runOwnRoute(query) }
+    }
+
     private suspend fun runOwnRoute(query: String) {
-        // Indoors the live feed may have no fix yet: fall back to the
-        // freshest last-known position the phone already has.
-        val origin = _lastLocation.value?.let { location ->
-            IduCarRoutePoint(location.latitude, location.longitude)
-        } ?: freshestLastKnown(appContext)?.let { IduCarRoutePoint(it.latitude, it.longitude) }
-        val place = withContext(Dispatchers.IO) {
-            IduCarGeocoder.search(query, origin)
+        val origin = currentOrigin()
+        // R9a: Google Places answers first when the owner configured a key; the
+        // same call also brings the other candidates of the source that won.
+        val result = withContext(Dispatchers.IO) {
+            IduCarGeocoder.searchDetailed(query, origin, placesClient)
         }
+        val place = result.place
         if (place == null) {
             // R8c: Waze finds places OSM lacks. Hand the raw destination to the
             // navigation app's own search instead of stopping at "no encontré".
             // The own-route line is skipped: there is no point to draw.
-            Log.i(VOICE_LOG_TAG, "route: destination not found; searching in the navigation app")
-            IduCarRouteSession.stop()
-            val answer = IduCarNavReplyPolicy.searchingInWaze(query)
-            _statusBanner.value = answer
-            platform.searchDestination(query)
-            voice.speak(answer)
+            // R9a: the hand-off is not cancellable, so a cancel that lands in
+            // the geocode window never swallows the navigation app launch.
+            withContext(NonCancellable) {
+                Log.i(VOICE_LOG_TAG, "route: destination not found; searching in the navigation app")
+                IduCarRouteSession.stop()
+                val answer = IduCarNavReplyPolicy.searchingInWaze(query)
+                _statusBanner.value = answer
+                platform.searchDestination(query)
+                voice.speak(answer)
+                clearPlaceOptions()
+            }
             return
         }
+        startRouteTo(place, origin, result.candidates)
+    }
+
+    /**
+     * R9a: the final hand-off. A cancel that lands while OSRM is answering
+     * stops before Waze opens; once the route is ready, `navigateTo` and the
+     * spoken reply run to completion.
+     */
+    private suspend fun startRouteTo(
+        place: IduCarGeocodedPlace,
+        origin: IduCarRoutePoint?,
+        candidates: List<IduCarGeocodedPlace>,
+    ) {
         val route = IduCarRouteSession.start(
             destination = IduCarRouteDestination(
                 latitude = place.latitude,
@@ -1026,34 +1113,86 @@ internal class IduCarCockpitHost(
             ),
             origin = origin,
         )
-        if (route == null) {
-            // Waze routes on its own, so it still opens without our line.
-            Log.i(VOICE_LOG_TAG, "route: no own route (origin=${origin != null}); opening Waze anyway")
-            platform.navigateTo(place.latitude, place.longitude)
-            val answer = IduCarNavReplyPolicy.wazeOnly(place.label)
-            _statusBanner.value = answer
-            voice.speak(answer)
-            return
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            if (route == null) {
+                // Waze routes on its own, so it still opens without our line.
+                Log.i(VOICE_LOG_TAG, "route: no own route (origin=${origin != null}); opening Waze anyway")
+                platform.navigateTo(place.latitude, place.longitude)
+                val answer = IduCarNavReplyPolicy.wazeOnly(place.label)
+                _statusBanner.value = answer
+                voice.speak(answer)
+            } else {
+                platform.navigateTo(place.latitude, place.longitude)
+                val answer = IduCarNavReplyPolicy.routeSummary(
+                    label = place.label,
+                    distanceMeters = route.distanceMeters,
+                    durationSeconds = route.durationSeconds,
+                )
+                _statusBanner.value = answer
+                voice.speak(answer)
+            }
+            publishPlaceOptions(place, candidates, origin)
         }
-        platform.navigateTo(place.latitude, place.longitude)
-        val answer = IduCarNavReplyPolicy.routeSummary(
-            label = place.label,
-            distanceMeters = route.distanceMeters,
-            durationSeconds = route.durationSeconds,
+    }
+
+    private fun currentOrigin(): IduCarRoutePoint? =
+        _lastLocation.value?.let { location ->
+            IduCarRoutePoint(location.latitude, location.longitude)
+        } ?: freshestLastKnown(appContext)?.let { IduCarRoutePoint(it.latitude, it.longitude) }
+
+    /**
+     * R9a: the cockpit (R9b) shows the other places of the same source. The
+     * list lives 15 s, or until the driver picks one, cancels or asks again.
+     */
+    private fun publishPlaceOptions(
+        chosen: IduCarGeocodedPlace,
+        candidates: List<IduCarGeocodedPlace>,
+        origin: IduCarRoutePoint?,
+    ) {
+        placeOptionsJob?.cancel()
+        placeOptionsJob = null
+        placeCandidates = IduCarPlaceOptionsPolicy.ordered(
+            chosen = chosen,
+            candidates = candidates,
+            limit = PLACE_OPTIONS_LIMIT,
         )
-        _statusBanner.value = answer
-        voice.speak(answer)
+        _placeOptions.value = placeCandidates.map {
+            IduCarPlaceOptionsPolicy.option(it, origin)
+        }
+        if (placeCandidates.isEmpty()) return
+        placeOptionsJob = voiceHostScope.launch {
+            delay(PLACE_OPTIONS_TTL_MILLIS)
+            placeCandidates = emptyList()
+            _placeOptions.value = emptyList()
+        }
+    }
+
+    /** R9b: the driver tapped the candidate at [index]; reroute to it. */
+    fun choosePlaceOption(index: Int) {
+        val place = placeCandidates.getOrNull(index) ?: return
+        cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
+        voice.setThinking()
+        _statusBanner.value = "Buscando ${place.label}…"
+        startNavJob { startRouteTo(place, currentOrigin(), emptyList()) }
+    }
+
+    private fun clearPlaceOptions() {
+        placeOptionsJob?.cancel()
+        placeOptionsJob = null
+        placeCandidates = emptyList()
+        _placeOptions.value = emptyList()
     }
 
     private fun cancelOwnRoute() {
-        activeVoiceJob?.cancel()
+        cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
         IduCarRouteSession.stop()
         _statusBanner.value = IduCarNavReplyPolicy.CANCELLED
         voice.speak(IduCarNavReplyPolicy.CANCELLED)
     }
 
     private fun sendVoiceReply(target: PendingVoiceReply, spokenText: String) {
-        activeVoiceJob?.cancel()
+        cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
         voice.setThinking()
         activeVoiceJob = scope.launch {
             val cfg = garageRepo.state.value.iduCarConfig
@@ -1101,7 +1240,7 @@ internal class IduCarCockpitHost(
     }
 
     fun runAlertsBriefing() {
-        activeVoiceJob?.cancel()
+        cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
         voice.stopListening(releaseFocus = false)
         voice.setThinking()
         _statusBanner.value = "Preparando resumen de alertas…"
@@ -1350,6 +1489,10 @@ internal class IduCarCockpitHost(
         private const val BRIDGE_POLL_INTERVAL_MS = 3_000L
         private const val MAX_CONSECUTIVE_AUTH_FAILURES = 3
 
+        /** R9a/R9b: destination candidates and how long they stay offered. */
+        private const val PLACE_OPTIONS_LIMIT = 3
+        private const val PLACE_OPTIONS_TTL_MILLIS = 15_000L
+
         /** System/volume keys that learning mode must never hijack. */
         private val UNLEARNABLE_KEYS = setOf(
             KeyEvent.KEYCODE_HOME,
@@ -1464,7 +1607,11 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         homeFeedback = homeMsg,
         onSelectTab = { selected -> host.runAction("seleccionar pestaña") { host.selectTab(selected) } },
         onVoiceOrbClick = { host.runAction("voz") { host.onVoiceOrbClick() } },
-        onOrbCancel = { host.runAction("cancelar voz") { host.cancelActiveRequest() } },
+        onOrbCancel = {
+            host.runAction("cancelar voz") {
+                host.cancelActiveRequest(IduCarVoiceCancelReason.SWIPE)
+            }
+        },
         onDeviceAiEnabled = inboxSettings.onDeviceOfflineAiEnabled,
         onToggleOnDeviceAi = { enabled ->
             host.runAction("IA local") { host.setOnDeviceOfflineAiEnabled(enabled) }

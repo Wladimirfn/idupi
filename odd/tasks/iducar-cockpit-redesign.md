@@ -289,6 +289,35 @@ works at a glance while driving.
   - Two voice routes stopped right after the geocode: no navigateTo, no
     "searching in the navigation app" line. Something cancels the voice job
     about 2 s in. Find it, log the cancel reason, and fix it.
+  - Implemented on feat/iducar-r9a-reliability (worktree r9a-reliability):
+    - projection "Abrir mapa": one car NAVIGATE intent whose geo is the
+      active own-route destination, else the current position, else
+      `geo:0,0?q=` so the navigation app opens its search. The launcher
+      intent is gone; the phone launcher remains the last attempt, with the
+      same attempt logging.
+    - voice cancels: every path funnels through one method that logs
+      `voice job cancelled: reason=<orb-tap|swipe|new-prompt|lifecycle|
+      other>` (never the words). Navigation runs on a host-lifetime scope,
+      apart from the assistant job, and `navigateTo`/`searchDestination` run
+      under NonCancellable, so a pause/stop or an unrelated cancel cannot
+      kill a route that already started. `IduCarVoiceCancelPolicy` (pure) is
+      unit tested.
+    - geocoding: optional Google Places (New) Text Search first when the
+      owner saved a key (phone Ajustes → IDUCar card, masked field, encrypted
+      with the same Android Keystore AES-GCM helper as the connection tokens;
+      the car surface has no keyboard, so the field lives where the phone
+      config lives).
+      `geocode: google` on a hit; a local 4,500-call counter per calendar
+      month answers `geocode: google-cap` and never calls Places again that
+      month; empty, error or missing key fall through to the unchanged OSM
+      chain.
+    - candidates for R9b: `IduCarGeocoder.searchCandidates(query, near,
+      limit = 3)`, the host's `placeOptions` (up to 3, 15 s TTL, cleared on
+      cancel or choose) and `choosePlaceOption(index)`, which reroutes with
+      the own route plus navigateTo. `IduCarPlaceOption` is the shared
+      contract; distance is straight-line ("1,2 km", "350 m").
+    - Still open: the exact cancel trigger needs the next device log; every
+      path now logs its reason.
 - [ ] R9b Cockpit right column and typing (owner's layout request, 2026-12-04):
   - Type to the agent from the voice dock.
   - The right column becomes equal-width piles: a compact speed pile (speed

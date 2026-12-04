@@ -60,6 +60,7 @@ import com.idupi.app.data.vehicle.IduCarGlbProblem
 import com.idupi.app.data.vehicle.IduCarModelImportResult
 import com.idupi.app.data.vehicle.IduCarModelStore
 import com.idupi.app.data.vehicle.IduCarWebAccountManager
+import com.idupi.app.data.vehicle.nav.IduCarPlacesKeyStore
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
 import com.idupi.app.data.vehicle.VehicleProfile
 import com.idupi.app.data.vehicle.obd.ObdRepositoryProvider
@@ -208,6 +209,13 @@ fun VehicleScreen(
 
     var webAccountConnected by remember {
         mutableStateOf(IduCarWebAccountManager.isConnected())
+    }
+    val placesKeyStore = remember(context) { IduCarPlacesKeyStore(context) }
+    var placesKeyConfigured by remember { mutableStateOf(false) }
+    LaunchedEffect(placesKeyStore) {
+        placesKeyConfigured = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            placesKeyStore.hasKey()
+        }
     }
     val webAccountLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -481,6 +489,23 @@ fun VehicleScreen(
                         carModelAuthor = author
                         carModelLicense = license
                         viewModel.setCarModelCredits(author, license)
+                    },
+                    placesKeyConfigured = placesKeyConfigured,
+                    onSavePlacesKey = { key ->
+                        coroutineScope.launch {
+                            val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                placesKeyStore.save(key)
+                            }
+                            placesKeyConfigured = saved && placesKeyStore.hasKey()
+                        }
+                    },
+                    onClearPlacesKey = {
+                        coroutineScope.launch {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                placesKeyStore.clear()
+                            }
+                            placesKeyConfigured = false
+                        }
                     },
                     carPaint = state.iduCarConfig.carPaint,
                     onCarPaintChange = viewModel::setCarPaint,

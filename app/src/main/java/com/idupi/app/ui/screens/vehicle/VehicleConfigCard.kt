@@ -34,8 +34,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.idupi.app.data.vehicle.IduCarCarHealth
@@ -93,6 +98,9 @@ internal fun IduCarConfigCard(
     onCarModelCreditChange: (String, String) -> Unit,
     carPaint: IduCarPaint = IduCarPaint.SILVER,
     onCarPaintChange: (IduCarPaint) -> Unit = {},
+    placesKeyConfigured: Boolean = false,
+    onSavePlacesKey: (String) -> Unit = {},
+    onClearPlacesKey: () -> Unit = {},
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateCard),
@@ -174,6 +182,57 @@ internal fun IduCarConfigCard(
                         Text("Cerrar sesión", style = AppTypography.bodySmall, color = TextSecondary)
                     }
                 }
+            }
+
+            HorizontalDivider(color = SlateBorder)
+
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                Text(
+                    "Google Places (destinos)",
+                    style = AppTypography.bodyLarge,
+                    color = TextPrimary,
+                )
+                Text(
+                    if (placesKeyConfigured) {
+                        "Clave guardada. Busca destinos en Google antes de OpenStreetMap."
+                    } else {
+                        "Opcional. Sin clave, los destinos se buscan en OpenStreetMap."
+                    },
+                    style = AppTypography.bodySmall,
+                    color = if (placesKeyConfigured) PrimaryIndigo else TextSecondary,
+                )
+                var placesKey by remember { mutableStateOf("") }
+                OutlinedTextField(
+                    value = placesKey,
+                    onValueChange = { placesKey = it },
+                    label = { Text("Clave de Google Places (opcional)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                    OutlinedButton(
+                        onClick = {
+                            onSavePlacesKey(placesKey)
+                            placesKey = ""
+                        },
+                        enabled = placesKey.isNotBlank(),
+                        shape = AppShapes.button,
+                    ) {
+                        Text("Guardar clave", style = AppTypography.bodySmall)
+                    }
+                    if (placesKeyConfigured) {
+                        TextButton(onClick = onClearPlacesKey) {
+                            Text("Quitar", style = AppTypography.bodySmall, color = TextSecondary)
+                        }
+                    }
+                }
+                Text(
+                    "Se guarda cifrada con la llave del teléfono y nunca se muestra completa. " +
+                        "IDUCar la usa hasta 4.500 veces al mes y luego vuelve a OpenStreetMap.",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary,
+                )
             }
 
             HorizontalDivider(color = SlateBorder)
