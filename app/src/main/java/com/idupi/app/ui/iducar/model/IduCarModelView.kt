@@ -407,7 +407,7 @@ internal class IduCarModelController(
     private val paintInstances = mutableListOf<MaterialInstance>()
     private var spinEntities: List<Int> = emptyList()
     private val spinBaseMatrices = mutableMapOf<Int, FloatArray>()
-    private val lightInstances = mutableMapOf<LightKind, MutableList<MaterialInstance>>()
+    private val lightInstances = mutableMapOf<IduCarLampGlow, MutableList<MaterialInstance>>()
     private val baseAnchors = mutableListOf<Pair<IduCarCarZone, FloatArray>>()
     private var pivotScale = 1f
     private var pivotCenter = floatArrayOf(0f, 0f, 0f)
@@ -416,8 +416,6 @@ internal class IduCarModelController(
     private var lastStatsNanos = 0L
     private var lastAnchorPublishNanos = 0L
     private var choreographer: Choreographer? = null
-
-    private enum class LightKind { HEAD, FOG, BRAKE }
 
     private fun initEngine() {
         try {
@@ -707,11 +705,7 @@ internal class IduCarModelController(
 
     private fun buildLightInstances(asset: FilamentAsset, engine: Engine) {
         val renderables = engine.renderableManager
-        val prefixes = mapOf(
-            "light_head_" to LightKind.HEAD,
-            "light_fog_" to LightKind.FOG,
-            "light_brake_" to LightKind.BRAKE,
-        )
+        val prefixes = listOf("light_head_", "light_fog_", "light_brake_")
         // gltfio shares one MaterialInstance per glTF material, so a lens
         // material may also be used by body parts. Only instances used
         // exclusively by light_* renderables may glow; otherwise turning the
@@ -725,7 +719,9 @@ internal class IduCarModelController(
                 usedOutsideLights += renderables.getMaterialInstanceAt(instance, primitive).nativeObject
             }
         }
-        prefixes.forEach { (prefix, kind) ->
+        val assigned = mutableSetOf<Long>()
+        prefixes.forEach { prefix ->
+            val group = prefix.removePrefix("light_").removeSuffix("_")
             asset.getEntitiesByPrefix(prefix).forEach { entity ->
                 // Only the lens/bulb pieces glow; the chrome/metal housing stays.
                 // Match on the part of the name after the prefix: the prefix
@@ -738,10 +734,16 @@ internal class IduCarModelController(
                 for (primitive in 0 until renderables.getPrimitiveCount(instance)) {
                     val material = renderables.getMaterialInstanceAt(instance, primitive)
                     if (material.nativeObject in usedOutsideLights) continue
-                    lightInstances.getOrPut(kind) { mutableListOf() }.add(material)
+                    // One glTF material is one shared instance: classify it once.
+                    if (!assigned.add(material.nativeObject)) continue
+                    val materialName = runCatching { material.name }.getOrNull().orEmpty()
+                    val glow = IduCarLampPolicy.glow(group, materialName)
+                    if (glow == IduCarLampGlow.OFF) continue
+                    lightInstances.getOrPut(glow) { mutableListOf() }.add(material)
                 }
             }
         }
+        Log.i(TAG, "lamps: " + lightInstances.entries.joinToString { (glow, list) -> "$glow=${list.size}" })
     }
 
     /** Material instances of the body paint: every material named "*paint*". */
@@ -806,13 +808,13 @@ internal class IduCarModelController(
 
     private fun applyEmissive(night: Boolean) {
         emissiveNight = night
-        applyEmissiveFor(LightKind.HEAD, if (night) floatArrayOf(1.0f, 0.93f, 0.78f) else floatArrayOf(0f, 0f, 0f))
-        applyEmissiveFor(LightKind.FOG, if (night) floatArrayOf(0.55f, 0.62f, 0.72f) else floatArrayOf(0f, 0f, 0f))
-        applyEmissiveFor(LightKind.BRAKE, if (night) floatArrayOf(0.65f, 0.04f, 0.03f) else floatArrayOf(0f, 0f, 0f))
+        lightInstances.keys.forEach { glow ->
+            applyEmissiveFor(glow, IduCarLampPolicy.emissive(glow, lightsOn = night))
+        }
     }
 
-    private fun applyEmissiveFor(kind: LightKind, factor: FloatArray) {
-        lightInstances[kind]?.forEach { instance ->
+    private fun applyEmissiveFor(glow: IduCarLampGlow, factor: FloatArray) {
+        lightInstances[glow]?.forEach { instance ->
             runCatching {
                 val material: Material = instance.material
                 if (material.hasParameter("emissiveFactor")) {
@@ -923,8 +925,15 @@ internal class IduCarModelController(
             val z = local.centerZ
             return world[2] * x + world[6] * y + world[10] * z + world[14]
         }
-        asset.getEntitiesByPrefix("light_head_").forEach { entity ->
+        // Fog lamps sit only at the front and the high brake light only at the
+        // rear. The "light_head_" group is no use here: the Celerio export
+        // keeps the tail lamps in it too, and its first piece can be a rear one.
+        asset.getEntitiesByPrefix("light_fog_").forEach { entity ->
             featureZ(entity)?.let { return it }
+        }
+        asset.getEntitiesByPrefix("light_brake_").forEach { entity ->
+            // Mirror the rear lamp through the centre to get the nose side.
+            featureZ(entity)?.let { return 2f * centerZ - it }
         }
         listOf("wheel_fl", "wheel_fr").forEach { name ->
             val entity = asset.getFirstEntityByName(name)
