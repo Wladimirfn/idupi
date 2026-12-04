@@ -8,6 +8,7 @@ import com.idupi.app.data.inbox.InboxLocalNoticesProvider
 import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.inbox.ai.OfflinePhoneActionPolicy
 import com.idupi.app.data.inbox.ai.OnDeviceAiAvailability
+import com.idupi.app.data.inbox.ai.OnDeviceAiGateway
 import com.idupi.app.data.inbox.ai.OnDeviceAiProvider
 import com.idupi.app.data.inbox.ai.OnDeviceSummaryPolicy
 import com.idupi.app.data.phone.control.IdupiAccessibilityService
@@ -28,6 +29,7 @@ import com.idupi.app.domain.model.PhoneAgentTurnStatus
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -582,6 +584,23 @@ object CarAssistantCoordinator {
         }
         if (!ready) return null
 
+        // The car never keeps the local model resident: release it after every
+        // answer, failure or cancel, so it cannot keep heating the phone.
+        return try {
+            askLoadedOnDeviceAi(gateway, prompt, extraSystemInstruction)
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { gateway.releaseNow() }
+                    .onFailure { Log.w(TAG, "on-device release failed: ${it.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    private suspend fun askLoadedOnDeviceAi(
+        gateway: OnDeviceAiGateway,
+        prompt: String,
+        extraSystemInstruction: String?,
+    ): String? {
         val memCtx = PhoneMemoryProvider.getOrNull()?.buildPromptContext(prompt)
         val includeAlerts = OfflinePhoneActionPolicy.shouldIncludeAlertsContext(prompt)
         val alertsContext = if (includeAlerts) {
