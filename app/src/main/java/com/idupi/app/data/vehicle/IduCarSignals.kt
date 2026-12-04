@@ -137,11 +137,16 @@ class IduCarSignalBus(
     }
 
     private fun publishSnapshot() {
+        val now = clock()
         val readings = buildMap {
             samples.forEach { (signal, perSource) ->
-                perSource.values
-                    .maxByOrNull { it.source.priority }
-                    ?.let { put(signal, it) }
+                // A stale high-priority reading (an OBD session that ended) must
+                // not hide a live lower-priority one (phone GPS): pick the best
+                // fresh reading, and only fall back to the newest when none is.
+                val fresh = perSource.values.filter { it.isFresh(now) }
+                val best = fresh.maxByOrNull { it.source.priority }
+                    ?: perSource.values.maxByOrNull { it.atMillis }
+                best?.let { put(signal, it) }
             }
         }
         _snapshot.value = IduCarSignalsSnapshot(readings)

@@ -27,6 +27,19 @@ class IduCarSignalBusTest {
     }
 
     @Test
+    fun `a stale OBD reading does not hide live GPS in the snapshot`() {
+        var now = 1_000L
+        val bus = IduCarSignalBus(clock = { now })
+        bus.publish(IduCarSignal.SPEED_KMH, 0f, IduCarSignalSource.OBD, atMillis = 1_000L)
+        now = 60_000L
+        bus.publish(IduCarSignal.SPEED_KMH, 50f, IduCarSignalSource.GPS, atMillis = 60_000L)
+
+        val reading = bus.snapshot.value.fresh(IduCarSignal.SPEED_KMH, 60_000L)
+        assertEquals(50f, reading?.value)
+        assertEquals(IduCarSignalSource.GPS, reading?.source)
+    }
+
+    @Test
     fun `clearing OBD falls back to GPS`() {
         val bus = bus()
         bus.publish(IduCarSignal.SPEED_KMH, 30f, IduCarSignalSource.GPS, atMillis = 2_000L)

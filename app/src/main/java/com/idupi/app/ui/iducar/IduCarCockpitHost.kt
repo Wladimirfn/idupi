@@ -1155,6 +1155,12 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     val isProjected by host.projectedCarDisplay.collectAsState()
     val driving by host.drivingState.collectAsState()
     val gpsSpeedGranted by host.gpsSpeedPermissionGranted.collectAsState()
+    // Phone GPS speed feeds the driving scene and the driving restrictions.
+    IduCarGpsSpeedFeed(
+        permissionKey = gpsSpeedGranted,
+        onSpeedKmh = host::updateGpsSpeedKmh,
+        onLocation = host::updateLastLocation,
+    )
     val obd by host.obdState.collectAsState()
     val carNight by host.carNightMode.collectAsState()
     val lastLocation by host.lastLocation.collectAsState()
