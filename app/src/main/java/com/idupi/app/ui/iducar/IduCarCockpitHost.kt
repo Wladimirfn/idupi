@@ -723,6 +723,16 @@ internal class IduCarCockpitHost(
         voice.stopSpeaking()
     }
 
+    /**
+     * R9b: a typed prompt enters exactly the same dispatch as a recognized
+     * spoken prompt, so nav phrases, commands, media and the PC assistant keep
+     * one route. Blank input is ignored.
+     */
+    fun submitTypedPrompt(raw: String) {
+        val prompt = IduCarHomeLayout.typedPrompt(raw) ?: return
+        runAction("escribir al asistente") { dispatchAssistantPrompt(prompt) }
+    }
+
     fun requestVoiceReply(group: CarAlertGroup) {
         requestVoiceCapture(
             PendingVoiceReply(
@@ -1465,6 +1475,7 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         onSelectTab = { selected -> host.runAction("seleccionar pestaña") { host.selectTab(selected) } },
         onVoiceOrbClick = { host.runAction("voz") { host.onVoiceOrbClick() } },
         onOrbCancel = { host.runAction("cancelar voz") { host.cancelActiveRequest() } },
+        onTypedPrompt = { text -> host.submitTypedPrompt(text) },
         onDeviceAiEnabled = inboxSettings.onDeviceOfflineAiEnabled,
         onToggleOnDeviceAi = { enabled ->
             host.runAction("IA local") { host.setOnDeviceOfflineAiEnabled(enabled) }
