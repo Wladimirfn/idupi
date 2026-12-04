@@ -3,6 +3,7 @@ package com.idupi.app.data.inbox
 import android.app.Notification
 import android.app.PendingIntent
 import android.media.AudioAttributes
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -27,6 +28,7 @@ import com.idupi.app.data.phone.PhoneStatusReporting
 import com.idupi.app.data.phone.approval.AlertInteractionTurns
 import com.idupi.app.data.phone.bubble.SuggestionBubbleHost
 import com.idupi.app.data.settings.SettingsProvider
+import com.idupi.app.data.vehicle.nav.IduCarNavNotificationHook
 import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxItem
 import com.idupi.app.domain.model.InboxItemState
@@ -252,6 +254,11 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
         val posted = sbn ?: return
         try {
+            // R7a: Waze and Google Maps guidance feeds the cockpit bus and
+            // never enters the inbox capture.
+            if (IduCarNavNotificationHook.handlePosted(this, posted, SystemClock.elapsedRealtime())) {
+                return
+            }
             handlePosted(posted, rankingMap)
         } catch (e: Exception) {
             // A malformed notification must never crash the listener: the
@@ -265,13 +272,20 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         rankingMap: RankingMap?,
         reason: Int
     ) {
-        val key = sbn?.key ?: return
+        val removed = sbn ?: return
+        val key = removed.key ?: return
         latestTextByKey.remove(key)
+        // R7a: a navigation notification leaving the shade clears the arrow.
+        try {
+            IduCarNavNotificationHook.handleRemoved(this, removed, SystemClock.elapsedRealtime())
+        } catch (e: Exception) {
+            Log.w(TAG, "could not handle navigation removal: ${e.javaClass.simpleName}")
+        }
         // T7b follow-up: our own quiet notice opens the source app through the
         // original content intent, so it never reaches InboxSession. A tap must
         // still close the conversation and offer the suggestion. Checked before
         // the dismissal filter on purpose: this case must not depend on it.
-        quietNoticeTap(sbn, reason)?.let { tap ->
+        quietNoticeTap(removed, reason)?.let { tap ->
             handleQuietNoticeTap(tap)
             return
         }
@@ -279,7 +293,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         // T9: an app-cancel is the app clearing its own notification (usually
         // because the owner opened the chat). Only count it when that app is
         // actually in front; cleanup while another app is open is not a read.
-        val foreground = ForegroundAppTracker.isForeground(sbn.packageName)
+        val foreground = ForegroundAppTracker.isForeground(removed.packageName)
         if (reason == NotificationListenerService.REASON_APP_CANCEL && !foreground) return
         val entry = InboxSession.find(key) ?: return
 
