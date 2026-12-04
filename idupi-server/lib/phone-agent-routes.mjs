@@ -456,6 +456,64 @@ export function createPhoneAgentRoutes({
         });
     }
 
+    /**
+     * R7f: cancels one queued or running turn.
+     *
+     * `store.cancel()` only flips the status; the running agent child is killed
+     * by aborting the turn's AbortController, which the runner listens to and
+     * answers with SIGTERM. A queued turn never spawns (runTurnJob skips it).
+     * The owner-turn grant dies with the turn, exactly like a supersede.
+     *
+     * Answers 200 with the cancelled turn, 404 for an unknown id and 409 when
+     * the turn already finished (done/failed) or was already cancelled: a
+     * second cancel never rewrites a terminal record.
+     */
+    function cancelTurn(req, res, id) {
+        const existing = store.get(id);
+        if (!existing) {
+            sendError(res, 404, "turn not found", "NOT_FOUND");
+            return;
+        }
+        if (TURN_TERMINAL_STATUSES.includes(existing.status)) {
+            sendError(res, 409, "turn already finished", "TURN_NOT_ACTIVE");
+            return;
+        }
+
+        const wasRunning = existing.status === "running";
+        let cancelled;
+        try {
+            cancelled = store.cancel(id);
+        } catch {
+            sendError(res, 500, "could not cancel the turn", "CANCEL_FAILED");
+            return;
+        }
+
+        // A concurrent finish may win between the read and the cancel.
+        if (!cancelled) {
+            const current = store.get(id);
+            if (!current) {
+                sendError(res, 404, "turn not found", "NOT_FOUND");
+            } else if (current.status === "cancelled") {
+                sendJson(res, 200, { turn: current });
+            } else {
+                sendError(res, 409, "turn already finished", "TURN_NOT_ACTIVE");
+            }
+            return;
+        }
+
+        try {
+            // Only a running turn has a controller; aborting kills the agent
+            // child (SIGTERM) instead of letting it keep working on the PC.
+            if (wasRunning) controllers.get(id)?.abort();
+        } finally {
+            turnGrants?.revoke(id);
+            turnContexts.delete(id);
+            turnMemoryContexts.delete(id);
+        }
+        log?.info?.(`[phone] turn ${id} cancelled`);
+        sendJson(res, 200, { turn: cancelled });
+    }
+
     function listTurns(req, res) {
         const limit = parseLimit(queryValue(req, "limit"));
         if (limit === null) {
@@ -533,6 +591,20 @@ export function createPhoneAgentRoutes({
     async function handlePhoneAgentRoute(req, res, pathname) {
         if (pathname !== PREFIX && !pathname.startsWith(PREFIX + "/")) return false;
         const parts = pathname.slice(PREFIX.length).split("/").filter(Boolean);
+
+        if (parts.length === 2 && parts[1] === "cancel") {
+            const id = parts[0];
+            if (!TURN_ID_PATTERN.test(id)) {
+                sendError(res, 404, "turn not found", "NOT_FOUND");
+                return true;
+            }
+            if (req.method !== "POST") {
+                methodNotAllowed(res, "POST");
+                return true;
+            }
+            cancelTurn(req, res, id);
+            return true;
+        }
         if (parts.length > 1) return false;
 
         if (parts.length === 0) {

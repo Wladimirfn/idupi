@@ -81,6 +81,70 @@ internal object CarPcFallbackPolicy {
     }
 }
 
+/** R7f: how one PC turn poll ended, from the phone's point of view. */
+internal enum class CarPcPollEnd {
+    /** A final answer arrived. */
+    ANSWERED,
+
+    /** The turn ended failed or cancelled on the PC (no answer to speak). */
+    TURN_ENDED,
+
+    /** The 90 s poll budget expired while the PC may still be working. */
+    TIMED_OUT,
+
+    /** The cockpit job was cancelled (car swipe or orb tap). */
+    CANCELLED,
+}
+
+/**
+ * R7f: whether the phone must ask the PC to cancel the remote turn.
+ *
+ * Only [CarPcPollEnd.TIMED_OUT] and [CarPcPollEnd.CANCELLED] can leave the
+ * agent child running on the PC. [CarPcPollEnd.ANSWERED] and
+ * [CarPcPollEnd.TURN_ENDED] are already terminal there, so firing a cancel
+ * would only race a 409.
+ */
+internal object CarPcCancelPolicy {
+    fun shouldCancel(end: CarPcPollEnd): Boolean =
+        end == CarPcPollEnd.TIMED_OUT || end == CarPcPollEnd.CANCELLED
+}
+
+/**
+ * R7f: fires one best-effort cancel for a phone agent turn without blocking the
+ * caller for long or leaving it cancelled.
+ *
+ * It runs under [NonCancellable] so a cancelled cockpit job still reaches the
+ * PC, capped by [budgetMs] (3 s by default). Network and server errors are
+ * swallowed into a "failed" log; only the outcome word is logged, never the
+ * prompt or the turn text.
+ */
+internal class CarPcTurnCanceller(
+    private val cancelTurn: suspend (String) -> Boolean,
+    private val log: (String) -> Unit = {},
+    private val budgetMs: Long = PC_CANCEL_BUDGET_MS,
+) {
+    suspend fun fire(turnId: String): String {
+        val outcome = try {
+            val handled = withContext(NonCancellable + Dispatchers.IO) {
+                withTimeoutOrNull(budgetMs) { cancelTurn(turnId) }
+            }
+            when (handled) {
+                true -> "sent"
+                false -> "unsupported"
+                null -> "failed"
+            }
+        } catch (_: Throwable) {
+            "failed"
+        }
+        log("pc turn cancel: $outcome")
+        return outcome
+    }
+
+    companion object {
+        const val PC_CANCEL_BUDGET_MS = 3_000L
+    }
+}
+
 /**
  * Shared hands-free assistant brain for Android Auto (voice search and car
  * MessagingStyle reply prompts).
@@ -487,6 +551,10 @@ object CarAssistantCoordinator {
      * Once the turn exists the poll budget is [PC_POLL_BUDGET_MS]; hitting it
      * is [TimedOut], never a local-model fallback. A started turn that ends
      * failed or cancelled is [Failed].
+     *
+     * R7f: when the budget expires or the cockpit job is cancelled while the
+     * turn may still be running, the PC is asked to cancel it
+     * ([CarPcTurnCanceller]); a turn the poll saw finish is never cancelled.
      */
     private suspend fun askPcAgentIfReachable(
         context: Context,
@@ -517,14 +585,17 @@ object CarAssistantCoordinator {
         val turnId = (start as? PhoneAgentTurnStartResult.Started)?.turn?.id
             ?: return CarPcTurnOutcome.Unreachable
 
-        // TODO(R7e): the PC exposes no cancel route for phone agent turns
-        // (only GET /api/v1/phone/agent/turns/{id}), so a swipe/orb cancel or
-        // this 90 s budget only aborts the local poll. The remote agent run
-        // keeps going on the PC until it finishes; add DELETE .../turns/{id}
-        // plus a client call to kill it.
+        // R7f: a cockpit cancel or the 90 s budget must also kill the remote
+        // turn. Fire-and-forget, NonCancellable with a 3 s cap, so the UI never
+        // waits and a swipe still reaches the PC.
+        val canceller = CarPcTurnCanceller(
+            cancelTurn = { id -> client.cancelPhoneAgentTurn(id) },
+            log = { line -> Log.i(TAG, line) },
+        )
+
         val turnStartedAt = SystemClock.elapsedRealtime()
         return try {
-            withTimeoutOrNull<CarPcTurnOutcome>(PC_POLL_BUDGET_MS) {
+            val outcome = withTimeoutOrNull<CarPcTurnOutcome>(PC_POLL_BUDGET_MS) {
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val pollStartMs = System.currentTimeMillis()
@@ -563,7 +634,23 @@ object CarAssistantCoordinator {
                 }
                 @Suppress("UNREACHABLE_CODE")
                 CarPcTurnOutcome.Failed
-            } ?: CarPcTurnOutcome.TimedOut
+            }
+            if (outcome == null) {
+                // The budget expired without a terminal status: the PC may
+                // still be running the turn, so ask it to stop.
+                if (CarPcCancelPolicy.shouldCancel(CarPcPollEnd.TIMED_OUT)) {
+                    canceller.fire(turnId)
+                }
+                CarPcTurnOutcome.TimedOut
+            } else {
+                outcome
+            }
+        } catch (cancelled: CancellationException) {
+            // The cockpit job died (swipe/orb) before any terminal status.
+            if (CarPcCancelPolicy.shouldCancel(CarPcPollEnd.CANCELLED)) {
+                canceller.fire(turnId)
+            }
+            throw cancelled
         } finally {
             _pcTurnSlow.value = false
         }

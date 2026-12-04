@@ -1265,6 +1265,32 @@ class RealIduPiClient : IduPiClient {
             parameter("limit", limit.coerceIn(1, 20))
         }.body<PhoneAgentTurnsEnvelope>().turns
 
+    /**
+     * R7f: cancels a turn on the PC. An older server without the route answers
+     * 404/405 and this returns `false` (unsupported, not an error). A 409 means
+     * the turn already ended there, so there is nothing left to kill and the
+     * remote side is already settled.
+     */
+    override suspend fun cancelPhoneAgentTurn(id: String): Boolean =
+        try {
+            send(HttpMethod.Post, "/api/v1/phone/agent/turns/$id/cancel") {
+                // Fire-and-forget for the cockpit: keep it short so the caller's
+                // 3 s budget is never spent on this call alone.
+                timeout {
+                    connectTimeoutMillis = 4_000
+                    requestTimeoutMillis = 8_000
+                    socketTimeoutMillis = 8_000
+                }
+            }
+            true
+        } catch (e: IduPiHttpException) {
+            when (e.statusCode) {
+                404, 405, 501 -> false
+                409 -> true
+                else -> throw e
+            }
+        }
+
     companion object {
         private const val TAG = "RealIduPiClient"
     }

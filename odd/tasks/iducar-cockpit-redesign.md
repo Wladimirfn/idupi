@@ -185,6 +185,25 @@ works at a glance while driving.
     marker and orb pulses and the map updates.
 - [ ] R7f Cancel the PC turn: a server endpoint to cancel a phone agent
   turn, plus a client call from the car cancel and the 90 s expiry.
+  - Server: `POST /api/v1/phone/agent/turns/{id}/cancel` (same auth/mount as
+    the other phone agent routes) answers `200 {turn}` with `cancelled`, `404`
+    for an unknown id and `409 TURN_NOT_ACTIVE` for a turn that already
+    finished or was already cancelled. `store.cancel()` alone only flips the
+    status; the route also aborts the turn's `AbortController`, whose runner
+    listener sends `SIGTERM` to the Claude child, so the agent stops working
+    on the PC. A queued turn is marked cancelled and never spawns. The
+    owner-turn grant is revoked.
+  - Client: `IduPiClient.cancelPhoneAgentTurn(id): Boolean` with a default
+    `false`; `RealIduPiClient` posts the route and treats 404/405/501 as
+    "not supported" (false, silent), 409 as already over (true).
+  - Coordinator: on `CancellationException` (car swipe/orb tap) or the 90 s
+    `TimedOut` after the turn started, fires the cancel under
+    `NonCancellable` with a 3 s cap. A turn the poll saw DONE/FAILED/CANCELLED
+    is never cancelled. Logs only `pc turn cancel: sent|unsupported|failed`
+    under `IdupiCarAssistant`, never the prompt. TODO(R7e) removed.
+  - Tests: server cancel route (running/queued/terminal/unknown/method/log
+    redaction) and Android `CarPcCancelPolicyTest` (decision plus canceller
+    plumbing through a seam). Pending device check.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
@@ -358,3 +377,16 @@ Review the R4 design worker result on the DHU (day and night, wide and compact),
     the parser accepts the extra forms.
   - Checks: 2,742 tests green (313 suites, 0 failures, 0 errors, 0 skipped),
     assembleDebug green.
+- 2026-12-04: R7f implemented on feat/iducar-r7f-cancel (worktree r7f-cancel),
+  pending merge and device check. Parent restarts the PC server when it decides.
+  - Server: `POST /api/v1/phone/agent/turns/{id}/cancel`; store cancel plus the
+    turn's `AbortController` abort, which makes the runner SIGTERM the agent
+    child. Queued turns never spawn; grants are revoked. 200/404/409
+    (`TURN_NOT_ACTIVE` for a terminal or already-cancelled turn). Unverified on
+    the live server: the running one on this PC was not restarted.
+  - Android: `IduPiClient.cancelPhoneAgentTurn` (default false), RealIduPiClient
+    implementation, coordinator cancel on cancellation and on the 90 s expiry
+    (NonCancellable, 3 s cap), TODO(R7e) removed.
+  - Checks: server 1251 tests (1250 pass, 1 skipped, 0 failures) plus the
+    route file 26/26; Android 2,750 tests (314 suites, 0 failures, 0 errors,
+    0 skipped), assembleDebug green.

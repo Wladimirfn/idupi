@@ -588,6 +588,7 @@ Source: [`lib/phone-agent-turns.mjs`](../lib/phone-agent-turns.mjs) (store),
 |--------|------|---------|
 | POST | `/api/v1/phone/agent/turns` | `{text}`; `202 {turn}`; `400` on invalid text; `503 AGENT_UNAVAILABLE` when the configured agent cannot run phone turns |
 | GET | `/api/v1/phone/agent/turns/{id}?wait=0..30` | `200 {turn}`; answers immediately when the turn is terminal, otherwise waits until the status, the steps or the answer change, or `wait` seconds pass; `404` unknown |
+| POST | `/api/v1/phone/agent/turns/{id}/cancel` | Cancels a queued or running turn: `200 {turn}` with `status: "cancelled"`, `404` unknown, `409 TURN_NOT_ACTIVE` when it already finished (done/failed) or was already cancelled |
 | GET | `/api/v1/phone/agent/turns?limit=1..20` | Newest first |
 
 A turn looks like:
@@ -622,6 +623,27 @@ A turn looks like:
 - One serialized chain: a new POST marks the previous queued/running turn
   `cancelled` and kills its child process. A turn cancelled while still queued
   never spawns an agent.
+
+### Cancelling a turn (R7f)
+
+`POST /api/v1/phone/agent/turns/{id}/cancel` is the true remote kill the
+cockpit needs when the owner swipes the mic, taps the orb while the PC is
+thinking, or the 90 s turn budget expires.
+
+- A **running** turn is marked `cancelled` and its `AbortController` is
+  aborted, which makes the runner send `SIGTERM` to the agent child: the
+  Claude CLI process stops instead of finishing later. Its owner-turn grant is
+  revoked immediately, so no command it already sent can still be approved.
+- A **queued** turn is marked `cancelled`; the queue skips it and never spawns
+  an agent.
+- Answers `200 { turn }` with `status: "cancelled"`.
+- `404 NOT_FOUND` for an unknown id, including a malformed one.
+- `409 TURN_NOT_ACTIVE` when the turn already finished (`done`/`failed`) or was
+  already `cancelled`. Cancel is not idempotent on the wire: a terminal record
+  is never rewritten, so a repeated cancel of an already-cancelled turn answers
+  `409` instead of `200`.
+- The log carries the turn id and status only (`[phone] turn pat-… cancelled`),
+  never the request text.
 
 ### Agent support and safety model
 
