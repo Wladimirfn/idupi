@@ -1089,6 +1089,22 @@ class FakeIduPiClient : IduPiClient {
         return phoneTurnsListToReturn
     }
 
+    /** R7f: every turn id passed to the cancel route, in order. */
+    val cancelledPhoneTurns = mutableListOf<String>()
+
+    /** What [cancelPhoneAgentTurn] answers: true sent/accepted, false unsupported. */
+    var phoneTurnCancelResult: Boolean = true
+
+    /** When set, cancelling a turn throws it (the caller logs "failed"). */
+    var failPhoneTurnCancelWith: Exception? = null
+
+    override suspend fun cancelPhoneAgentTurn(id: String): Boolean {
+        maybeFail()
+        failPhoneTurnCancelWith?.let { throw it }
+        cancelledPhoneTurns += id
+        return phoneTurnCancelResult
+    }
+
     // --- Remote screen module ---
     var screenMonitorsToReturn: List<ScreenMonitor> = listOf(
         ScreenMonitor(id = 0, name = "\\\\.\\DISPLAY2", primary = true, width = 1920, height = 1080)

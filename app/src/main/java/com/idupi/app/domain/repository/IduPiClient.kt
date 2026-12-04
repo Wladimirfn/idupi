@@ -316,6 +316,18 @@ interface IduPiClient {
      */
     suspend fun getPhoneAgentTurn(id: String, waitSeconds: Int = 25): PhoneAgentTurn
 
+    /**
+     * R7f: asks the PC to cancel one phone agent turn
+     * (`POST /api/v1/phone/agent/turns/{id}/cancel`).
+     *
+     * `true` means the PC accepted it or the turn was already over; `false`
+     * means the server is too old to know the route (404/405), so the caller
+     * logs "unsupported" instead of treating it as a failure. Any other
+     * transport or server error is thrown. Default: `false`, so test doubles
+     * that predate the route keep compiling and opt in explicitly.
+     */
+    suspend fun cancelPhoneAgentTurn(id: String): Boolean = false
+
     /** Recent turns, newest first (1..20); used to reconnect after a restart. */
     suspend fun listPhoneAgentTurns(limit: Int = 20): List<PhoneAgentTurn>
 
