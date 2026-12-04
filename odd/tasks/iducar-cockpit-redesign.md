@@ -175,6 +175,16 @@ works at a glance while driving.
     loaded on GPU; Osorno/Temuco resolved to a volcano/street; "Abrir mapa"
     threw Permission Denial on the virtual display.
   - Not verified on the device: the parent checks it.
+- [ ] R8 Cockpit render cost (owner, 2026-12-04). Evidence: with the model
+  unloaded, the projected cockpit cost 133 % CPU (RenderThread 50 %,
+  Filament 21 %, map WebView 14 %), and the skin reached 42 °C.
+  - Parked: the car stops spinning. It rests in a fixed side view and the
+    owner can drag it to turn it. Render on demand (drag, state change,
+    asset load) instead of every vsync.
+  - Driving: cap the 3D frame rate (about 30 fps). Throttle the idle
+    marker and orb pulses and the map updates.
+- [ ] R7f Cancel the PC turn: a server endpoint to cancel a phone agent
+  turn, plus a client call from the car cancel and the 90 s expiry.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
