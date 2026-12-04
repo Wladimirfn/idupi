@@ -1196,6 +1196,11 @@ internal class IduCarCockpitHost(
         _statusBanner.value = ROUTER_THINKING_BANNER
         activeVoiceJob = scope.launch {
             val routed = IduCarIntentRouter.route(appContext, spoken)
+            // The router's THINKING ends here. Handlers that do longer work
+            // (routes, assistant, briefing) set THINKING again themselves;
+            // instant ones (media transport, recorder) must not leave the orb
+            // stuck in THINKING.
+            voice.setIdle()
             if (routed == null) {
                 dispatchDeterministicPrompt(spoken, nav, startedAt)
             } else {
