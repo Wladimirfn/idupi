@@ -314,6 +314,38 @@ class IduCarProjectionActivity :
             }
             IduCarNativeNavigation.navigateTo(applicationContext, latitude, longitude)
         }
+
+        override fun searchDestination(query: String) {
+            // R8c: Waze's own search is the fallback when IDUCar's geocoder
+            // finds nothing. The car host gets the same geo: search intent
+            // that navigateTo uses, then the Waze deep link, then the phone
+            // fallback. Attempt labels only; the query is never logged.
+            val attempts = listOf(
+                "car-search" to Intent(
+                    CAR_ACTION_NAVIGATE,
+                    IduCarNativeNavigation.geoSearchUri(query),
+                ),
+                "car-waze-search" to Intent(
+                    Intent.ACTION_VIEW,
+                    IduCarNativeNavigation.wazeSearchUri(query),
+                ).setPackage("com.waze"),
+            )
+            for ((label, intent) in attempts) {
+                val started = runCatching { startCarActivity(intent) }
+                    .onFailure {
+                        // Never the message: an ActivityNotFoundException can
+                        // echo the intent URI, including the destination.
+                        Log.w(TAG, "searchDestination $label failed: ${it.javaClass.simpleName}")
+                    }
+                    .isSuccess
+                if (started) {
+                    Log.i(TAG, "searchDestination started via $label")
+                    return
+                }
+            }
+            Log.i(TAG, "searchDestination falling back to the phone search")
+            IduCarNativeNavigation.searchDestination(applicationContext, query)
+        }
     }
 
     /** CarActivity has no Activity-provided view tree owners; supply ours. */

@@ -42,6 +42,38 @@ class IduCarNavVoicePolicyTest {
     }
 
     @Test
+    fun `speech recognition variants still ask for an own route`() {
+        val cases = listOf(
+            "llame al mall costanera puerto montt" to "mall costanera puerto montt",
+            "llame a la playa" to "playa",
+            "llame a Osorno" to "Osorno",
+            "lléveme a Temuco" to "Temuco",
+            "lleveme a Temuco" to "Temuco",
+            "llévanos a Valparaíso" to "Valparaíso",
+            "llevarme a Osorno" to "Osorno",
+            "yévame a Costanera" to "Costanera",
+            "voy a Providencia" to "Providencia",
+            "quiero ir a la playa" to "la playa",
+            "dónde queda el mall" to "el mall",
+            "dónde está Puerto Montt" to "Puerto Montt",
+        )
+        cases.forEach { (phrase, place) ->
+            assertEquals(
+                phrase,
+                IduCarNavVoiceCommand.Navigate(place),
+                IduCarNavVoicePolicy.match(phrase),
+            )
+        }
+    }
+
+    @Test
+    fun `call commands and questions stay out of navigation`() {
+        assertNull(IduCarNavVoicePolicy.match("llama a mamá"))
+        assertNull(IduCarNavVoicePolicy.match("llama a Juan"))
+        assertNull(IduCarNavVoicePolicy.match("qué hora es"))
+    }
+
+    @Test
     fun `leading fillers and mixed case are tolerated`() {
         assertEquals(
             IduCarNavVoiceCommand.Navigate("Costanera"),
@@ -90,7 +122,7 @@ class IduCarNavVoicePolicyTest {
             "Ruta a Rancagua: 87 km, 74 min. Abriendo Waze.",
             IduCarNavReplyPolicy.routeSummary("Rancagua", 87_400.0, 4_400.0),
         )
-        assertEquals("No encontré Costanera.", IduCarNavReplyPolicy.notFound("Costanera"))
+        assertEquals("Buscando Costanera en Waze.", IduCarNavReplyPolicy.searchingInWaze("Costanera"))
         assertEquals("Abriendo Waze hacia Costanera.", IduCarNavReplyPolicy.wazeOnly("Costanera"))
     }
 }

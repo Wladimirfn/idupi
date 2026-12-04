@@ -152,12 +152,12 @@ class IduCarGeocoderTest {
     }
 
     @Test
-    fun `photon url targets chile with the place tag and five results`() {
+    fun `photon url targets chile with any feature and five results`() {
         val url = IduCarGeocoder.photonUrl("punta arena", near = null)
         assertTrue(url.startsWith("https://photon.komoot.io/api/?"))
         assertTrue(url.contains("q=punta%20arena"))
         assertTrue(url.contains("limit=5"))
-        assertTrue(url.contains("osm_tag=place"))
+        assertTrue(!url.contains("osm_tag="))
         assertTrue(url.contains("bbox=-76,-56,-66,-17"))
         assertTrue(!url.contains("lat="))
         assertTrue(!url.contains("lon="))
@@ -285,6 +285,137 @@ class IduCarGeocoderTest {
                 cleanedQuery = "osorno",
             ),
         )
+    }
+
+    @Test
+    fun `photon token matching ignores stopwords accents and numbers`() {
+        val mall = IduCarGeocodedPlace(
+            latitude = -41.47,
+            longitude = -72.94,
+            label = "Mall Costanera",
+            city = "Puerto Montt",
+        )
+        assertTrue(IduCarGeocoder.photonMatches(mall, "mall costanera 123 de puerto montt"))
+        assertTrue(!IduCarGeocoder.photonMatches(mall.copy(city = null), "mall costanera puerto montt"))
+    }
+
+    @Test
+    fun `mall query picks the photon mall fixture`() {
+        val payload = """
+            {
+              "features": [
+                {
+                  "properties": {
+                    "name": "Mall Costanera",
+                    "city": "Puerto Montt",
+                    "osm_key": "shop",
+                    "osm_value": "mall"
+                  },
+                  "geometry": { "coordinates": [-72.94, -41.47] }
+                },
+                {
+                  "properties": {
+                    "name": "Mall Paseo Costanera",
+                    "city": "Puerto Montt",
+                    "osm_key": "shop",
+                    "osm_value": "mall"
+                  },
+                  "geometry": { "coordinates": [-72.95, -41.48] }
+                }
+              ]
+            }
+        """.trimIndent()
+        val choice = IduCarGeocoder.choosePlace(
+            settlements = emptyList(),
+            biased = emptyList(),
+            unbounded = emptyList(),
+            photon = IduCarGeocoder.parsePhotonAll(payload),
+            cleanedQuery = "mall costanera puerto montt",
+        )
+        assertEquals("photon", choice?.kind)
+        assertEquals("Mall Costanera", choice?.place?.label)
+    }
+
+    @Test
+    fun `street query with a house number prefers the matching address`() {
+        val payload = """
+            {
+              "features": [
+                {
+                  "properties": {
+                    "name": "Avenida Angelmó",
+                    "street": "Avenida Angelmó",
+                    "city": "Puerto Montt",
+                    "osm_key": "highway",
+                    "osm_value": "secondary"
+                  },
+                  "geometry": { "coordinates": [-72.93, -41.48] }
+                },
+                {
+                  "properties": {
+                    "name": "Avenida Angelmó",
+                    "housenumber": "1800",
+                    "street": "Avenida Angelmó",
+                    "city": "Puerto Montt",
+                    "osm_key": "place",
+                    "osm_value": "house"
+                  },
+                  "geometry": { "coordinates": [-72.931, -41.481] }
+                }
+              ]
+            }
+        """.trimIndent()
+        val results = IduCarGeocoder.parsePhotonAll(payload)
+        assertEquals("Avenida Angelmó", results.first().street)
+        assertEquals("Puerto Montt", results.last().city)
+        val choice = IduCarGeocoder.choosePlace(
+            settlements = emptyList(),
+            biased = emptyList(),
+            unbounded = emptyList(),
+            photon = results,
+            cleanedQuery = "avenida angelmo 1800 puerto montt",
+        )
+        assertEquals("photon", choice?.kind)
+        assertEquals("Avenida Angelmó 1800", choice?.place?.label)
+        assertEquals("1800", choice?.place?.houseNumber)
+    }
+
+    @Test
+    fun `punta arena still picks the settlement fixture`() {
+        val payload = """
+            {
+              "features": [
+                {
+                  "properties": { "name": "Punta Cerro de Arena", "city": "Puerto Montt" },
+                  "geometry": { "coordinates": [-72.94, -41.47] }
+                },
+                {
+                  "properties": { "name": "Punta Arenas", "city": "Punta Arenas" },
+                  "geometry": { "coordinates": [-70.9171, -53.1638] }
+                }
+              ]
+            }
+        """.trimIndent()
+        val choice = IduCarGeocoder.choosePlace(
+            settlements = emptyList(),
+            biased = emptyList(),
+            unbounded = emptyList(),
+            photon = IduCarGeocoder.parsePhotonAll(payload),
+            cleanedQuery = "punta arena",
+        )
+        assertEquals("Punta Arenas", choice?.place?.label)
+    }
+
+    @Test
+    fun `a photon fixture with no overlap returns none`() {
+        val choice = IduCarGeocoder.choosePlace(
+            settlements = emptyList(),
+            biased = emptyList(),
+            unbounded = emptyList(),
+            photon = listOf(place("Volcán Osorno")),
+            cleanedQuery = "mall costanera puerto montt",
+        )
+        assertNull(choice)
     }
 
     private fun place(name: String): IduCarGeocodedPlace =

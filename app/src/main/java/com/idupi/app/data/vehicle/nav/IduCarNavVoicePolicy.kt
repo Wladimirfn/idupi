@@ -41,12 +41,24 @@ internal object IduCarNavVoicePolicy {
      */
     private val NAV_PREFIX = Regex(
         """^(?:(?:oye|hey|hola|idupi|por favor|disculpa|me puedes|puedes|podr[ií]as|quiero que|quiero|necesito que|te pido que|hazme el favor de)[,\s]+)*""" +
-            """(?:ll[eé]vame|lleva\s+me|llevarme|vamos|ir|""" +
+            """(?:ll[eé]vame|ll[eé]veme|ll[eé]vanos|y[eé]vame|lleva\s+me|llevarme|vamos|voy|ir|""" +
             """c[oó]mo\s+llego|c[oó]mo\s+llegar|como\s+llegar|""" +
             """navega|navegar|ruta|dir[ií]geme|gu[ií]ame|""" +
+            """d[oó]nde\s+queda|d[oó]nde\s+est[aá]|""" +
             """dame\s+indicaciones\s+para\s+ir|dame\s+indicaciones\s+para|dame\s+indicaciones|""" +
             """indicaciones\s+para\s+ir|indicaciones\s+para|indicaciones)""" +
             """(?:\s+(?:a|al|hacia|para|hasta))?\s+(.+)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * "Llévame" is often transcribed as "llame" (usted form). Only that form,
+     * and only when a place-like connector follows, becomes navigation:
+     * "llama a mamá" (tú form) still belongs to the call path.
+     */
+    private val MISHEARD_NAV_PREFIX = Regex(
+        """^(?:(?:oye|hey|hola|idupi|por favor|disculpa|me puedes|puedes|podr[ií]as|quiero que|quiero|necesito que|te pido que|hazme el favor de)[,\s]+)*""" +
+            """llame\s+(?:al|a\s+la|a)\s+(.+)$""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -67,7 +79,10 @@ internal object IduCarNavVoicePolicy {
 
     private fun originalQuery(prompt: String): String? {
         val trimmed = prompt.trim().trimStart('¿', '¡', '"', '\'', '-', ' ')
-        val match = NAV_PREFIX.find(trimmed) ?: NAV_PREFIX_EN.find(trimmed) ?: return null
+        val match = MISHEARD_NAV_PREFIX.find(trimmed)
+            ?: NAV_PREFIX.find(trimmed)
+            ?: NAV_PREFIX_EN.find(trimmed)
+            ?: return null
         return match.groupValues[1]
             .trim()
             .trimEnd('.', '!', '?', ',', ';', ' ')
@@ -91,7 +106,11 @@ internal object IduCarNavReplyPolicy {
         return "Ruta a $label: $kilometresText km, $minutes min. Abriendo Waze."
     }
 
-    fun notFound(query: String): String = "No encontré $query."
+    /**
+     * R8c: the geocoder missed, so the navigation app searches on its own.
+     * Short enough for TTS while the app opens.
+     */
+    fun searchingInWaze(query: String): String = "Buscando $query en Waze."
 
     fun routeFailed(label: String): String = "No pude calcular la ruta a $label."
 

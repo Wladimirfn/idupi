@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.Display
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -121,6 +122,32 @@ class IduCarActivity : ComponentActivity() {
 
                 override fun navigateTo(latitude: Double, longitude: Double) {
                     IduCarNativeNavigation.navigateTo(this@IduCarActivity, latitude, longitude)
+                }
+
+                override fun searchDestination(query: String) {
+                    val attempts = listOf(
+                        "waze-search" to Intent(
+                            Intent.ACTION_VIEW,
+                            IduCarNativeNavigation.wazeSearchUri(query),
+                        ).setPackage("com.waze"),
+                        "geo-search" to Intent(
+                            Intent.ACTION_VIEW,
+                            IduCarNativeNavigation.geoSearchUri(query),
+                        ),
+                    )
+                    for ((label, intent) in attempts) {
+                        val started = runCatching {
+                            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure {
+                            // Never the message: an ActivityNotFoundException can
+                            // echo the intent URI, including the destination.
+                            Log.w(TAG, "searchDestination $label failed: ${it.javaClass.simpleName}")
+                        }.isSuccess
+                        if (started) {
+                            Log.i(TAG, "searchDestination started via $label")
+                            return
+                        }
+                    }
                 }
             },
         )
@@ -239,6 +266,7 @@ class IduCarActivity : ComponentActivity() {
             intent.component?.className == IduCarActivity::class.java.name
 
     companion object {
+        private const val TAG = "IduCarActivity"
         const val EXTRA_LEARN_STEERING_KEY = "com.idupi.app.iducar.LEARN_STEERING_KEY"
         private const val CATEGORY_CAR_LAUNCHER = "android.intent.category.CAR_LAUNCHER"
         private const val AUTO_PARKED_ALIAS_CLASS = "com.idupi.app.ui.iducar.IduCarAutoParkedAlias"

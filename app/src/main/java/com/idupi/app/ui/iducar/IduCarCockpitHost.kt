@@ -97,6 +97,13 @@ internal interface IduCarPlatform {
      * background activity start.
      */
     fun navigateTo(latitude: Double, longitude: Double)
+
+    /**
+     * R8c: hands a raw destination to the navigation app's own search when
+     * the local geocoder found nothing. Also launched from the visible
+     * Activity, for the same background-start reason as [navigateTo].
+     */
+    fun searchDestination(query: String)
 }
 
 /**
@@ -1000,9 +1007,14 @@ internal class IduCarCockpitHost(
             IduCarGeocoder.search(query, origin)
         }
         if (place == null) {
-            Log.i(VOICE_LOG_TAG, "route: destination not found")
-            val answer = IduCarNavReplyPolicy.notFound(query)
+            // R8c: Waze finds places OSM lacks. Hand the raw destination to the
+            // navigation app's own search instead of stopping at "no encontré".
+            // The own-route line is skipped: there is no point to draw.
+            Log.i(VOICE_LOG_TAG, "route: destination not found; searching in the navigation app")
+            IduCarRouteSession.stop()
+            val answer = IduCarNavReplyPolicy.searchingInWaze(query)
             _statusBanner.value = answer
+            platform.searchDestination(query)
             voice.speak(answer)
             return
         }

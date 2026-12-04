@@ -237,6 +237,30 @@ works at a glance while driving.
     always meant "free-form question, PC first, then on-device".
   - Checks: 2,783 tests green (316 suites, 0 failures, 0 errors,
     0 skipped), assembleDebug green. Pending device check.
+- [ ] R8c Waze-grade destinations (owner's third DHU test, 2026-12-04,
+  branch `feat/iducar-r8c-places`):
+  - Speech matcher tolerates the usted-form mis-hearing "llame al / llame a
+    la / llame a" plus "lléveme/llevame/llévanos/lleva me/yévame/llevarme a",
+    "quiero ir a", "voy a", "vamos a", "ir a" and "dónde queda/está". The
+    tú-form call "llama a <contact>" stays out of navigation and reaches the
+    PC call path.
+  - Geocoder: on a Nominatim miss Photon now runs without `osm_tag`, so a
+    mall, a street or an address can answer. Acceptance: at least 60 % of the
+    meaningful query tokens (stopwords and numbers ignored) in name + street
+    + city, or the R8b fuzzy name rule. A query with a number prefers the
+    matching address feature over the bare street. The fused call also
+    covers misspelled cities, so a miss costs one Photon request. Settlement
+    first path unchanged.
+  - Waze search fallback: when the geocoder still misses, the raw
+    destination goes to the car app's own search instead of stopping at "No
+    encontré". `IduCarPlatform.searchDestination`: projection asks the car
+    host with a `geo:0,0?q=` NAVIGATE intent, then the Waze ul, then the
+    phone chain; phone tries the Waze ul, then `geo:0,0?q=`. The reply is
+    "Buscando <X> en Waze." and no own-route line is drawn. Attempt labels
+    are logged, never the query.
+  - Diagnostics: the `geocode miss: ...` shape line is unchanged.
+  - Checks: 2,790 tests green (316 suites, 0 failures, 0 errors,
+    0 skipped), assembleDebug green. Pending device check.
 - [ ] R7f Cancel the PC turn: a server endpoint to cancel a phone agent
   turn, plus a client call from the car cancel and the 90 s expiry.
   - Server: `POST /api/v1/phone/agent/turns/{id}/cancel` (same auth/mount as
@@ -451,4 +475,17 @@ Review the R4 design worker result on the DHU (day and night, wide and compact),
     conditional orb pulse, mini map push throttle and Leaflet animations
     off.
   - Checks: 2,767 tests green (315 suites, 0 failures, 0 errors, 0 skipped),
+    assembleDebug green.
+- 2026-12-04: R8c implemented on feat/iducar-r8c-places (worktree r8c-places),
+  pending merge and device check.
+  - Matcher: "llame al/a la/a" (usted) and the other speech variants now
+    reach the own route; "llama a mamá/Juan" (tú) and "qué hora es" stay out.
+  - Geocoder: one Photon call without `osm_tag` on a miss, token-overlap
+    acceptance with a 60 % floor, fuzzy-name priority, and matching house
+    number over the bare street. Tests cover the mall, the Angelmó street
+    address, Punta Arenas and a no-overlap fixture.
+  - Fallback: a still-missing destination goes to the car navigation app's
+    own search through IduCarPlatform.searchDestination; the reply is
+    "Buscando <X> en Waze." and the mini-map route line is skipped.
+  - Checks: 2,790 tests green (316 suites, 0 failures, 0 errors, 0 skipped),
     assembleDebug green.
