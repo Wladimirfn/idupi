@@ -209,6 +209,15 @@ internal fun IduCarAutoHome(
                 if (stageRenderer != null) {
                     stageRenderer(health, speed?.value)
                 }
+                // R7b: rally arrow while Waze, Google Maps or the own route
+                // has a reading. TopStart keeps it clear of the voice dock.
+                IduCarRallyArrow(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(if (compactWidth || compactHeight) 12.dp else 16.dp),
+                    palette = palette,
+                    compact = compactWidth || compactHeight,
+                )
                 VoiceDock(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
