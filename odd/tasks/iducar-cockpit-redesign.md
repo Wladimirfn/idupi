@@ -112,6 +112,20 @@ works at a glance while driving.
   - Silver was tuned on the DHU (0.80 base, 0.72 metallic, 0.30 roughness).
   - Checks: 2,520 tests green, release build, DHU screenshot.
 
+## Parallel plan (owner asked for several workers that do not collide)
+
+- Each worker has its own git worktree and branch, cut from dc8b3fc, under
+  `IDUPI-worktrees/`:
+  - work-1: R2 and R3, on feat/iducar-r23-topbar;
+  - work-2: R5, on feat/iducar-r5-drive (renderer package only);
+  - work-3: R6, on feat/iducar-r6-minimap (new files plus the mapContent
+    wiring only).
+- Workers never install on the phone or use the DHU. There is one phone with
+  one package, so I merge each branch into feat/iducar-projection one at a time
+  and verify each on the device.
+- R4 (the visual pass touches everything) and R7 (needs a route-source
+  decision) run after the merges.
+
 ## Next step
 
-R1 paint colour picker.
+Wait for the three workers, then merge and verify one by one: R6, R2/R3, R5.
