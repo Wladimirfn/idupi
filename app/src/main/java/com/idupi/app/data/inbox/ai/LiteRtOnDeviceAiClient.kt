@@ -114,6 +114,7 @@ internal class LiteRtOnDeviceAiClient(
         compactedSummary: String? = null,
         memoryContext: String? = null,
         allowDeviceActions: Boolean = true,
+        extraSystemInstruction: String? = null,
     ): String? {
         if (!modelFile.isFile || userPrompt.isBlank()) return null
 
@@ -127,7 +128,10 @@ internal class LiteRtOnDeviceAiClient(
             // Security boundary: omit prior turns & compacted summaries in action mode
             // so untrusted alert-Q&A answers from earlier turns can never indirectly
             // trigger allowlisted device actions on a subsequent turn.
-            systemInstruction = OFFLINE_CHAT_SYSTEM_INSTRUCTION
+            systemInstruction = withExtraInstruction(
+                OFFLINE_CHAT_SYSTEM_INSTRUCTION,
+                extraSystemInstruction,
+            )
             prompt = OnDeviceSummaryPolicy.buildOfflineChatPrompt(
                 userPrompt = userPrompt,
                 recentAlertsContext = null,
@@ -140,11 +144,14 @@ internal class LiteRtOnDeviceAiClient(
         } else {
             // Keep chronology strictly ordered: System (clock + memory + older compacted
             // summary) -> recent verbatim conversationHistory -> current user prompt.
-            systemInstruction = OnDeviceSummaryPolicy.buildOfflineSystemContext(
-                baseInstruction = OFFLINE_CONVERSATION_SYSTEM_INSTRUCTION,
-                nowLabel = nowLabel,
-                memoryContext = memoryContext,
-                compactedSummary = compactedSummary,
+            systemInstruction = withExtraInstruction(
+                OnDeviceSummaryPolicy.buildOfflineSystemContext(
+                    baseInstruction = OFFLINE_CONVERSATION_SYSTEM_INSTRUCTION,
+                    nowLabel = nowLabel,
+                    memoryContext = memoryContext,
+                    compactedSummary = compactedSummary,
+                ),
+                extraSystemInstruction,
             )
             prompt = OnDeviceSummaryPolicy.buildConversationalOfflinePrompt(
                 userPrompt = userPrompt,
@@ -172,6 +179,12 @@ internal class LiteRtOnDeviceAiClient(
             topK = if (useActionMode) 20 else 40,
         ) ?: return null
         return OnDeviceSummaryPolicy.sanitizeOfflineReply(raw)
+    }
+
+    /** Appends the car route directive (or any caller line) to the base system text. */
+    private fun withExtraInstruction(base: String, extra: String?): String {
+        val line = extra?.trim().orEmpty()
+        return if (line.isEmpty()) base else "$base\n$line"
     }
 
     private suspend fun generateText(
@@ -267,8 +280,13 @@ internal class LiteRtOnDeviceAiClient(
             maxOutputTokens = maxOutputTokens,
         )
         if (conversation != null) {
-            return conversation.use { session ->
-                trimAtStopToken(collectWithCallback(session, cleanPrompt))
+            return try {
+                trimAtStopToken(collectWithCallback(conversation, cleanPrompt))
+            } finally {
+                // collectWithCallback already joined cancelProcess() and waited
+                // out the native terminal callback, so this close cannot race
+                // the callback thread anymore.
+                runCatching { conversation.close() }
             }
         }
 
@@ -279,8 +297,12 @@ internal class LiteRtOnDeviceAiClient(
             disableThinking = preset.disableThinking,
             historyTurns = cleanHistory,
         )
-        return engine.createSession(SessionConfig(samplerConfig = sampler)).use { session ->
+        val session = engine.createSession(SessionConfig(samplerConfig = sampler))
+        return try {
             trimAtStopToken(collectWithSession(session, rawSessionPrompt, maxOutputTokens))
+        } finally {
+            // Same ordering guarantee as the Conversation branch above.
+            runCatching { session.close() }
         }
     }
 
@@ -394,6 +416,7 @@ internal class LiteRtOnDeviceAiClient(
         conversationSession: Conversation,
         prompt: String,
     ): String {
+        val gate = LiteRtCloseGate()
         val cancelJobRef = AtomicReference<Job?>(null)
         return try {
             suspendCancellableCoroutine { continuation ->
@@ -402,13 +425,14 @@ internal class LiteRtOnDeviceAiClient(
                 val finished = AtomicBoolean(false)
 
                 continuation.invokeOnCancellation {
+                    gate.requestCancel()
                     finished.set(true)
                     scheduleNativeCancel(cancelJobRef) { conversationSession.cancelProcess() }
                 }
 
                 val callback = object : MessageCallback {
                     override fun onMessage(message: Message) {
-                        if (finished.get()) return
+                        if (!gate.callbacksAllowed() || finished.get()) return
                         val chunk = runCatching { message.toString() }.getOrDefault("")
                         if (chunk.isNotEmpty()) {
                             synchronized(outputLock) {
@@ -418,6 +442,8 @@ internal class LiteRtOnDeviceAiClient(
                     }
 
                     override fun onDone() {
+                        gate.onTerminalCallback()
+                        if (!gate.callbacksAllowed()) return
                         if (!finished.compareAndSet(false, true)) return
                         val text = synchronized(outputLock) { output.toString() }
                         if (continuation.isActive) {
@@ -426,6 +452,8 @@ internal class LiteRtOnDeviceAiClient(
                     }
 
                     override fun onError(throwable: Throwable) {
+                        gate.onTerminalCallback()
+                        if (!gate.callbacksAllowed()) return
                         if (!finished.compareAndSet(false, true)) return
                         if (continuation.isActive) {
                             continuation.resumeWithException(throwable)
@@ -443,7 +471,7 @@ internal class LiteRtOnDeviceAiClient(
             }
         } finally {
             withContext(NonCancellable) {
-                cancelJobRef.get()?.join()
+                settleNativeCall(cancelJobRef, gate)
             }
         }
     }
@@ -453,6 +481,7 @@ internal class LiteRtOnDeviceAiClient(
         rawPrompt: String,
         maxOutputTokens: Int,
     ): String {
+        val gate = LiteRtCloseGate()
         val cancelJobRef = AtomicReference<Job?>(null)
         return try {
             suspendCancellableCoroutine { continuation ->
@@ -463,13 +492,16 @@ internal class LiteRtOnDeviceAiClient(
                 val maxChars = (maxOutputTokens * SESSION_CHARS_PER_TOKEN).coerceAtLeast(MIN_SESSION_MAX_CHARS)
 
                 continuation.invokeOnCancellation {
+                    gate.requestCancel()
                     finished.set(true)
                     scheduleNativeCancel(cancelJobRef) { session.cancelProcess() }
                 }
 
                 val callback = object : ResponseCallback {
                     override fun onNext(response: String) {
-                        if (finished.get() || earlyStopRequested.get() || response.isEmpty()) return
+                        if (!gate.callbacksAllowed() || finished.get() || earlyStopRequested.get() || response.isEmpty()) {
+                            return
+                        }
                         val shouldStop = synchronized(outputLock) {
                             output.append(response)
                             STOP_TOKENS.any { output.indexOf(it) >= 0 } || output.length >= maxChars
@@ -484,6 +516,8 @@ internal class LiteRtOnDeviceAiClient(
                     }
 
                     override fun onDone() {
+                        gate.onTerminalCallback()
+                        if (!gate.callbacksAllowed()) return
                         if (!finished.compareAndSet(false, true)) return
                         val text = synchronized(outputLock) { output.toString() }
                         if (continuation.isActive) {
@@ -492,6 +526,8 @@ internal class LiteRtOnDeviceAiClient(
                     }
 
                     override fun onError(throwable: Throwable) {
+                        gate.onTerminalCallback()
+                        if (!gate.callbacksAllowed()) return
                         if (!finished.compareAndSet(false, true)) return
                         val collected = synchronized(outputLock) { output.toString() }
                         if (continuation.isActive) {
@@ -513,12 +549,34 @@ internal class LiteRtOnDeviceAiClient(
                 }
             }
         } finally {
-            // Guarantee any async cancelProcess() completes before Session.use() closes
-            // the native handle (prevents use-after-free between cancelProcess and nativeDeleteSession).
+            // Guarantee any async cancelProcess() completes and the native
+            // callback reaches onDone/onError (or the bounded grace expires)
+            // before Session.close() deletes the handle.
             withContext(NonCancellable) {
-                cancelJobRef.get()?.join()
+                settleNativeCall(cancelJobRef, gate)
             }
         }
+    }
+
+    /**
+     * Joins the async `cancelProcess()` and gives the native callback a bounded
+     * grace to reach `onDone`/`onError` before the caller closes the handle.
+     * Runs under [NonCancellable] so a cancelled coroutine never skips it.
+     */
+    private suspend fun settleNativeCall(
+        cancelJobRef: AtomicReference<Job?>,
+        gate: LiteRtCloseGate,
+    ) {
+        val cancelJob = cancelJobRef.get()
+        cancelJob?.join()
+        if (cancelJob != null && !gate.awaitTerminal(LiteRtCloseGate.DEFAULT_TIMEOUT_MS)) {
+            Log.w(
+                TAG,
+                "LiteRT-LM native callback still silent ${LiteRtCloseGate.DEFAULT_TIMEOUT_MS}ms " +
+                    "after cancel; closing the handle anyway",
+            )
+        }
+        gate.markClosed()
     }
 
     suspend fun unload() = withContext(Dispatchers.IO) {
