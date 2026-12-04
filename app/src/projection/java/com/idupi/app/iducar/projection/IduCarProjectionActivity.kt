@@ -45,6 +45,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.google.android.apps.auto.sdk.CarActivity
 import com.idupi.app.MainActivity
+import com.idupi.app.data.vehicle.IduCarDriveLogRecorder
 import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarNativeNavigation
@@ -94,6 +95,7 @@ class IduCarProjectionActivity :
     private var host: IduCarCockpitHost? = null
     private var projectionScope: CoroutineScope? = null
     private var sensors: IduCarProjectionSensors? = null
+    private var driveLog: IduCarDriveLogRecorder? = null
 
     override val lifecycle: Lifecycle
         get() = lifecycleRegistry
@@ -124,6 +126,13 @@ class IduCarProjectionActivity :
         c()?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         hideCarChrome()
+
+        // R9d: the phone's logcat ring can evict a whole drive. Keep our own
+        // content-free lines while the projection runs; start before the host
+        // so startup failures are recorded too.
+        driveLog = runCatching { IduCarDriveLogRecorder(this).also { it.start() } }
+            .onFailure { Log.w(TAG, "drive log recorder failed to start: ${it.javaClass.simpleName}") }
+            .getOrNull()
 
         val scope = createGuardedScope()
         projectionScope = scope
@@ -428,6 +437,11 @@ class IduCarProjectionActivity :
         host = null
         projectionScope?.cancel()
         projectionScope = null
+        // R9d: stop the logcat child before the activity goes away, so no
+        // orphan reader process survives the projection.
+        runCatching { driveLog?.stop() }
+            .onFailure { Log.w(TAG, "drive log recorder failed to stop", it) }
+        driveLog = null
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         store.clear()
         super.onDestroy()
