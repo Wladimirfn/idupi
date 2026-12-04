@@ -290,6 +290,9 @@ internal fun IduCarCockpitScreen(
     onSelectTab: (CockpitTab) -> Unit,
     onVoiceOrbClick: () -> Unit,
     onOrbCancel: () -> Unit,
+    onTypedPrompt: (String) -> Unit,
+    placeOptions: List<IduCarPlaceOption>,
+    onPlaceOptionSelected: (Int) -> Unit,
     onToggleOnDeviceAi: (Boolean) -> Unit,
     onReadSummary: () -> Unit,
     onToggleRecorder: () -> Unit,
@@ -560,6 +563,9 @@ internal fun IduCarCockpitScreen(
                                         onSelectTab = onSelectTab,
                                         onOrbClick = onVoiceOrbClick,
                                         onOrbCancel = onOrbCancel,
+                                        onTypedPrompt = onTypedPrompt,
+                                        placeOptions = placeOptions,
+                                        onPlaceOptionSelected = onPlaceOptionSelected,
                                     )
                                 } else {
                                     Row(

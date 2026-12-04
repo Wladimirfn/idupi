@@ -780,6 +780,16 @@ internal class IduCarCockpitHost(
         voice.stopSpeaking()
     }
 
+    /**
+     * R9b: a typed prompt enters exactly the same dispatch as a recognized
+     * spoken prompt, so nav phrases, commands, media and the PC assistant keep
+     * one route. Blank input is ignored.
+     */
+    fun submitTypedPrompt(raw: String) {
+        val prompt = IduCarHomeLayout.typedPrompt(raw) ?: return
+        runAction("escribir al asistente") { dispatchAssistantPrompt(prompt) }
+    }
+
     fun requestVoiceReply(group: CarAlertGroup) {
         requestVoiceCapture(
             PendingVoiceReply(
@@ -1541,6 +1551,7 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     val webMediaState by host.webMediaState.collectAsState()
     val pendingWebUrl by host.pendingWebUrl.collectAsState()
     val currentWebApp by host.currentWebApp.collectAsState()
+    val placeOptions by host.placeOptions.collectAsState()
     val webApps = remember(garage.iduCarConfig.customWebApps) {
         IduCarWebApps.all(garage.iduCarConfig.customWebApps)
     }
@@ -1611,6 +1622,11 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
             host.runAction("cancelar voz") {
                 host.cancelActiveRequest(IduCarVoiceCancelReason.SWIPE)
             }
+        },
+        onTypedPrompt = { text -> host.submitTypedPrompt(text) },
+        placeOptions = placeOptions,
+        onPlaceOptionSelected = { index ->
+            host.runAction("elegir destino") { host.choosePlaceOption(index) }
         },
         onDeviceAiEnabled = inboxSettings.onDeviceOfflineAiEnabled,
         onToggleOnDeviceAi = { enabled ->

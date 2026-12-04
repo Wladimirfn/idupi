@@ -326,6 +326,31 @@ works at a glance while driving.
   - When a destination is asked, the candidate places slide out from the
     map pile's side, the way Waze or Google Maps show them; tapping one
     reroutes.
+  - Implemented on feat/iducar-r9b-layout (worktree r9b-layout).
+    - Three equal-width piles in one Column: speed 72 dp, map 124 dp and
+      alerts 64 dp at 800x400 (home height 308 dp, 16 dp gaps, 16 dp bottom
+      inset). At 533x320: speed 72, map 86, alerts 64, 8 dp gap/inset.
+      The alerts pile copies the dock's 64 dp resting height and its bottom
+      inset, so top and bottom edges match; it no longer gets the old extra
+      spacer gap. The map beats the old 84 dp mini map.
+    - Speed pile shows only the big speed plus "km/h" and
+      "Kilometraje 24.532 km". Alerts pile shows the alert count and
+      "Mantención: al día"; tapping anywhere on it opens CockpitTab.DETAIL.
+    - Candidate panel: slides plus fades 200 ms from the map pile's left
+      edge over the stage (finite animation), max 3 rows of 48 dp, label and
+      detail ellipsized, distance right, first row highlighted, original
+      index passed to onPlaceOptionSelected. Preview with 3 options.
+    - Voice dock typing: 48 dp keyboard button with contentDescription
+      "Escribir al asistente", single-line field with "Escribe al asistente",
+      Send IME action and "Enviar"; blank input is ignored and a submit
+      closes the field. The host routes the typed text through the same
+      dispatchAssistantPrompt as a recognized spoken prompt.
+    - New IduCarAutoHome params with defaults (placeOptions,
+      onPlaceOptionSelected, onTypedPrompt) and IduCarPlaceOption in its own
+      file. The host candidate source is left to the parallel place branch;
+      this branch only renders the supplied list.
+    - Checks: 2,799 tests (317 suites, 0 failures, 0 errors, 0 skipped),
+      assembleRelease green. Pending DHU/phone screenshots.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.

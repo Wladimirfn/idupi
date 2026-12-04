@@ -1,14 +1,18 @@
 package com.idupi.app.ui.iducar
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -19,19 +23,19 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,14 +50,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -75,6 +84,7 @@ import com.idupi.app.ui.iducar.model.IduCarModelView
 import com.idupi.app.ui.iducar.model.IduCarStageDrag
 import com.idupi.app.ui.iducar.model.iduCarStageDrag
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 /**
  * A3 "Mi Auto" home for the projected cockpit. The car is the hero; the voice
@@ -111,6 +121,9 @@ internal fun IduCarAutoHome(
     modelPaint: IduCarPaint = IduCarPaint.SILVER,
     modelRenderer: (@Composable (IduCarCarHealth, Float?) -> Unit)? = null,
     mapContent: (@Composable () -> Unit)? = null,
+    placeOptions: List<IduCarPlaceOption> = emptyList(),
+    onPlaceOptionSelected: (Int) -> Unit = {},
+    onTypedPrompt: (String) -> Unit = {},
     onSelectTab: (CockpitTab) -> Unit,
     onOrbClick: () -> Unit,
     onOrbCancel: () -> Unit = onOrbClick,
@@ -167,6 +180,7 @@ internal fun IduCarAutoHome(
     )
     val speedChip = IduCarHomeStatus.speed(input)
     val chips = IduCarHomeStatus.chips(input)
+    val odometerChip = chips.firstOrNull { it.id == "km" }
     // R8b: the stage owns one drag detector for the parked car. The model view
     // publishes its renderer here, and the dock's top edge keeps the dock's own
     // swipe working.
@@ -195,8 +209,14 @@ internal fun IduCarAutoHome(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val compactWidth = maxWidth < 680.dp
         val compactHeight = maxHeight < 360.dp
+        val compact = compactWidth || compactHeight
         val gap = if (compactWidth) 8.dp else 16.dp
-        val maxChips = if (compactWidth) 3 else 4
+        val rightColumnWidth = if (compactWidth) 176.dp else 232.dp
+        val piles = IduCarHomeLayout.pileHeights(
+            homeHeightDp = maxHeight.value.roundToInt(),
+            gapDp = gap.value.roundToInt(),
+            compact = compact,
+        )
         val stageShape = RoundedCornerShape(IduCarTokens.stageRadius)
         Row(
             modifier = Modifier.fillMaxSize(),
@@ -250,6 +270,7 @@ internal fun IduCarAutoHome(
                     replyTarget = replyTarget,
                     onOrbClick = onOrbClick,
                     onOrbCancel = onOrbCancel,
+                    onTypedPrompt = onTypedPrompt,
                 )
                 if (!modelCredit.isNullOrBlank() && stageRenderer != null) {
                     Text(
@@ -273,105 +294,91 @@ internal fun IduCarAutoHome(
 
             Column(
                 modifier = Modifier
-                    .width(if (compactWidth) 176.dp else 232.dp)
-                    .fillMaxHeight(),
+                    .width(rightColumnWidth)
+                    .fillMaxHeight()
+                    // The dock sits [gap] above the stage bottom. The matching
+                    // bottom padding puts the alerts pile on that same line
+                    // without spending an extra spacedBy gap on a spacer.
+                    .padding(bottom = gap),
                 verticalArrangement = Arrangement.spacedBy(gap),
             ) {
-                StatusPanel(
-                    modifier = Modifier.weight(0.72f).fillMaxWidth(),
+                SpeedPanel(
+                    modifier = Modifier.height(piles.speedDp.dp).fillMaxWidth(),
                     palette = palette,
-                    speed = speed?.value,
                     speedChip = speedChip,
-                    chips = chips.take(maxChips),
-                    compact = compactHeight || compactWidth,
-                    onAlerts = { onSelectTab(CockpitTab.ALERTS) },
-                    onDetail = { onSelectTab(CockpitTab.DETAIL) },
+                    odometerChip = odometerChip,
+                    compact = compact,
                 )
                 MapPanel(
-                    modifier = Modifier.weight(0.28f).fillMaxWidth(),
+                    modifier = Modifier.height(piles.mapDp.dp).fillMaxWidth(),
                     palette = palette,
                     content = mapContent,
                 )
+                HomeAlertsPile(
+                    modifier = Modifier.height(piles.alertsDp.dp).fillMaxWidth(),
+                    palette = palette,
+                    alertsChip = chips.firstOrNull { it.id == "alerts" },
+                    maintenanceChip = when {
+                        vehicle != null -> IduCarHomeStatus.maintenanceChip(vehicle, records, todayIso)
+                            ?: noMaintenanceChip()
+                        else -> noMaintenanceChip()
+                    },
+                    compact = compact,
+                    onDetail = { onSelectTab(CockpitTab.DETAIL) },
+                )
             }
+        }
+
+        // A result list grows from the map pile's left edge, above the dock.
+        // Its AnimatedVisibility is finite: no idle animation or frame loop.
+        AnimatedVisibility(
+            visible = placeOptions.isNotEmpty(),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(
+                    end = rightColumnWidth + gap + 8.dp,
+                    bottom = (piles.alertsDp + piles.bottomInsetDp + gap.value.roundToInt()).dp,
+                )
+                .width(if (compactWidth) 200.dp else 248.dp),
+            enter = slideInHorizontally(
+                animationSpec = tween(durationMillis = 200),
+                initialOffsetX = { it },
+            ) + fadeIn(animationSpec = tween(durationMillis = 200)),
+            exit = slideOutHorizontally(
+                animationSpec = tween(durationMillis = 200),
+                targetOffsetX = { it },
+            ) + fadeOut(animationSpec = tween(durationMillis = 200)),
+        ) {
+            PlaceOptionsPanel(
+                options = placeOptions,
+                palette = palette,
+                onSelected = onPlaceOptionSelected,
+            )
         }
     }
 }
 
 @Composable
-private fun StatusPanel(
+private fun SpeedPanel(
     modifier: Modifier,
     palette: CockpitPalette,
-    speed: Float?,
     speedChip: IduCarHomeChip,
-    chips: List<IduCarHomeChip>,
+    odometerChip: IduCarHomeChip?,
     compact: Boolean,
-    onAlerts: () -> Unit,
-    onDetail: () -> Unit,
 ) {
     val shape = RoundedCornerShape(IduCarTokens.largeRadius)
     Column(
         modifier = modifier
             .clip(shape)
             .background(palette.surface)
-            .padding(horizontal = if (compact) 12.dp else 16.dp),
-    ) {
-        HomeSpeedReadout(
-            speed = speed,
-            speedChip = speedChip,
-            palette = palette,
-            compact = compact,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        HorizontalDivider(color = palette.border.copy(alpha = 0.65f))
-        chips.forEach { chip ->
-            HomeChipRow(
-                chip = chip,
-                palette = palette,
-                compact = compact,
-                onClick = if (chip.id == "alerts") onAlerts else null,
-            )
-            HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
-        }
-        Spacer(modifier = Modifier.weight(1f))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(if (compact) 40.dp else 44.dp)
-                .clip(CircleShape)
-                .background(palette.surfaceElevated)
-                .clickable(onClick = onDetail),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Text(
-                text = "Ver detalle",
-                color = palette.textPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-        Spacer(modifier = Modifier.height(if (compact) 4.dp else 8.dp))
-    }
-}
-
-@Composable
-private fun HomeSpeedReadout(
-    speed: Float?,
-    speedChip: IduCarHomeChip,
-    palette: CockpitPalette,
-    compact: Boolean,
-    modifier: Modifier,
-) {
-    val display = speed?.takeUnless { it.isNaN() }?.toInt()?.toString() ?: "—"
-    Column(
-        modifier = modifier,
+            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
-                text = display,
+                text = speedChip.value,
                 color = palette.textPrimary,
-                fontSize = if (compact) 40.sp else 48.sp,
+                fontSize = if (compact) 38.sp else 44.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
             )
@@ -383,20 +390,9 @@ private fun HomeSpeedReadout(
                 maxLines = 1,
                 modifier = Modifier.padding(bottom = 6.dp),
             )
-            Spacer(modifier = Modifier.weight(1f))
-            if (speedChip.tag != null) {
-                Text(
-                    text = speedChip.tag,
-                    color = palette.accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    modifier = Modifier.padding(bottom = 6.dp),
-                )
-            }
         }
         Text(
-            text = speedChip.hint ?: "Velocidad",
+            text = odometerChip?.let { "${it.label} ${it.value}" } ?: "Kilometraje —",
             color = palette.textSecondary,
             fontSize = 11.sp,
             maxLines = 1,
@@ -429,6 +425,160 @@ private fun MapPanel(
     }
 }
 
+/**
+ * R9b: the bottom pile. It shows only the alerts count and the maintenance
+ * status, and the whole pile keeps the old "Ver detalle" action. Its height
+ * comes from [IduCarHomeLayout.pileHeights] so it matches the voice dock.
+ */
+@Composable
+private fun HomeAlertsPile(
+    modifier: Modifier,
+    palette: CockpitPalette,
+    alertsChip: IduCarHomeChip?,
+    maintenanceChip: IduCarHomeChip,
+    compact: Boolean,
+    onDetail: () -> Unit,
+) {
+    val shape = RoundedCornerShape(IduCarTokens.largeRadius)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(palette.surface)
+            .clickable(onClick = onDetail)
+            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Alertas",
+                color = palette.textSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = alertsChip?.value ?: "0",
+                color = chipToneColor(alertsChip?.tone, palette),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "${maintenanceChip.label}:",
+                color = palette.textSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = maintenanceChip.value,
+                color = chipToneColor(maintenanceChip.tone, palette),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private fun noMaintenanceChip(): IduCarHomeChip = IduCarHomeChip(
+    id = "maintenance",
+    label = "Mantención",
+    value = "Sin datos",
+    tone = IduCarChipTone.NEUTRAL,
+)
+
+private fun chipToneColor(tone: IduCarChipTone?, palette: CockpitPalette): Color = when (tone) {
+    IduCarChipTone.OK -> palette.success
+    IduCarChipTone.WARN -> palette.warning
+    IduCarChipTone.DANGER -> palette.danger
+    IduCarChipTone.ACCENT -> palette.accent
+    IduCarChipTone.NEUTRAL, null -> palette.textPrimary
+}
+
+/**
+ * R9b: destination candidates slide out of the map pile's left edge. Up to
+ * three rows, 48 dp minimum, with the first candidate highlighted. The panel
+ * is finite: its [AnimatedVisibility] owner runs a 200 ms slide plus fade and
+ * never loops, so the parked idle rule still holds.
+ */
+@Composable
+private fun PlaceOptionsPanel(
+    options: List<IduCarPlaceOption>,
+    palette: CockpitPalette,
+    onSelected: (Int) -> Unit,
+) {
+    val shape = RoundedCornerShape(IduCarTokens.largeRadius)
+    val rowShape = RoundedCornerShape(IduCarTokens.mediumRadius)
+    Column(
+        modifier = Modifier
+            .clip(shape)
+            .background(palette.surfaceElevated)
+            .border(1.dp, palette.border, shape)
+            .padding(4.dp),
+    ) {
+        IduCarHomeLayout.visiblePlaceOptions(options).forEachIndexed { index, option ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(rowShape)
+                    .background(
+                        if (index == 0) {
+                            palette.accent.copy(alpha = 0.16f)
+                        } else {
+                            Color.Transparent
+                        },
+                    )
+                    .then(
+                        if (index == 0) {
+                            Modifier.border(1.dp, palette.accent.copy(alpha = 0.55f), rowShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clickable { onSelected(index) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = option.label,
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (option.detail.isNotBlank()) {
+                        Text(
+                            text = option.detail,
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                option.distanceText?.let { distance ->
+                    Text(
+                        text = distance,
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun VoiceDock(
     modifier: Modifier,
@@ -440,8 +590,26 @@ private fun VoiceDock(
     replyTarget: PendingVoiceReply?,
     onOrbClick: () -> Unit,
     onOrbCancel: () -> Unit,
+    onTypedPrompt: (String) -> Unit,
 ) {
     var cancelDragActive by remember { mutableStateOf(false) }
+    // R9b: typing swaps the transcript for one single-line field. The state
+    // lives here so the keyboard button, the field and the send action stay
+    // together and the dock still owns the swipe-to-cancel gesture.
+    var typing by remember { mutableStateOf(false) }
+    var typedText by remember { mutableStateOf("") }
+    val typedFocus = remember { FocusRequester() }
+    LaunchedEffect(typing) {
+        if (typing) runCatching { typedFocus.requestFocus() }
+    }
+    val submitTyped = {
+        val prompt = IduCarHomeLayout.typedPrompt(typedText)
+        if (prompt != null) {
+            onTypedPrompt(prompt)
+            typedText = ""
+            typing = false
+        }
+    }
     val cancelHintVisible = cancelDragActive &&
         (voiceState == CockpitVoiceState.THINKING || voiceState == CockpitVoiceState.LISTENING)
     val orbColor = when {
@@ -502,14 +670,87 @@ private fun VoiceDock(
                     modifier = Modifier.size(26.dp),
                 )
             }
-            Text(
-                text = caption,
-                color = palette.textPrimary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            if (typing) {
+                BasicTextField(
+                    value = typedText,
+                    onValueChange = { typedText = it },
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(typedFocus)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.surfaceElevated)
+                        .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    singleLine = true,
+                    textStyle = TextStyle(color = palette.textPrimary, fontSize = 13.sp),
+                    cursorBrush = SolidColor(palette.accent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitTyped() }),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (typedText.isEmpty()) {
+                                Text(
+                                    text = "Escribe al asistente",
+                                    color = palette.textSecondary,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+                Box(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.accent)
+                        .clickable { submitTyped() }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Send,
+                            contentDescription = "Enviar",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Enviar",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = caption,
+                    color = palette.textPrimary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable { typing = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Keyboard,
+                        contentDescription = "Escribir al asistente",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
         }
         if (cancelHintVisible) {
             Text(
@@ -521,59 +762,41 @@ private fun VoiceDock(
     }
 }
 
+// --- Previews ---------------------------------------------------------------
+
+@Preview(name = "Place options day", widthDp = 280, heightDp = 200, showBackground = true)
 @Composable
-private fun HomeChipRow(
-    chip: IduCarHomeChip,
-    palette: CockpitPalette,
-    compact: Boolean,
-    onClick: (() -> Unit)?,
-) {
-    val tone = when (chip.tone) {
-        IduCarChipTone.NEUTRAL -> palette.textPrimary
-        IduCarChipTone.OK -> palette.success
-        IduCarChipTone.WARN -> palette.warning
-        IduCarChipTone.DANGER -> palette.danger
-        IduCarChipTone.ACCENT -> palette.accent
-    }
-    val valueColor = tone
-    Row(
+private fun PlaceOptionsPanelPreview() {
+    val palette = cockpitPalette(nightMode = false)
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            // Only tappable rows need the full touch target; read-only rows stay
-            // short so every row and "Ver detalle" fit the panel at 800x480.
-            .height(if (onClick != null) 44.dp else if (compact) 30.dp else 34.dp)
-            .then(if (onClick != null) Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .fillMaxSize()
+            .background(palette.bg)
+            .padding(12.dp),
     ) {
-        Text(
-            text = chip.label,
-            color = palette.textSecondary,
-            fontSize = 11.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+        PlaceOptionsPanel(
+            options = listOf(
+                IduCarPlaceOption(
+                    label = "Costanera Center",
+                    detail = "Av. Andrés Bello 2425, Providencia",
+                    distanceText = "4,2 km",
+                ),
+                IduCarPlaceOption(
+                    label = "Punta Arenas",
+                    detail = "Magallanes, Chile",
+                    distanceText = "2.180 km",
+                ),
+                IduCarPlaceOption(
+                    label = "Aeropuerto Carriel Sur",
+                    detail = "Concepción",
+                    distanceText = null,
+                ),
+            ),
+            palette = palette,
+            onSelected = {},
         )
-        Text(
-            text = chip.value,
-            color = valueColor,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
-        if (chip.tag != null) {
-            Text(
-                text = " ${chip.tag}",
-                color = palette.accentSecondary,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
-        }
     }
 }
-
-// --- Previews ---------------------------------------------------------------
 
 @Preview(name = "Home night 800x480 with model", widthDp = 800, heightDp = 480, showBackground = true)
 @Composable
