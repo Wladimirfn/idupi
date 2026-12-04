@@ -21,6 +21,7 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,9 +65,10 @@ import kotlinx.coroutines.delay
  * JavaScript into the already loaded page, and keeps the map view-only while
  * the car moves.
  *
- * The map is only interactive while parked. While moving, a transparent layer
- * takes every tap and opens the native map app, so the WebView never sees a
- * gesture that could pan it.
+ * R9d: any tap on the map pile opens the navigation app, exactly like
+ * "Abrir mapa". A transparent layer takes every gesture, so the WebView never
+ * sees a pan, parked or moving; the permission and hint cards stay above it
+ * and keep their own taps.
  *
  * Lifecycle: the WebView is destroyed on dispose (projected display going
  * away), and location updates are removed at the same time.
@@ -83,6 +85,8 @@ internal fun IduCarMiniMap(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    // R9d: the whole map is one tap target; no ripple across the map tile.
+    val mapTapInteraction = remember { MutableInteractionSource() }
 
     var fineGranted by remember { mutableStateOf(hasPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)) }
     var coarseGranted by remember { mutableStateOf(hasPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)) }
@@ -128,6 +132,19 @@ internal fun IduCarMiniMap(
                 nightMode = nightMode,
                 interactive = interactive,
             )
+            // R9d: any tap on the map pile opens the navigation app, exactly
+            // like "Abrir mapa". The WebView never keeps a parked pan: the
+            // transparent layer takes every gesture, and the cards and chips
+            // below stay above it so their own taps still work.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = mapTapInteraction,
+                        indication = null,
+                        onClick = onOpenNavigation,
+                    ),
+            )
         }
 
         when (access) {
@@ -149,12 +166,7 @@ internal fun IduCarMiniMap(
 
         if (access != IduCarMiniMapAccess.MISSING) {
             if (moving) {
-                // View-only safety net: tap anywhere opens the native map.
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(onClick = onOpenNavigation),
-                )
+                // View-only safety net: the hint repeats what the tap does.
                 MapChip(
                     modifier = Modifier
                         .align(Alignment.BottomStart)

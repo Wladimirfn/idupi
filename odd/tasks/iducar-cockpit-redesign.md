@@ -450,6 +450,42 @@ works at a glance while driving.
     con: <suggested reply>?"; "recomendado" sends the suggestion; "respondo
     yo" asks "¿Qué quieres decir?", dictates, cleans grammar with the AI,
     then confirms "¿Envío: <text>? Sí o no" and sends only on yes.
+  - Implemented on feat/iducar-r9d-drive (worktree r9d-drive), pending DHU
+    and phone check:
+    - Drive log: `IduCarDriveLogRecorder` runs one `logcat -v time
+      --pid=<own pid>` with every IduCar* tag found in the code
+      (IduCarVoice, IduCarProjection, IduCarCockpit, IduCarActivity,
+      IduCarBridge*, IduCarConsent, IduCarDriveLog, IduCarHeardAlerts,
+      IduCarLauncher, IduCarMiniMap, IduCarModel, IduCarNav,
+      IduCarNavRecorder, IduCarRender, IduCarSensors, IduCarTypePrompt,
+      IduCarWebAccount) plus `*:S`, while the projection activity lives.
+      Lines stream on a background thread into
+      `<external files>/logs/iducar-drive.log`, rotating at 1 MiB and
+      keeping one `.1` backup; the size decision is a pure, unit-tested
+      object. The activity stops and joins the reader in `onDestroy`, so no
+      logcat child survives the projection. The recorded lines stay
+      content-free: no words, destinations or keys are added.
+      adb pull:
+      `/sdcard/Android/data/com.idupi.app/files/logs/iducar-drive.log`.
+    - Addresses with a house number: a 1-5 digit token after the street
+      words ("presidente ibañez 2191") or a "número"/"#"/"N° 2191" marker is
+      detected as a house number. The OSM chain then makes one structured
+      Nominatim request (`street=<number> <street>`, `city` from the query
+      when known, `countrycodes=cl`, `addressdetails=1`) plus one Photon
+      request, and accepts only an addresstype house/building or a matching
+      housenumber. Without a house-level result the search answers
+      `address-miss`, so `runOwnRoute` hands the full original text to
+      `searchDestination` and Waze searches the real address instead of
+      returning a street centroid or a neighbourhood. "11 de septiembre"
+      stays a street name, and Google Places still answers first when a key
+      works.
+    - Mini map: a transparent full-surface tap layer in `IduCarMiniMap`
+      calls the same `onOpenNavigation` as "Abrir mapa" while parked or
+      moving. The permission and hint cards and the place-options panel
+      stay above it so their own taps still select; the R8 stage drag is
+      untouched.
+    - Checks: 2,851 tests (323 suites, 0 failures, 0 errors, 0 skipped),
+      assembleRelease green.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
