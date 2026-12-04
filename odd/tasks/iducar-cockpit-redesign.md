@@ -82,8 +82,17 @@ works at a glance while driving.
     and draws its own OSM route big on the mini map, GTA style.
   - Trips started directly in Waze get the arrow and metres only, unless the
     notification exposes the destination.
-  - First step: capture real Waze and Google Maps navigation notifications on
-    the owner's phone to learn their exact format.
+  - The owner has a desktop PC, so capture happens on the phone itself. Using
+    the existing InboxNotificationListener access, a recorder saves Waze and
+    Google Maps navigation notifications locally during real drives, and they
+    sync to the PC later.
+  - Two providers behind one "next turn" source:
+    - Waze notification, when Waze is navigating;
+    - otherwise IDUCar's own OSM route (OSRM steps give maneuver plus metres),
+      which works without Waze, with no live traffic.
+  - The destination always reaches Waze through its public deep link
+    (waze.com/ul?ll=lat,lon&navigate=yes). As far as is known, Waze offers no
+    public API that pushes turn-by-turn to other apps.
 
 ## Acceptance criteria
 
