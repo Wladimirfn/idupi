@@ -130,6 +130,13 @@ works at a glance while driving.
     `POST /iducar/ask/cancel` with a turn id is still needed for a true
     remote kill.
 - [ ] R7e Smarter routing after the owner's drive test (2026-12-04):
+  - Merged in `060acbd` (worker `3976ac6`, `c5ab8c7`, `5decaf9`; parent
+    `36bcfe3`: the car releases the local model right after every answer,
+    failure or cancel). Installed; 2742 tests green. Waiting for the
+    owner's device check.
+  - Heat finding: with the model unloaded, the phone still ran hot while the
+    DHU projection stayed open (RenderThread 50 %, Filament 21 %, map
+    WebView 14 %). Cockpit render cost is a follow-up (frame cap when idle).
   - PC first, implemented:
     - `askPcAgentIfReachable` now returns a typed outcome
       (`Answer` / `Unreachable` / `Failed` / `TimedOut`). A started turn is
