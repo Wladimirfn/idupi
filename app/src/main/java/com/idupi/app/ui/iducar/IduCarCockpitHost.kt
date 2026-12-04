@@ -76,6 +76,7 @@ import kotlinx.coroutines.withContext
  */
 internal interface IduCarPlatform {
     fun requestMicPermission()
+    fun requestLocationPermission()
     fun exit()
     fun openMainApp()
     fun openAndroidSettings()
@@ -302,6 +303,15 @@ internal class IduCarCockpitHost(
     /** Phone GPS permission; drives the speedometer hint when no data arrives. */
     fun setGpsSpeedPermissionGranted(granted: Boolean) {
         _gpsSpeedPermissionGranted.value = granted
+    }
+
+    /**
+     * R6 mini map: routes the fine-location request to the platform. The
+     * projected surface cannot show a dialog, so its platform implementation
+     * hands the request back to the phone; the phone asks directly.
+     */
+    fun requestLocationPermission() {
+        platform.requestLocationPermission()
     }
 
     /** Android Auto DRIVING_STATUS bitmask; null means not reported. */
@@ -1235,6 +1245,9 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         onOpenMainApp = { host.runAction("abrir IDUPI") { host.platform.openMainApp() } },
         onOpenAndroidSettings = { host.runAction("abrir ajustes") { host.platform.openAndroidSettings() } },
         onOpenHomeSettings = { host.runAction("ajustes del launcher") { host.platform.openHomeSettings() } },
+        onRequestLocationPermission = {
+            host.runAction("permiso de ubicación") { host.requestLocationPermission() }
+        },
         onToggleLearnKey = {
             if (host.allowTopBarInput()) {
                 host.runAction("aprendizaje del volante") { host.toggleLearnKey() }

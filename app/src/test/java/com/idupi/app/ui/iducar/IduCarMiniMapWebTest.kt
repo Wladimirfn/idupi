@@ -1,0 +1,127 @@
+package com.idupi.app.ui.iducar
+
+import java.util.Locale
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class IduCarMiniMapWebTest {
+
+    @Test
+    fun `html loads leaflet and both map styles`() {
+        val html = IduCarMiniMapWeb.buildHtml(nightMode = false, point = null)
+        assertTrue(html.contains(IduCarMiniMapWeb.LEAFLET_CSS))
+        assertTrue(html.contains(IduCarMiniMapWeb.LEAFLET_JS))
+        assertTrue(html.contains(IduCarMiniMapWeb.LIGHT_TILES))
+        assertTrue(html.contains(IduCarMiniMapWeb.DARK_TILES))
+        assertTrue(html.contains(IduCarMiniMapWeb.LIGHT_ATTRIBUTION))
+        assertTrue(html.contains(IduCarMiniMapWeb.DARK_ATTRIBUTION))
+        assertTrue(html.contains("window.idupiMap"))
+        assertFalse(html.contains("__"))
+    }
+
+    @Test
+    fun `html starts in the requested night mode and default position`() {
+        val day = IduCarMiniMapWeb.buildHtml(nightMode = false, point = null)
+        val night = IduCarMiniMapWeb.buildHtml(nightMode = true, point = null)
+
+        assertTrue(day.contains("var night = false;"))
+        assertTrue(night.contains("var night = true;"))
+        assertTrue(day.contains(IduCarMiniMapWeb.formatCoordinate(IduCarMiniMapWeb.DEFAULT_LATITUDE)))
+        assertTrue(day.contains(IduCarMiniMapWeb.formatCoordinate(IduCarMiniMapWeb.DEFAULT_LONGITUDE)))
+    }
+
+    @Test
+    fun `html uses the given position when it is valid`() {
+        val html = IduCarMiniMapWeb.buildHtml(
+            nightMode = true,
+            point = IduCarMiniMapPoint(-33.5, -70.6),
+        )
+        assertTrue(html.contains("-33.500000"))
+        assertTrue(html.contains("-70.600000"))
+    }
+
+    @Test
+    fun `html ignores an invalid position`() {
+        val html = IduCarMiniMapWeb.buildHtml(
+            nightMode = false,
+            point = IduCarMiniMapPoint(Double.NaN, 0.0),
+        )
+        assertTrue(html.contains(IduCarMiniMapWeb.formatCoordinate(IduCarMiniMapWeb.DEFAULT_LATITUDE)))
+    }
+
+    @Test
+    fun `position js moves the marker without reloading the page`() {
+        val script = IduCarMiniMapWeb.positionJs(
+            point = IduCarMiniMapPoint(-33.4489, -70.6693),
+            headingDeg = 90f,
+            interactive = true,
+            recenter = false,
+        )
+        assertEquals(
+            "if(window.idupiMap){window.idupiMap.setPosition(" +
+                "-33.448900,-70.669300,90.0,true,false);}",
+            script,
+        )
+    }
+
+    @Test
+    fun `position js sends a null heading when there is none`() {
+        val script = IduCarMiniMapWeb.positionJs(
+            point = IduCarMiniMapPoint(-33.4489, -70.6693),
+            headingDeg = null,
+            interactive = false,
+            recenter = true,
+        )
+        assertTrue(script.contains(",-70.669300,null,false,true);}"))
+    }
+
+    @Test
+    fun `position js normalizes an out of range heading`() {
+        val script = IduCarMiniMapWeb.positionJs(
+            point = IduCarMiniMapPoint(0.0, 0.0),
+            headingDeg = 370f,
+            interactive = false,
+            recenter = false,
+        )
+        assertTrue(script.contains(",10.0,"))
+    }
+
+    @Test
+    fun `position js is empty for an invalid fix`() {
+        assertEquals(
+            "",
+            IduCarMiniMapWeb.positionJs(
+                point = IduCarMiniMapPoint(Double.NaN, 0.0),
+                headingDeg = 0f,
+                interactive = false,
+                recenter = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `interaction and night scripts target the loaded map`() {
+        assertEquals(
+            "if(window.idupiMap){window.idupiMap.setInteractive(true);}",
+            IduCarMiniMapWeb.interactionJs(true),
+        )
+        assertEquals(
+            "if(window.idupiMap){window.idupiMap.setNight(false);}",
+            IduCarMiniMapWeb.nightJs(false),
+        )
+    }
+
+    @Test
+    fun `coordinates use a dot even with a comma locale`() {
+        val original = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.GERMANY)
+            assertEquals("-33.448900", IduCarMiniMapWeb.formatCoordinate(-33.4489))
+            assertEquals("12.5", IduCarMiniMapWeb.formatDecimal(12.5f))
+        } finally {
+            Locale.setDefault(original)
+        }
+    }
+}

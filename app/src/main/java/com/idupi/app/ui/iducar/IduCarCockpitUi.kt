@@ -249,6 +249,7 @@ internal fun IduCarCockpitScreen(
     onOpenMainApp: () -> Unit,
     onOpenAndroidSettings: () -> Unit,
     onOpenHomeSettings: () -> Unit,
+    onRequestLocationPermission: () -> Unit,
     onToggleLearnKey: () -> Unit,
     onCycleThemeMode: () -> Unit,
     onConsumePendingWebUrl: () -> Unit,
@@ -495,6 +496,19 @@ internal fun IduCarCockpitScreen(
                                         modelVersion = carModelVersion,
                                         modelCredit = carModelCredit,
                                         modelPaint = garage.iduCarConfig.carPaint,
+                                        mapContent = {
+                                            IduCarMiniMap(
+                                                modifier = Modifier.fillMaxSize(),
+                                                bus = signalBus,
+                                                palette = palette,
+                                                nightMode = nightMode,
+                                                drivingState = drivingState,
+                                                onRequestLocationPermission = onRequestLocationPermission,
+                                                onOpenNavigation = {
+                                                    onOpenNativeNavigation(IduCarNativeNavTarget.GOOGLE_MAPS)
+                                                },
+                                            )
+                                        },
                                         onSelectTab = onSelectTab,
                                         onOrbClick = onVoiceOrbClick,
                                     )
