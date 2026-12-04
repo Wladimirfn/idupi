@@ -421,6 +421,24 @@ chain is decided by the owner when they want to merge.
   - The DHU after the fix is NOT verified: adb wireless dropped and the phone is
     disconnected.
 - TODO: fold the Blender clean-export step into tools/iducar-model.
+- 2026-12-03: A5 look fixes (verified on the DHU with the owner's clean model).
+  - Floating mirrors and antenna: the wheel spin cached Filament transform
+    instances, which can be reordered, so the spin matrices landed on other
+    nodes (offset = the wheel pivot). Fix: cache the spin entities and resolve
+    the instance every frame.
+  - Neon glow on rims and frames:
+    - gltfio shares one MaterialInstance per material;
+    - the light_* keyword match always hit "light";
+    - lens instances shared with body parts are now excluded;
+    - non-light emissive (the decal atlas) is cleared.
+  - Dark paint:
+    - there was no reflection environment;
+    - new IduCarStudioEnvironment: a procedural cubemap with mips (overhead
+      soft box, side strips, high front/back boxes) plus matching 2-band SH;
+    - weak top key light (20k lux), sunny-16 exposure, PBR Neutral tonemapper,
+      no bloom.
+  - Framing: same distance as before, aimed lower so the car clears the mic bar.
+
 
 ## Next step
 

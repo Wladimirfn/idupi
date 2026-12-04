@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.google.android.filament.Box
 import com.google.android.filament.Camera
+import com.google.android.filament.ColorGrading
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.IndirectLight
@@ -57,6 +58,7 @@ import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.SwapChain
 import com.google.android.filament.TransformManager
+import com.google.android.filament.ToneMapper
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.gltfio.AssetLoader
@@ -378,7 +380,7 @@ internal class IduCarModelController(
     private var turntableAngle = 0f
     private var wheelAngle = 0f
     private var emissiveNight = false
-    private var spinInstances: List<Int> = emptyList()
+    private var spinEntities: List<Int> = emptyList()
     private val spinBaseMatrices = mutableMapOf<Int, FloatArray>()
     private val lightInstances = mutableMapOf<LightKind, MutableList<MaterialInstance>>()
     private val baseAnchors = mutableListOf<Pair<IduCarCarZone, FloatArray>>()
@@ -416,25 +418,29 @@ internal class IduCarModelController(
             val cameraEntity = EntityManager.get().create()
             val camera = created.createCamera(cameraEntity)
             this.camera = camera
-            camera.setExposure(16f, 1f / 400f, 100f)
+            // Filament's physical default ("sunny 16"); every light below is
+            // sized against it, so both screens share one exposure.
+            camera.setExposure(16f, 1f / 125f, 100f)
             view.camera = camera
             view.antiAliasing = View.AntiAliasing.FXAA
-            val bloom = View.BloomOptions()
-            bloom.enabled = true
-            bloom.strength = 0.04f
-            bloom.threshold = true
-            view.bloomOptions = bloom
+            // No bloom: it turned chrome highlights into neon halos.
+            view.bloomOptions = View.BloomOptions().apply { enabled = false }
+            view.colorGrading = ColorGrading.Builder()
+                .toneMapper(ToneMapper.PBRNeutral())
+                .build(created)
             view.renderQuality = View.RenderQuality().apply {
                 hdrColorBuffer = View.QualityLevel.LOW
             }
 
-            indirectLight = createNeutralIbl(created)
+            // Studio lighting: soft boxes overhead and on both sides come from
+            // the environment; one weak key light from above adds shape.
+            indirectLight = IduCarStudioEnvironment.create(created, STUDIO_INTENSITY)
             scene.indirectLight = indirectLight
             sunEntity = EntityManager.get().create()
             LightManager.Builder(LightManager.Type.DIRECTIONAL)
-                .color(1f, 0.97f, 0.92f)
-                .intensity(45_000f)
-                .direction(-0.35f, -1f, -0.45f)
+                .color(1f, 0.98f, 0.95f)
+                .intensity(KEY_LIGHT_LUX)
+                .direction(-0.2f, -1f, -0.25f)
                 .castShadows(false)
                 .build(created, sunEntity)
             scene.addEntity(sunEntity)
@@ -459,17 +465,6 @@ internal class IduCarModelController(
         } catch (error: Throwable) {
             fail("engine init failed: ${error.message}")
         }
-    }
-
-    private fun createNeutralIbl(engine: Engine): IndirectLight {
-        // The old 1x1 reflection cubemap has no mip chain; at high intensity
-        // Filament sampled garbage from it. Keep only the SH irradiance: the
-        // sun provides the specular, the SH provides an even ambient fill.
-        val sh = floatArrayOf(0.5f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
-        return IndirectLight.Builder()
-            .irradiance(3, sh)
-            .intensity(10_000f)
-            .build(engine)
     }
 
     private fun loadAsset(bytes: ByteArray) {
@@ -527,17 +522,19 @@ internal class IduCarModelController(
                 }
             }
 
-            spinInstances = listOf("spin_fl", "spin_fr", "spin_rl", "spin_rr").mapNotNull { name ->
-                val entity = asset.getFirstEntityByName(name)
-                if (entity == 0) return@mapNotNull null
-                tm.getInstance(entity).takeIf { it != 0 }
-            }
+            // Keep entities, not transform instances: Filament may reorder its
+            // transform components, so a cached instance can later point at
+            // another node (a mirror or the antenna then jumps to a wheel hub).
+            spinEntities = listOf("spin_fl", "spin_fr", "spin_rl", "spin_rr")
+                .map { name -> asset.getFirstEntityByName(name) }
+                .filter { entity -> entity != 0 && tm.getInstance(entity) != 0 }
             spinBaseMatrices.clear()
-            spinInstances.forEach { instance ->
-                spinBaseMatrices[instance] = tm.getTransform(instance, FloatArray(16))
+            spinEntities.forEach { entity ->
+                spinBaseMatrices[entity] = tm.getTransform(tm.getInstance(entity), FloatArray(16))
             }
 
             buildLightInstances(asset, engine)
+            clearBodyEmissive(asset, engine)
             val hidden = hideNonModelRenderables(asset, engine)
             assetLoaded = true
             applyEmissive(nightMode)
@@ -583,6 +580,7 @@ internal class IduCarModelController(
         var carMaxY = -Float.MAX_VALUE
         var carMaxZ = -Float.MAX_VALUE
         val boxes = mutableListOf<Pair<Int, FloatArray>>()
+        val nameByRenderable = mutableMapOf<Int, String>()
         asset.renderableEntities.forEach { entity ->
             val ri = rm.getInstance(entity)
             if (ri == 0) return@forEach
@@ -612,6 +610,7 @@ internal class IduCarModelController(
             }
             val bounds = floatArrayOf(minX, minY, minZ, maxX, maxY, maxZ)
             boxes += ri to bounds
+            nameByRenderable[ri] = asset.getName(entity)
             carMinX = min(carMinX, minX)
             carMinY = min(carMinY, minY)
             carMinZ = min(carMinZ, minZ)
@@ -657,7 +656,9 @@ internal class IduCarModelController(
             val minD = min(dx, min(dy, dz))
             val flat = minD <= maxD * 0.05f
             if (!flat) return@forEach
-            val spansCar = maxD >= carMaxDim * 0.85f
+            // Lenses and bulbs can be long and thin but are real car parts.
+            if (nameByRenderable[ri]?.startsWith("light_") == true) return@forEach
+            val spansCar = maxD >= carMaxDim * 0.96f
             val huge = maxD >= median * 6f
             val belowBody = b[4] <= bodyMinY + bodyHeight * 0.02f
             if (spansCar || huge || belowBody) {
@@ -675,19 +676,56 @@ internal class IduCarModelController(
             "light_fog_" to LightKind.FOG,
             "light_brake_" to LightKind.BRAKE,
         )
+        // gltfio shares one MaterialInstance per glTF material, so a lens
+        // material may also be used by body parts. Only instances used
+        // exclusively by light_* renderables may glow; otherwise turning the
+        // headlights on would light up every chrome rim and window frame.
+        val usedOutsideLights = mutableSetOf<Long>()
+        asset.renderableEntities.forEach { entity ->
+            if (asset.getName(entity).orEmpty().startsWith("light_")) return@forEach
+            val instance = renderables.getInstance(entity)
+            if (instance == 0) return@forEach
+            for (primitive in 0 until renderables.getPrimitiveCount(instance)) {
+                usedOutsideLights += renderables.getMaterialInstanceAt(instance, primitive).nativeObject
+            }
+        }
         prefixes.forEach { (prefix, kind) ->
             asset.getEntitiesByPrefix(prefix).forEach { entity ->
                 // Only the lens/bulb pieces glow; the chrome/metal housing stays.
-                val name = asset.getName(entity).lowercase()
-                val emissivePart = listOf(
-                    "glass", "bulb", "reflector", "orange", "glow", "light", "red",
-                ).any { name.contains(it) }
+                // Match on the part of the name after the prefix: the prefix
+                // itself contains "light" and would match every piece.
+                val name = asset.getName(entity).orEmpty().lowercase().removePrefix(prefix)
+                val emissivePart = LENS_KEYWORDS.any { name.contains(it) }
                 if (!emissivePart) return@forEach
                 val instance = renderables.getInstance(entity)
                 if (instance == 0) return@forEach
                 for (primitive in 0 until renderables.getPrimitiveCount(instance)) {
-                    lightInstances.getOrPut(kind) { mutableListOf() }
-                        .add(renderables.getMaterialInstanceAt(instance, primitive))
+                    val material = renderables.getMaterialInstanceAt(instance, primitive)
+                    if (material.nativeObject in usedOutsideLights) continue
+                    lightInstances.getOrPut(kind) { mutableListOf() }.add(material)
+                }
+            }
+        }
+    }
+
+    /**
+     * Car paint, trim and decals must never glow: some exports ship decal
+     * atlases with a white emissive factor, which reads as neon in Filament.
+     * Lights are handled separately by [applyEmissive].
+     */
+    private fun clearBodyEmissive(asset: FilamentAsset, engine: Engine) {
+        val renderables = engine.renderableManager
+        val lightMaterials = lightInstances.values.flatten().map { it.nativeObject }.toSet()
+        asset.renderableEntities.forEach { entity ->
+            val instance = renderables.getInstance(entity)
+            if (instance == 0) return@forEach
+            for (primitive in 0 until renderables.getPrimitiveCount(instance)) {
+                val material = renderables.getMaterialInstanceAt(instance, primitive)
+                if (material.nativeObject in lightMaterials) continue
+                runCatching {
+                    if (material.material.hasParameter("emissiveFactor")) {
+                        material.setParameter("emissiveFactor", 0f, 0f, 0f)
+                    }
                 }
             }
         }
@@ -718,6 +756,8 @@ internal class IduCarModelController(
         val camera = camera ?: return
         val length = box.halfExtentZ * 2f * scale
         val height = box.halfExtentY * 2f * scale
+        // Aim below the car so it sits high in the frame: the stage's bottom
+        // controls overlap the lower part of the view.
         val eye = doubleArrayOf(
             length * 0.66,
             height * 0.75 + length * 0.23,
@@ -725,7 +765,7 @@ internal class IduCarModelController(
         )
         camera.lookAt(
             eye[0], eye[1], eye[2],
-            0.0, height * 0.19, 0.0,
+            0.0, -height * 0.12, 0.0,
             0.0, 1.0, 0.0,
         )
         camera.setProjection(
@@ -891,14 +931,12 @@ internal class IduCarModelController(
             val revolutions = (kmh.coerceIn(0f, 240f) / 3.6f) / (2f * Math.PI.toFloat() * 0.29f)
             wheelAngle = (wheelAngle + revolutions * 360f * dt) % 360f
             val wheelMatrix = rotationXMatrix(wheelAngle)
-            spinInstances.forEach { instance ->
-                val base = spinBaseMatrices[instance]
-                val matrix = if (base != null) {
-                    IduCarModelProjection.multiply(base, wheelMatrix)
-                } else {
-                    wheelMatrix
-                }
-                engine?.transformManager?.setTransform(instance, matrix)
+            val tm = engine?.transformManager
+            spinEntities.forEach { entity ->
+                val base = spinBaseMatrices[entity] ?: return@forEach
+                val instance = tm?.getInstance(entity) ?: 0
+                if (instance == 0) return@forEach
+                tm?.setTransform(instance, IduCarModelProjection.multiply(base, wheelMatrix))
             }
             if (nightMode != emissiveNight) applyEmissive(nightMode)
             resourceLoader?.asyncUpdateLoad()
@@ -1036,5 +1074,11 @@ internal class IduCarModelController(
         private const val TAG = "IduCarModel"
         private const val TARGET_LENGTH = 3.6f
         private const val ANCHOR_INTERVAL_NANOS = 100_000_000L
+        /** Scale of the studio environment, in Filament's physical units. */
+        private const val STUDIO_INTENSITY = 50_000f
+        /** A weak key light from above; the soft boxes do most of the work. */
+        private const val KEY_LIGHT_LUX = 30_000f
+        /** Name fragments of lens and bulb parts inside a light_* group. */
+        private val LENS_KEYWORDS = listOf("glass", "bulb", "reflector", "orange", "glow", "red")
     }
 }
