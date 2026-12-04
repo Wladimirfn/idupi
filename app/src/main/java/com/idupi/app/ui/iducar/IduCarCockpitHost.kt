@@ -1118,7 +1118,7 @@ internal class IduCarCockpitHost(
             // R9a: the hand-off is not cancellable, so a cancel that lands in
             // the geocode window never swallows the navigation app launch.
             withContext(NonCancellable) {
-                Log.i(VOICE_LOG_TAG, "route: destination not found; searching in the navigation app")
+                Log.i(VOICE_LOG_TAG, "route: destination not found (${result.kind}); searching in the navigation app")
                 IduCarRouteSession.stop()
                 val answer = IduCarNavReplyPolicy.searchingInWaze(query)
                 _statusBanner.value = answer

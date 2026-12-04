@@ -48,6 +48,17 @@ data class IduCarGeocodeResult(
 )
 
 /**
+ * R9d: a house number found in an address query and the pieces around it.
+ * [street] never includes the number; [city] is the trailing text after the
+ * number ("presidente ibañez 2191 puerto montt") or after the spoken comma.
+ */
+internal data class IduCarHouseQuery(
+    val number: String,
+    val street: String,
+    val city: String? = null,
+)
+
+/**
  * Nominatim search for "llévame a X". Requests carry only the app's own
  * User-Agent: no email, no account, no personal data.
  *
@@ -69,6 +80,13 @@ data class IduCarGeocodeResult(
  * with a house number prefers the matching address feature over the bare
  * street. The fused call also covers the misspelled-city case, so a miss
  * still costs one Photon request.
+ *
+ * R9d: a query with a house number ("presidente ibañez 2191") is an address,
+ * not a street or a neighbourhood. It goes to one structured Nominatim
+ * request (`street=<number> <street>`, `city`, `addressdetails=1`) plus one
+ * Photon request, and only a house-level result is accepted. Without one the
+ * search answers `address-miss` so the host hands the full original text to
+ * the navigation app's own search, which resolves house numbers well.
  */
 internal object IduCarGeocoder {
 
@@ -84,6 +102,7 @@ internal object IduCarGeocoder {
     private const val SETTLEMENT_LIMIT = 3
     private const val BIASED_LIMIT = 5
     private const val PHOTON_LIMIT = 8
+    private const val HOUSE_LIMIT = 5
     private const val LOG_TAG = "IduCarVoice"
 
     /** Longest first, so "la ciudad de Temuco" loses the whole filler. */
@@ -120,8 +139,20 @@ internal object IduCarGeocoder {
 
     private val TOKEN_SPLIT = Regex("[^a-z0-9]+")
 
-    /** A house number, used only when the query asks for an address. */
-    private val HOUSE_NUMBER = Regex("""\b\d{1,6}[a-z]?\b""")
+    /** R9d: a house number is 1-5 digits, optionally with a letter ("2191 A"). */
+    private val HOUSE_NUMBER = Regex("""\b\d{1,5}[a-z]?\b""", RegexOption.IGNORE_CASE)
+
+    /** "número 2191", "numero 2191", "#2191" and "N° 2191" (also "Nº"). */
+    private val HOUSE_MARKER = Regex(
+        """(?:#|n\.?\s*[°º]\.?|n[uú]mero)\s*(\d{1,5}[a-z]?)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** "11 de septiembre" and "18 de septiembre" are street names, not addresses. */
+    private val DATE_CONNECTOR = Regex("""^\s*de\b""", RegexOption.IGNORE_CASE)
+
+    /** Nominatim addresstype values that mean the result is the house itself. */
+    private val HOUSE_LEVEL_TYPES = setOf("house", "building")
 
     /** OSM highway values that mean "this feature is a street". */
     private val STREET_OSM_VALUES = setOf(
@@ -243,6 +274,25 @@ internal object IduCarGeocoder {
         }
     }
 
+    /**
+     * R9d: structured Nominatim search for a house address. Nominatim takes
+     * `street=<house number> <street name>`, so the number is never mixed into
+     * the free-text query. This is the one extra Nominatim request, and it
+     * only runs when [detectHouseNumber] found a number.
+     */
+    fun houseUrl(house: IduCarHouseQuery): String = buildString {
+        append(ENDPOINT)
+        append("?format=jsonv2&limit=")
+        append(HOUSE_LIMIT)
+        append("&countrycodes=cl&addressdetails=1")
+        append("&street=")
+        append(encode("${house.number} ${house.street}"))
+        house.city?.let { city ->
+            append("&city=")
+            append(encode(city))
+        }
+    }
+
     suspend fun search(query: String, near: IduCarRoutePoint?): IduCarGeocodedPlace? =
         searchDetailed(query, near, places = null).place
 
@@ -277,6 +327,39 @@ internal object IduCarGeocoder {
 
         return withContext(Dispatchers.IO) {
             coroutineScope {
+                // R9d: an address with a house number never falls back to a
+                // street centroid or a neighbourhood. One structured Nominatim
+                // request plus one Photon request; only a house-level result is
+                // accepted, else the caller searches the full text in the
+                // navigation app.
+                val house = detectHouseNumber(cleaned)
+                if (house != null) {
+                    val structuredBatch = async { fetch(houseUrl(house)) }
+                    val photonBatch = async { fetch(photonUrl(cleaned, near), ::parsePhotonAll) }
+                    val structured = structuredBatch.await()
+                    selectHouseMatch(structured.places, house)?.let { place ->
+                        return@coroutineScope result("address", place, listOf(place))
+                    }
+                    val photon = photonBatch.await()
+                    selectPhotonHouse(photon.places, house)?.let { place ->
+                        return@coroutineScope result(
+                            "address",
+                            place,
+                            dedupeCandidates(place, photon.places),
+                        )
+                    }
+                    // Shapes only, never the address text.
+                    Log.i(
+                        LOG_TAG,
+                        "geocode miss: address s=${structured.shape()} p=${photon.shape()}",
+                    )
+                    return@coroutineScope result(
+                        "address-miss",
+                        place = null,
+                        candidates = emptyList(),
+                    )
+                }
+
                 // Nominatim etiquette: the common path is exactly these two
                 // parallel requests. The unbounded retry only runs when the
                 // biased search finds no name match, and Photon only runs on a
@@ -383,6 +466,106 @@ internal object IduCarGeocoder {
                 candidate.latitude == choice.place.latitude &&
                 candidate.longitude == choice.place.longitude
         }
+    }
+
+    /**
+     * R9d: finds a house number in the cleaned query. A number is a 1-5 digit
+     * token after the street words ("presidente ibañez 2191"), or one marked
+     * with "número", "#" or "N°". "11 de septiembre" is a street name, not a
+     * house: a number followed by "de" is skipped. The street is the text
+     * without the number; text after the number or after the spoken comma is
+     * the city.
+     */
+    fun detectHouseNumber(cleaned: String): IduCarHouseQuery? {
+        val text = cleaned.trim()
+        if (text.isEmpty()) return null
+        val comma = text.indexOf(',')
+        val head = (if (comma >= 0) text.substring(0, comma) else text).trim()
+        val tailCity = if (comma >= 0) {
+            text.substring(comma + 1)
+                .trim()
+                .trimEnd(*TRAILING_DECORATION)
+                .takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        if (head.isEmpty()) return null
+
+        HOUSE_MARKER.find(head)?.let { marker ->
+            return houseQuery(marker.groupValues[1], head, marker.range.first, marker.range.last, tailCity)
+        }
+
+        for (candidate in HOUSE_NUMBER.findAll(head).toList().asReversed()) {
+            val before = head.substring(0, candidate.range.first)
+            val after = head.substring(candidate.range.last + 1)
+            if (before.none { it.isLetter() } && after.none { it.isLetter() }) continue
+            // A date-like number belongs to the street name.
+            if (DATE_CONNECTOR.containsMatchIn(after)) continue
+            return houseQuery(candidate.value, head, candidate.range.first, candidate.range.last, tailCity)
+        }
+        return null
+    }
+
+    private fun houseQuery(
+        number: String,
+        head: String,
+        start: Int,
+        end: Int,
+        tailCity: String?,
+    ): IduCarHouseQuery? {
+        val before = head.substring(0, start).trim().trimEnd(*TRAILING_DECORATION)
+        val after = head.substring(end + 1).trim().trimStart(*LEADING_DECORATION)
+        val street = before.ifEmpty { after }
+        if (street.none { it.isLetter() }) return null
+        val city = tailCity ?: after
+            .trimEnd(*TRAILING_DECORATION)
+            .takeIf { before.isNotEmpty() && it.isNotEmpty() }
+        return IduCarHouseQuery(number = number, street = street, city = city)
+    }
+
+    /**
+     * R9d: true only when the result is the house itself, not the street or a
+     * neighbourhood: a matching housenumber or a house/building addresstype.
+     */
+    fun isHouseLevel(place: IduCarGeocodedPlace, number: String): Boolean {
+        val wanted = normalizeHouseNumber(number)
+        if (wanted.isNotEmpty() && normalizeHouseNumber(place.houseNumber.orEmpty()) == wanted) {
+            return true
+        }
+        val type = place.osmValue?.lowercase(Locale.ROOT)
+        return type != null && type in HOUSE_LEVEL_TYPES
+    }
+
+    /** First house-level result; the exact housenumber wins over a plain building. */
+    fun selectHouseMatch(
+        places: List<IduCarGeocodedPlace>,
+        house: IduCarHouseQuery,
+    ): IduCarGeocodedPlace? {
+        val houseLevel = places.filter { isHouseLevel(it, house.number) }
+        val wanted = normalizeHouseNumber(house.number)
+        return houseLevel.firstOrNull { normalizeHouseNumber(it.houseNumber.orEmpty()) == wanted }
+            ?: houseLevel.firstOrNull()
+    }
+
+    /** Photon house results must also name the street the query asked for. */
+    fun selectPhotonHouse(
+        places: List<IduCarGeocodedPlace>,
+        house: IduCarHouseQuery,
+    ): IduCarGeocodedPlace? {
+        val onStreet = places.filter { photonMatches(it, house.street) }
+        return selectHouseMatch(onStreet, house)
+    }
+
+    private fun normalizeHouseNumber(value: String): String =
+        normalizeForCompare(value).replace(" ", "")
+
+    private fun dedupeCandidates(
+        chosen: IduCarGeocodedPlace,
+        source: List<IduCarGeocodedPlace>,
+    ): List<IduCarGeocodedPlace> = listOf(chosen) + source.filterNot { candidate ->
+        candidate.label.equals(chosen.label, ignoreCase = true) &&
+            candidate.latitude == chosen.latitude &&
+            candidate.longitude == chosen.longitude
     }
 
     private fun result(
@@ -591,13 +774,27 @@ internal object IduCarGeocoder {
             val longitude = first["lon"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
             if (!latitude.isFinite() || !longitude.isFinite()) return@mapNotNull null
             val displayName = first["display_name"]?.jsonPrimitive?.content.orEmpty()
-            val name = first["name"]?.jsonPrimitive?.content.orEmpty()
-            val label = name.trim().ifEmpty { displayName.substringBefore(',').trim() }
+            val name = first["name"]?.jsonPrimitive?.content.orEmpty().trim()
+            // R9d: addresstype/address.house_number tell a house from a street.
+            val address = first["address"] as? JsonObject
+            val houseNumber = address?.string("house_number")
+            val road = address?.string("road")
+            val city = address?.string("city")
+                ?: address?.string("town")
+                ?: address?.string("village")
+            val label = when {
+                houseNumber != null && road != null -> "$road $houseNumber"
+                name.isNotEmpty() -> name
+                else -> displayName.substringBefore(',').trim()
+            }
             if (label.isEmpty()) return@mapNotNull null
             IduCarGeocodedPlace(
                 latitude = latitude,
                 longitude = longitude,
                 label = label.take(80),
+                houseNumber = houseNumber,
+                street = road,
+                city = city,
                 osmValue = (first["addresstype"] ?: first["type"])?.jsonPrimitive?.content,
             )
         }
