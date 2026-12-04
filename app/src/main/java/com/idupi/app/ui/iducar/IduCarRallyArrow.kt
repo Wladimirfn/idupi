@@ -2,27 +2,18 @@ package com.idupi.app.ui.iducar
 
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.os.SystemClock
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -31,119 +22,294 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.idupi.app.data.vehicle.nav.IduCarManeuver
-import com.idupi.app.data.vehicle.nav.IduCarNavGuidanceBus
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
-import kotlinx.coroutines.delay
 
 /**
- * The rally-style next-turn card on the stage: a Canvas-drawn maneuver arrow,
- * the distance in large type, the street and the source.
+ * R9c: the rally maneuver arrow. One shared bold rounded stroke and a filled,
+ * slightly rounded arrowhead, drawn only with Canvas and no assets.
  *
- * It renders nothing while the guidance bus has no reading, and a one-second
- * ticker keeps freshness honest: the bus drops a navigation app reading after
- * [IduCarNavGuidanceBus.APP_FRESH_MS] and falls back to IDUCar's own route.
- *
- * The card is a solid surface on purpose: glass over the 3D stage showed the
- * view edge as a white band in the day theme.
+ * The geometry lives in [IduCarManeuverGeometry], a pure helper, so every
+ * maneuver can be unit-tested outside Compose. The arrow is shown inside the
+ * top media pill next to the distance and the street.
  */
 @Composable
-internal fun IduCarRallyArrow(
+internal fun IduCarManeuverArrow(
+    maneuver: IduCarManeuver,
+    roundaboutExit: Int?,
+    color: Color,
     modifier: Modifier = Modifier,
-    palette: CockpitPalette,
-    compact: Boolean = false,
 ) {
-    val turn by IduCarNavGuidanceBus.current.collectAsState()
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1_000L)
-            IduCarNavGuidanceBus.refresh(SystemClock.elapsedRealtime())
-        }
-    }
-
-    val guidance = turn ?: return
-    val distanceText = IduCarNavTextFormatter.distanceText(guidance.distanceMeters)
-    val caption = IduCarNavTextFormatter.maneuverCaption(
-        maneuver = guidance.maneuver,
-        roundaboutExit = guidance.roundaboutExit,
-    )
-    val sourceCaption = IduCarNavTextFormatter.sourceCaption(guidance.source)
-    val urgent = (guidance.distanceMeters ?: Int.MAX_VALUE) < 100
-    val detail = guidance.street ?: if (distanceText != null) caption else null
-    val description = listOfNotNull(caption, distanceText, guidance.street)
-        .joinToString(", ")
-    val shape = RoundedCornerShape(IduCarTokens.largeRadius)
-
-    Row(
-        modifier = modifier
-            .widthIn(max = if (compact) 220.dp else 300.dp)
-            .clip(shape)
-            .background(palette.surface)
-            .border(1.dp, palette.border.copy(alpha = 0.7f), shape)
-            .padding(
-                horizontal = if (compact) 10.dp else 14.dp,
-                vertical = if (compact) 8.dp else 12.dp,
-            )
-            .semantics { contentDescription = description },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
-    ) {
-        Canvas(modifier = Modifier.size(if (compact) 44.dp else 62.dp)) {
-            drawRallyManeuver(
-                maneuver = guidance.maneuver,
-                roundaboutExit = guidance.roundaboutExit,
-                color = palette.accent,
-            )
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
-        ) {
-            Text(
-                text = distanceText ?: caption,
-                color = if (urgent) palette.warning else palette.textPrimary,
-                fontSize = if (compact) 22.sp else 30.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (detail != null) {
-                Text(
-                    text = detail,
-                    color = palette.textPrimary,
-                    fontSize = if (compact) 12.sp else 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                text = sourceCaption,
-                color = palette.textSecondary,
-                fontSize = 10.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+    Canvas(modifier = modifier) {
+        drawRallyManeuver(maneuver = maneuver, roundaboutExit = roundaboutExit, color = color)
     }
 }
 
+/** One point in the normalized [0,1] box the arrow is drawn in. */
+internal data class IduCarManeuverPoint(val x: Float, val y: Float)
+
+/** One stroked polyline. [alpha] fades the secondary branches (fork, merge lane). */
+internal data class IduCarManeuverLine(
+    val points: List<IduCarManeuverPoint>,
+    val alpha: Float = 1f,
+)
+
+/** A stroked circle in the normalized box, used by roundabout and arrival. */
+internal data class IduCarManeuverCircle(
+    val center: IduCarManeuverPoint,
+    val radius: Float,
+    val strokeScale: Float = 1f,
+)
+
+internal data class IduCarManeuverArrowhead(
+    val tip: IduCarManeuverPoint,
+    /** Unit vector the head points along, in screen coordinates (y grows down). */
+    val direction: IduCarManeuverPoint,
+)
+
+internal data class IduCarManeuverLabel(
+    val text: String,
+    val center: IduCarManeuverPoint,
+    /** Text size as a fraction of the arrow side. */
+    val size: Float = 0.24f,
+)
+
+internal data class IduCarManeuverDrawing(
+    val lines: List<IduCarManeuverLine>,
+    val circles: List<IduCarManeuverCircle> = emptyList(),
+    /** Filled discs: the arrival pin's centre. */
+    val dots: List<IduCarManeuverCircle> = emptyList(),
+    val arrowhead: IduCarManeuverArrowhead? = null,
+    val label: IduCarManeuverLabel? = null,
+)
+
 /**
- * Draws one maneuver inside a square box normalized to [0,1]. The incoming
- * stem always comes from the bottom; the turn angle is what separates slight
- * (42°), normal (90°) and sharp (140°) turns, so the three read differently at
- * a glance without an icon library.
+ * Pure geometry for every maneuver. All points are normalized to a square
+ * [0,1] box whose bottom is the incoming road, so the same drawing scales to
+ * the pill's small arrow and to any preview.
  */
+internal object IduCarManeuverGeometry {
+
+    /** Shared stroke width as a fraction of the arrow side. */
+    const val STROKE = 0.135f
+
+    /** Filled head length and half width, as fractions of the arrow side. */
+    const val HEAD_LENGTH = 0.20f
+    const val HEAD_HALF_WIDTH = 0.125f
+
+    const val HEAD_ROUNDING = 0.35f
+
+    fun drawing(maneuver: IduCarManeuver, roundaboutExit: Int?): IduCarManeuverDrawing =
+        when (maneuver) {
+            IduCarManeuver.STRAIGHT -> straight()
+            IduCarManeuver.SLIGHT_LEFT -> turn(isLeft = true, degrees = 42f)
+            IduCarManeuver.LEFT -> turn(isLeft = true, degrees = 90f)
+            IduCarManeuver.SHARP_LEFT -> turn(isLeft = true, degrees = 140f)
+            IduCarManeuver.SLIGHT_RIGHT -> turn(isLeft = false, degrees = 42f)
+            IduCarManeuver.RIGHT -> turn(isLeft = false, degrees = 90f)
+            IduCarManeuver.SHARP_RIGHT -> turn(isLeft = false, degrees = 140f)
+            IduCarManeuver.U_TURN -> uTurn()
+            IduCarManeuver.ROUNDABOUT -> roundabout(roundaboutExit)
+            IduCarManeuver.MERGE -> merge()
+            IduCarManeuver.FORK_LEFT -> fork(isLeft = true)
+            IduCarManeuver.FORK_RIGHT -> fork(isLeft = false)
+            IduCarManeuver.ARRIVE -> arrive()
+            IduCarManeuver.UNKNOWN -> unknown()
+        }
+
+    private fun point(x: Float, y: Float) = IduCarManeuverPoint(x, y)
+
+    private fun unit(x: Float, y: Float): IduCarManeuverPoint {
+        val length = kotlin.math.sqrt(x * x + y * y)
+        return if (length > 0f) point(x / length, y / length) else point(0f, -1f)
+    }
+
+    private fun offset(
+        origin: IduCarManeuverPoint,
+        direction: IduCarManeuverPoint,
+        distance: Float,
+    ) = point(origin.x + direction.x * distance, origin.y + direction.y * distance)
+
+    private fun quadratic(
+        start: IduCarManeuverPoint,
+        control: IduCarManeuverPoint,
+        end: IduCarManeuverPoint,
+        steps: Int = 16,
+    ): List<IduCarManeuverPoint> = (0..steps).map { index ->
+        val t = index.toFloat() / steps
+        val u = 1f - t
+        point(
+            x = u * u * start.x + 2f * u * t * control.x + t * t * end.x,
+            y = u * u * start.y + 2f * u * t * control.y + t * t * end.y,
+        )
+    }
+
+    private fun arc(
+        center: IduCarManeuverPoint,
+        radius: Float,
+        startDegrees: Float,
+        sweepDegrees: Float,
+        steps: Int = 24,
+    ): List<IduCarManeuverPoint> = (0..steps).map { index ->
+        val degrees = startDegrees + sweepDegrees * index / steps
+        val radians = degrees * PI.toFloat() / 180f
+        point(
+            x = center.x + radius * cos(radians),
+            y = center.y + radius * sin(radians),
+        )
+    }
+
+    private fun straight(): IduCarManeuverDrawing {
+        val base = point(0.5f, 0.30f)
+        return IduCarManeuverDrawing(
+            lines = listOf(IduCarManeuverLine(listOf(point(0.5f, 0.96f), base))),
+            arrowhead = IduCarManeuverArrowhead(
+                tip = point(0.5f, 0.10f),
+                direction = point(0f, -1f),
+            ),
+        )
+    }
+
+    /**
+     * Slight turns curve out of the stem; normal turns make a square elbow so
+     * the head reads horizontally; sharp turns hook back down. The angle is
+     * the turn's rotation from "straight up", so 42/90/140 draw three clearly
+     * different shapes.
+     */
+    private fun turn(isLeft: Boolean, degrees: Float): IduCarManeuverDrawing {
+        val sign = if (isLeft) -1f else 1f
+        val radians = degrees * PI.toFloat() / 180f
+        val direction = point(sign * sin(radians), -cos(radians))
+        val bottom = point(0.5f, 0.96f)
+        val pivot = point(0.5f, if (degrees <= 60f) 0.58f else 0.56f)
+        val tip = offset(pivot, direction, 0.34f)
+        val base = offset(tip, direction, -HEAD_LENGTH)
+
+        val stem = if (degrees <= 60f) {
+            // Curved shaft; the control at the pivot makes the shaft meet the
+            // head along its own direction.
+            quadratic(bottom, control = pivot, end = base)
+        } else {
+            // Vertical stem, rounded elbow, then the head's direction (square
+            // for a normal turn, hooking back down for a sharp one).
+            val cornerEnd = offset(pivot, direction, 0.10f)
+            listOf(bottom) +
+                quadratic(point(0.5f, 0.72f), pivot, cornerEnd, steps = 10) +
+                listOf(base)
+        }
+
+        return IduCarManeuverDrawing(
+            lines = listOf(IduCarManeuverLine(stem)),
+            arrowhead = IduCarManeuverArrowhead(tip = tip, direction = direction),
+        )
+    }
+
+    private fun uTurn(): IduCarManeuverDrawing {
+        val up = point(0.5f, 0.52f)
+        val loop = arc(
+            center = point(0.34f, 0.52f),
+            radius = 0.16f,
+            startDegrees = 0f,
+            sweepDegrees = -180f,
+        )
+        val tail = point(0.18f, 0.72f)
+        return IduCarManeuverDrawing(
+            lines = listOf(
+                IduCarManeuverLine(listOf(point(0.5f, 0.96f), up) + loop + listOf(tail)),
+            ),
+            arrowhead = IduCarManeuverArrowhead(
+                tip = point(0.18f, 0.92f),
+                direction = point(0f, 1f),
+            ),
+        )
+    }
+
+    private fun roundabout(exit: Int?): IduCarManeuverDrawing {
+        val center = point(0.5f, 0.50f)
+        val radius = 0.23f
+        val direction = point(0.7071f, -0.7071f)
+        val edge = offset(center, direction, radius)
+        val tip = offset(center, direction, 0.52f)
+        val base = offset(tip, direction, -HEAD_LENGTH)
+        return IduCarManeuverDrawing(
+            lines = listOf(
+                IduCarManeuverLine(listOf(point(0.5f, 0.96f), point(0.5f, 0.73f))),
+                IduCarManeuverLine(listOf(edge, base)),
+            ),
+            circles = listOf(IduCarManeuverCircle(center = center, radius = radius)),
+            arrowhead = IduCarManeuverArrowhead(tip = tip, direction = direction),
+            label = exit?.let {
+                IduCarManeuverLabel(text = it.toString(), center = center, size = 0.24f)
+            },
+        )
+    }
+
+    private fun merge(): IduCarManeuverDrawing {
+        val start = point(0.27f, 0.96f)
+        val control = point(0.34f, 0.56f)
+        val tip = point(0.72f, 0.16f)
+        val direction = unit(tip.x - control.x, tip.y - control.y)
+        val base = offset(tip, direction, -HEAD_LENGTH)
+        return IduCarManeuverDrawing(
+            lines = listOf(
+                IduCarManeuverLine(
+                    points = listOf(point(0.75f, 0.96f), point(0.75f, 0.10f)),
+                    alpha = 0.38f,
+                ),
+                IduCarManeuverLine(quadratic(start, control, base)),
+            ),
+            arrowhead = IduCarManeuverArrowhead(tip = tip, direction = direction),
+        )
+    }
+
+    private fun fork(isLeft: Boolean): IduCarManeuverDrawing {
+        val bottom = point(0.5f, 0.96f)
+        val split = point(0.5f, 0.56f)
+        val chosen = if (isLeft) point(0.18f, 0.14f) else point(0.82f, 0.14f)
+        val other = if (isLeft) point(0.82f, 0.14f) else point(0.18f, 0.14f)
+        val direction = unit(chosen.x - split.x, chosen.y - split.y)
+        val base = offset(chosen, direction, -HEAD_LENGTH)
+        return IduCarManeuverDrawing(
+            lines = listOf(
+                IduCarManeuverLine(listOf(bottom, split, other), alpha = 0.32f),
+                IduCarManeuverLine(listOf(bottom, split, base)),
+            ),
+            arrowhead = IduCarManeuverArrowhead(tip = chosen, direction = direction),
+        )
+    }
+
+    /** A destination pin: ring, tapered tail and a filled centre. */
+    private fun arrive(): IduCarManeuverDrawing {
+        val center = point(0.5f, 0.34f)
+        val radius = 0.21f
+        val tangent = 0.1485f
+        val left = point(center.x - tangent, center.y + tangent)
+        val right = point(center.x + tangent, center.y + tangent)
+        return IduCarManeuverDrawing(
+            lines = listOf(
+                IduCarManeuverLine(listOf(left, point(0.5f, 0.94f), right)),
+            ),
+            circles = listOf(IduCarManeuverCircle(center = center, radius = radius)),
+            dots = listOf(IduCarManeuverCircle(center = center, radius = 0.085f)),
+        )
+    }
+
+    private fun unknown(): IduCarManeuverDrawing {
+        val center = point(0.5f, 0.5f)
+        return IduCarManeuverDrawing(
+            lines = emptyList(),
+            circles = listOf(IduCarManeuverCircle(center = center, radius = 0.30f)),
+            label = IduCarManeuverLabel(text = "?", center = center, size = 0.32f),
+        )
+    }
+}
+
 private fun DrawScope.drawRallyManeuver(
     maneuver: IduCarManeuver,
     roundaboutExit: Int?,
@@ -152,238 +318,119 @@ private fun DrawScope.drawRallyManeuver(
     val side = min(size.width, size.height)
     val originX = (size.width - side) / 2f
     val originY = (size.height - side) / 2f
-    val stroke = side * 0.14f
-    val headLength = side * 0.17f
-    val headHalfWidth = side * 0.085f
+    val stroke = side * IduCarManeuverGeometry.STROKE
+    val drawing = IduCarManeuverGeometry.drawing(maneuver, roundaboutExit)
 
-    fun at(x: Float, y: Float): Offset = Offset(originX + x * side, originY + y * side)
+    fun at(point: IduCarManeuverPoint): Offset =
+        Offset(originX + point.x * side, originY + point.y * side)
 
-    fun unit(from: Offset, to: Offset): Offset {
-        val delta = to - from
-        val length = delta.getDistance()
-        return if (length > 0f) delta / length else Offset(0f, -1f)
-    }
-
-    fun head(tip: Offset, direction: Offset) {
-        val dir = unit(Offset.Zero, direction)
-        val base = tip - dir * headLength
-        val normal = Offset(-dir.y, dir.x) * headHalfWidth
+    drawing.lines.forEach { line ->
+        if (line.points.size < 2) return@forEach
+        val path = Path().apply {
+            line.points.forEachIndexed { index, point ->
+                val offset = at(point)
+                if (index == 0) moveTo(offset.x, offset.y) else lineTo(offset.x, offset.y)
+            }
+        }
         drawPath(
-            path = Path().apply {
-                moveTo(tip.x, tip.y)
-                lineTo(base.x + normal.x, base.y + normal.y)
-                lineTo(base.x - normal.x, base.y - normal.y)
-                close()
-            },
-            color = color,
+            path = path,
+            color = color.copy(alpha = color.alpha * line.alpha),
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
     }
 
-    fun label(text: String, center: Offset, sizePx: Float) {
+    drawing.circles.forEach { circle ->
+        drawCircle(
+            color = color,
+            radius = circle.radius * side,
+            center = at(circle.center),
+            style = Stroke(width = stroke * circle.strokeScale),
+        )
+    }
+
+    drawing.dots.forEach { dot ->
+        drawCircle(
+            color = color,
+            radius = dot.radius * side,
+            center = at(dot.center),
+        )
+    }
+
+    drawing.arrowhead?.let { head ->
+        val tip = at(head.tip)
+        val direction = Offset(head.direction.x, head.direction.y)
+        val base = tip - direction * (side * IduCarManeuverGeometry.HEAD_LENGTH)
+        val normal = Offset(-direction.y, direction.x) *
+            (side * IduCarManeuverGeometry.HEAD_HALF_WIDTH)
+        val path = Path().apply {
+            moveTo(tip.x, tip.y)
+            lineTo(base.x + normal.x, base.y + normal.y)
+            lineTo(base.x - normal.x, base.y - normal.y)
+            close()
+        }
+        drawPath(path = path, color = color)
+        // A thin round outline rounds the triangle's corners, so the filled
+        // head belongs to the same bold rounded family as the stroke.
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(
+                width = stroke * IduCarManeuverGeometry.HEAD_ROUNDING,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+    }
+
+    drawing.label?.let { label ->
         val paint = Paint()
         paint.isAntiAlias = true
         paint.color = color.toArgb()
         paint.textAlign = Paint.Align.CENTER
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        paint.textSize = sizePx
+        paint.textSize = label.size * side
+        val center = at(label.center)
         drawContext.canvas.nativeCanvas.drawText(
-            text,
+            label.text,
             center.x,
             center.y + paint.textSize * 0.36f,
             paint,
         )
     }
+}
 
-    fun turn(degrees: Float, isLeft: Boolean, smooth: Boolean) {
-        val pivot = at(0.5f, 0.58f)
-        val bottom = at(0.5f, 0.94f)
-        val radians = degrees * PI.toFloat() / 180f
-        val direction = if (isLeft) {
-            Offset(-sin(radians), -cos(radians))
-        } else {
-            Offset(sin(radians), -cos(radians))
-        }
-        val tip = pivot + direction * side * 0.30f
-        val base = tip - direction * headLength
-        drawPath(
-            path = Path().apply {
-                moveTo(bottom.x, bottom.y)
-                if (smooth) {
-                    val elbow = Offset(pivot.x, pivot.y + side * 0.10f)
-                    lineTo(elbow.x, elbow.y)
-                    quadraticBezierTo(pivot.x, pivot.y, base.x, base.y)
-                } else {
-                    lineTo(pivot.x, pivot.y)
-                    lineTo(base.x, base.y)
+// --- Previews ---------------------------------------------------------------
+
+@Preview(name = "Maneuver gallery", widthDp = 480, heightDp = 240, showBackground = true)
+@Composable
+private fun IduCarManeuverGalleryPreview() {
+    val palette = cockpitPalette(nightMode = true)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.bg)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        IduCarManeuver.entries.chunked(7).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                row.forEach { maneuver ->
+                    Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                        IduCarManeuverArrow(
+                            maneuver = maneuver,
+                            roundaboutExit = if (maneuver == IduCarManeuver.ROUNDABOUT) 3 else null,
+                            color = palette.accent,
+                            modifier = Modifier.size(48.dp),
+                        )
+                        Text(
+                            text = maneuver.name.take(8),
+                            color = palette.textSecondary,
+                            fontSize = 8.sp,
+                            maxLines = 1,
+                        )
+                    }
                 }
-            },
-            color = color,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        head(tip, direction)
-    }
-
-    fun straight() {
-        val tip = at(0.5f, 0.16f)
-        val direction = Offset(0f, -1f)
-        val base = tip - direction * headLength
-        drawLine(
-            color = color,
-            start = at(0.5f, 0.94f),
-            end = base,
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        head(tip, direction)
-    }
-
-    fun uTurn() {
-        val radius = side * 0.12f
-        val center = at(0.62f, 0.48f)
-        val tailTip = at(0.74f, 0.82f)
-        val direction = Offset(0f, 1f)
-        val base = tailTip - direction * headLength
-        drawPath(
-            path = Path().apply {
-                moveTo(at(0.5f, 0.94f).x, at(0.5f, 0.94f).y)
-                lineTo(at(0.5f, 0.48f).x, at(0.5f, 0.48f).y)
-                arcTo(
-                    rect = Rect(center, radius),
-                    startAngleDegrees = 180f,
-                    sweepAngleDegrees = 180f,
-                    forceMoveTo = false,
-                )
-                lineTo(base.x, base.y)
-            },
-            color = color,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        head(tailTip, direction)
-    }
-
-    fun roundabout(exit: Int?) {
-        val center = at(0.5f, 0.57f)
-        val radius = side * 0.22f
-        drawCircle(
-            color = color,
-            radius = radius,
-            center = center,
-            style = Stroke(width = stroke * 0.7f),
-        )
-        val direction = Offset(0.7071f, -0.7071f)
-        val tip = center + direction * (radius + side * 0.24f)
-        val base = tip - direction * headLength
-        drawLine(
-            color = color,
-            start = center + direction * radius,
-            end = base,
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        head(tip, direction)
-        if (exit != null) label(exit.toString(), center, side * 0.24f)
-    }
-
-    fun merge() {
-        drawLine(
-            color = color.copy(alpha = 0.4f),
-            start = at(0.76f, 0.94f),
-            end = at(0.76f, 0.16f),
-            strokeWidth = stroke * 0.7f,
-            cap = StrokeCap.Round,
-        )
-        val start = at(0.22f, 0.94f)
-        val control = at(0.30f, 0.56f)
-        val tip = at(0.66f, 0.30f)
-        val direction = unit(control, tip)
-        val base = tip - direction * headLength
-        drawPath(
-            path = Path().apply {
-                moveTo(start.x, start.y)
-                quadraticBezierTo(control.x, control.y, base.x, base.y)
-            },
-            color = color,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        head(tip, direction)
-    }
-
-    fun fork(isLeft: Boolean) {
-        val bottom = at(0.5f, 0.94f)
-        val split = at(0.5f, 0.58f)
-        val chosen = if (isLeft) at(0.22f, 0.22f) else at(0.78f, 0.22f)
-        val other = if (isLeft) at(0.78f, 0.22f) else at(0.22f, 0.22f)
-        drawPath(
-            path = Path().apply {
-                moveTo(bottom.x, bottom.y)
-                lineTo(split.x, split.y)
-                lineTo(other.x, other.y)
-            },
-            color = color.copy(alpha = 0.35f),
-            style = Stroke(
-                width = stroke * 0.8f,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-            ),
-        )
-        val direction = unit(split, chosen)
-        val base = chosen - direction * headLength
-        drawPath(
-            path = Path().apply {
-                moveTo(bottom.x, bottom.y)
-                lineTo(split.x, split.y)
-                lineTo(base.x, base.y)
-            },
-            color = color,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        head(chosen, direction)
-    }
-
-    fun arrive() {
-        val poleBottom = at(0.4f, 0.92f)
-        val poleTop = at(0.4f, 0.16f)
-        drawLine(
-            color = color,
-            start = poleBottom,
-            end = poleTop,
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawPath(
-            path = Path().apply {
-                moveTo(poleTop.x, poleTop.y)
-                lineTo(at(0.78f, 0.28f).x, at(0.78f, 0.28f).y)
-                lineTo(poleTop.x, at(0.4f, 0.42f).y)
-                close()
-            },
-            color = color,
-        )
-    }
-
-    when (maneuver) {
-        IduCarManeuver.STRAIGHT -> straight()
-        IduCarManeuver.SLIGHT_LEFT -> turn(degrees = 42f, isLeft = true, smooth = true)
-        IduCarManeuver.LEFT -> turn(degrees = 90f, isLeft = true, smooth = false)
-        IduCarManeuver.SHARP_LEFT -> turn(degrees = 140f, isLeft = true, smooth = false)
-        IduCarManeuver.SLIGHT_RIGHT -> turn(degrees = 42f, isLeft = false, smooth = true)
-        IduCarManeuver.RIGHT -> turn(degrees = 90f, isLeft = false, smooth = false)
-        IduCarManeuver.SHARP_RIGHT -> turn(degrees = 140f, isLeft = false, smooth = false)
-        IduCarManeuver.U_TURN -> uTurn()
-        IduCarManeuver.ROUNDABOUT -> roundabout(roundaboutExit)
-        IduCarManeuver.MERGE -> merge()
-        IduCarManeuver.FORK_LEFT -> fork(isLeft = true)
-        IduCarManeuver.FORK_RIGHT -> fork(isLeft = false)
-        IduCarManeuver.ARRIVE -> arrive()
-        IduCarManeuver.UNKNOWN -> {
-            val center = at(0.5f, 0.5f)
-            drawCircle(
-                color = color,
-                radius = side * 0.30f,
-                center = center,
-                style = Stroke(width = stroke * 0.8f),
-            )
-            label("?", center, side * 0.32f)
+            }
         }
     }
 }

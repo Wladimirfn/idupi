@@ -8,68 +8,61 @@ import org.junit.Test
 class IduCarHomeLayoutTest {
 
     @Test
-    fun `800x400 home gives the map more than the old mini map`() {
+    fun `800x400 map takes the old speed pile plus map area`() {
         // The projected home gets 308 dp after the top bar and outer padding.
         val piles = IduCarHomeLayout.pileHeights(
             homeHeightDp = 308,
             gapDp = 16,
-            compact = true,
         )
 
-        assertEquals(72, piles.speedDp)
-        assertEquals(124, piles.mapDp)
-        assertTrue("map pile must beat the old 84 dp mini map", piles.mapDp >= 120)
-        assertEquals(64, piles.alertsDp)
+        assertEquals(64, piles.speedDp)
+        assertEquals(212, piles.mapDp)
         assertEquals(16, piles.bottomInsetDp)
+        assertTrue("map must absorb the old 72 + 124 dp piles", piles.mapDp >= 208)
     }
 
     @Test
-    fun `533x320 home keeps the alerts pile on the dock`() {
+    fun `533x320 map keeps the speed pile on the dock`() {
         val piles = IduCarHomeLayout.pileHeights(
             homeHeightDp = 246,
             gapDp = 8,
-            compact = true,
         )
 
-        assertEquals(72, piles.speedDp)
-        assertEquals(86, piles.mapDp)
-        assertEquals(64, piles.alertsDp)
+        assertEquals(64, piles.speedDp)
+        assertEquals(166, piles.mapDp)
         assertEquals(8, piles.bottomInsetDp)
     }
 
     @Test
-    fun `alerts pile copies the dock height exactly`() {
+    fun `speed pile copies the dock height exactly`() {
         val piles = IduCarHomeLayout.pileHeights(
             homeHeightDp = 308,
             gapDp = 16,
-            compact = true,
             dockHeightDp = 96,
         )
 
-        assertEquals(96, piles.alertsDp)
-        assertEquals(92, piles.mapDp)
+        assertEquals(96, piles.speedDp)
+        assertEquals(180, piles.mapDp)
     }
 
     @Test
-    fun `all piles and gaps consume the available height`() {
+    fun `piles and gaps consume the available height`() {
         val piles = IduCarHomeLayout.pileHeights(
             homeHeightDp = 308,
             gapDp = 16,
-            compact = true,
         )
 
         assertEquals(
             308,
-            piles.speedDp + piles.mapDp + piles.alertsDp + 2 * 16 + piles.bottomInsetDp,
+            piles.speedDp + piles.mapDp + 16 + piles.bottomInsetDp,
         )
     }
 
     @Test
     fun `an unusually short display still leaves a tappable map`() {
         val piles = IduCarHomeLayout.pileHeights(
-            homeHeightDp = 180,
+            homeHeightDp = 100,
             gapDp = 8,
-            compact = true,
         )
 
         assertEquals(48, piles.mapDp)

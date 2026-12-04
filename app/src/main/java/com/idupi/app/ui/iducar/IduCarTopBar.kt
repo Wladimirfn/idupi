@@ -1,5 +1,6 @@
 package com.idupi.app.ui.iducar
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -30,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +42,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -47,6 +51,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.idupi.app.data.phone.PhoneStatusCollectors
+import com.idupi.app.data.vehicle.nav.IduCarManeuver
+import com.idupi.app.data.vehicle.nav.IduCarNavGuidanceBus
+import com.idupi.app.data.vehicle.nav.IduCarNavSource
+import com.idupi.app.data.vehicle.nav.IduCarNextTurn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -61,9 +69,11 @@ private data class CockpitPhoneStrip(
 /**
  * R3 top bar: the clock, one long pill and the close action. The pill holds
  * the browser's now-playing transport, the Open-Meteo temperature and wind at
- * the last known location, and the phone battery and signal. The vehicle,
- * driving-status, theme and steering controls moved to the side panel and to
- * Ajustes.
+ * the last known location, and the phone battery and signal. R9c: while Waze,
+ * Google Maps or the own route has a next turn, the pill also shares its space
+ * with the maneuver arrow, the distance and the street, and the transport
+ * compacts. The vehicle, driving-status, theme and steering controls moved to
+ * the side panel and to Ajustes.
  */
 @Composable
 internal fun CockpitTopBar(
@@ -81,10 +91,22 @@ internal fun CockpitTopBar(
     val phoneStrip = rememberPhoneStrip()
     val weather = rememberCockpitWeather(location, phoneStrip.online)
     val stableMedia = rememberStableMedia(webMediaState)
+    // R9c: turn guidance moved into the media pill. The freshness ticker only
+    // runs while a reading exists, so a parked cockpit keeps no idle timer for
+    // it (R8 rule).
+    val guidance by IduCarNavGuidanceBus.current.collectAsState()
+    LaunchedEffect(guidance != null) {
+        if (guidance == null) return@LaunchedEffect
+        while (IduCarNavGuidanceBus.current.value != null) {
+            delay(1_000L)
+            IduCarNavGuidanceBus.refresh(SystemClock.elapsedRealtime())
+        }
+    }
     CockpitTopBarContent(
         palette = palette,
         clockText = clockText,
         webMediaState = stableMedia,
+        guidance = guidance,
         weather = weather,
         showWeather = IduCarTopBarSlotPolicy.weatherVisible(
             location = location,
@@ -113,6 +135,7 @@ private fun CockpitTopBarContent(
     signalLevel: Int?,
     projectedCarDisplay: Boolean,
     compact: Boolean,
+    guidance: IduCarNextTurn? = null,
     onWebMediaToggle: () -> Unit,
     onWebMediaNext: () -> Unit,
     onWebMediaPrevious: () -> Unit,
@@ -126,6 +149,10 @@ private fun CockpitTopBarContent(
         compact -> 48.dp
         else -> 48.dp
     }
+    // R9c: while guidance shares the pill, the transport compacts to leave the
+    // turn arrow, the distance and the street their own side.
+    val compactMediaSize = if (projectedCarDisplay) 40.dp else 32.dp
+    val buttonSize = if (guidance != null) compactMediaSize else mediaButtonSize
     val pillHeight = mediaButtonSize + 8.dp
     val exitSize = if (projectedCarDisplay && !compact) 56.dp else if (projectedCarDisplay) 48.dp else if (compact) 38.dp else 44.dp
     val pillShape = CircleShape
@@ -152,22 +179,32 @@ private fun CockpitTopBarContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(
-                text = nowPlaying.label,
-                color = if (nowPlaying.controlsEnabled) palette.textPrimary else palette.textSecondary,
-                fontSize = if (compact) 11.sp else 13.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 2.dp),
-            )
+            if (guidance != null) {
+                TurnGuidanceSlot(
+                    modifier = Modifier.weight(1f),
+                    guidance = guidance,
+                    palette = palette,
+                    compact = compact,
+                )
+                PillDivider(palette = palette)
+            } else {
+                Text(
+                    text = nowPlaying.label,
+                    color = if (nowPlaying.controlsEnabled) palette.textPrimary else palette.textSecondary,
+                    fontSize = if (compact) 11.sp else 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 2.dp),
+                )
+            }
             MediaPillButton(
                 icon = Icons.Default.SkipPrevious,
                 description = "Pista anterior",
                 enabled = nowPlaying.controlsEnabled,
-                size = mediaButtonSize,
+                size = buttonSize,
                 palette = palette,
                 onClick = onWebMediaPrevious,
             )
@@ -175,7 +212,7 @@ private fun CockpitTopBarContent(
                 icon = if (nowPlaying.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                 description = if (nowPlaying.playing) "Pausar" else "Reproducir",
                 enabled = nowPlaying.controlsEnabled,
-                size = mediaButtonSize,
+                size = buttonSize,
                 palette = palette,
                 highlighted = true,
                 onClick = onWebMediaToggle,
@@ -184,12 +221,12 @@ private fun CockpitTopBarContent(
                 icon = Icons.Default.SkipNext,
                 description = "Pista siguiente",
                 enabled = nowPlaying.controlsEnabled,
-                size = mediaButtonSize,
+                size = buttonSize,
                 palette = palette,
                 onClick = onWebMediaNext,
             )
 
-            if (showWeather && weather != null) {
+            if (guidance == null && showWeather && weather != null) {
                 PillDivider(palette = palette)
                 WeatherSlot(palette = palette, weather = weather, compact = compact)
             }
@@ -214,6 +251,53 @@ private fun CockpitTopBarContent(
             interactionSource = exitInteraction,
         ) {
             Icon(Icons.Default.Close, contentDescription = "Salir de IDUCar", tint = palette.danger)
+        }
+    }
+}
+
+@Composable
+private fun TurnGuidanceSlot(
+    modifier: Modifier,
+    guidance: IduCarNextTurn,
+    palette: CockpitPalette,
+    compact: Boolean,
+) {
+    val distance = IduCarNavTextFormatter.distanceText(guidance.distanceMeters)
+    val caption = IduCarNavTextFormatter.maneuverCaption(
+        maneuver = guidance.maneuver,
+        roundaboutExit = guidance.roundaboutExit,
+    )
+    val detail = guidance.street?.takeIf { it.isNotBlank() } ?: caption
+    val urgent = (guidance.distanceMeters ?: Int.MAX_VALUE) < 100
+    val description = listOfNotNull(caption, distance, guidance.street).joinToString(", ")
+    Row(
+        modifier = modifier.semantics { contentDescription = description },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+    ) {
+        IduCarManeuverArrow(
+            maneuver = guidance.maneuver,
+            roundaboutExit = guidance.roundaboutExit,
+            color = palette.accent,
+            modifier = Modifier.size(if (compact) 30.dp else 34.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = distance ?: caption,
+                color = if (urgent) palette.warning else palette.textPrimary,
+                fontSize = if (compact) 15.sp else 17.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = detail,
+                color = palette.textSecondary,
+                fontSize = if (compact) 10.sp else 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -492,6 +576,41 @@ private fun CockpitTopBarPreviewCompact() {
             signalLevel = 2,
             projectedCarDisplay = true,
             compact = true,
+            onWebMediaToggle = {},
+            onWebMediaNext = {},
+            onWebMediaPrevious = {},
+            onExit = {},
+        )
+    }
+}
+
+@Preview(name = "Top bar guidance 533x320", widthDp = 533, heightDp = 320, showBackground = true)
+@Composable
+private fun CockpitTopBarPreviewGuidanceCompact() {
+    val palette = cockpitPalette(nightMode = false)
+    Box(modifier = Modifier.fillMaxSize().background(palette.bg).padding(8.dp)) {
+        CockpitTopBarContent(
+            palette = palette,
+            clockText = "07:05",
+            webMediaState = WebMediaState(
+                hasMedia = true,
+                playing = true,
+                title = "Lofi para manejar de noche",
+            ),
+            weather = IduCarWeather(temperatureC = 8.2, windSpeedKmh = 4.0),
+            showWeather = true,
+            batteryPercent = 64,
+            signalLevel = 2,
+            projectedCarDisplay = true,
+            compact = true,
+            guidance = IduCarNextTurn(
+                maneuver = IduCarManeuver.ROUNDABOUT,
+                distanceMeters = 240,
+                street = "Rotonda Av. Alemania",
+                roundaboutExit = 3,
+                source = IduCarNavSource.WAZE,
+                updatedElapsedMillis = 0L,
+            ),
             onWebMediaToggle = {},
             onWebMediaNext = {},
             onWebMediaPrevious = {},
