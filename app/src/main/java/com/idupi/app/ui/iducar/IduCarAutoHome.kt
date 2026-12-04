@@ -39,9 +39,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
@@ -49,6 +51,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -68,6 +72,8 @@ import com.idupi.app.data.vehicle.MaintenanceRecord
 import com.idupi.app.data.vehicle.VehicleProfile
 import com.idupi.app.data.vehicle.obd.ObdState
 import com.idupi.app.ui.iducar.model.IduCarModelView
+import com.idupi.app.ui.iducar.model.IduCarStageDrag
+import com.idupi.app.ui.iducar.model.iduCarStageDrag
 import kotlinx.coroutines.delay
 
 /**
@@ -161,6 +167,12 @@ internal fun IduCarAutoHome(
     )
     val speedChip = IduCarHomeStatus.speed(input)
     val chips = IduCarHomeStatus.chips(input)
+    // R8b: the stage owns one drag detector for the parked car. The model view
+    // publishes its renderer here, and the dock's top edge keeps the dock's own
+    // swipe working.
+    val stageDrag = remember { IduCarStageDrag() }
+    var dockTopPx by remember { mutableFloatStateOf(Float.MAX_VALUE) }
+    val latestDockTopPx = rememberUpdatedState(dockTopPx)
     val stageRenderer: (@Composable (IduCarCarHealth, Float?) -> Unit)? = when {
         modelRenderer != null -> modelRenderer
         modelPath != null -> { healthState, speedState ->
@@ -174,6 +186,7 @@ internal fun IduCarAutoHome(
                 palette = palette,
                 modifier = Modifier.fillMaxSize(),
                 paint = modelPaint,
+                modelDragTarget = stageDrag,
             )
         }
         else -> null
@@ -206,7 +219,8 @@ internal fun IduCarAutoHome(
                         ),
                         shape = stageShape,
                     )
-                    .clip(stageShape),
+                    .clip(stageShape)
+                    .iduCarStageDrag(stageDrag) { latestDockTopPx.value },
             ) {
                 if (stageRenderer != null) {
                     stageRenderer(health, speed?.value)
@@ -224,6 +238,9 @@ internal fun IduCarAutoHome(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
+                        // Before padding, so the reported y is the dock's top in
+                        // the stage, not the padded content's origin.
+                        .onGloballyPositioned { dockTopPx = it.positionInParent().y }
                         .padding(if (compactWidth) 8.dp else 16.dp),
                     palette = palette,
                     voiceState = voiceState,

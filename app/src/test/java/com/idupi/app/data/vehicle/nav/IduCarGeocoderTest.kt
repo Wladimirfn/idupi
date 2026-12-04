@@ -104,7 +104,7 @@ class IduCarGeocoderTest {
     }
 
     @Test
-    fun `biased selection prefers a name containing the query`() {
+    fun `containing selection prefers a name with the query`() {
         val payload = """
             [
               {"lat":"-41.47","lon":"-72.94","name":"Muelle de Puerto Montt","display_name":"Muelle, Chile"},
@@ -112,17 +112,9 @@ class IduCarGeocoderTest {
             ]
         """.trimIndent()
         val results = IduCarGeocoder.parseAll(payload)
-        assertEquals("Temuco", IduCarGeocoder.selectBiased(results, "temuco")?.label)
-    }
-
-    @Test
-    fun `biased selection falls back to the first result`() {
-        val payload = """
-            [{"lat":"-33.45","lon":"-70.67","name":"Calle Falsa 123","display_name":"Calle Falsa, Chile"}]
-        """.trimIndent()
-        val results = IduCarGeocoder.parseAll(payload)
-        assertEquals("Calle Falsa 123", IduCarGeocoder.selectBiased(results, "Temuco")?.label)
-        assertNull(IduCarGeocoder.selectBiased(emptyList(), "Temuco"))
+        assertEquals("Temuco", IduCarGeocoder.selectContaining(results, "temuco")?.label)
+        assertNull(IduCarGeocoder.selectContaining(results, "osorno"))
+        assertNull(IduCarGeocoder.selectContaining(emptyList(), "Temuco"))
     }
 
     @Test
@@ -158,4 +150,143 @@ class IduCarGeocoderTest {
         assertNull(IduCarGeocoder.parse("{}"))
         assertNull(IduCarGeocoder.parse("not json"))
     }
+
+    @Test
+    fun `photon url targets chile with the place tag and five results`() {
+        val url = IduCarGeocoder.photonUrl("punta arena", near = null)
+        assertTrue(url.startsWith("https://photon.komoot.io/api/?"))
+        assertTrue(url.contains("q=punta%20arena"))
+        assertTrue(url.contains("limit=5"))
+        assertTrue(url.contains("osm_tag=place"))
+        assertTrue(url.contains("bbox=-76,-56,-66,-17"))
+        assertTrue(!url.contains("lat="))
+        assertTrue(!url.contains("lon="))
+    }
+
+    @Test
+    fun `photon url carries the location bias when known`() {
+        val url = IduCarGeocoder.photonUrl(
+            "punta arena",
+            near = IduCarRoutePoint(-53.1638, -70.9171),
+        )
+        assertTrue(url.contains("lat=-53.1638"))
+        assertTrue(url.contains("lon=-70.9171"))
+    }
+
+    @Test
+    fun `photon parsing reads lon lat and properties name`() {
+        val payload = """
+            {
+              "type": "FeatureCollection",
+              "features": [
+                {
+                  "type": "Feature",
+                  "properties": { "name": "Punta Arenas", "country": "Chile" },
+                  "geometry": { "type": "Point", "coordinates": [-70.9171, -53.1638] }
+                },
+                {
+                  "type": "Feature",
+                  "properties": { "country": "Chile" },
+                  "geometry": { "type": "Point", "coordinates": [-70.0, -50.0] }
+                }
+              ]
+            }
+        """.trimIndent()
+        val results = IduCarGeocoder.parsePhotonAll(payload)
+        assertEquals(1, results.size)
+        assertEquals("Punta Arenas", results.first().label)
+        assertEquals(-53.1638, results.first().latitude, 0.000001)
+        assertEquals(-70.9171, results.first().longitude, 0.000001)
+        assertTrue(IduCarGeocoder.parsePhotonAll("{}").isEmpty())
+        assertTrue(IduCarGeocoder.parsePhotonAll("not json").isEmpty())
+    }
+
+    @Test
+    fun `photon acceptance tolerates a dropped or swapped letter`() {
+        assertTrue(IduCarGeocoder.photonAccepts("Punta Arenas", "punta arena"))
+        assertTrue(IduCarGeocoder.photonAccepts("Temuco", "temuko"))
+        assertTrue(IduCarGeocoder.photonAccepts("Punta Arenas", "punta"))
+    }
+
+    @Test
+    fun `photon acceptance rejects a different place`() {
+        assertTrue(!IduCarGeocoder.photonAccepts("Puerto Octay", "osorno"))
+        assertTrue(!IduCarGeocoder.photonAccepts("Punta Cerro de Arena", "punta arena"))
+    }
+
+    @Test
+    fun `long queries allow three edits and short ones keep two`() {
+        // Twelve characters, three extra letters: within the long budget.
+        assertTrue(IduCarGeocoder.photonAccepts("Aconcagua", "aconcaguaxyz"))
+        // Nine characters, the same three edits: rejected.
+        assertTrue(!IduCarGeocoder.photonAccepts("Temuco", "temucoxyz"))
+    }
+
+    @Test
+    fun `a non-matching biased result no longer beats a photon match`() {
+        val choice = IduCarGeocoder.choosePlace(
+            settlements = emptyList(),
+            biased = listOf(place("Punta Cerro de Arena")),
+            unbounded = emptyList(),
+            photon = listOf(place("Punta Arenas")),
+            cleanedQuery = "punta arena",
+        )
+        assertEquals("photon", choice?.kind)
+        assertEquals("Punta Arenas", choice?.place?.label)
+    }
+
+    @Test
+    fun `a name match still wins over a photon match`() {
+        val choice = IduCarGeocoder.choosePlace(
+            settlements = emptyList(),
+            biased = listOf(place("Punta Arenas Centro")),
+            unbounded = emptyList(),
+            photon = listOf(place("Punta Arenas")),
+            cleanedQuery = "punta arenas",
+        )
+        assertEquals("biased", choice?.kind)
+    }
+
+    @Test
+    fun `without a photon match the old first results are the last resort`() {
+        val biasedFirst = IduCarGeocoder.choosePlace(
+            settlements = listOf(place("Puerto Montt")),
+            biased = listOf(place("Muelle de Puerto Montt")),
+            unbounded = emptyList(),
+            photon = listOf(place("Puerto Octay")),
+            cleanedQuery = "osorno",
+        )
+        assertEquals("biased", biasedFirst?.kind)
+        assertEquals("Muelle de Puerto Montt", biasedFirst?.place?.label)
+
+        val unboundedFirst = IduCarGeocoder.choosePlace(
+            settlements = listOf(place("Puerto Montt")),
+            biased = emptyList(),
+            unbounded = listOf(place("Calle Falsa 123")),
+            photon = emptyList(),
+            cleanedQuery = "osorno",
+        )
+        assertEquals("unbounded", unboundedFirst?.kind)
+
+        val settlementFirst = IduCarGeocoder.choosePlace(
+            settlements = listOf(place("Puerto Montt")),
+            biased = emptyList(),
+            unbounded = emptyList(),
+            photon = emptyList(),
+            cleanedQuery = "osorno",
+        )
+        assertEquals("settlement", settlementFirst?.kind)
+        assertNull(
+            IduCarGeocoder.choosePlace(
+                settlements = emptyList(),
+                biased = emptyList(),
+                unbounded = emptyList(),
+                photon = emptyList(),
+                cleanedQuery = "osorno",
+            ),
+        )
+    }
+
+    private fun place(name: String): IduCarGeocodedPlace =
+        IduCarGeocodedPlace(latitude = -33.45, longitude = -70.67, label = name)
 }

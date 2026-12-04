@@ -892,7 +892,7 @@ internal class IduCarCockpitHost(
             }
 
             IduCarVoiceDecision.BRIDGE,
-            IduCarVoiceDecision.OFFLINE,
+            IduCarVoiceDecision.ASSISTANT,
             -> askAssistant(decision, spoken, startedAt)
         }
     }
