@@ -488,6 +488,208 @@ class IduCarGeocoderTest {
         assertEquals(listOf("Mall Costanera", "Mall Paseo"), candidates.map { it.label })
     }
 
+    @Test
+    fun `detects a trailing house number and splits the city`() {
+        val bare = IduCarGeocoder.detectHouseNumber("presidente ibañez 2191")
+        assertEquals("2191", bare?.number)
+        assertEquals("presidente ibañez", bare?.street)
+        assertNull(bare?.city)
+
+        val withCity = IduCarGeocoder.detectHouseNumber("presidente ibañez 2191 puerto montt")
+        assertEquals("2191", withCity?.number)
+        assertEquals("presidente ibañez", withCity?.street)
+        assertEquals("puerto montt", withCity?.city)
+
+        val avenue = IduCarGeocoder.detectHouseNumber("avenida presidente ibañez 2191")
+        assertEquals("avenida presidente ibañez", avenue?.street)
+    }
+
+    @Test
+    fun `detects marked house numbers`() {
+        val forms = listOf(
+            "presidente ibañez #2191",
+            "presidente ibañez N° 2191",
+            "presidente ibañez Nº 2191",
+            "presidente ibañez número 2191",
+            "presidente ibañez numero 2191",
+        )
+        for (raw in forms) {
+            val house = IduCarGeocoder.detectHouseNumber(raw)
+            assertEquals(raw, "2191", house?.number)
+            assertEquals(raw, "presidente ibañez", house?.street)
+        }
+    }
+
+    @Test
+    fun `a date-like number is a street name not a house`() {
+        assertNull(IduCarGeocoder.detectHouseNumber("11 de septiembre"))
+        assertNull(IduCarGeocoder.detectHouseNumber("avenida 18 de septiembre"))
+        assertNull(IduCarGeocoder.detectHouseNumber("mall costanera"))
+        assertEquals(
+            "avenida 18 de septiembre",
+            IduCarGeocoder.detectHouseNumber("avenida 18 de septiembre 2191")?.street,
+        )
+    }
+
+    @Test
+    fun `house url is a structured nominatim request`() {
+        val url = IduCarGeocoder.houseUrl(
+            IduCarHouseQuery("2191", "presidente ibañez", "puerto montt"),
+        )
+        assertTrue(url.startsWith("https://nominatim.openstreetmap.org/search?"))
+        assertTrue(url.contains("street=2191%20presidente%20iba%C3%B1ez"))
+        assertTrue(url.contains("city=puerto%20montt"))
+        assertTrue(url.contains("addressdetails=1"))
+        assertTrue(url.contains("countrycodes=cl"))
+        assertTrue(url.contains("limit=5"))
+        assertTrue(!url.contains("email"))
+
+        val noCity = IduCarGeocoder.houseUrl(IduCarHouseQuery("2191", "presidente ibañez"))
+        assertTrue(!noCity.contains("city="))
+    }
+
+    @Test
+    fun `parses nominatim address details into a house label`() {
+        val payload = """
+            [
+              {
+                "lat": "-41.4693",
+                "lon": "-72.9424",
+                "name": "",
+                "display_name": "2191, Presidente Ibáñez, Puerto Montt, Chile",
+                "addresstype": "house",
+                "address": {
+                  "house_number": "2191",
+                  "road": "Presidente Ibáñez",
+                  "city": "Puerto Montt"
+                }
+              }
+            ]
+        """.trimIndent()
+        val place = IduCarGeocoder.parse(payload)
+        assertEquals("Presidente Ibáñez 2191", place?.label)
+        assertEquals("2191", place?.houseNumber)
+        assertEquals("Presidente Ibáñez", place?.street)
+        assertEquals("Puerto Montt", place?.city)
+        assertEquals("house", place?.osmValue)
+        assertTrue(IduCarGeocoder.isHouseLevel(place!!, "2191"))
+    }
+
+    @Test
+    fun `house acceptance rejects streets and neighbourhoods`() {
+        val house = IduCarHouseQuery("2191", "presidente ibañez")
+        val street = IduCarGeocodedPlace(
+            latitude = -41.47,
+            longitude = -72.94,
+            label = "Avenida Presidente Ibáñez",
+            street = "Avenida Presidente Ibáñez",
+            osmValue = "secondary",
+        )
+        val neighbourhood = IduCarGeocodedPlace(
+            latitude = -41.469,
+            longitude = -72.943,
+            label = "Población Presidente Ibáñez",
+            osmValue = "neighbourhood",
+        )
+        val houseByNumber = IduCarGeocodedPlace(
+            latitude = -41.4693,
+            longitude = -72.9424,
+            label = "Presidente Ibáñez 2191",
+            houseNumber = "2191",
+            street = "Presidente Ibáñez",
+            osmValue = "yes",
+        )
+
+        assertNull(IduCarGeocoder.selectHouseMatch(listOf(street, neighbourhood), house))
+        assertEquals(
+            houseByNumber,
+            IduCarGeocoder.selectHouseMatch(listOf(street, neighbourhood, houseByNumber), house),
+        )
+        assertTrue(!IduCarGeocoder.isHouseLevel(street, "2191"))
+        assertTrue(!IduCarGeocoder.isHouseLevel(neighbourhood, "2191"))
+        assertTrue(IduCarGeocoder.isHouseLevel(houseByNumber, "2191"))
+    }
+
+    @Test
+    fun `photon house fixture from the puerto montt probe wins over street and neighbourhood`() {
+        val payload = """
+            {
+              "features": [
+                {
+                  "properties": {
+                    "name": "Avenida Presidente Ibáñez",
+                    "street": "Avenida Presidente Ibáñez",
+                    "city": "Puerto Montt",
+                    "osm_key": "highway",
+                    "osm_value": "secondary"
+                  },
+                  "geometry": { "coordinates": [-72.9424, -41.4693] }
+                },
+                {
+                  "properties": {
+                    "name": "Población Presidente Ibáñez",
+                    "city": "Puerto Montt",
+                    "osm_key": "place",
+                    "osm_value": "neighbourhood"
+                  },
+                  "geometry": { "coordinates": [-72.9430, -41.4700] }
+                },
+                {
+                  "properties": {
+                    "name": "Presidente Ibáñez",
+                    "housenumber": "2191",
+                    "street": "Presidente Ibáñez",
+                    "city": "Puerto Montt",
+                    "osm_key": "place",
+                    "osm_value": "house"
+                  },
+                  "geometry": { "coordinates": [-72.9410, -41.4690] }
+                }
+              ]
+            }
+        """.trimIndent()
+        val house = IduCarGeocoder.detectHouseNumber("presidente ibañez 2191 puerto montt")!!
+        val chosen = IduCarGeocoder.selectPhotonHouse(
+            IduCarGeocoder.parsePhotonAll(payload),
+            house,
+        )
+        assertEquals("Presidente Ibáñez 2191", chosen?.label)
+        assertEquals("2191", chosen?.houseNumber)
+    }
+
+    @Test
+    fun `photon fixture without a house level feature answers no house`() {
+        val payload = """
+            {
+              "features": [
+                {
+                  "properties": {
+                    "name": "Avenida Presidente Ibáñez",
+                    "street": "Avenida Presidente Ibáñez",
+                    "city": "Puerto Montt",
+                    "osm_key": "highway",
+                    "osm_value": "secondary"
+                  },
+                  "geometry": { "coordinates": [-72.9424, -41.4693] }
+                },
+                {
+                  "properties": {
+                    "name": "Población Presidente Ibáñez",
+                    "city": "Puerto Montt",
+                    "osm_key": "place",
+                    "osm_value": "neighbourhood"
+                  },
+                  "geometry": { "coordinates": [-72.9430, -41.4700] }
+                }
+              ]
+            }
+        """.trimIndent()
+        val house = IduCarGeocoder.detectHouseNumber("presidente ibañez 2191")!!
+        assertNull(
+            IduCarGeocoder.selectPhotonHouse(IduCarGeocoder.parsePhotonAll(payload), house),
+        )
+    }
+
     private class FakePlaces(private val outcome: IduCarPlacesOutcome) : IduCarPlacesSource {
         var calls = 0
         var lastQuery: String? = null
