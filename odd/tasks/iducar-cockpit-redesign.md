@@ -282,6 +282,21 @@ works at a glance while driving.
   - Tests: server cancel route (running/queued/terminal/unknown/method/log
     redaction) and Android `CarPcCancelPolicyTest` (decision plus canceller
     plumbing through a seam). Pending device check.
+- [ ] R9a Reliability after the owner's place test (2026-12-04):
+  - "Abrir mapa" logs "openNavigation WAZE started via car-launch" but the
+    car screen does not change: a launcher intent through startCarActivity
+    is accepted and ignored. Use the car NAVIGATE intent path that works.
+  - Two voice routes stopped right after the geocode: no navigateTo, no
+    "searching in the navigation app" line. Something cancels the voice job
+    about 2 s in. Find it, log the cancel reason, and fix it.
+- [ ] R9b Cockpit right column and typing (owner's layout request, 2026-12-04):
+  - Type to the agent from the voice dock.
+  - The right column becomes equal-width piles: a compact speed pile (speed
+    and odometer only); a bigger map pile moved up; an alerts pile at the
+    bottom, aligned with the voice dock.
+  - When a destination is asked, the candidate places slide out from the
+    map pile's side, the way Waze or Google Maps show them; tapping one
+    reroutes.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
