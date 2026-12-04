@@ -9,7 +9,9 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -202,6 +204,55 @@ internal object IduCarPlacesParser {
 /** The two address halves the candidates show. */
 internal data class IduCarPlacesAddressParts(val street: String?, val city: String?)
 
+/** R9c: Google's status and reason from a non-2xx Text Search response. */
+internal data class IduCarPlacesErrorInfo(val status: String?, val reason: String?)
+
+/**
+ * R9c: parses only the status and the first detail reason of Google's error
+ * body (`{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"…",
+ * "details":[{"reason":"API_KEY_INVALID", …}]}}`).
+ *
+ * The message is deliberately ignored: it can echo request fields. The key
+ * and the query never reach this parser.
+ */
+internal object IduCarPlacesErrorParser {
+
+    fun parse(body: String?): IduCarPlacesErrorInfo {
+        val error = runCatching {
+            Json.parseToJsonElement(body.orEmpty()).jsonObject["error"]?.jsonObject
+        }.getOrNull() ?: return IduCarPlacesErrorInfo(status = null, reason = null)
+        val reason = (error["details"] as? JsonArray)
+            ?.asSequence()
+            ?.mapNotNull { (it as? JsonObject)?.token("reason") }
+            ?.firstOrNull()
+        return IduCarPlacesErrorInfo(
+            status = error.token("status"),
+            reason = reason,
+        )
+    }
+
+    /** One line: `places: http 400 status=INVALID_ARGUMENT reason=API_KEY_INVALID`. */
+    fun logLine(httpCode: Int, body: String?): String {
+        val error = parse(body)
+        return "places: http $httpCode " +
+            "status=${error.status ?: "none"} reason=${error.reason ?: "none"}"
+    }
+
+    /**
+     * Keeps one short token, so a hostile body can never inject a line break
+     * or arbitrary text into logcat.
+     */
+    private fun JsonObject.token(key: String): String? =
+        (get(key) as? JsonPrimitive)
+            ?.contentOrNull
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.replace(NON_TOKEN_CHARS, "_")
+            ?.take(64)
+
+    private val NON_TOKEN_CHARS = Regex("[^A-Za-z0-9_-]")
+}
+
 internal object IduCarPlacesAddress {
 
     private val COUNTRY_NAMES = setOf("chile", "cl")
@@ -268,9 +319,11 @@ internal class IduCarPlacesClient(
         val places = runCatching {
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    // Status code only: a 403 means the key or its API
-                    // restriction is wrong. Never the key, never the query.
-                    Log.i(LOG_TAG, "places: http ${response.code}")
+                    // R9c: the HTTP code plus Google's status and reason only.
+                    // Never the message (it can echo request fields), never the
+                    // key, never the query.
+                    val errorBody = runCatching { response.body?.string() }.getOrNull()
+                    Log.i(LOG_TAG, IduCarPlacesErrorParser.logLine(response.code, errorBody))
                     return@use null
                 }
                 response.body?.string()?.let(IduCarPlacesParser::parse)
