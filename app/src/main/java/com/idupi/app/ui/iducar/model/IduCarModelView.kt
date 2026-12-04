@@ -139,30 +139,35 @@ internal fun Modifier.iduCarStageDrag(
         if (down.position.y >= dockTopPx()) return@awaitEachGesture
         var dragging = false
         var lastX = down.position.x
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) break
-            if (!dragging) {
-                val dx = change.position.x - down.position.x
-                val dy = change.position.y - down.position.y
-                if (abs(dx) > viewConfiguration.touchSlop && abs(dx) > abs(dy)) {
-                    dragging = true
-                    target.onModelDragStart()
-                    target.onModelDrag(dx)
+        // A cancelled gesture must still end the drag, or the pacer would stay
+        // at the 30 fps drag pace for good.
+        try {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) break
+                if (!dragging) {
+                    val dx = change.position.x - down.position.x
+                    val dy = change.position.y - down.position.y
+                    if (abs(dx) > viewConfiguration.touchSlop && abs(dx) > abs(dy)) {
+                        dragging = true
+                        target.onModelDragStart()
+                        target.onModelDrag(dx)
+                        lastX = change.position.x
+                        change.consume()
+                    }
+                } else {
+                    val step = change.position.x - lastX
                     lastX = change.position.x
-                    change.consume()
-                }
-            } else {
-                val step = change.position.x - lastX
-                lastX = change.position.x
-                if (step != 0f) {
-                    target.onModelDrag(step)
-                    change.consume()
+                    if (step != 0f) {
+                        target.onModelDrag(step)
+                        change.consume()
+                    }
                 }
             }
+        } finally {
+            if (dragging) target.onModelDragEnd()
         }
-        if (dragging) target.onModelDragEnd()
     }
 }
 
