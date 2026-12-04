@@ -55,6 +55,7 @@ import com.idupi.app.ui.iducar.CockpitTab
 import com.idupi.app.ui.iducar.IduCarCockpitHost
 import com.idupi.app.ui.iducar.IduCarCockpitHostContent
 import com.idupi.app.ui.iducar.IduCarPlatform
+import com.idupi.app.ui.iducar.IduCarTypedPromptLauncher
 import com.idupi.app.ui.navigation.AppNavigationIntents
 import com.idupi.app.ui.navigation.Screen
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -339,6 +340,13 @@ class IduCarProjectionActivity :
             }
             Log.i(TAG, "searchDestination falling back to the phone search")
             IduCarNativeNavigation.searchDestination(applicationContext, query)
+        }
+
+        override fun requestTypedPrompt() {
+            // R9c: the car display has no practical keyboard. Launch the input
+            // screen on the phone's default display; the submitted text comes
+            // back through IduCarTypedPromptBus.
+            IduCarTypedPromptLauncher.start(this@IduCarProjectionActivity)
         }
     }
 

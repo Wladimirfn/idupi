@@ -112,4 +112,63 @@ class IduCarPlacesClientTest {
         assertTrue(IduCarPlacesQuotaPolicy.allows("2026-11", 4_500, "2026-12"))
         assertTrue(IduCarPlacesQuotaPolicy.allows(null, 0, "2026-12"))
     }
+
+    @Test
+    fun `request stays inside the text search body limits`() {
+        assertTrue(IduCarPlacesRequest.PAGE_SIZE in 1..20)
+        assertTrue(IduCarPlacesRequest.BIAS_RADIUS_METERS in 0.0..50_000.0)
+        assertEquals("es", IduCarPlacesRequest.LANGUAGE_CODE)
+        assertEquals("CL", IduCarPlacesRequest.REGION_CODE)
+    }
+
+    @Test
+    fun `error parser reads status and reason without the message`() {
+        val body = """
+            {"error":{
+              "code":400,
+              "status":"INVALID_ARGUMENT",
+              "message":"Request contains an invalid argument for Calle Falsa 123.",
+              "details":[{
+                "@type":"type.googleapis.com/google.rpc.ErrorInfo",
+                "reason":"API_KEY_INVALID",
+                "domain":"googleapis.com",
+                "metadata":{"service":"places.googleapis.com"}
+              }]
+            }}
+        """.trimIndent()
+        val info = IduCarPlacesErrorParser.parse(body)
+        assertEquals("INVALID_ARGUMENT", info.status)
+        assertEquals("API_KEY_INVALID", info.reason)
+        val line = IduCarPlacesErrorParser.logLine(400, body)
+        assertEquals("places: http 400 status=INVALID_ARGUMENT reason=API_KEY_INVALID", line)
+        assertFalse(line.contains("Calle Falsa"))
+    }
+
+    @Test
+    fun `error parser reads a blocked service reason`() {
+        val body = """
+            {"error":{
+              "code":403,
+              "status":"PERMISSION_DENIED",
+              "message":"Requests to this API are blocked.",
+              "details":[{"reason":"API_KEY_SERVICE_BLOCKED"}]
+            }}
+        """.trimIndent()
+        assertEquals(
+            "places: http 403 status=PERMISSION_DENIED reason=API_KEY_SERVICE_BLOCKED",
+            IduCarPlacesErrorParser.logLine(403, body),
+        )
+    }
+
+    @Test
+    fun `error parser keeps a non-json body to one clean line`() {
+        assertEquals(
+            "places: http 502 status=none reason=none",
+            IduCarPlacesErrorParser.logLine(502, "<html>bad gateway</html>"),
+        )
+        assertEquals(
+            "places: http 400 status=none reason=none",
+            IduCarPlacesErrorParser.logLine(400, null),
+        )
+    }
 }

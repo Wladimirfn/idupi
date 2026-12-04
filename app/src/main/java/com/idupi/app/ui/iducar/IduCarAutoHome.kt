@@ -25,16 +25,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -52,17 +48,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -122,7 +113,7 @@ internal fun IduCarAutoHome(
     mapContent: (@Composable () -> Unit)? = null,
     placeOptions: List<IduCarPlaceOption> = emptyList(),
     onPlaceOptionSelected: (Int) -> Unit = {},
-    onTypedPrompt: (String) -> Unit = {},
+    onTypingRequested: () -> Unit = {},
     onSelectTab: (CockpitTab) -> Unit,
     onOrbClick: () -> Unit,
     onOrbCancel: () -> Unit = onOrbClick,
@@ -261,7 +252,7 @@ internal fun IduCarAutoHome(
                     replyTarget = replyTarget,
                     onOrbClick = onOrbClick,
                     onOrbCancel = onOrbCancel,
-                    onTypedPrompt = onTypedPrompt,
+                    onTypingRequested = onTypingRequested,
                 )
                 if (!modelCredit.isNullOrBlank() && stageRenderer != null) {
                     Text(
@@ -499,26 +490,9 @@ private fun VoiceDock(
     replyTarget: PendingVoiceReply?,
     onOrbClick: () -> Unit,
     onOrbCancel: () -> Unit,
-    onTypedPrompt: (String) -> Unit,
+    onTypingRequested: () -> Unit,
 ) {
     var cancelDragActive by remember { mutableStateOf(false) }
-    // R9b: typing swaps the transcript for one single-line field. The state
-    // lives here so the keyboard button, the field and the send action stay
-    // together and the dock still owns the swipe-to-cancel gesture.
-    var typing by remember { mutableStateOf(false) }
-    var typedText by remember { mutableStateOf("") }
-    val typedFocus = remember { FocusRequester() }
-    LaunchedEffect(typing) {
-        if (typing) runCatching { typedFocus.requestFocus() }
-    }
-    val submitTyped = {
-        val prompt = IduCarHomeLayout.typedPrompt(typedText)
-        if (prompt != null) {
-            onTypedPrompt(prompt)
-            typedText = ""
-            typing = false
-        }
-    }
     val cancelHintVisible = cancelDragActive &&
         (voiceState == CockpitVoiceState.THINKING || voiceState == CockpitVoiceState.LISTENING)
     val orbColor = when {
@@ -579,86 +553,29 @@ private fun VoiceDock(
                     modifier = Modifier.size(26.dp),
                 )
             }
-            if (typing) {
-                BasicTextField(
-                    value = typedText,
-                    onValueChange = { typedText = it },
-                    modifier = Modifier
-                        .weight(1f)
-                        .focusRequester(typedFocus)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.surfaceElevated)
-                        .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    singleLine = true,
-                    textStyle = TextStyle(color = palette.textPrimary, fontSize = 13.sp),
-                    cursorBrush = SolidColor(palette.accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { submitTyped() }),
-                    decorationBox = { inner ->
-                        Box(contentAlignment = Alignment.CenterStart) {
-                            if (typedText.isEmpty()) {
-                                Text(
-                                    text = "Escribe al asistente",
-                                    color = palette.textSecondary,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            inner()
-                        }
-                    },
+            Text(
+                text = caption,
+                color = palette.textPrimary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            // R9c: the car display has no practical keyboard; the host opens
+            // the phone-side input screen on the phone's default display.
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onTypingRequested),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Keyboard,
+                    contentDescription = "Escribir al asistente",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(22.dp),
                 )
-                Box(
-                    modifier = Modifier
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.accent)
-                        .clickable { submitTyped() }
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Send,
-                            contentDescription = "Enviar",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Enviar",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            } else {
-                Text(
-                    text = caption,
-                    color = palette.textPrimary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable { typing = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Keyboard,
-                        contentDescription = "Escribir al asistente",
-                        tint = palette.textSecondary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
             }
         }
         if (cancelHintVisible) {

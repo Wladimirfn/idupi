@@ -113,6 +113,13 @@ internal interface IduCarPlatform {
      * Activity, for the same background-start reason as [navigateTo].
      */
     fun searchDestination(query: String)
+
+    /**
+     * R9c: opens the phone-side typed prompt screen on the phone's default
+     * display. The car surface has no practical keyboard, so the text is
+     * always typed on the phone and comes back through [IduCarTypedPromptBus].
+     */
+    fun requestTypedPrompt()
 }
 
 /**
@@ -192,6 +199,7 @@ internal class IduCarCockpitHost(
     private var tripState = TripLifecycleState()
     private var tripJob: Job? = null
     private var tripParkedCheckJob: Job? = null
+    private var typedPromptJob: Job? = null
 
     private val _webMediaState = MutableStateFlow(WebMediaState())
     val webMediaState: StateFlow<WebMediaState> = _webMediaState
@@ -272,6 +280,12 @@ internal class IduCarCockpitHost(
         tripJob = scope.launch {
             drivingState.collect { state -> onDrivingStateChanged(state) }
         }
+        // R9c: the phone-side input screen hands its text back here. Collected
+        // for the host's whole life: on the phone this Activity is stopped,
+        // not destroyed, while the input screen sits on top.
+        typedPromptJob = scope.launch {
+            IduCarTypedPromptBus.prompts.collect { prompt -> submitTypedPrompt(prompt) }
+        }
     }
 
     /** Cancels pending work and releases TTS. Safe if [start] failed or never ran. */
@@ -291,6 +305,8 @@ internal class IduCarCockpitHost(
         tripJob = null
         tripParkedCheckJob?.cancel()
         tripParkedCheckJob = null
+        typedPromptJob?.cancel()
+        typedPromptJob = null
         mediaKeyTimeoutJob?.cancel()
         mediaKeyTimeoutJob = null
         if (started && ::voice.isInitialized) voice.release()
@@ -788,6 +804,16 @@ internal class IduCarCockpitHost(
     fun submitTypedPrompt(raw: String) {
         val prompt = IduCarHomeLayout.typedPrompt(raw) ?: return
         runAction("escribir al asistente") { dispatchAssistantPrompt(prompt) }
+    }
+
+    /**
+     * R9c: the car display has no practical keyboard, so the keyboard button
+     * opens the phone-side input screen on the phone's default display. The
+     * submitted text comes back through [IduCarTypedPromptBus] and enters
+     * [submitTypedPrompt], the same path as a recognized spoken prompt.
+     */
+    fun requestTypedPrompt() {
+        platform.requestTypedPrompt()
     }
 
     fun requestVoiceReply(group: CarAlertGroup) {
@@ -1623,7 +1649,9 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
                 host.cancelActiveRequest(IduCarVoiceCancelReason.SWIPE)
             }
         },
-        onTypedPrompt = { text -> host.submitTypedPrompt(text) },
+        onTypingRequested = {
+            host.runAction("escribir al asistente") { host.requestTypedPrompt() }
+        },
         placeOptions = placeOptions,
         onPlaceOptionSelected = { index ->
             host.runAction("elegir destino") { host.choosePlaceOption(index) }

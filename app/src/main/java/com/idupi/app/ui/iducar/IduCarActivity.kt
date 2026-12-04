@@ -149,6 +149,10 @@ class IduCarActivity : ComponentActivity() {
                         }
                     }
                 }
+
+                override fun requestTypedPrompt() {
+                    IduCarTypedPromptLauncher.start(this@IduCarActivity)
+                }
             },
         )
         host.setProjectedCarDisplay(isProjected)
