@@ -50,8 +50,8 @@ class PhoneStatusCollectors(
                 ownPackage = context.packageName,
             )
             PhoneStatus(
-                battery = collectBattery(),
-                signal = collectSignal(),
+                battery = battery(),
+                signal = signal(),
                 network = collectNetwork(),
                 memory = collectMemory(),
                 storage = collectStorage(),
@@ -76,7 +76,8 @@ class PhoneStatusCollectors(
 
     // --- Battery --------------------------------------------------------
 
-    private fun collectBattery(): PhoneBattery? = runCatching {
+    /** Sticky battery broadcast; also used by the cockpit top bar. */
+    fun battery(): PhoneBattery? = runCatching {
         val battery = ContextCompat.registerReceiver(
             context,
             null,
@@ -103,7 +104,8 @@ class PhoneStatusCollectors(
 
     // --- Cellular signal ------------------------------------------------
 
-    private fun collectSignal(): PhoneSignal? = runCatching {
+    /** Cellular signal level, also used by the cockpit top bar. */
+    fun signal(): PhoneSignal? = runCatching {
         val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
             ?: return@runCatching null
 
@@ -165,6 +167,15 @@ class PhoneStatusCollectors(
         // never requests it, so both stay null (the contract makes them optional).
         PhoneNetwork(kind = kind)
     }.getOrNull()
+
+    /** True when an active network currently reports internet access. */
+    fun isOnline(): Boolean = runCatching {
+        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager ?: return@runCatching false
+        val capabilities = connectivity.activeNetwork?.let(connectivity::getNetworkCapabilities)
+            ?: return@runCatching false
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(false)
 
     // --- Memory and storage ---------------------------------------------
 

@@ -21,14 +21,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,18 +40,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.KeyboardVoice
-import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -108,7 +102,6 @@ import com.idupi.app.data.lan.LanAction
 import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.vehicle.CarQuickApp
 import com.idupi.app.data.vehicle.CarWebApp
-import com.idupi.app.data.vehicle.IduCarBridgeRole
 import com.idupi.app.data.vehicle.IduCarBubbleEdge
 import com.idupi.app.data.vehicle.IduCarBubbleGeometry
 import com.idupi.app.data.vehicle.IduCarConfig
@@ -122,9 +115,7 @@ import com.idupi.app.data.vehicle.IduCarWebAppIconMap
 import com.idupi.app.data.vehicle.obd.ObdState
 import com.idupi.app.data.vehicle.VideoConsent
 import com.idupi.app.data.vehicle.VideoConsentPurpose
-import com.idupi.app.data.vehicle.MaintenanceStatus
 import com.idupi.app.data.vehicle.VehicleGarageState
-import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
 import com.idupi.app.data.vehicle.VehicleProfile
 import java.text.SimpleDateFormat
 import java.time.LocalDate
@@ -140,6 +131,7 @@ internal enum class CockpitTab {
     ALERTS,
     DETAIL,
     HOME,
+    SETTINGS,
 }
 
 internal data class CockpitPalette(
@@ -208,15 +200,12 @@ internal fun IduCarCockpitScreen(
     groups: List<CarAlertGroup>,
     remoteReplyableKeys: Set<String>?,
     filteredNoiseCount: Int,
-    bridgeStatusLabel: String?,
-    bridgeConnected: Boolean,
     projectedCarDisplay: Boolean,
-    drivingState: IduCarDrivingState,
     signalBus: IduCarSignalBus,
     gpsSpeedPermissionGranted: Boolean,
     obdState: ObdState?,
-    themeMode: IduCarThemeMode,
     nightMode: Boolean,
+    location: IduCarSolarLocation?,
     videoAccess: VideoAccess,
     activeConsent: VideoConsent?,
     webMediaState: WebMediaState,
@@ -251,7 +240,9 @@ internal fun IduCarCockpitScreen(
     onOpenHomeSettings: () -> Unit,
     onRequestLocationPermission: () -> Unit,
     onToggleLearnKey: () -> Unit,
-    onCycleThemeMode: () -> Unit,
+    onSelectThemeMode: (IduCarThemeMode) -> Unit,
+    onToggleSteeringDoubleTap: (Boolean) -> Unit,
+    onClearSteeringKey: () -> Unit,
     onConsumePendingWebUrl: () -> Unit,
     onSignVideoConsent: (VideoConsentPurpose, String) -> Unit,
     onWebMediaStateChanged: (WebMediaState) -> Unit,
@@ -275,10 +266,6 @@ internal fun IduCarCockpitScreen(
     }
     val vehicle = garage.activeVehicle
     val todayIso = remember { LocalDate.now().toString() }
-    val maintenanceStatus = remember(vehicle, garage.records, todayIso) {
-        vehicle?.let { VehicleMaintenancePolicy.overallStatus(it, garage.records, todayIso) }
-            ?: MaintenanceStatus.OK
-    }
 
     // Give the D-pad/rotary a starting point on the car surface. The phone
     // keeps its previous behaviour (no forced focus).
@@ -378,18 +365,13 @@ internal fun IduCarCockpitScreen(
                         CockpitTopBar(
                             palette = palette,
                             clockText = clockText,
-                            vehicle = vehicle,
-                            maintenanceStatus = maintenanceStatus,
-                            config = garage.iduCarConfig,
-                            bridgeStatusLabel = bridgeStatusLabel,
-                            bridgeConnected = bridgeConnected,
+                            webMediaState = webMediaState,
+                            location = location,
                             projectedCarDisplay = projectedCarDisplay,
-                            drivingState = drivingState,
-                            themeMode = themeMode,
-                            learningSteeringKey = learningSteeringKey,
                             compact = compactWidth,
-                            onToggleLearnKey = onToggleLearnKey,
-                            onCycleThemeMode = onCycleThemeMode,
+                            onWebMediaToggle = onWebMediaToggle,
+                            onWebMediaNext = onWebMediaNext,
+                            onWebMediaPrevious = onWebMediaPrevious,
                             onExit = onExit,
                         )
                     }
@@ -612,6 +594,18 @@ internal fun IduCarCockpitScreen(
                                     feedback = homeFeedback,
                                     projectedCarDisplay = projectedCarDisplay,
                                     onRunAction = onRunLanAction,
+                                )
+
+                                CockpitTab.SETTINGS -> IduCarSettingsPanel(
+                                    modifier = Modifier.fillMaxSize(),
+                                    palette = palette,
+                                    config = garage.iduCarConfig,
+                                    learningSteeringKey = learningSteeringKey,
+                                    compact = compactHeight || compactWidth,
+                                    onSelectThemeMode = onSelectThemeMode,
+                                    onToggleLearnKey = onToggleLearnKey,
+                                    onClearSteeringKey = onClearSteeringKey,
+                                    onToggleSteeringDoubleTap = onToggleSteeringDoubleTap,
                                 )
 
                                 CockpitTab.WEB -> Unit
@@ -955,7 +949,7 @@ private fun CockpitLeftRail(
     onLaunchQuickApp: (CarQuickApp) -> Unit,
 ) {
     val context = LocalContext.current
-    val buttonSize = if (projectedCarDisplay) 56.dp else if (compact) 48.dp else 56.dp
+    val buttonSize = if (compact) 48.dp else 56.dp
     val webIcon = rememberWebAppIcon(currentWebApp, sizePx = 96)
     Column(
         modifier = Modifier
@@ -963,10 +957,10 @@ private fun CockpitLeftRail(
             .fillMaxHeight()
             .background(palette.surface)
             .border(width = 1.dp, color = palette.border)
-            .padding(vertical = 10.dp)
+            .padding(vertical = if (compact) 4.dp else 10.dp)
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 10.dp),
     ) {
         RailNavButton(
             icon = if (projectedCarDisplay) Icons.Default.DirectionsCar else Icons.Default.Mic,
@@ -1005,6 +999,9 @@ private fun CockpitLeftRail(
         }
         RailNavButton(Icons.Default.Home, "Hogar", activeTab == CockpitTab.HOME, palette, buttonSize) {
             onSelectTab(CockpitTab.HOME)
+        }
+        RailNavButton(Icons.Default.Settings, "Ajustes", activeTab == CockpitTab.SETTINGS, palette, buttonSize) {
+            onSelectTab(CockpitTab.SETTINGS)
         }
 
         if (quickApps.isNotEmpty()) {
@@ -1117,208 +1114,6 @@ private fun RailNavButton(
     }
 }
 
-@Composable
-private fun CockpitTopBar(
-    palette: CockpitPalette,
-    clockText: String,
-    vehicle: VehicleProfile?,
-    maintenanceStatus: MaintenanceStatus,
-    config: IduCarConfig,
-    bridgeStatusLabel: String?,
-    bridgeConnected: Boolean,
-    projectedCarDisplay: Boolean,
-    drivingState: IduCarDrivingState,
-    themeMode: IduCarThemeMode,
-    learningSteeringKey: Boolean,
-    compact: Boolean,
-    onToggleLearnKey: () -> Unit,
-    onCycleThemeMode: () -> Unit,
-    onExit: () -> Unit,
-) {
-    val maintColor = when (maintenanceStatus) {
-        MaintenanceStatus.OK -> palette.success
-        MaintenanceStatus.DUE_SOON -> palette.warning
-        MaintenanceStatus.OVERDUE -> palette.danger
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
-    ) {
-        Text(
-            text = clockText,
-            color = palette.textPrimary,
-            fontSize = if (compact) 20.sp else 26.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(20.dp))
-                .background(palette.surface)
-                .border(1.dp, palette.border, RoundedCornerShape(20.dp))
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(maintColor))
-            Text(
-                text = buildString {
-                    append(vehicle?.displayTitle ?: "IDUCar")
-                    if (!compact && vehicle != null && vehicle.odometerKm > 0) {
-                        append(" · ${VehicleMaintenancePolicy.formatKm(vehicle.odometerKm)} km")
-                    }
-                },
-                color = palette.textPrimary,
-                fontSize = if (compact) 12.sp else 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        val drivingLabel = when (drivingState) {
-            IduCarDrivingState.Parked -> "Estacionado"
-            is IduCarDrivingState.Moving -> drivingState.speedKmh?.let { "En movimiento · $it km/h" } ?: "En movimiento"
-            IduCarDrivingState.Unknown -> null
-        }
-        if (projectedCarDisplay && drivingLabel != null) {
-            val pillColor = if (drivingState is IduCarDrivingState.Moving) palette.warning else palette.success
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(pillColor.copy(alpha = 0.16f))
-                    .border(1.dp, pillColor.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                    .padding(horizontal = if (compact) 7.dp else 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(pillColor))
-                Text(
-                    text = drivingLabel,
-                    color = palette.textPrimary,
-                    fontSize = if (compact) 11.sp else 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-            }
-        } else if (projectedCarDisplay) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(palette.accentSecondary.copy(alpha = 0.18f))
-                    .border(1.dp, palette.accentSecondary.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                    .padding(horizontal = if (compact) 7.dp else 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(palette.accentSecondary))
-                Text(
-                    text = if (compact) "Auto" else "Android Auto",
-                    color = palette.textPrimary,
-                    fontSize = if (compact) 11.sp else 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-            }
-        } else if (config.bridgeRole != IduCarBridgeRole.STANDALONE && !bridgeStatusLabel.isNullOrBlank()) {
-            val pillColor = if (bridgeConnected) palette.success else palette.warning
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(pillColor.copy(alpha = 0.16f))
-                    .border(1.dp, pillColor.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                    .padding(horizontal = if (compact) 7.dp else 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(pillColor))
-                Text(
-                    text = bridgeStatusLabel,
-                    color = palette.textPrimary,
-                    fontSize = if (compact) 11.sp else 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-            }
-        }
-
-        val learnShape = RoundedCornerShape(12.dp)
-        val learnInteraction = remember { MutableInteractionSource() }
-        OutlinedButton(
-            onClick = onToggleLearnKey,
-            modifier = Modifier
-                .then(if (projectedCarDisplay) Modifier.heightIn(min = 56.dp) else Modifier)
-                .then(Modifier.carFocusRing(learnInteraction, learnShape, palette.accentSecondary)),
-            shape = learnShape,
-            contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 12.dp, vertical = 4.dp),
-            interactionSource = learnInteraction,
-        ) {
-            Icon(
-                Icons.Default.KeyboardVoice,
-                contentDescription = null,
-                tint = if (learningSteeringKey) palette.warning else palette.accent,
-                modifier = Modifier.size(16.dp),
-            )
-            if (!compact) {
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = config.steeringVoiceKeyLabel?.removePrefix("KEYCODE_") ?: "Volante",
-                    color = palette.textPrimary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                )
-            }
-        }
-
-        val btnSize = if (projectedCarDisplay) 56.dp else if (compact) 38.dp else 44.dp
-        val actionShape = RoundedCornerShape(12.dp)
-        val themeInteraction = remember { MutableInteractionSource() }
-        val themeIcon = when (themeMode) {
-            IduCarThemeMode.AUTO -> Icons.Default.BrightnessAuto
-            IduCarThemeMode.DAY -> Icons.Default.LightMode
-            IduCarThemeMode.NIGHT -> Icons.Default.DarkMode
-        }
-        IconButton(
-            onClick = onCycleThemeMode,
-            modifier = Modifier
-                .size(btnSize)
-                .clip(actionShape)
-                .background(palette.surface)
-                .then(Modifier.carFocusRing(themeInteraction, actionShape, palette.accentSecondary)),
-            interactionSource = themeInteraction,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    themeIcon,
-                    contentDescription = "Tema: ${themeMode.label}",
-                    tint = palette.textPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(
-                    text = themeMode.label,
-                    color = palette.textSecondary,
-                    fontSize = 9.sp,
-                    maxLines = 1,
-                )
-            }
-        }
-
-        val exitInteraction = remember { MutableInteractionSource() }
-        IconButton(
-            onClick = onExit,
-            modifier = Modifier
-                .size(btnSize)
-                .clip(actionShape)
-                .background(palette.danger.copy(alpha = 0.16f))
-                .then(Modifier.carFocusRing(exitInteraction, actionShape, palette.danger)),
-            interactionSource = exitInteraction,
-        ) {
-            Icon(Icons.Default.Close, contentDescription = "Salir de IDUCar", tint = palette.danger)
-        }
-    }
-}
 
 internal object IduCarIconCache {
     private val cache = LruCache<String, ImageBitmap>(48)

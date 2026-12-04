@@ -52,7 +52,6 @@ import com.idupi.app.data.vehicle.VideoConsentPurpose
 import com.idupi.app.data.vehicle.bridge.BridgeCallResult
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeClient
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeProtocol
-import com.idupi.app.data.vehicle.bridge.IduCarBridgeServer
 import com.idupi.app.domain.model.InboxImportance
 import java.time.LocalDate
 import java.time.ZonedDateTime
@@ -624,6 +623,23 @@ internal class IduCarCockpitHost(
         }
     }
 
+    fun setThemeMode(mode: IduCarThemeMode) {
+        scope.launch { garageRepo.setThemeMode(mode) }
+    }
+
+    fun setSteeringDoubleTap(enabled: Boolean) {
+        scope.launch {
+            garageRepo.updateIduCarConfig { config ->
+                config.copy(enableSteeringDoubleTap = enabled)
+            }
+        }
+    }
+
+    fun clearSteeringKey() {
+        scope.launch { garageRepo.clearSteeringKey() }
+        _statusBanner.value = "Botón del volante borrado."
+    }
+
     fun toggleLearnKey() {
         val next = !_learningSteeringKey.value
         _learningSteeringKey.value = next
@@ -1135,10 +1151,8 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     val homeMsg by host.homeActionFeedback.collectAsState()
     val allApps by host.installedApps.collectAsState()
     val remote by host.remoteBridge.collectAsState()
-    val hostStatus by IduCarBridgeServer.status.collectAsState()
     val isLauncher by host.launcherEnabled.collectAsState()
     val isProjected by host.projectedCarDisplay.collectAsState()
-    val driving by host.drivingState.collectAsState()
     val gpsSpeedGranted by host.gpsSpeedPermissionGranted.collectAsState()
     val obd by host.obdState.collectAsState()
     val carNight by host.carNightMode.collectAsState()
@@ -1177,34 +1191,21 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     val activeGroups = if (isCarClient) remote.groups else localPartition.groups
     val activeNoiseCount = if (isCarClient) remote.filteredNoiseCount else localPartition.filteredNoiseCount
     val remoteReplyableKeys = if (isCarClient) remote.replyableKeys else null
-    val bridgeLabel = when (garage.iduCarConfig.bridgeRole) {
-        IduCarBridgeRole.STANDALONE -> null
-        IduCarBridgeRole.PHONE_HOST -> if (hostStatus.running) "Host :${hostStatus.port}" else "Host off"
-        IduCarBridgeRole.CAR_CLIENT -> remote.statusLabel
-    }
-    val bridgeConnected = when (garage.iduCarConfig.bridgeRole) {
-        IduCarBridgeRole.STANDALONE -> false
-        IduCarBridgeRole.PHONE_HOST -> hostStatus.running
-        IduCarBridgeRole.CAR_CLIENT -> remote.connected
-    }
 
     IduCarCockpitScreen(
         garage = garage,
         groups = activeGroups,
         remoteReplyableKeys = remoteReplyableKeys,
         filteredNoiseCount = activeNoiseCount,
-        bridgeStatusLabel = bridgeLabel,
-        bridgeConnected = bridgeConnected,
         projectedCarDisplay = isProjected,
-        drivingState = driving,
         signalBus = host.signalBus,
         gpsSpeedPermissionGranted = gpsSpeedGranted,
         obdState = obd.takeIf {
             garage.iduCarConfig.obdEnabled &&
                 garage.iduCarConfig.obdDeviceAddress != null
         },
-        themeMode = garage.iduCarConfig.themeMode,
         nightMode = nightMode,
+        location = lastLocation,
         videoAccess = videoAccess,
         activeConsent = activeConsent,
         webMediaState = webMediaState,
@@ -1253,10 +1254,14 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
                 host.runAction("aprendizaje del volante") { host.toggleLearnKey() }
             }
         },
-        onCycleThemeMode = {
-            if (host.allowTopBarInput()) {
-                host.runAction("tema") { host.cycleThemeMode() }
-            }
+        onSelectThemeMode = { mode ->
+            host.runAction("tema") { host.setThemeMode(mode) }
+        },
+        onToggleSteeringDoubleTap = { enabled ->
+            host.runAction("doble toque del volante") { host.setSteeringDoubleTap(enabled) }
+        },
+        onClearSteeringKey = {
+            host.runAction("borrar botón del volante") { host.clearSteeringKey() }
         },
         onConsumePendingWebUrl = { host.consumePendingWebUrl() },
         onSignVideoConsent = { purpose, url ->

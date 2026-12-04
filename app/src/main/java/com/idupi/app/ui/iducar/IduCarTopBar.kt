@@ -1,0 +1,508 @@
+package com.idupi.app.ui.iducar
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.idupi.app.data.phone.PhoneStatusCollectors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+/** Phone readings shown at the right end of the R3 pill. */
+private data class CockpitPhoneStrip(
+    val batteryPercent: Int? = null,
+    val signalLevel: Int? = null,
+    val online: Boolean = false,
+)
+
+/**
+ * R3 top bar: the clock, one long pill and the close action. The pill holds
+ * the browser's now-playing transport, the Open-Meteo temperature and wind at
+ * the last known location, and the phone battery and signal. The vehicle,
+ * driving-status, theme and steering controls moved to the side panel and to
+ * Ajustes.
+ */
+@Composable
+internal fun CockpitTopBar(
+    palette: CockpitPalette,
+    clockText: String,
+    webMediaState: WebMediaState,
+    location: IduCarSolarLocation?,
+    projectedCarDisplay: Boolean,
+    compact: Boolean,
+    onWebMediaToggle: () -> Unit,
+    onWebMediaNext: () -> Unit,
+    onWebMediaPrevious: () -> Unit,
+    onExit: () -> Unit,
+) {
+    val phoneStrip = rememberPhoneStrip()
+    val weather = rememberCockpitWeather(location, phoneStrip.online)
+    CockpitTopBarContent(
+        palette = palette,
+        clockText = clockText,
+        webMediaState = webMediaState,
+        weather = weather,
+        showWeather = IduCarTopBarSlotPolicy.weatherVisible(
+            location = location,
+            weather = weather,
+            online = phoneStrip.online,
+        ),
+        batteryPercent = phoneStrip.batteryPercent,
+        signalLevel = phoneStrip.signalLevel,
+        projectedCarDisplay = projectedCarDisplay,
+        compact = compact,
+        onWebMediaToggle = onWebMediaToggle,
+        onWebMediaNext = onWebMediaNext,
+        onWebMediaPrevious = onWebMediaPrevious,
+        onExit = onExit,
+    )
+}
+
+@Composable
+private fun CockpitTopBarContent(
+    palette: CockpitPalette,
+    clockText: String,
+    webMediaState: WebMediaState,
+    weather: IduCarWeather?,
+    showWeather: Boolean,
+    batteryPercent: Int?,
+    signalLevel: Int?,
+    projectedCarDisplay: Boolean,
+    compact: Boolean,
+    onWebMediaToggle: () -> Unit,
+    onWebMediaNext: () -> Unit,
+    onWebMediaPrevious: () -> Unit,
+    onExit: () -> Unit,
+) {
+    val nowPlaying = IduCarTopBarSlotPolicy.nowPlaying(webMediaState)
+    val mediaButtonSize = when {
+        !projectedCarDisplay -> 40.dp
+        compact -> 44.dp
+        else -> 48.dp
+    }
+    val exitSize = if (projectedCarDisplay) 56.dp else if (compact) 38.dp else 44.dp
+    val pillShape = RoundedCornerShape(20.dp)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
+    ) {
+        Text(
+            text = clockText,
+            color = palette.textPrimary,
+            fontSize = if (compact) 20.sp else 26.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(pillShape)
+                .background(palette.surface)
+                .border(1.dp, palette.border, pillShape)
+                .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = nowPlaying.label,
+                color = if (nowPlaying.controlsEnabled) palette.textPrimary else palette.textSecondary,
+                fontSize = if (compact) 11.sp else 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 2.dp),
+            )
+            MediaPillButton(
+                icon = Icons.Default.SkipPrevious,
+                description = "Pista anterior",
+                enabled = nowPlaying.controlsEnabled,
+                size = mediaButtonSize,
+                palette = palette,
+                onClick = onWebMediaPrevious,
+            )
+            MediaPillButton(
+                icon = if (nowPlaying.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                description = if (nowPlaying.playing) "Pausar" else "Reproducir",
+                enabled = nowPlaying.controlsEnabled,
+                size = mediaButtonSize,
+                palette = palette,
+                highlighted = true,
+                onClick = onWebMediaToggle,
+            )
+            MediaPillButton(
+                icon = Icons.Default.SkipNext,
+                description = "Pista siguiente",
+                enabled = nowPlaying.controlsEnabled,
+                size = mediaButtonSize,
+                palette = palette,
+                onClick = onWebMediaNext,
+            )
+
+            if (showWeather && weather != null) {
+                PillDivider(palette = palette)
+                WeatherSlot(palette = palette, weather = weather, compact = compact)
+            }
+            PillDivider(palette = palette)
+            PhoneStripSlot(
+                palette = palette,
+                batteryPercent = batteryPercent,
+                signalLevel = signalLevel,
+                compact = compact,
+            )
+        }
+
+        val exitInteraction = remember { MutableInteractionSource() }
+        val exitShape = RoundedCornerShape(12.dp)
+        IconButton(
+            onClick = onExit,
+            modifier = Modifier
+                .size(exitSize)
+                .clip(exitShape)
+                .background(palette.danger.copy(alpha = 0.16f))
+                .then(Modifier.carFocusRing(exitInteraction, exitShape, palette.danger)),
+            interactionSource = exitInteraction,
+        ) {
+            Icon(Icons.Default.Close, contentDescription = "Salir de IDUCar", tint = palette.danger)
+        }
+    }
+}
+
+@Composable
+private fun MediaPillButton(
+    icon: ImageVector,
+    description: String,
+    enabled: Boolean,
+    size: Dp,
+    palette: CockpitPalette,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(10.dp)
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier
+            .size(size)
+            .clip(shape)
+            .then(
+                if (highlighted && enabled) {
+                    Modifier.background(palette.accent)
+                } else {
+                    Modifier
+                },
+            )
+            .then(Modifier.carFocusRing(interaction, shape, palette.accentSecondary)),
+        interactionSource = interaction,
+    ) {
+        val tint = when {
+            !enabled -> palette.textSecondary.copy(alpha = 0.45f)
+            highlighted -> Color.White
+            else -> palette.textPrimary
+        }
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = tint,
+            modifier = Modifier.size(if (size >= 48.dp) 22.dp else 20.dp),
+        )
+    }
+}
+
+@Composable
+private fun PillDivider(palette: CockpitPalette) {
+    Spacer(modifier = Modifier.width(4.dp))
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(26.dp)
+            .background(palette.border),
+    )
+    Spacer(modifier = Modifier.width(4.dp))
+}
+
+@Composable
+private fun WeatherSlot(
+    palette: CockpitPalette,
+    weather: IduCarWeather,
+    compact: Boolean,
+) {
+    if (compact) {
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = IduCarWeatherPolicy.formatTemperature(weather.temperatureC),
+                color = palette.textPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+            Text(
+                text = IduCarWeatherPolicy.formatWind(weather.windSpeedKmh),
+                color = palette.textSecondary,
+                fontSize = 9.sp,
+                maxLines = 1,
+            )
+        }
+    } else {
+        Text(
+            text = IduCarWeatherPolicy.formatSummary(weather),
+            color = palette.textPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun PhoneStripSlot(
+    palette: CockpitPalette,
+    batteryPercent: Int?,
+    signalLevel: Int?,
+    compact: Boolean,
+) {
+    Column(
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BatteryGlyph(
+                palette = palette,
+                percent = batteryPercent,
+                compact = compact,
+            )
+            Spacer(modifier = Modifier.width(3.dp))
+            Text(
+                text = IduCarTopBarSlotPolicy.batteryLabel(batteryPercent),
+                color = palette.textPrimary,
+                fontSize = if (compact) 10.sp else 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        SignalBars(palette = palette, level = signalLevel, compact = compact)
+    }
+}
+
+@Composable
+private fun BatteryGlyph(
+    palette: CockpitPalette,
+    percent: Int?,
+    compact: Boolean,
+) {
+    val color = when {
+        percent == null -> palette.textSecondary
+        IduCarTopBarSlotPolicy.batteryLow(percent) -> palette.danger
+        else -> palette.success
+    }
+    val ratio = ((percent ?: 0).coerceIn(0, 100)) / 100f
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .width(if (compact) 14.dp else 16.dp)
+                .height(if (compact) 7.dp else 8.dp)
+                .border(1.dp, color, RoundedCornerShape(2.dp))
+                .padding(1.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(ratio)
+                    .background(color),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .height(4.dp)
+                .background(color),
+        )
+    }
+}
+
+@Composable
+private fun SignalBars(
+    palette: CockpitPalette,
+    level: Int?,
+    compact: Boolean,
+) {
+    val filled = IduCarTopBarSlotPolicy.signalBars(level)
+    Row(
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        repeat(4) { index ->
+            val height = (if (compact) 3 else 4) + index * 2
+            Box(
+                modifier = Modifier
+                    .width(if (compact) 2.dp else 3.dp)
+                    .height(height.dp)
+                    .background(if (index < filled) palette.textPrimary else palette.border),
+            )
+        }
+    }
+}
+
+@Composable
+private fun rememberPhoneStrip(): CockpitPhoneStrip {
+    val context = LocalContext.current
+    val collectors = remember(context) { PhoneStatusCollectors(context) }
+    var strip by remember { mutableStateOf(CockpitPhoneStrip()) }
+    LaunchedEffect(collectors) {
+        while (true) {
+            strip = withContext(Dispatchers.Default) {
+                CockpitPhoneStrip(
+                    batteryPercent = collectors.battery()?.percent,
+                    signalLevel = collectors.signal()?.level,
+                    online = collectors.isOnline(),
+                )
+            }
+            delay(30_000L)
+        }
+    }
+    return strip
+}
+
+@Composable
+private fun rememberCockpitWeather(
+    location: IduCarSolarLocation?,
+    online: Boolean,
+): IduCarWeather? {
+    var weather by remember { mutableStateOf<IduCarWeather?>(null) }
+    val target = location?.takeIf { it.isValid }
+    LaunchedEffect(target?.latitude, target?.longitude, online) {
+        weather = null
+        if (target == null || !online) return@LaunchedEffect
+        while (true) {
+            IduCarWeatherClient.fetch(target)?.let { weather = it }
+            delay(IduCarWeatherPolicy.REFRESH_MILLIS)
+        }
+    }
+    return weather
+}
+
+@Preview(name = "Top bar 800x400", widthDp = 800, heightDp = 400, showBackground = true)
+@Composable
+private fun CockpitTopBarPreviewWide() {
+    val palette = cockpitPalette(nightMode = true)
+    Box(modifier = Modifier.fillMaxSize().background(palette.bg).padding(14.dp)) {
+        CockpitTopBarContent(
+            palette = palette,
+            clockText = "18:42",
+            webMediaState = WebMediaState(
+                hasMedia = true,
+                playing = true,
+                title = "Bohemian Rhapsody",
+            ),
+            weather = IduCarWeather(temperatureC = 21.4, windSpeedKmh = 12.3),
+            showWeather = true,
+            batteryPercent = 82,
+            signalLevel = 3,
+            projectedCarDisplay = true,
+            compact = false,
+            onWebMediaToggle = {},
+            onWebMediaNext = {},
+            onWebMediaPrevious = {},
+            onExit = {},
+        )
+    }
+}
+
+@Preview(name = "Top bar 533x320", widthDp = 533, heightDp = 320, showBackground = true)
+@Composable
+private fun CockpitTopBarPreviewCompact() {
+    val palette = cockpitPalette(nightMode = true)
+    Box(modifier = Modifier.fillMaxSize().background(palette.bg).padding(8.dp)) {
+        CockpitTopBarContent(
+            palette = palette,
+            clockText = "07:05",
+            webMediaState = WebMediaState(
+                hasMedia = true,
+                playing = false,
+                title = "Lofi para manejar de noche",
+            ),
+            weather = IduCarWeather(temperatureC = 8.2, windSpeedKmh = 4.0),
+            showWeather = true,
+            batteryPercent = 64,
+            signalLevel = 2,
+            projectedCarDisplay = true,
+            compact = true,
+            onWebMediaToggle = {},
+            onWebMediaNext = {},
+            onWebMediaPrevious = {},
+            onExit = {},
+        )
+    }
+}
+
+@Preview(name = "Top bar sin reproducción 533x320", widthDp = 533, heightDp = 320, showBackground = true)
+@Composable
+private fun CockpitTopBarPreviewNoMedia() {
+    val palette = cockpitPalette(nightMode = false)
+    Box(modifier = Modifier.fillMaxSize().background(palette.bg).padding(8.dp)) {
+        CockpitTopBarContent(
+            palette = palette,
+            clockText = "12:00",
+            webMediaState = WebMediaState(),
+            weather = null,
+            showWeather = false,
+            batteryPercent = null,
+            signalLevel = null,
+            projectedCarDisplay = true,
+            compact = true,
+            onWebMediaToggle = {},
+            onWebMediaNext = {},
+            onWebMediaPrevious = {},
+            onExit = {},
+        )
+    }
+}
