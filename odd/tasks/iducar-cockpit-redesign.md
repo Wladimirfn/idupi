@@ -366,6 +366,39 @@ works at a glance while driving.
     player, with redrawn, clearer turn arrows.
   - Places answered HTTP 400 on every call: log Google's error status and
     reason (never the key or the query) to tell a bad key from a bad body.
+  - Implemented on feat/iducar-r9c-layout (worktree r9c-layout): layout and
+    guidance only. Typing (phone soft keyboard) and the Places log belong to
+    the parallel owners.
+    - Right column is two equal-width piles. At 800x400 (home 308 dp, 16 dp
+      gap and bottom inset) the map is 212 dp and the speed pile 64 dp; at
+      533x320 (home 246 dp, 8 dp) the map is 166 dp and the speed 64 dp. The
+      map absorbs the old speed + map area, minus the normal gap, and keeps
+      "Abrir mapa", the R7c route layer and the place-options slide-out
+      anchored to its left edge.
+    - The speed pile copies IduCarHomeLayout.DOCK_HEIGHT_DP exactly, so its
+      top and bottom edges match the voice dock. Speed is 34/38 sp with
+      "km/h" and "Kilometraje 24.532 km", sized to fit 64 dp without
+      clipping.
+    - The alerts/maintenance pile is gone from the home; the rail bell keeps
+      the count and CockpitTab.DETAIL still shows alerts and maintenance.
+    - IduCarHomeLayout.pileHeights is now a two-pile helper
+      (speedDp, mapDp, bottomInsetDp) and its tests were updated.
+    - Turn guidance now lives in the top media pill. CockpitTopBar reads
+      IduCarNavGuidanceBus, and its freshness ticker runs only while a
+      reading exists (R8 idle rule). With a turn, the pill shows the arrow,
+      distance and street on one side and compacts the transport on the
+      other, hiding the weather slot; with no turn the pill is unchanged.
+    - IduCarRallyArrow was rewritten as IduCarManeuverArrow plus a pure
+      IduCarManeuverGeometry: one bold rounded stroke, a filled rounded
+      arrowhead, correct shapes for straight, slight/normal/sharp both
+      sides, U-turn, roundabout with the exit number, merge, forks and an
+      arrival pin, a @Preview gallery with all 14 maneuvers, and unit tests
+      for the geometry.
+    - The voice dock, its keyboard button and the typed prompt are
+      untouched. IduCarCockpitHost.kt is untouched; no home parameter was
+      removed.
+    - Checks: 2,831 tests (321 suites, 0 failures, 0 errors, 0 skipped),
+      assembleRelease green. Pending DHU/phone screenshots.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
@@ -573,3 +606,16 @@ Review the R4 design worker result on the DHU (day and night, wide and compact),
     "Buscando <X> en Waze." and the mini-map route line is skipped.
   - Checks: 2,790 tests green (316 suites, 0 failures, 0 errors, 0 skipped),
     assembleDebug green.
+- 2026-12-04: R9c layout and turn guidance implemented on
+  feat/iducar-r9c-layout (worktree r9c-layout), pending DHU/phone check.
+  - Two piles: map 212 dp over speed 64 dp at 800x400 (home 308 dp); map
+    166 dp over speed 64 dp at 533x320 (home 246 dp). The speed pile matches
+    the voice dock height, so both edges align; the alerts pile left the
+    home and the rail bell keeps the count.
+  - Guidance moved into the top media pill, with the transport compacted
+    while a turn exists; the pill is unchanged with no guidance. The
+    maneuver arrows were redrawn from a pure, unit-tested geometry helper,
+    with a preview gallery for all 14 maneuvers and no new assets.
+  - Voice dock, typed prompt and IduCarCockpitHost.kt untouched.
+  - Checks: 2,831 tests (321 suites, 0 failures, 0 errors, 0 skipped),
+    assembleRelease green.
