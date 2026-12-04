@@ -22,6 +22,7 @@ import com.idupi.app.data.car.CarAudioPolicy
 import com.idupi.app.data.car.SteeringDoubleTapDetector
 import com.idupi.app.data.inbox.InboxLocalNoticeState
 import com.idupi.app.data.inbox.InboxLocalNoticesProvider
+import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.lan.LanAction
 import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanRepository
@@ -83,6 +84,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.cancel
 
 /**
@@ -221,6 +223,9 @@ internal class IduCarCockpitHost(
     private lateinit var voice: IduCarVoiceController
     private var activeVoiceJob: Job? = null
 
+    /** R9d: the async offer setup (suggestion drafting) runs here, off the capture stack. */
+    private var replyDialogJob: Job? = null
+
     /**
      * R9a: destination work (geocode, OSRM, navigateTo) runs on the host's own
      * scope, not on the Activity lifecycle scope. A car surface pause or stop,
@@ -267,7 +272,7 @@ internal class IduCarCockpitHost(
             scope = scope,
             onStatusBanner = { _statusBanner.value = it },
             onSpokenPrompt = ::dispatchAssistantPrompt,
-            onSpokenReply = ::sendVoiceReply,
+            onSpokenReply = ::onSpokenReply,
         )
         voice.initTts()
 
@@ -307,6 +312,8 @@ internal class IduCarCockpitHost(
         tripParkedCheckJob = null
         typedPromptJob?.cancel()
         typedPromptJob = null
+        replyDialogJob?.cancel()
+        replyDialogJob = null
         mediaKeyTimeoutJob?.cancel()
         mediaKeyTimeoutJob = null
         if (started && ::voice.isInitialized) voice.release()
@@ -771,13 +778,16 @@ internal class IduCarCockpitHost(
     private fun cancelVoiceWork(reason: IduCarVoiceCancelReason) {
         val voiceJob = activeVoiceJob
         val navJob = activeNavJob
-        if (voiceJob == null && navJob == null) {
+        val dialogJob = replyDialogJob
+        if (voiceJob == null && navJob == null && dialogJob == null) {
             clearPlaceOptions()
             return
         }
         Log.i(VOICE_LOG_TAG, IduCarVoiceCancelPolicy.logLine(reason))
         activeVoiceJob = null
         voiceJob?.cancel()
+        dialogJob?.cancel()
+        replyDialogJob = null
         val keepNavigation = navJob != null &&
             navJob.isActive &&
             !IduCarVoiceCancelPolicy.shouldCancelNavigation(reason)
@@ -816,20 +826,29 @@ internal class IduCarCockpitHost(
         platform.requestTypedPrompt()
     }
 
+    /**
+     * R9d: the reply button. Group chats skip the suggestion offer, and a
+     * conversation without a live reply action cannot start the dialog at all.
+     */
     fun requestVoiceReply(group: CarAlertGroup) {
-        requestVoiceCapture(
-            PendingVoiceReply(
-                conversationKey = group.conversationKey,
-                senderLabel = group.senderLabel,
-                group = group,
-            )
-        )
+        beginReplyDialog(group, dismissOnEnd = false)
     }
 
     fun requestVoiceCapture(reply: PendingVoiceReply?) {
         // Cancel any in-flight prompt/briefing job so a delayed TTS reply never
         // plays into an open microphone and creates a self-echo loop.
         cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
+        replyDialogJob?.cancel()
+        replyDialogJob = null
+        startReplyCapture(reply)
+    }
+
+    /**
+     * R9d: opens the mic for one dialog stage. It is the same capture stack as
+     * [requestVoiceCapture] but never cancels the job that just finished (the
+     * cleanup turn calls it from inside its own coroutine).
+     */
+    private fun startReplyCapture(reply: PendingVoiceReply?) {
         voice.setPendingReply(reply)
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
@@ -840,13 +859,213 @@ internal class IduCarCockpitHost(
         voice.startListening(reply)
     }
 
+    /**
+     * R9d: after a message is read aloud or the owner taps Responder, offer the
+     * drafted reply and one capture. The dialog itself decides what the answer
+     * means; this method only speaks, listens and sends.
+     */
+    private fun beginReplyDialog(group: CarAlertGroup, dismissOnEnd: Boolean) {
+        // A reply is not a new destination: cancel the assistant turn but
+        // never a navigation that is already resolving.
+        cancelVoiceWork(IduCarVoiceCancelReason.OTHER)
+        replyDialogJob?.cancel()
+        replyDialogJob = null
+
+        if (!hasLiveReplyAction(group.conversationKey)) {
+            Log.i(VOICE_LOG_TAG, IduCarReplyDialog.logLine(null, IduCarReplyStage.FINISHED))
+            if (dismissOnEnd) dismissGroup(group) else _statusBanner.value = "Esta conversación ya no acepta respuestas."
+            return
+        }
+        if (group.items.any { it.isGroup }) {
+            // A group chat has no trustworthy single reply: the read-aloud
+            // path skips the dialog; the explicit button keeps dictation.
+            Log.i(VOICE_LOG_TAG, "reply dialog: skipped (group)")
+            if (dismissOnEnd) {
+                dismissGroup(group)
+            } else {
+                speakThenCapture(IduCarReplyDialog.DICTATE_QUESTION, replySession(group, dismissOnEnd, IduCarReplyStage.DICTATE))
+            }
+            return
+        }
+        if (dismissOnEnd &&
+            (voice.voiceState.value == CockpitVoiceState.LISTENING ||
+                voice.voiceState.value == CockpitVoiceState.THINKING)
+        ) {
+            // The message was read, but the driver is already in another turn.
+            dismissGroup(group)
+            return
+        }
+
+        replyDialogJob = voiceHostScope.launch {
+            voice.setThinking()
+            _statusBanner.value = "Preparando respuesta…"
+            val suggestion = replySuggestionFor(group)
+            if (!isActive) return@launch
+            val step = IduCarReplyDialog.start(suggestion)
+            Log.i(VOICE_LOG_TAG, IduCarReplyDialog.logLine(step))
+            val session = replySession(group, dismissOnEnd, step.to, suggestion)
+            when (step.action) {
+                IduCarReplyAction.SPEAK_OFFER ->
+                    speakThenCapture(IduCarReplyDialog.offerQuestion(suggestion), session)
+
+                IduCarReplyAction.SPEAK_DICTATE ->
+                    speakThenCapture(IduCarReplyDialog.DICTATE_QUESTION, session)
+
+                else -> finishReplyDialog(session)
+            }
+        }
+    }
+
+    private fun replySession(
+        group: CarAlertGroup,
+        dismissOnEnd: Boolean,
+        stage: IduCarReplyStage,
+        suggestion: String = "",
+        pendingText: String = "",
+        attempt: Int = 0,
+    ): PendingVoiceReply = PendingVoiceReply(
+        conversationKey = group.conversationKey,
+        senderLabel = group.senderLabel,
+        group = group,
+        stage = stage,
+        suggestion = suggestion,
+        pendingText = pendingText,
+        attempt = attempt,
+        dismissOnEnd = dismissOnEnd,
+    )
+
+    private fun hasLiveReplyAction(conversationKey: String): Boolean =
+        if (garageRepo.state.value.iduCarConfig.bridgeRole == IduCarBridgeRole.CAR_CLIENT) {
+            conversationKey in _remoteBridge.value.replyableKeys
+        } else {
+            ReplyActionRegistry.has(conversationKey)
+        }
+
+    /**
+     * R9d: the app's own suggestion first (the draft the Alertas card already
+     * shows), then the assistant's one-sentence draft. A blank result makes the
+     * dialog start at dictation.
+     */
+    private suspend fun replySuggestionFor(group: CarAlertGroup): String {
+        val stored = IduCarReplyDialog.sanitizeSuggestion(group.newest.stackSuggestedReply)
+        if (stored.isNotBlank()) return stored
+        val drafted = withTimeoutOrNull(SUGGESTION_DRAFT_BUDGET_MS) {
+            CarAssistantCoordinator.draftReplySuggestion(appContext, group)
+        }
+        return IduCarReplyDialog.sanitizeSuggestion(drafted.orEmpty())
+    }
+
+    /** Speaks a dialog question, then opens the mic for its stage. */
+    private fun speakThenCapture(question: String, session: PendingVoiceReply) {
+        _statusBanner.value = question
+        voice.speak(question, onDone = {
+            voiceHostScope.launch { startReplyCapture(session) }
+        })
+    }
+
+    /**
+     * R9d: routes every captured utterance to the dialog stage that asked for
+     * it. The message, the suggestion and the driver's words never reach a log.
+     */
+    private fun onSpokenReply(target: PendingVoiceReply, spoken: String) {
+        when (target.stage) {
+            IduCarReplyStage.OFFER -> {
+                val step = IduCarReplyDialog.onOffer(spoken)
+                applyReplyStep(step, target, spoken)
+            }
+
+            IduCarReplyStage.DICTATE -> {
+                val step = IduCarReplyDialog.onDictation(spoken)
+                applyReplyStep(step, target, spoken)
+            }
+
+            IduCarReplyStage.CONFIRM -> {
+                val step = IduCarReplyDialog.onConfirm(target.attempt, spoken)
+                applyReplyStep(step, target, spoken)
+            }
+
+            IduCarReplyStage.CLEANING,
+            IduCarReplyStage.FINISHED,
+            -> Unit
+        }
+    }
+
+    private fun applyReplyStep(
+        step: IduCarReplyStep,
+        target: PendingVoiceReply,
+        spoken: String,
+    ) {
+        Log.i(VOICE_LOG_TAG, IduCarReplyDialog.logLine(step))
+        when (step.action) {
+            IduCarReplyAction.SPEAK_OFFER ->
+                speakThenCapture(IduCarReplyDialog.offerQuestion(target.suggestion), target.copy(stage = step.to))
+
+            IduCarReplyAction.SPEAK_DICTATE ->
+                speakThenCapture(IduCarReplyDialog.DICTATE_QUESTION, target.copy(stage = step.to))
+
+            IduCarReplyAction.SPEAK_CONFIRM ->
+                speakThenCapture(
+                    IduCarReplyDialog.confirmQuestion(target.pendingText),
+                    target.copy(stage = step.to, attempt = step.attempt),
+                )
+
+            IduCarReplyAction.SPEAK_LISTO -> {
+                voice.speak(IduCarReplyDialog.LISTO_LINE)
+                _statusBanner.value = IduCarReplyDialog.LISTO_LINE
+                finishReplyDialog(target)
+            }
+
+            IduCarReplyAction.SPEAK_NOT_SENT -> {
+                voice.speak(IduCarReplyDialog.NOT_SENT_LINE)
+                _statusBanner.value = IduCarReplyDialog.NOT_SENT_LINE
+                finishReplyDialog(target)
+            }
+
+            IduCarReplyAction.SEND_SUGGESTION -> sendVoiceReply(target, target.suggestion)
+
+            IduCarReplyAction.SEND_CLEANED -> sendVoiceReply(target, target.pendingText)
+
+            IduCarReplyAction.CLEAN -> cleanAndConfirm(target, spoken)
+
+            IduCarReplyAction.STOP -> finishReplyDialog(target)
+        }
+    }
+
+    /** R9d: the assistant fixes grammar/STT errors, then the dialog confirms. */
+    private fun cleanAndConfirm(target: PendingVoiceReply, dictated: String) {
+        activeVoiceJob = scope.launch {
+            voice.setThinking()
+            _statusBanner.value = "Corrigiendo el mensaje…"
+            val cleaned = withContext(Dispatchers.IO) {
+                CarAssistantCoordinator.cleanDictatedReply(appContext, dictated)
+            }.ifBlank { dictated }
+            val step = IduCarReplyDialog.onCleaned(cleaned)
+            Log.i(VOICE_LOG_TAG, IduCarReplyDialog.logLine(step))
+            val session = target.copy(stage = step.to, pendingText = cleaned, attempt = step.attempt)
+            if (step.action == IduCarReplyAction.SPEAK_CONFIRM) {
+                speakThenCapture(IduCarReplyDialog.confirmQuestion(cleaned), session)
+            } else {
+                finishReplyDialog(session)
+            }
+        }
+    }
+
+    /** Ends a reply session; a read-aloud dialog dismisses the alert it read. */
+    private fun finishReplyDialog(target: PendingVoiceReply) {
+        voice.setPendingReply(null)
+        if (target.dismissOnEnd) dismissGroup(target.group)
+    }
+
     /** Result of the phone's RECORD_AUDIO dialog (the projection never shows one). */
     fun onMicPermissionResult(granted: Boolean) {
         if (granted) {
             voice.startListening(voice.pendingReply.value)
-        } else {
-            _statusBanner.value = "Activa el permiso de micrófono para hablar con IDUCar."
+            return
         }
+        val pending = voice.pendingReply.value
+        voice.setPendingReply(null)
+        if (pending != null) finishReplyDialog(pending)
+        _statusBanner.value = "Activa el permiso de micrófono para hablar con IDUCar."
     }
 
     /**
@@ -1228,7 +1447,8 @@ internal class IduCarCockpitHost(
     }
 
     private fun sendVoiceReply(target: PendingVoiceReply, spokenText: String) {
-        cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
+        // Sending a short reply must not kill a navigation already resolving.
+        cancelVoiceWork(IduCarVoiceCancelReason.OTHER)
         voice.setThinking()
         activeVoiceJob = scope.launch {
             val cfg = garageRepo.state.value.iduCarConfig
@@ -1319,8 +1539,11 @@ internal class IduCarCockpitHost(
         val script = "${group.senderLabel} en ${group.appLabel}$countPrefix: $clean"
         _statusBanner.value = script
         // Only a fully completed utterance dismisses the spoken alert. An
-        // interruption leaves it in the list (the policy is tested).
-        voice.speak(script, onDone = { dismissGroup(group) })
+        // interruption leaves it in the list (the policy is tested). R9d: a
+        // completed read offers the reply dialog instead of dismissing at once.
+        voice.speak(script, onDone = {
+            voiceHostScope.launch { beginReplyDialog(group, dismissOnEnd = true) }
+        })
     }
 
     fun speakVehicleBriefing() {
@@ -1528,6 +1751,9 @@ internal class IduCarCockpitHost(
         /** R9a/R9b: destination candidates and how long they stay offered. */
         private const val PLACE_OPTIONS_LIMIT = 3
         private const val PLACE_OPTIONS_TTL_MILLIS = 15_000L
+
+        /** R9d: a long draft would stall the spoken offer; fall back to dictation. */
+        private const val SUGGESTION_DRAFT_BUDGET_MS = 12_000L
 
         /** System/volume keys that learning mode must never hijack. */
         private val UNLEARNABLE_KEYS = setOf(
