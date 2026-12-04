@@ -496,6 +496,13 @@ works at a glance while driving.
     (states, utterance → next state/action) with the host as a thin driver
     over requestVoiceCapture/PendingVoiceReply. Group chats and conversations
     without a live reply action skip the read-aloud dialog.
+- [ ] R9e AI-first voice commands (owner, 2026-12-04): spoken (and typed)
+  commands reach the agent first, so a misheard phrase is interpreted by
+  an AI instead of a regex. The AI returns one structured intent (route,
+  cancel route, command, media, reply, briefing, assistant answer). When
+  the AI fails, times out or returns nothing valid, the current
+  deterministic policies decide, unchanged. Safety rules stay: sending a
+  message still needs the reply dialog's confirmation.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
