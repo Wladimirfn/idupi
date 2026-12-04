@@ -56,7 +56,7 @@ internal object IduCarWeatherPolicy {
         IduCarWeather(temperatureC = temperature, windSpeedKmh = wind)
     }.getOrNull()
 
-    fun formatTemperature(celsius: Double): String = "${celsius.roundToInt()}°"
+    fun formatTemperature(celsius: Double): String = "${celsius.roundToInt()} °C"
 
     fun formatWind(kmh: Double): String = "${kmh.roundToInt()} km/h"
 
@@ -78,7 +78,14 @@ internal object IduCarTopBarSlotPolicy {
         location: IduCarSolarLocation?,
         weather: IduCarWeather?,
         online: Boolean,
-    ): Boolean = online && location?.isValid == true && weather != null
+    ): Boolean = location?.isValid == true && weather != null
+
+    /**
+     * How long the pill keeps the last track after the page stops reporting
+     * media. Pages report "no media" for a moment while buffering or changing
+     * track; without a hold the transport buttons blink off and on.
+     */
+    const val NO_MEDIA_HOLD_MILLIS = 4_000L
 
     /**
      * The page media state owns the pill while it reports media. A paused page

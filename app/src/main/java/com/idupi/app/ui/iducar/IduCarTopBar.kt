@@ -17,11 +17,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -77,10 +79,11 @@ internal fun CockpitTopBar(
 ) {
     val phoneStrip = rememberPhoneStrip()
     val weather = rememberCockpitWeather(location, phoneStrip.online)
+    val stableMedia = rememberStableMedia(webMediaState)
     CockpitTopBarContent(
         palette = palette,
         clockText = clockText,
-        webMediaState = webMediaState,
+        webMediaState = stableMedia,
         weather = weather,
         showWeather = IduCarTopBarSlotPolicy.weatherVisible(
             location = location,
@@ -115,11 +118,14 @@ private fun CockpitTopBarContent(
     onExit: () -> Unit,
 ) {
     val nowPlaying = IduCarTopBarSlotPolicy.nowPlaying(webMediaState)
+    // The buttons sit inside the pill: the pill is the button height plus a
+    // small inset, so nothing pokes out above or below it.
     val mediaButtonSize = when {
-        !projectedCarDisplay -> 40.dp
-        compact -> 44.dp
-        else -> 48.dp
+        !projectedCarDisplay -> 36.dp
+        compact -> 40.dp
+        else -> 44.dp
     }
+    val pillHeight = mediaButtonSize + 8.dp
     val exitSize = if (projectedCarDisplay) 56.dp else if (compact) 38.dp else 44.dp
     val pillShape = RoundedCornerShape(20.dp)
 
@@ -139,10 +145,11 @@ private fun CockpitTopBarContent(
         Row(
             modifier = Modifier
                 .weight(1f)
+                .height(pillHeight)
                 .clip(pillShape)
                 .background(palette.surface)
                 .border(1.dp, palette.border, pillShape)
-                .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 2.dp),
+                .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -223,7 +230,7 @@ private fun MediaPillButton(
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(size / 2)
     IconButton(
         onClick = onClick,
         enabled = enabled,
@@ -231,8 +238,10 @@ private fun MediaPillButton(
             .size(size)
             .clip(shape)
             .then(
-                if (highlighted && enabled) {
-                    Modifier.background(palette.accent)
+                // The play button keeps its fill when disabled (only dimmer),
+                // so the pill never changes shape when media comes and goes.
+                if (highlighted) {
+                    Modifier.background(palette.accent.copy(alpha = if (enabled) 1f else 0.35f))
                 } else {
                     Modifier
                 },
@@ -241,8 +250,8 @@ private fun MediaPillButton(
         interactionSource = interaction,
     ) {
         val tint = when {
+            highlighted -> Color.White.copy(alpha = if (enabled) 1f else 0.7f)
             !enabled -> palette.textSecondary.copy(alpha = 0.45f)
-            highlighted -> Color.White
             else -> palette.textPrimary
         }
         Icon(
@@ -272,30 +281,37 @@ private fun WeatherSlot(
     weather: IduCarWeather,
     compact: Boolean,
 ) {
-    if (compact) {
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Text(
-                text = IduCarWeatherPolicy.formatTemperature(weather.temperatureC),
-                color = palette.textPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-            )
-            Text(
-                text = IduCarWeatherPolicy.formatWind(weather.windSpeedKmh),
-                color = palette.textSecondary,
-                fontSize = 9.sp,
-                maxLines = 1,
-            )
-        }
-    } else {
+    // Icons tell temperature and wind apart: "8 km/h" alone read as speed.
+    val iconSize = if (compact) 13.dp else 15.dp
+    val fontSize = if (compact) 11.sp else 12.sp
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            Icons.Default.Thermostat,
+            contentDescription = "Temperatura",
+            tint = palette.textSecondary,
+            modifier = Modifier.size(iconSize),
+        )
         Text(
-            text = IduCarWeatherPolicy.formatSummary(weather),
+            text = IduCarWeatherPolicy.formatTemperature(weather.temperatureC),
             color = palette.textPrimary,
-            fontSize = 12.sp,
+            fontSize = fontSize,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Icon(
+            Icons.Default.Air,
+            contentDescription = "Viento",
+            tint = palette.textSecondary,
+            modifier = Modifier.size(iconSize),
+        )
+        Text(
+            text = IduCarWeatherPolicy.formatWind(weather.windSpeedKmh),
+            color = palette.textPrimary,
+            fontSize = fontSize,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
@@ -419,8 +435,9 @@ private fun rememberCockpitWeather(
 ): IduCarWeather? {
     var weather by remember { mutableStateOf<IduCarWeather?>(null) }
     val target = location?.takeIf { it.isValid }
+    // Keep the last reading through network drops: clearing it on every
+    // online flip made the slot vanish and the pill jump.
     LaunchedEffect(target?.latitude, target?.longitude, online) {
-        weather = null
         if (target == null || !online) return@LaunchedEffect
         while (true) {
             IduCarWeatherClient.fetch(target)?.let { weather = it }
@@ -505,4 +522,20 @@ private fun CockpitTopBarPreviewNoMedia() {
             onExit = {},
         )
     }
+}
+
+/**
+ * The media state the pill shows. Position ticks do not re-key it, and a short
+ * "no media" report keeps the last track for [IduCarTopBarSlotPolicy.NO_MEDIA_HOLD_MILLIS].
+ */
+@Composable
+private fun rememberStableMedia(state: WebMediaState): WebMediaState {
+    var shown by remember { mutableStateOf(state) }
+    LaunchedEffect(state.hasMedia, state.playing, state.title) {
+        if (shown.hasMedia && !state.hasMedia) {
+            delay(IduCarTopBarSlotPolicy.NO_MEDIA_HOLD_MILLIS)
+        }
+        shown = state
+    }
+    return shown
 }

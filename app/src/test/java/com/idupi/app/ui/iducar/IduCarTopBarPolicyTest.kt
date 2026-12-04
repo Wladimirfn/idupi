@@ -64,12 +64,12 @@ class IduCarTopBarPolicyTest {
 
     @Test
     fun `formats temperature and wind for the pill`() {
-        assertEquals("21°", IduCarWeatherPolicy.formatTemperature(21.4))
-        assertEquals("22°", IduCarWeatherPolicy.formatTemperature(21.5))
-        assertEquals("-3°", IduCarWeatherPolicy.formatTemperature(-2.6))
+        assertEquals("21 °C", IduCarWeatherPolicy.formatTemperature(21.4))
+        assertEquals("22 °C", IduCarWeatherPolicy.formatTemperature(21.5))
+        assertEquals("-3 °C", IduCarWeatherPolicy.formatTemperature(-2.6))
         assertEquals("12 km/h", IduCarWeatherPolicy.formatWind(12.3))
         assertEquals("0 km/h", IduCarWeatherPolicy.formatWind(0.0))
-        assertEquals("21° · 12 km/h", IduCarWeatherPolicy.formatSummary(IduCarWeather(21.4, 12.3)))
+        assertEquals("21 °C · 12 km/h", IduCarWeatherPolicy.formatSummary(IduCarWeather(21.4, 12.3)))
     }
 
     // --- Slot visibility ------------------------------------------------
@@ -81,7 +81,8 @@ class IduCarTopBarPolicyTest {
         assertTrue(IduCarTopBarSlotPolicy.weatherVisible(location, weather, online = true))
         assertFalse(IduCarTopBarSlotPolicy.weatherVisible(null, weather, online = true))
         assertFalse(IduCarTopBarSlotPolicy.weatherVisible(location, null, online = true))
-        assertFalse(IduCarTopBarSlotPolicy.weatherVisible(location, weather, online = false))
+        // The last reading stays visible through short network drops.
+        assertTrue(IduCarTopBarSlotPolicy.weatherVisible(location, weather, online = false))
     }
 
     @Test

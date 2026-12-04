@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Looper
+import android.util.Log
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -184,7 +186,12 @@ private fun MapSurface(
     var headingDeg by remember { mutableStateOf<Float?>(null) }
     var positionedOnce by remember { mutableStateOf(false) }
 
-    val webView = remember(context) { createMapWebView(context, nightMode, onPageReady = { pageReady = true }) }
+    // Open the page on the freshest fix the phone already has, so the map never
+    // flashes the built-in default city before GPS answers.
+    val start = remember(context) { freshestLastKnown(context) }
+    val webView = remember(context) {
+        createMapWebView(context, nightMode, start, onPageReady = { pageReady = true })
+    }
     val released = remember(webView) { mutableStateOf(false) }
 
     // Location updates feed the page directly; the WebView never asks the
@@ -224,6 +231,14 @@ private fun MapSurface(
                     computedBearingDeg = computed,
                     speedKmh = locationSpeedKmh,
                 )
+                if (lastFix == null) {
+                    // Rounded: enough to tell the city apart in a bug report.
+                    Log.i(
+                        TAG,
+                        "first fix provider=${location.provider} " +
+                            "lat=%.2f lon=%.2f acc=%.0fm".format(location.latitude, location.longitude, location.accuracy),
+                    )
+                }
                 lastFix = location
                 webView.post {
                     point = IduCarMiniMapPoint(location.latitude, location.longitude)
@@ -241,14 +256,28 @@ private fun MapSurface(
 
         runCatching {
             if (manager != null) {
-                val usingGps = manager.isProviderEnabled(LocationManager.GPS_PROVIDER)
-                val provider = if (usingGps) LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
-                if (manager.isProviderEnabled(provider)) {
-                    manager.getLastKnownLocation(provider)?.let(listener::onLocationChanged)
-                    manager.requestLocationUpdates(provider, 1_000L, 2f, listener)
+                // Start from the freshest fix any provider has, then follow GPS
+                // (or the network when GPS is off).
+                val providers = listOf(
+                    LocationManager.FUSED_PROVIDER,
+                    LocationManager.GPS_PROVIDER,
+                    LocationManager.NETWORK_PROVIDER,
+                ).filter { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
+                providers
+                    .mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
+                    .maxByOrNull { it.elapsedRealtimeNanos }
+                    ?.let(listener::onLocationChanged)
+                val follow = if (LocationManager.GPS_PROVIDER in providers) {
+                    LocationManager.GPS_PROVIDER
+                } else {
+                    providers.firstOrNull()
                 }
+                if (follow != null) {
+                    manager.requestLocationUpdates(follow, 1_000L, 2f, listener, Looper.getMainLooper())
+                }
+                Log.i(TAG, "location providers=$providers following=$follow")
             }
-        }
+        }.onFailure { Log.w(TAG, "location updates unavailable", it) }
 
         onDispose {
             runCatching { manager?.removeUpdates(listener) }
@@ -288,11 +317,42 @@ private fun MapSurface(
         }
     }
 
-    AndroidView(
-        factory = { webView },
-        modifier = Modifier.fillMaxSize(),
-        onRelease = { releaseWebView(webView, released) },
-    )
+    Box(modifier = Modifier.fillMaxSize()) {
+        AndroidView(
+            factory = { webView },
+            modifier = Modifier.fillMaxSize(),
+            onRelease = { releaseWebView(webView, released) },
+        )
+        if (start == null && point == null) {
+            // No fix yet: cover the default view instead of showing a wrong place.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(if (nightMode) androidx.compose.ui.graphics.Color(0xFF0B1220) else androidx.compose.ui.graphics.Color(0xFFE2E8F0)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Buscando tu ubicación…",
+                    color = if (nightMode) androidx.compose.ui.graphics.Color(0xFFCBD5E1) else androidx.compose.ui.graphics.Color(0xFF475569),
+                    fontSize = 11.sp,
+                )
+            }
+        }
+    }
+}
+
+/** The newest last-known fix across providers, or null without one or without permission. */
+@SuppressLint("MissingPermission")
+private fun freshestLastKnown(context: Context): IduCarMiniMapPoint? {
+    val manager = context.getSystemService(LocationManager::class.java) ?: return null
+    return listOf(
+        LocationManager.FUSED_PROVIDER,
+        LocationManager.GPS_PROVIDER,
+        LocationManager.NETWORK_PROVIDER,
+    ).mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
+        .maxByOrNull { it.elapsedRealtimeNanos }
+        ?.takeIf { IduCarMiniMapPolicy.isValidFix(it.latitude, it.longitude) }
+        ?.let { IduCarMiniMapPoint(it.latitude, it.longitude) }
 }
 
 @Composable
@@ -383,6 +443,7 @@ private fun openAppLocationSettings(context: Context) {
 private fun createMapWebView(
     context: Context,
     nightMode: Boolean,
+    start: IduCarMiniMapPoint?,
     onPageReady: () -> Unit,
 ): WebView = WebView(context).apply {
     layoutParams = ViewGroup.LayoutParams(
@@ -416,7 +477,7 @@ private fun createMapWebView(
     }
     loadDataWithBaseURL(
         IduCarMiniMapWeb.BASE_URL,
-        IduCarMiniMapWeb.buildHtml(nightMode, null),
+        IduCarMiniMapWeb.buildHtml(nightMode, start),
         "text/html",
         "utf-8",
         null,
@@ -435,3 +496,5 @@ private fun releaseWebView(webView: WebView, released: androidx.compose.runtime.
         webView.destroy()
     }
 }
+
+private const val TAG = "IduCarMiniMap"

@@ -143,6 +143,15 @@ works at a glance while driving.
   - The merge dropped drivingState, which the mini map needs; re-threaded it.
   - Checks: 2,560 tests green, release build, DHU screenshots of the home and
     Ajustes.
+- 2026-12-04: owner bug report on the merged top bar and map.
+  - Media buttons blinked and stretched. They were taller than the pill, and
+    the play fill vanished whenever the page briefly reported no media. Fix:
+    fixed pill height, round buttons, a 4 s no-media hold.
+  - "14° · 8 km/h" read as a speed. The values were correct (Open-Meteo gave
+    13.8 °C and 7.6 km/h). Fix: thermostat and wind icons plus "°C".
+  - The map opened on the Santiago default until GPS answered. Fix: start on
+    the freshest last-known fix, and cover the map until there is one. DHU
+    check: it matches Google Maps' position.
 - Open from R6 (deferred):
   - a preferred nav-app setting in Ajustes;
   - no offline tiles yet.
