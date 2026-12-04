@@ -130,19 +130,44 @@ works at a glance while driving.
     `POST /iducar/ask/cancel` with a turn id is still needed for a true
     remote kill.
 - [ ] R7e Smarter routing after the owner's drive test (2026-12-04):
-  - PC first. A slow PC answer must not load the on-device model:
-    - wait for the PC agent while it is reachable, with a longer budget and
-      the swipe to cancel;
-    - use the local AI only when the PC is unreachable or the turn failed.
-    Evidence: the PC was reachable, but the 14 s budget expired and Gemma
-    loaded on GPU, which heated the phone.
-  - Geocoding of cities: "Osorno" returned the Volcán Osorno and "Temuco" a
-    street near Puerto Montt, because of the viewbox bias. Try towns and
-    cities first, then the biased search. Log the failure kind.
-  - "Abrir mapa" still uses startActivity in projection (Permission
-    Denial): route it through startCarActivity like navigateTo.
-  - The local AI must understand destinations: few-shot examples for the
-    "RUTA:" hand-off.
+  - PC first, implemented:
+    - `askPcAgentIfReachable` now returns a typed outcome
+      (`Answer` / `Unreachable` / `Failed` / `TimedOut`). A started turn is
+      polled for up to 90 s; the cockpit banner switches to
+      "Tu PC está pensando…" after 5 s through the coordinator's
+      `pcTurnSlow` flow.
+    - The pure `CarPcFallbackPolicy` sends only `Unreachable` or `Failed` to
+      the on-device model. `TimedOut` answers "Tu PC no respondió a tiempo.
+      Inténtalo de nuevo." and never loads the local model.
+    - Cancelling the cockpit job still aborts the local long poll. The PC has
+      no cancel route for phone-agent turns (only
+      `GET /api/v1/phone/agent/turns/{id}`; there is no DELETE or cancel
+      call in `IduPiClient`/`RealIduPiClient`), so the remote turn keeps
+      running until it finishes. TODO left in the coordinator.
+  - City geocoding, implemented:
+    - query cleanup drops leading articles/fillers ("la ciudad de", "el",
+      "la", "al", "a la", "a") and trailing punctuation;
+    - a settlement search (`featureType=settlement`, limit 3, no viewbox)
+      runs in parallel with the biased search (limit 5);
+    - selection: exact settlement name (accent/case-insensitive), else the
+      first biased name containing the query, else an unbounded retry, else
+      the settlement's first result;
+    - common path is exactly 2 Nominatim requests. The outcome kind is logged
+      at `IduCarVoice`: `settlement`, `biased`, `unbounded`, `none` or
+      `http-error` (never the query). Pure cleanup/selection tests added.
+  - Projection "Abrir mapa", implemented: `openNavigation` now uses the same
+    `startCarActivity` chain as `navigateTo`: package launch intent first,
+    then `CAR_ACTION_NAVIGATE` with the last known position, then
+    `IduCarNativeNavigation.open` last. Attempts are logged.
+  - Local AI destinations, implemented: the car system line carries four
+    short examples ("quiero ir a Osorno", "llévame al mall", "cómo llego a
+    Temuco", "qué hora es") and stays under 400 characters. The hand-off
+    parser now accepts "Ruta:", "RUTA -", and leading whitespace or quotes.
+    Tests updated.
+  - Evidence: owner's logcat, PC health 200 but 14 s budget expired, Gemma
+    loaded on GPU; Osorno/Temuco resolved to a volcano/street; "Abrir mapa"
+    threw Permission Denial on the virtual display.
+  - Not verified on the device: the parent checks it.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
@@ -302,3 +327,17 @@ Review the R4 design worker result on the DHU (day and night, wide and compact),
     parses it and starts the own route instead of speaking it.
   - PC side still needs a cancel endpoint (see the R7d note above).
   - Checks: 2,728 tests green, assembleDebug green.
+- 2026-12-04: R7e implemented on feat/iducar-r7e-routing (worktree
+  r7e-routing), pending device check.
+  - PC turn: typed outcome, 90 s poll after the turn starts, 5 s
+    "Tu PC está pensando…" banner, local model only on Unreachable/Failed,
+    timeout line on TimedOut.
+  - No phone-agent cancel endpoint exists on the PC (only GET on a turn), so
+    a cockpit cancel aborts the poll but not the remote run; TODO and doc
+    note left.
+  - City-first geocoding with 2 parallel requests in the common path and an
+    outcome-only log; projection "Abrir mapa" now goes through
+    startCarActivity; the local AI system line has destination examples and
+    the parser accepts the extra forms.
+  - Checks: 2,742 tests green (313 suites, 0 failures, 0 errors, 0 skipped),
+    assembleDebug green.

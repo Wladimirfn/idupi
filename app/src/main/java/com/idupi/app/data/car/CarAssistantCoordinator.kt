@@ -1,12 +1,14 @@
 package com.idupi.app.data.car
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.inbox.InboxLocalNoticesProvider
 import com.idupi.app.data.inbox.ReplyActionRegistry
 import com.idupi.app.data.inbox.ai.OfflinePhoneActionPolicy
 import com.idupi.app.data.inbox.ai.OnDeviceAiAvailability
+import com.idupi.app.data.inbox.ai.OnDeviceAiGateway
 import com.idupi.app.data.inbox.ai.OnDeviceAiProvider
 import com.idupi.app.data.inbox.ai.OnDeviceSummaryPolicy
 import com.idupi.app.data.phone.control.IdupiAccessibilityService
@@ -27,6 +29,7 @@ import com.idupi.app.domain.model.PhoneAgentTurnStatus
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -44,6 +47,41 @@ data class CarReplyOutcome(
 )
 
 /**
+ * R7e: typed outcome of one PC agent turn.
+ *
+ * [Unreachable] and [Failed] are the only outcomes that may load the on-device
+ * model. [TimedOut] means the PC was reachable but slow: the phone must answer
+ * with the timeout line instead of paying the local model's load and heat.
+ */
+internal sealed interface CarPcTurnOutcome {
+    data class Answer(val text: String) : CarPcTurnOutcome
+    object Unreachable : CarPcTurnOutcome
+    object Failed : CarPcTurnOutcome
+    object TimedOut : CarPcTurnOutcome
+}
+
+/** What the car assistant does with a [CarPcTurnOutcome]. */
+internal sealed interface CarPcNextAction {
+    data class Speak(val text: String) : CarPcNextAction
+    object AskOnDevice : CarPcNextAction
+}
+
+/** Pure decision: PC outcome to the next car action. */
+internal object CarPcFallbackPolicy {
+
+    const val TIMEOUT_REPLY = "Tu PC no respondió a tiempo. Inténtalo de nuevo."
+
+    fun nextAction(outcome: CarPcTurnOutcome): CarPcNextAction = when (outcome) {
+        is CarPcTurnOutcome.Answer -> CarPcNextAction.Speak(outcome.text)
+        CarPcTurnOutcome.Unreachable,
+        CarPcTurnOutcome.Failed,
+        -> CarPcNextAction.AskOnDevice
+
+        CarPcTurnOutcome.TimedOut -> CarPcNextAction.Speak(TIMEOUT_REPLY)
+    }
+}
+
+/**
  * Shared hands-free assistant brain for Android Auto (voice search and car
  * MessagingStyle reply prompts).
  *
@@ -54,7 +92,8 @@ data class CarReplyOutcome(
 object CarAssistantCoordinator {
 
     private const val TAG = "IdupiCarAssistant"
-    private const val PC_POLL_BUDGET_MS = 14_000L
+    private const val PC_POLL_BUDGET_MS = 90_000L
+    private const val PC_SLOW_AFTER_MS = 5_000L
     private const val FAST_POLL_BACKOFF_MS = 250L
     private const val AI_BRIEFING_BUDGET_MS = 9_000L
     private const val LOCAL_AI_DISABLED_REPLY =
@@ -71,6 +110,14 @@ object CarAssistantCoordinator {
 
     private val _lastAnswer = MutableStateFlow<String?>(null)
     val lastAnswer: StateFlow<String?> = _lastAnswer.asStateFlow()
+
+    /**
+     * R7e: true while a started PC turn has been running for more than
+     * [PC_SLOW_AFTER_MS]. The cockpit observes it to swap "Pensando…" for
+     * "Tu PC está pensando…"; the on-device model is never loaded for this.
+     */
+    private val _pcTurnSlow = MutableStateFlow(false)
+    val pcTurnSlow: StateFlow<Boolean> = _pcTurnSlow.asStateFlow()
 
     /**
      * Synthesizes an executive spoken driving briefing for [allItems].
@@ -205,9 +252,13 @@ object CarAssistantCoordinator {
                         OfflinePhoneActionPolicy.formatCommandOutcome(direct.command, outcome)
                     }
                     else -> {
-                        // Stage 3: Try PC agent quickly when configured, else fall back to on-device AI.
-                        askPcAgentIfReachable(appContext, prompt)
-                            ?: askOnDeviceAi(
+                        // Stage 3 (R7e): the PC gets the long turn. Only an
+                        // unreachable or failed PC may load the on-device model;
+                        // a slow PC gets the timeout line.
+                        val pcOutcome = askPcAgentIfReachable(appContext, prompt)
+                        when (val next = CarPcFallbackPolicy.nextAction(pcOutcome)) {
+                            is CarPcNextAction.Speak -> next.text
+                            CarPcNextAction.AskOnDevice -> askOnDeviceAi(
                                 prompt = prompt,
                                 enabled = onDeviceEnabled,
                                 extraSystemInstruction = if (allowRouteDirective) {
@@ -215,8 +266,8 @@ object CarAssistantCoordinator {
                                 } else {
                                     null
                                 },
-                            )
-                            ?: if (onDeviceEnabled) LOCAL_AI_UNAVAILABLE_REPLY else LOCAL_AI_DISABLED_REPLY
+                            ) ?: if (onDeviceEnabled) LOCAL_AI_UNAVAILABLE_REPLY else LOCAL_AI_DISABLED_REPLY
+                        }
                     }
                 }
             }
@@ -429,49 +480,92 @@ object CarAssistantCoordinator {
         true
     }
 
-    private suspend fun askPcAgentIfReachable(context: Context, prompt: String): String? {
-        if (!IduPiClientProvider.configureFromStorage(context)) return null
-        val client = IduPiClientProvider.client
+    /**
+     * R7e: one PC agent turn with a typed outcome.
+     *
+     * Configure/connection failures and a rejected start are [Unreachable].
+     * Once the turn exists the poll budget is [PC_POLL_BUDGET_MS]; hitting it
+     * is [TimedOut], never a local-model fallback. A started turn that ends
+     * failed or cancelled is [Failed].
+     */
+    private suspend fun askPcAgentIfReachable(
+        context: Context,
+        prompt: String,
+    ): CarPcTurnOutcome {
+        val configured = runCatching {
+            IduPiClientProvider.configureFromStorage(context)
+        }.getOrDefault(false)
+        if (!configured) return CarPcTurnOutcome.Unreachable
+        val client = runCatching { IduPiClientProvider.client }.getOrNull()
+            ?: return CarPcTurnOutcome.Unreachable
         val memCtx = PhoneMemoryProvider.getOrNull()?.buildPromptContext(prompt)
-        return withTimeoutOrNull(PC_POLL_BUDGET_MS) {
-            val start = try {
-                client.startPhoneAgentTurn(
-                    text = prompt,
-                    conversationId = memCtx?.conversationId,
-                    compactedSummary = memCtx?.compactedSummary?.ifBlank { null },
-                    memoryContext = memCtx?.relevantMemoriesText?.ifBlank { null },
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                return@withTimeoutOrNull null
-            }
 
-            val turnId = (start as? PhoneAgentTurnStartResult.Started)?.turn?.id
-                ?: return@withTimeoutOrNull null
+        _pcTurnSlow.value = false
+        val start = try {
+            client.startPhoneAgentTurn(
+                text = prompt,
+                conversationId = memCtx?.conversationId,
+                compactedSummary = memCtx?.compactedSummary?.ifBlank { null },
+                memoryContext = memCtx?.relevantMemoriesText?.ifBlank { null },
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            return CarPcTurnOutcome.Unreachable
+        }
 
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val pollStartMs = System.currentTimeMillis()
-                val updated = try {
-                    client.getPhoneAgentTurn(id = turnId, waitSeconds = 5)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Throwable) {
-                    return@withTimeoutOrNull null
-                }
-                when (updated.status) {
-                    PhoneAgentTurnStatus.DONE -> return@withTimeoutOrNull updated.answer?.trim()?.takeIf { it.isNotEmpty() }
-                    PhoneAgentTurnStatus.FAILED, PhoneAgentTurnStatus.CANCELLED -> return@withTimeoutOrNull null
-                    else -> {
-                        if (System.currentTimeMillis() - pollStartMs < FAST_POLL_BACKOFF_MS) {
-                            delay(FAST_POLL_BACKOFF_MS)
+        val turnId = (start as? PhoneAgentTurnStartResult.Started)?.turn?.id
+            ?: return CarPcTurnOutcome.Unreachable
+
+        // TODO(R7e): the PC exposes no cancel route for phone agent turns
+        // (only GET /api/v1/phone/agent/turns/{id}), so a swipe/orb cancel or
+        // this 90 s budget only aborts the local poll. The remote agent run
+        // keeps going on the PC until it finishes; add DELETE .../turns/{id}
+        // plus a client call to kill it.
+        val turnStartedAt = SystemClock.elapsedRealtime()
+        return try {
+            withTimeoutOrNull<CarPcTurnOutcome>(PC_POLL_BUDGET_MS) {
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val pollStartMs = System.currentTimeMillis()
+                    val updated = try {
+                        client.getPhoneAgentTurn(id = turnId, waitSeconds = 5)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        return@withTimeoutOrNull CarPcTurnOutcome.Unreachable
+                    }
+                    when (updated.status) {
+                        PhoneAgentTurnStatus.DONE -> {
+                            val text = updated.answer?.trim()?.takeIf { it.isNotEmpty() }
+                            return@withTimeoutOrNull if (text != null) {
+                                CarPcTurnOutcome.Answer(text)
+                            } else {
+                                CarPcTurnOutcome.Failed
+                            }
+                        }
+
+                        PhoneAgentTurnStatus.FAILED,
+                        PhoneAgentTurnStatus.CANCELLED,
+                        -> return@withTimeoutOrNull CarPcTurnOutcome.Failed
+
+                        else -> {
+                            if (!_pcTurnSlow.value &&
+                                SystemClock.elapsedRealtime() - turnStartedAt >= PC_SLOW_AFTER_MS
+                            ) {
+                                _pcTurnSlow.value = true
+                            }
+                            if (System.currentTimeMillis() - pollStartMs < FAST_POLL_BACKOFF_MS) {
+                                delay(FAST_POLL_BACKOFF_MS)
+                            }
                         }
                     }
                 }
-            }
-            @Suppress("UNREACHABLE_CODE")
-            null
+                @Suppress("UNREACHABLE_CODE")
+                CarPcTurnOutcome.Failed
+            } ?: CarPcTurnOutcome.TimedOut
+        } finally {
+            _pcTurnSlow.value = false
         }
     }
 
@@ -490,6 +584,23 @@ object CarAssistantCoordinator {
         }
         if (!ready) return null
 
+        // The car never keeps the local model resident: release it after every
+        // answer, failure or cancel, so it cannot keep heating the phone.
+        return try {
+            askLoadedOnDeviceAi(gateway, prompt, extraSystemInstruction)
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { gateway.releaseNow() }
+                    .onFailure { Log.w(TAG, "on-device release failed: ${it.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    private suspend fun askLoadedOnDeviceAi(
+        gateway: OnDeviceAiGateway,
+        prompt: String,
+        extraSystemInstruction: String?,
+    ): String? {
         val memCtx = PhoneMemoryProvider.getOrNull()?.buildPromptContext(prompt)
         val includeAlerts = OfflinePhoneActionPolicy.shouldIncludeAlertsContext(prompt)
         val alertsContext = if (includeAlerts) {

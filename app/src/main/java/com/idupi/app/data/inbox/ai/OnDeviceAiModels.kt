@@ -167,6 +167,13 @@ interface OnDeviceAiGateway {
 
     suspend fun runSelfTest(): String? = null
 
+    /**
+     * Frees the resident on-device model right away instead of waiting for
+     * the idle unload. The car cockpit calls it after every local answer, so
+     * the model never stays loaded (and heating the phone) between prompts.
+     */
+    suspend fun releaseNow() = Unit
+
     suspend fun analyzeConversation(
         conversation: String,
         appLabel: String,

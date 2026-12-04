@@ -166,6 +166,10 @@ class HybridOnDeviceAiClient(
         return availability
     }
 
+    override suspend fun releaseNow() {
+        liteRtClient.unload()
+    }
+
     override suspend fun selectModel(preset: OnDeviceAiModelPreset) {
         if (!modelOpsMutex.tryLock()) return
         try {

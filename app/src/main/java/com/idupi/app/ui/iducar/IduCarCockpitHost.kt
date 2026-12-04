@@ -906,6 +906,13 @@ internal class IduCarCockpitHost(
         voice.setThinking()
         _statusBanner.value = "Pensando…"
         activeVoiceJob = scope.launch {
+            // R7e: the coordinator reports when a started PC turn crosses 5 s,
+            // so the banner explains the wait instead of looking stuck.
+            val slowBannerJob = launch {
+                CarAssistantCoordinator.pcTurnSlow.collect { slow ->
+                    if (slow) _statusBanner.value = PC_THINKING_BANNER
+                }
+            }
             try {
                 val cfg = garageRepo.state.value.iduCarConfig
                 // Cancelling this coroutine closes the OkHttp call (the bridge
@@ -949,6 +956,7 @@ internal class IduCarCockpitHost(
                     voice.speak(answer)
                 }
             } finally {
+                slowBannerJob.cancel()
                 logVoiceDecision(decision, startedAt)
             }
         }
@@ -1324,6 +1332,7 @@ internal class IduCarCockpitHost(
     companion object {
         const val IDLE_STATUS_BANNER = "Toca el orbe o pulsa el botón del volante para hablar."
         const val CANCELLED_STATUS_BANNER = "Solicitud cancelada."
+        const val PC_THINKING_BANNER = "Tu PC está pensando…"
         private const val TAG = "IduCar"
         private const val VOICE_LOG_TAG = "IduCarVoice"
         private const val BRIDGE_POLL_INTERVAL_MS = 3_000L

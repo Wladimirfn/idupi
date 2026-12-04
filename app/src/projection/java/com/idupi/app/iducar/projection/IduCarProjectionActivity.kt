@@ -246,6 +246,48 @@ class IduCarProjectionActivity :
         }
 
         override fun openNavigation(target: IduCarNativeNavTarget) {
+            // A plain startActivity targets the car's virtual display, where
+            // third-party activities are refused (Permission Denial). Ask the
+            // Android Auto host first, exactly like navigateTo.
+            val packageName = when (target) {
+                IduCarNativeNavTarget.WAZE -> "com.waze"
+                IduCarNativeNavTarget.GOOGLE_MAPS -> "com.google.android.apps.maps"
+            }
+            val attempts = buildList {
+                add(
+                    "car-launch" to Intent(Intent.ACTION_MAIN).apply {
+                        addCategory(Intent.CATEGORY_LAUNCHER)
+                        setPackage(packageName)
+                    },
+                )
+                val position = host?.lastLocation?.value
+                if (position != null) {
+                    val geo = android.net.Uri.parse(
+                        String.format(
+                            java.util.Locale.US,
+                            "geo:%.6f,%.6f",
+                            position.latitude,
+                            position.longitude,
+                        ),
+                    )
+                    add("car-navigate" to Intent(CAR_ACTION_NAVIGATE, geo))
+                }
+            }
+            for ((label, intent) in attempts) {
+                val started = runCatching { startCarActivity(intent) }
+                    .onFailure {
+                        Log.w(
+                            TAG,
+                            "openNavigation $label failed: ${it.javaClass.simpleName}: ${it.message}",
+                        )
+                    }
+                    .isSuccess
+                if (started) {
+                    Log.i(TAG, "openNavigation ${target.name} started via $label")
+                    return
+                }
+            }
+            Log.i(TAG, "openNavigation ${target.name} falling back to the native launcher")
             IduCarNativeNavigation.open(this@IduCarProjectionActivity, target)
         }
 
