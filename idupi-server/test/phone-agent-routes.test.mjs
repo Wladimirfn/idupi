@@ -553,3 +553,107 @@ test("POST forwards optional conversationId, compactedSummary and memoryContext 
     assert.equal(done.turn.status, "done");
     assert.equal(done.turn.conversationId, "conv-42");
 });
+
+
+// --- cancel (R7f) ---------------------------------------------------------
+
+function postCancel(base, id) {
+    return fetch(`${base}/api/v1/phone/agent/turns/${id}/cancel`, { method: "POST" });
+}
+
+test("POST cancel stops a running turn and aborts its agent signal", async (t) => {
+    const { base, runner, turnGrants } = await startHarness(t);
+    const res = await postJson(base, "/api/v1/phone/agent/turns", { text: "algo largo" });
+    const { turn } = await res.json();
+    await waitFor(() => runner.calls.length === 1);
+    const grant = runner.calls[0].input.grant;
+    assert.equal(runner.calls[0].input.signal.aborted, false);
+
+    const cancelRes = await postCancel(base, turn.id);
+    const cancelled = await cancelRes.json();
+    assert.equal(cancelRes.status, 200);
+    assert.equal(cancelled.turn.id, turn.id);
+    assert.equal(cancelled.turn.status, "cancelled");
+    assert.equal(cancelled.turn.answer, "");
+    assert.equal(runner.calls[0].input.signal.aborted, true, "the agent child is killed");
+    assert.equal(turnGrants.turnFor(grant), null, "the grant dies with the turn");
+
+    // The aborted runner rejecting must not overwrite the cancelled record.
+    runner.calls[0].reject(Object.assign(new Error("aborted"), { code: "PHONE_TURN_ABORTED" }));
+    await sleep(20);
+    const poll = await (await fetch(`${base}/api/v1/phone/agent/turns/${turn.id}?wait=0`)).json();
+    assert.equal(poll.turn.status, "cancelled");
+    assert.equal(poll.turn.error, null);
+});
+
+test("POST cancel on a queued turn never spawns the agent", async (t) => {
+    const { base, runner } = await startHarness(t);
+    await postJson(base, "/api/v1/phone/agent/turns", { text: "a" });
+    await waitFor(() => runner.calls.length === 1);
+    const b = (await (await postJson(base, "/api/v1/phone/agent/turns", { text: "b" })).json()).turn;
+
+    const cancelRes = await postCancel(base, b.id);
+    assert.equal(cancelRes.status, 200);
+    assert.equal((await cancelRes.json()).turn.status, "cancelled");
+
+    runner.calls[0].reject(Object.assign(new Error("aborted"), { code: "PHONE_TURN_ABORTED" }));
+    await sleep(100);
+    assert.equal(runner.calls.length, 1, "the cancelled queued turn never spawned");
+});
+
+test("POST cancel answers 409 for a turn that already finished or was cancelled", async (t) => {
+    const { base, runner } = await startHarness(t);
+
+    const done = (await (await postJson(base, "/api/v1/phone/agent/turns", { text: "listo" })).json()).turn;
+    await waitFor(() => runner.calls.length === 1);
+    runner.calls[0].resolve("Listo.");
+    await (await fetch(`${base}/api/v1/phone/agent/turns/${done.id}?wait=5`)).json();
+
+    const doneCancel = await postCancel(base, done.id);
+    assert.equal(doneCancel.status, 409);
+    assert.equal((await doneCancel.json()).code, "TURN_NOT_ACTIVE");
+
+    const running = (await (await postJson(base, "/api/v1/phone/agent/turns", { text: "otro" })).json()).turn;
+    await waitFor(() => runner.calls.length === 2);
+    assert.equal((await postCancel(base, running.id)).status, 200);
+    const again = await postCancel(base, running.id);
+    assert.equal(again.status, 409);
+    assert.equal((await again.json()).code, "TURN_NOT_ACTIVE");
+    runner.calls[1].reject(Object.assign(new Error("aborted"), { code: "PHONE_TURN_ABORTED" }));
+});
+
+test("POST cancel answers 404 for an unknown id and 405 for a wrong method", async (t) => {
+    const { base } = await startHarness(t);
+
+    const unknown = await postCancel(base, "pat-ffffffffffff");
+    assert.equal(unknown.status, 404);
+    assert.equal((await unknown.json()).code, "NOT_FOUND");
+
+    const malformed = await postCancel(base, "nope");
+    assert.equal(malformed.status, 404);
+
+    const get = await fetch(`${base}/api/v1/phone/agent/turns/pat-ffffffffffff/cancel`);
+    assert.equal(get.status, 405);
+    assert.equal(get.headers.get("allow"), "POST");
+});
+
+test("cancel logs the turn id only, never the request text", async (t) => {
+    const lines = [];
+    const log = {
+        log() {},
+        info(line) { lines.push(String(line)); },
+        warn() {},
+        error() {},
+    };
+    const { base, runner } = await startHarness(t, { log });
+    const secret = "revisa la cuenta secreta de Juan";
+    const { turn } = await (await postJson(base, "/api/v1/phone/agent/turns", { text: secret })).json();
+    await waitFor(() => runner.calls.length === 1);
+
+    await postCancel(base, turn.id);
+    const joined = lines.join("\n");
+    assert.equal(joined.includes(secret), false);
+    assert.equal(joined.includes("cuenta secreta"), false);
+    assert.ok(lines.some((line) => line.includes(turn.id) && line.includes("cancelled")));
+    runner.calls[0].reject(Object.assign(new Error("aborted"), { code: "PHONE_TURN_ABORTED" }));
+});
