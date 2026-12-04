@@ -69,7 +69,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.idupi.app.data.vehicle.IduCarCarHealth
 import com.idupi.app.data.vehicle.IduCarCarHealthPolicy
-import com.idupi.app.data.vehicle.IduCarChipTone
 import com.idupi.app.data.vehicle.IduCarHomeChip
 import com.idupi.app.data.vehicle.IduCarHomeInput
 import com.idupi.app.data.vehicle.IduCarHomeStatus
@@ -88,9 +87,9 @@ import kotlin.math.roundToInt
 
 /**
  * A3 "Mi Auto" home for the projected cockpit. The car is the hero; the voice
- * is a compact orb/dock, the speed is a compact gauge and the rest of the car
- * state lives in chips. Alerts keep their tab and badge; the home only carries
- * an "Alertas N" chip.
+ * is a compact orb/dock. R9c: the right column is two piles, the map on top and
+ * the speed aligned with the dock at the bottom. The rail bell keeps the alert
+ * count and the detail tab still shows alerts and maintenance.
  *
  * A5 seam: [modelRenderer] replaces the Canvas car. A4 seam: "Ver detalle"
  * opens [CockpitTab.DETAIL], whose panel accepts extra sections.
@@ -215,7 +214,6 @@ internal fun IduCarAutoHome(
         val piles = IduCarHomeLayout.pileHeights(
             homeHeightDp = maxHeight.value.roundToInt(),
             gapDp = gap.value.roundToInt(),
-            compact = compact,
         )
         val stageShape = RoundedCornerShape(IduCarTokens.stageRadius)
         Row(
@@ -245,15 +243,8 @@ internal fun IduCarAutoHome(
                 if (stageRenderer != null) {
                     stageRenderer(health, speed?.value)
                 }
-                // R7b: rally arrow while Waze, Google Maps or the own route
-                // has a reading. TopStart keeps it clear of the voice dock.
-                IduCarRallyArrow(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(if (compactWidth || compactHeight) 12.dp else 16.dp),
-                    palette = palette,
-                    compact = compactWidth || compactHeight,
-                )
+                // R9c: turn guidance moved to the top media pill, so the stage
+                // keeps the car and the voice dock only.
                 VoiceDock(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -297,34 +288,22 @@ internal fun IduCarAutoHome(
                     .width(rightColumnWidth)
                     .fillMaxHeight()
                     // The dock sits [gap] above the stage bottom. The matching
-                    // bottom padding puts the alerts pile on that same line
+                    // bottom padding puts the speed pile on that same line
                     // without spending an extra spacedBy gap on a spacer.
                     .padding(bottom = gap),
                 verticalArrangement = Arrangement.spacedBy(gap),
             ) {
+                MapPanel(
+                    modifier = Modifier.height(piles.mapDp.dp).fillMaxWidth(),
+                    palette = palette,
+                    content = mapContent,
+                )
                 SpeedPanel(
                     modifier = Modifier.height(piles.speedDp.dp).fillMaxWidth(),
                     palette = palette,
                     speedChip = speedChip,
                     odometerChip = odometerChip,
                     compact = compact,
-                )
-                MapPanel(
-                    modifier = Modifier.height(piles.mapDp.dp).fillMaxWidth(),
-                    palette = palette,
-                    content = mapContent,
-                )
-                HomeAlertsPile(
-                    modifier = Modifier.height(piles.alertsDp.dp).fillMaxWidth(),
-                    palette = palette,
-                    alertsChip = chips.firstOrNull { it.id == "alerts" },
-                    maintenanceChip = when {
-                        vehicle != null -> IduCarHomeStatus.maintenanceChip(vehicle, records, todayIso)
-                            ?: noMaintenanceChip()
-                        else -> noMaintenanceChip()
-                    },
-                    compact = compact,
-                    onDetail = { onSelectTab(CockpitTab.DETAIL) },
                 )
             }
         }
@@ -337,7 +316,7 @@ internal fun IduCarAutoHome(
                 .align(Alignment.BottomStart)
                 .padding(
                     end = rightColumnWidth + gap + 8.dp,
-                    bottom = (piles.alertsDp + piles.bottomInsetDp + gap.value.roundToInt()).dp,
+                    bottom = (piles.speedDp + piles.bottomInsetDp + gap.value.roundToInt()).dp,
                 )
                 .width(if (compactWidth) 200.dp else 248.dp),
             enter = slideInHorizontally(
@@ -358,6 +337,12 @@ internal fun IduCarAutoHome(
     }
 }
 
+/**
+ * R9c: the bottom pile. The speed, its unit and the odometer fill the dock's
+ * exact height ([IduCarHomeLayout.DOCK_HEIGHT_DP]) so the pile's top and bottom
+ * edges sit on the voice dock's lines. The fonts are sized to fit that height
+ * without clipping, so the speed stays the largest number on the home.
+ */
 @Composable
 private fun SpeedPanel(
     modifier: Modifier,
@@ -371,30 +356,30 @@ private fun SpeedPanel(
         modifier = modifier
             .clip(shape)
             .background(palette.surface)
-            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 4.dp),
+            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 2.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
                 text = speedChip.value,
                 color = palette.textPrimary,
-                fontSize = if (compact) 38.sp else 44.sp,
+                fontSize = if (compact) 34.sp else 38.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = "km/h",
                 color = palette.textSecondary,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 maxLines = 1,
-                modifier = Modifier.padding(bottom = 6.dp),
+                modifier = Modifier.padding(bottom = 5.dp),
             )
         }
         Text(
             text = odometerChip?.let { "${it.label} ${it.value}" } ?: "Kilometraje —",
             color = palette.textSecondary,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -423,82 +408,6 @@ private fun MapPanel(
             )
         }
     }
-}
-
-/**
- * R9b: the bottom pile. It shows only the alerts count and the maintenance
- * status, and the whole pile keeps the old "Ver detalle" action. Its height
- * comes from [IduCarHomeLayout.pileHeights] so it matches the voice dock.
- */
-@Composable
-private fun HomeAlertsPile(
-    modifier: Modifier,
-    palette: CockpitPalette,
-    alertsChip: IduCarHomeChip?,
-    maintenanceChip: IduCarHomeChip,
-    compact: Boolean,
-    onDetail: () -> Unit,
-) {
-    val shape = RoundedCornerShape(IduCarTokens.largeRadius)
-    Column(
-        modifier = modifier
-            .clip(shape)
-            .background(palette.surface)
-            .clickable(onClick = onDetail)
-            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "Alertas",
-                color = palette.textSecondary,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = alertsChip?.value ?: "0",
-                color = chipToneColor(alertsChip?.tone, palette),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-            )
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "${maintenanceChip.label}:",
-                color = palette.textSecondary,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = maintenanceChip.value,
-                color = chipToneColor(maintenanceChip.tone, palette),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-private fun noMaintenanceChip(): IduCarHomeChip = IduCarHomeChip(
-    id = "maintenance",
-    label = "Mantención",
-    value = "Sin datos",
-    tone = IduCarChipTone.NEUTRAL,
-)
-
-private fun chipToneColor(tone: IduCarChipTone?, palette: CockpitPalette): Color = when (tone) {
-    IduCarChipTone.OK -> palette.success
-    IduCarChipTone.WARN -> palette.warning
-    IduCarChipTone.DANGER -> palette.danger
-    IduCarChipTone.ACCENT -> palette.accent
-    IduCarChipTone.NEUTRAL, null -> palette.textPrimary
 }
 
 /**
