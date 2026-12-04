@@ -51,11 +51,13 @@ internal fun IduCarSettingsPanel(
     palette: CockpitPalette,
     config: IduCarConfig,
     learningSteeringKey: Boolean,
+    onDeviceAiEnabled: Boolean,
     compact: Boolean,
     onSelectThemeMode: (IduCarThemeMode) -> Unit,
     onToggleLearnKey: () -> Unit,
     onClearSteeringKey: () -> Unit,
     onToggleSteeringDoubleTap: (Boolean) -> Unit,
+    onToggleOnDeviceAi: (Boolean) -> Unit,
 ) {
     Column(
         modifier = modifier
@@ -190,6 +192,35 @@ internal fun IduCarSettingsPanel(
                 )
             }
         }
+
+        SettingsSection(palette = palette, title = "Asistente") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "IA local sin conexión",
+                        color = palette.textPrimary,
+                        fontSize = if (compact) 13.sp else 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Responde en el teléfono si el PC no está disponible. Usa mucha memoria.",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Switch(
+                    checked = onDeviceAiEnabled,
+                    onCheckedChange = onToggleOnDeviceAi,
+                )
+            }
+        }
     }
 }
 
@@ -298,11 +329,13 @@ private fun SettingsPanelPreview(nightMode: Boolean, compact: Boolean) {
                 steeringVoiceKeyLabel = "KEYCODE_HEADSETHOOK",
             ),
             learningSteeringKey = false,
+            onDeviceAiEnabled = true,
             compact = compact,
             onSelectThemeMode = {},
             onToggleLearnKey = {},
             onClearSteeringKey = {},
             onToggleSteeringDoubleTap = {},
+            onToggleOnDeviceAi = {},
         )
     }
 }
@@ -319,11 +352,13 @@ private fun IduCarSettingsPanelPreviewCompactOriginal() {
             palette = palette,
             config = IduCarConfig(),
             learningSteeringKey = true,
+            onDeviceAiEnabled = true,
             compact = true,
             onSelectThemeMode = {},
             onToggleLearnKey = {},
             onClearSteeringKey = {},
             onToggleSteeringDoubleTap = {},
+            onToggleOnDeviceAi = {},
         )
     }
 }

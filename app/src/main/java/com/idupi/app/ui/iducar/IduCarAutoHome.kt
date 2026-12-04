@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -106,6 +107,7 @@ internal fun IduCarAutoHome(
     mapContent: (@Composable () -> Unit)? = null,
     onSelectTab: (CockpitTab) -> Unit,
     onOrbClick: () -> Unit,
+    onOrbCancel: () -> Unit = onOrbClick,
 ) {
     val snapshot by bus.snapshot.collectAsState()
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -230,6 +232,7 @@ internal fun IduCarAutoHome(
                     isRecording = isRecording,
                     replyTarget = replyTarget,
                     onOrbClick = onOrbClick,
+                    onOrbCancel = onOrbCancel,
                 )
                 if (!modelCredit.isNullOrBlank() && stageRenderer != null) {
                     Text(
@@ -419,7 +422,11 @@ private fun VoiceDock(
     isRecording: Boolean,
     replyTarget: PendingVoiceReply?,
     onOrbClick: () -> Unit,
+    onOrbCancel: () -> Unit,
 ) {
+    var cancelDragActive by remember { mutableStateOf(false) }
+    val cancelHintVisible = cancelDragActive &&
+        (voiceState == CockpitVoiceState.THINKING || voiceState == CockpitVoiceState.LISTENING)
     val orbColor = when {
         isRecording -> palette.danger
         voiceState == CockpitVoiceState.LISTENING -> palette.success
@@ -457,6 +464,10 @@ private fun VoiceDock(
                         ),
                     )
                     .border(2.dp, palette.glassHighlight.copy(alpha = 0.55f), CircleShape)
+                    .orbCancelGesture(
+                        onDraggingChanged = { cancelDragActive = it },
+                        onCancel = onOrbCancel,
+                    )
                     .clickable(onClick = onOrbClick),
                 contentAlignment = Alignment.Center,
             ) {
@@ -478,6 +489,13 @@ private fun VoiceDock(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
+            )
+        }
+        if (cancelHintVisible) {
+            Text(
+                text = "Desliza para cancelar",
+                color = palette.textSecondary,
+                fontSize = 11.sp,
             )
         }
     }

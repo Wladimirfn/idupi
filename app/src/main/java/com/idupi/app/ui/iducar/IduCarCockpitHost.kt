@@ -54,12 +54,14 @@ import com.idupi.app.data.vehicle.bridge.IduCarBridgeClient
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeProtocol
 import com.idupi.app.data.vehicle.nav.IduCarGeocoder
 import com.idupi.app.data.vehicle.nav.IduCarNavReplyPolicy
+import com.idupi.app.data.vehicle.nav.IduCarNavRouteHandoff
 import com.idupi.app.data.vehicle.nav.IduCarNavVoiceCommand
 import com.idupi.app.data.vehicle.nav.IduCarNavVoicePolicy
 import com.idupi.app.data.vehicle.nav.IduCarRouteDestination
 import com.idupi.app.data.vehicle.nav.IduCarRoutePoint
 import com.idupi.app.data.vehicle.nav.IduCarRouteSession
 import com.idupi.app.domain.model.InboxImportance
+import com.idupi.app.domain.model.InboxSettings
 import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.util.UUID
@@ -650,6 +652,16 @@ internal class IduCarCockpitHost(
         }
     }
 
+    /** R7d: cockpit switch for the on-device fallback; default ON. */
+    fun setOnDeviceOfflineAiEnabled(enabled: Boolean) {
+        scope.launch { SettingsProvider.repository.setInboxOnDeviceOfflineAiEnabled(enabled) }
+        _statusBanner.value = if (enabled) {
+            "IA local activada."
+        } else {
+            "IA local apagada."
+        }
+    }
+
     fun clearSteeringKey() {
         scope.launch { garageRepo.clearSteeringKey() }
         _statusBanner.value = "Botón del volante borrado."
@@ -666,11 +678,34 @@ internal class IduCarCockpitHost(
     }
 
     fun onVoiceOrbClick() {
+        // R7d: a tap while the cockpit is thinking, or while a route/assistant
+        // job is still running, cancels the request instead of starting a new one.
+        if (activeVoiceJob?.isActive == true ||
+            voice.voiceState.value == CockpitVoiceState.THINKING
+        ) {
+            cancelActiveRequest()
+            return
+        }
         when (voice.voiceState.value) {
             CockpitVoiceState.LISTENING -> voice.stopListening()
             CockpitVoiceState.SPEAKING -> voice.stopSpeaking()
             else -> requestVoiceCapture(reply = null)
         }
+    }
+
+    /**
+     * R7d: orb tap or orb swipe during a request. Cancels the coroutine (which
+     * closes the bridge call and reaches the LiteRT cancel path), returns the
+     * dock to IDLE and leaves a short banner: no long spoken reply.
+     */
+    fun cancelActiveRequest() {
+        val job = activeVoiceJob
+        activeVoiceJob = null
+        job?.cancel()
+        voice.stopListening(releaseFocus = false)
+        voice.stopSpeaking()
+        voice.setIdle()
+        _statusBanner.value = CANCELLED_STATUS_BANNER
     }
 
     fun stopListening() {
@@ -815,44 +850,118 @@ internal class IduCarCockpitHost(
         return false
     }
 
+    /**
+     * R7d: one prompt -> one routing decision -> one log line with the decision
+     * kind and elapsed time only. The spoken text and the destination are never
+     * logged.
+     */
     private fun dispatchAssistantPrompt(spoken: String) {
-        // R7c: "llévame a X" becomes an OSRM route plus the Waze deep link.
-        when (val nav = IduCarNavVoicePolicy.match(spoken)) {
-            is IduCarNavVoiceCommand.Navigate -> {
-                startOwnRoute(nav.query)
-                return
-            }
-
-            IduCarNavVoiceCommand.Cancel -> {
-                cancelOwnRoute()
-                return
-            }
-
-            null -> Unit
+        val startedAt = SystemClock.elapsedRealtime()
+        val nav = IduCarNavVoicePolicy.match(spoken)
+        val commandIntent = if (nav == null) CarVoiceCommandIntentParser.parse(spoken) else null
+        val mediaIntent = if (nav == null && commandIntent == null) {
+            CarMediaVoiceIntentParser.parse(spoken)
+        } else {
+            null
         }
-        // A7: the one-mic dock's actions are voice intents now.
-        if (handleVoiceCommandIntent(CarVoiceCommandIntentParser.parse(spoken))) return
-        // Spanish media commands are handled before the general assistant.
-        if (handleMediaVoiceIntent(CarMediaVoiceIntentParser.parse(spoken))) return
+        val decision = IduCarVoiceRoutePolicy.classify(
+            nav = nav,
+            hasCommandIntent = commandIntent != null,
+            hasMediaIntent = mediaIntent != null,
+            bridgeReady = isBridgeClientReady(garageRepo.state.value.iduCarConfig),
+        )
+        when (decision) {
+            IduCarVoiceDecision.NAV_ROUTE -> startOwnRoute(
+                query = (nav as IduCarNavVoiceCommand.Navigate).query,
+                startedAt = startedAt,
+            )
 
+            IduCarVoiceDecision.NAV_CANCEL -> {
+                cancelOwnRoute()
+                logVoiceDecision(decision, startedAt)
+            }
+
+            IduCarVoiceDecision.COMMAND -> {
+                handleVoiceCommandIntent(commandIntent)
+                logVoiceDecision(decision, startedAt)
+            }
+
+            IduCarVoiceDecision.MEDIA -> {
+                handleMediaVoiceIntent(mediaIntent)
+                logVoiceDecision(decision, startedAt)
+            }
+
+            IduCarVoiceDecision.BRIDGE,
+            IduCarVoiceDecision.OFFLINE,
+            -> askAssistant(decision, spoken, startedAt)
+        }
+    }
+
+    private fun askAssistant(
+        decision: IduCarVoiceDecision,
+        spoken: String,
+        startedAt: Long,
+    ) {
         activeVoiceJob?.cancel()
         voice.setThinking()
         _statusBanner.value = "Pensando…"
         activeVoiceJob = scope.launch {
-            val cfg = garageRepo.state.value.iduCarConfig
-            val answer = withContext(Dispatchers.IO) {
-                if (isBridgeClientReady(cfg)) {
-                    when (val remote = IduCarBridgeClient.askAssistant(cfg.bridgeHostIp, cfg.bridgePort, cfg.bridgeToken, spoken)) {
-                        is BridgeCallResult.Ok -> remote.data.message
-                        is BridgeCallResult.Error -> CarAssistantCoordinator.handlePrompt(appContext, spoken)
+            try {
+                val cfg = garageRepo.state.value.iduCarConfig
+                // Cancelling this coroutine closes the OkHttp call (the bridge
+                // client aborts it), but the PC side keeps running the answer.
+                // TODO(R7d): add POST /iducar/ask/cancel with a turn id so the
+                // PC agent run can be killed too; see the R7d note in the task doc.
+                val answer = withContext(Dispatchers.IO) {
+                    if (isBridgeClientReady(cfg)) {
+                        when (
+                            val remote = IduCarBridgeClient.askAssistant(
+                                cfg.bridgeHostIp,
+                                cfg.bridgePort,
+                                cfg.bridgeToken,
+                                spoken,
+                            )
+                        ) {
+                            is BridgeCallResult.Ok -> remote.data.message
+                            is BridgeCallResult.Error -> CarAssistantCoordinator.handlePrompt(
+                                appContext,
+                                spoken,
+                                allowRouteDirective = true,
+                            )
+                        }
+                    } else {
+                        CarAssistantCoordinator.handlePrompt(
+                            appContext,
+                            spoken,
+                            allowRouteDirective = true,
+                        )
                     }
-                } else {
-                    CarAssistantCoordinator.handlePrompt(appContext, spoken)
                 }
+                val place = IduCarNavRouteHandoff.parse(answer)
+                if (place != null) {
+                    // R7d: the on-device model handed a destination to the own
+                    // route; start it instead of reading "RUTA: …" aloud.
+                    voice.setThinking()
+                    _statusBanner.value = "Buscando $place…"
+                    activeVoiceJob = scope.launch { runOwnRoute(place) }
+                } else {
+                    _statusBanner.value = answer
+                    voice.speak(answer)
+                }
+            } finally {
+                logVoiceDecision(decision, startedAt)
             }
-            _statusBanner.value = answer
-            voice.speak(answer)
         }
+    }
+
+    private fun logVoiceDecision(decision: IduCarVoiceDecision, startedAt: Long) {
+        Log.i(
+            VOICE_LOG_TAG,
+            IduCarVoiceRoutePolicy.logLine(
+                decision = decision,
+                elapsedMs = SystemClock.elapsedRealtime() - startedAt,
+            ),
+        )
     }
 
     /**
@@ -860,46 +969,54 @@ internal class IduCarCockpitHost(
      * mini map and opens Waze navigating to it. The reply stays short and
      * neutral because the owner is driving.
      */
-    private fun startOwnRoute(query: String) {
+    private fun startOwnRoute(query: String, startedAt: Long = SystemClock.elapsedRealtime()) {
         activeVoiceJob?.cancel()
         voice.setThinking()
         _statusBanner.value = "Buscando $query…"
         activeVoiceJob = scope.launch {
-            val origin = _lastLocation.value?.let { location ->
-                IduCarRoutePoint(location.latitude, location.longitude)
+            try {
+                runOwnRoute(query)
+            } finally {
+                logVoiceDecision(IduCarVoiceDecision.NAV_ROUTE, startedAt)
             }
-            val place = withContext(Dispatchers.IO) {
-                IduCarGeocoder.search(query, origin)
-            }
-            if (place == null) {
-                val answer = IduCarNavReplyPolicy.notFound(query)
-                _statusBanner.value = answer
-                voice.speak(answer)
-                return@launch
-            }
-            val route = IduCarRouteSession.start(
-                destination = IduCarRouteDestination(
-                    latitude = place.latitude,
-                    longitude = place.longitude,
-                    label = place.label,
-                ),
-                origin = origin,
-            )
-            if (route == null) {
-                val answer = IduCarNavReplyPolicy.routeFailed(place.label)
-                _statusBanner.value = answer
-                voice.speak(answer)
-                return@launch
-            }
-            platform.navigateTo(place.latitude, place.longitude)
-            val answer = IduCarNavReplyPolicy.routeSummary(
-                label = place.label,
-                distanceMeters = route.distanceMeters,
-                durationSeconds = route.durationSeconds,
-            )
+        }
+    }
+
+    private suspend fun runOwnRoute(query: String) {
+        val origin = _lastLocation.value?.let { location ->
+            IduCarRoutePoint(location.latitude, location.longitude)
+        }
+        val place = withContext(Dispatchers.IO) {
+            IduCarGeocoder.search(query, origin)
+        }
+        if (place == null) {
+            val answer = IduCarNavReplyPolicy.notFound(query)
             _statusBanner.value = answer
             voice.speak(answer)
+            return
         }
+        val route = IduCarRouteSession.start(
+            destination = IduCarRouteDestination(
+                latitude = place.latitude,
+                longitude = place.longitude,
+                label = place.label,
+            ),
+            origin = origin,
+        )
+        if (route == null) {
+            val answer = IduCarNavReplyPolicy.routeFailed(place.label)
+            _statusBanner.value = answer
+            voice.speak(answer)
+            return
+        }
+        platform.navigateTo(place.latitude, place.longitude)
+        val answer = IduCarNavReplyPolicy.routeSummary(
+            label = place.label,
+            distanceMeters = route.distanceMeters,
+            durationSeconds = route.durationSeconds,
+        )
+        _statusBanner.value = answer
+        voice.speak(answer)
     }
 
     private fun cancelOwnRoute() {
@@ -1200,7 +1317,9 @@ internal class IduCarCockpitHost(
 
     companion object {
         const val IDLE_STATUS_BANNER = "Toca el orbe o pulsa el botón del volante para hablar."
+        const val CANCELLED_STATUS_BANNER = "Solicitud cancelada."
         private const val TAG = "IduCar"
+        private const val VOICE_LOG_TAG = "IduCarVoice"
         private const val BRIDGE_POLL_INTERVAL_MS = 3_000L
         private const val MAX_CONSECUTIVE_AUTH_FAILURES = 3
 
@@ -1256,6 +1375,8 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         IduCarWebApps.all(garage.iduCarConfig.customWebApps)
     }
     val recording by OfflineVoiceRecorder.isRecording.collectAsState()
+    val inboxSettings by SettingsProvider.repository.inboxSettings
+        .collectAsState(initial = InboxSettings())
     val emptyNotices = remember { MutableStateFlow<InboxLocalNoticeState?>(null) }
     val noticesState by (InboxLocalNoticesProvider.getOrNull()?.state ?: emptyNotices).collectAsState()
 
@@ -1315,14 +1436,11 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         homeDevices = lanList,
         homeFeedback = homeMsg,
         onSelectTab = { selected -> host.runAction("seleccionar pestaña") { host.selectTab(selected) } },
-        onVoiceOrbClick = {
-            host.runAction("voz") {
-                when (vState) {
-                    CockpitVoiceState.LISTENING -> host.stopListening()
-                    CockpitVoiceState.SPEAKING -> host.stopSpeaking()
-                    else -> host.requestVoiceCapture(reply = null)
-                }
-            }
+        onVoiceOrbClick = { host.runAction("voz") { host.onVoiceOrbClick() } },
+        onOrbCancel = { host.runAction("cancelar voz") { host.cancelActiveRequest() } },
+        onDeviceAiEnabled = inboxSettings.onDeviceOfflineAiEnabled,
+        onToggleOnDeviceAi = { enabled ->
+            host.runAction("IA local") { host.setOnDeviceOfflineAiEnabled(enabled) }
         },
         onReadSummary = { host.runAction("resumen de alertas") { host.runAlertsBriefing() } },
         onToggleRecorder = { host.runAction("grabadora") { host.toggleRecorder() } },

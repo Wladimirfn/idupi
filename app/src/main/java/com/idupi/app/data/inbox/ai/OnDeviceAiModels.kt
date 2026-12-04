@@ -187,5 +187,6 @@ interface OnDeviceAiGateway {
         compactedSummary: String? = null,
         memoryContext: String? = null,
         allowDeviceActions: Boolean = true,
+        extraSystemInstruction: String? = null,
     ): String? = null
 }

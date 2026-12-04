@@ -20,6 +20,8 @@ import com.idupi.app.data.phone.offline.OfflineAssistantIntent
 import com.idupi.app.data.phone.offline.OfflineAssistantPolicy
 import com.idupi.app.data.phone.offline.OfflineVoiceRecorder
 import com.idupi.app.data.settings.SettingsProvider
+import com.idupi.app.data.vehicle.nav.IduCarNavRouteHandoff
+import com.idupi.app.domain.model.InboxSettings
 import com.idupi.app.domain.model.PhoneAgentTurnStartResult
 import com.idupi.app.domain.model.PhoneAgentTurnStatus
 import java.util.Locale
@@ -55,6 +57,10 @@ object CarAssistantCoordinator {
     private const val PC_POLL_BUDGET_MS = 14_000L
     private const val FAST_POLL_BACKOFF_MS = 250L
     private const val AI_BRIEFING_BUDGET_MS = 9_000L
+    private const val LOCAL_AI_DISABLED_REPLY =
+        "Sin conexión con tu PC. La IA local está apagada en Ajustes."
+    private const val LOCAL_AI_UNAVAILABLE_REPLY =
+        "No hay conexión con tu PC y no hay un modelo local descargado. Descarga un modelo en Ajustes > Alertas."
 
     private val briefingCacheLock = Any()
     private var cachedBriefingSignature: String? = null
@@ -88,6 +94,10 @@ object CarAssistantCoordinator {
                 return cachedBriefingScript!!
             }
         }
+
+        // R7d: the owner can switch the on-device model off from the cockpit;
+        // summaries then stay on the deterministic fallback.
+        if (!isOnDeviceOfflineAiEnabled()) return fallback
 
         val gateway = OnDeviceAiProvider.getOrNull() ?: return fallback
         val ready = if (gateway.state.value.availability == OnDeviceAiAvailability.UNKNOWN) {
@@ -139,12 +149,14 @@ object CarAssistantCoordinator {
      * a concise Spanish reply. When [fromRemoteBridge] is true (requests arriving
      * from a paired AI Box over local Wi-Fi), privileged phone-control actions
      * (accessibility executor, microphone recording, and destructive memory wipes)
-     * are strictly blocked.
+     * are strictly blocked. [allowRouteDirective] adds the car-only `RUTA:`
+     * system line so the local model can hand a destination to the own route.
      */
     suspend fun handlePrompt(
         context: Context,
         rawPrompt: String,
         fromRemoteBridge: Boolean = false,
+        allowRouteDirective: Boolean = false,
     ): String {
         val prompt = rawPrompt.trim()
         if (prompt.isEmpty()) return "No entendí la consulta. Inténtalo de nuevo."
@@ -152,6 +164,7 @@ object CarAssistantCoordinator {
 
         val appContext = context.applicationContext
         val repo = PhoneMemoryProvider.getOrNull()
+        val onDeviceEnabled = isOnDeviceOfflineAiEnabled()
 
         // Stage 0: Explicit memory & conversation lifecycle commands (Save, Recall, Forget, NewChat, CompactNow).
         val memoryCmd = PhoneMemoryPolicy.matchMemoryCommand(prompt)
@@ -194,8 +207,16 @@ object CarAssistantCoordinator {
                     else -> {
                         // Stage 3: Try PC agent quickly when configured, else fall back to on-device AI.
                         askPcAgentIfReachable(appContext, prompt)
-                            ?: askOnDeviceAi(prompt)
-                            ?: "No hay conexión con tu PC y no hay un modelo local descargado. Descarga un modelo en Ajustes > Alertas."
+                            ?: askOnDeviceAi(
+                                prompt = prompt,
+                                enabled = onDeviceEnabled,
+                                extraSystemInstruction = if (allowRouteDirective) {
+                                    IduCarNavRouteHandoff.SYSTEM_INSTRUCTION
+                                } else {
+                                    null
+                                },
+                            )
+                            ?: if (onDeviceEnabled) LOCAL_AI_UNAVAILABLE_REPLY else LOCAL_AI_DISABLED_REPLY
                     }
                 }
             }
@@ -396,6 +417,18 @@ object CarAssistantCoordinator {
         }
     }
 
+    /**
+     * R7d: the cockpit Ajustes switch. Defaults to ON when the store cannot be
+     * read, matching [InboxSettings.onDeviceOfflineAiEnabled].
+     */
+    private suspend fun isOnDeviceOfflineAiEnabled(): Boolean = try {
+        SettingsProvider.repository.inboxSettings.first().onDeviceOfflineAiEnabled
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        true
+    }
+
     private suspend fun askPcAgentIfReachable(context: Context, prompt: String): String? {
         if (!IduPiClientProvider.configureFromStorage(context)) return null
         val client = IduPiClientProvider.client
@@ -442,7 +475,12 @@ object CarAssistantCoordinator {
         }
     }
 
-    private suspend fun askOnDeviceAi(prompt: String): String? {
+    private suspend fun askOnDeviceAi(
+        prompt: String,
+        enabled: Boolean,
+        extraSystemInstruction: String?,
+    ): String? {
+        if (!enabled) return null
         val gateway = OnDeviceAiProvider.getOrNull() ?: return null
         val availability = gateway.state.value.availability
         val ready = if (availability == OnDeviceAiAvailability.UNKNOWN) {
@@ -482,6 +520,7 @@ object CarAssistantCoordinator {
             compactedSummary = memCtx?.compactedSummary?.ifBlank { null },
             memoryContext = memCtx?.relevantMemoriesText?.ifBlank { null },
             allowDeviceActions = false,
+            extraSystemInstruction = extraSystemInstruction,
         ) ?: return null
 
         val extracted = if (alertsContext == null) {
