@@ -62,7 +62,7 @@ class IduCarVoiceRoutePolicyTest {
             ),
         )
         assertEquals(
-            IduCarVoiceDecision.OFFLINE,
+            IduCarVoiceDecision.ASSISTANT,
             IduCarVoiceRoutePolicy.classify(
                 nav = null,
                 hasCommandIntent = false,
@@ -78,8 +78,8 @@ class IduCarVoiceRoutePolicyTest {
             decision = IduCarVoiceDecision.NAV_ROUTE,
             elapsedMs = 1234L,
         ))
-        assertEquals("decision=OFFLINE elapsedMs=0", IduCarVoiceRoutePolicy.logLine(
-            decision = IduCarVoiceDecision.OFFLINE,
+        assertEquals("decision=ASSISTANT elapsedMs=0", IduCarVoiceRoutePolicy.logLine(
+            decision = IduCarVoiceDecision.ASSISTANT,
             elapsedMs = -5L,
         ))
     }

@@ -216,6 +216,27 @@ works at a glance while driving.
       data).
     - Checks: 2,767 tests green (315 suites, 0 failures, 0 errors,
       0 skipped), assembleDebug green.
+- [ ] R8b Fixes from the owner's second DHU test (2026-12-04, branch
+  `feat/iducar-r8b-fixes`):
+  - Destination fallback: a biased or unbounded result whose name does not
+    contain the query is now the last resort. On a miss the geocoder asks
+    Photon (`osm_tag=place`, Chile bbox `-76,-56,-66,-17`, limit 5, plus
+    lat/lon when the car position is known) and accepts a name within 2 edits
+    (3 for queries of 10+ characters) or one that starts with the query.
+    "llévame a punta arena" now resolves to Punta Arenas instead of
+    "Punta Cerro de Arena". Common path stays at 2 Nominatim requests; the
+    outcome logs as `photon` (never the query).
+  - Car drag: the R8 detector lived on the AndroidView node, below the
+    projection TextureView interop layer, so `onModelDragStart` never ran on
+    the DHU (the render log stayed at the 1 fps heartbeat). The gesture now
+    lives on the cockpit stage Box, claims in `PointerEventPass.Initial` after
+    the horizontal slop, and consumes; the dock band is excluded so its
+    swipe-to-cancel still works. `IduCarRender` logs "drag start"/"drag end".
+    R8 inertia and pacing untouched.
+  - Routing label: `IduCarVoiceDecision.OFFLINE` renamed to `ASSISTANT`; it
+    always meant "free-form question, PC first, then on-device".
+  - Checks: 2,783 tests green (316 suites, 0 failures, 0 errors,
+    0 skipped), assembleDebug green. Pending device check.
 - [ ] R7f Cancel the PC turn: a server endpoint to cancel a phone agent
   turn, plus a client call from the car cancel and the 90 s expiry.
   - Server: `POST /api/v1/phone/agent/turns/{id}/cancel` (same auth/mount as
