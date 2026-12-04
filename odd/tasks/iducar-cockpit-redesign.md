@@ -93,6 +93,22 @@ works at a glance while driving.
   - The destination always reaches Waze through its public deep link
     (waze.com/ul?ll=lat,lon&navigate=yes). As far as is known, Waze offers no
     public API that pushes turn-by-turn to other apps.
+  - Shared contract (done by the parent):
+    data/vehicle/nav/IduCarNextTurn.kt holds IduCarManeuver, IduCarNextTurn
+    and IduCarNavGuidanceBus (a fresh app reading wins over the own route).
+  - [ ] R7a Notification guidance (worktree r7-guidance, work-1):
+    - a tolerant Waze/Google Maps notification parser in Spanish and English;
+    - a bounded local recorder of raw navigation notifications;
+    - wiring in InboxNotificationListener, independent of the followed apps.
+  - [ ] R7b Rally arrow on the stage (worktree r7-guidance, work-1): a
+    Canvas-drawn maneuver arrow, large metres, the street, and the roundabout
+    exit. Shown only while the bus has guidance.
+  - [ ] R7c Own route (worktree r7-route, work-3):
+    - "llévame a X" from IDUCar geocodes through Nominatim;
+    - the route comes from OSRM;
+    - a thick GTA-style polyline on the mini map;
+    - OSRM steps publish IDUCAR_ROUTE turns from the live position;
+    - the Waze deep link opens with the destination.
 
 ## Acceptance criteria
 
