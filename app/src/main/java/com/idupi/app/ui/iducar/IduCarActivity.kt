@@ -118,6 +118,10 @@ class IduCarActivity : ComponentActivity() {
                 override fun openNavigation(target: IduCarNativeNavTarget) {
                     IduCarNativeNavigation.open(this@IduCarActivity, target)
                 }
+
+                override fun navigateTo(latitude: Double, longitude: Double) {
+                    IduCarNativeNavigation.navigateTo(this@IduCarActivity, latitude, longitude)
+                }
             },
         )
         host.setProjectedCarDisplay(isProjected)

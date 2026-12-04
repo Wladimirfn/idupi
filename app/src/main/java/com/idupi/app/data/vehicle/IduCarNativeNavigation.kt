@@ -43,13 +43,16 @@ object IduCarNativeNavigation {
      * link. Tries the Waze package first, then lets any app that understands
      * the link answer, exactly like [open] never crashes on a missing app.
      */
+    /** Waze's public deep link that starts navigating to a point. */
+    fun wazeUri(latitude: Double, longitude: Double): Uri = Uri.parse(
+        "https://waze.com/ul?ll=" +
+            String.format(Locale.US, "%.6f", latitude) + "," +
+            String.format(Locale.US, "%.6f", longitude) +
+            "&navigate=yes",
+    )
+
     fun navigateTo(context: Context, latitude: Double, longitude: Double): Boolean = runCatching {
-        val uri = Uri.parse(
-            "https://waze.com/ul?ll=" +
-                String.format(Locale.US, "%.6f", latitude) + "," +
-                String.format(Locale.US, "%.6f", longitude) +
-                "&navigate=yes",
-        )
+        val uri = wazeUri(latitude, longitude)
         val direct = Intent(Intent.ACTION_VIEW, uri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             setPackage(WAZE_PACKAGE)

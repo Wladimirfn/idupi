@@ -248,6 +248,30 @@ class IduCarProjectionActivity :
         override fun openNavigation(target: IduCarNativeNavTarget) {
             IduCarNativeNavigation.open(this@IduCarProjectionActivity, target)
         }
+
+        override fun navigateTo(latitude: Double, longitude: Double) {
+            // A plain startActivity targets the car's virtual display, where
+            // third-party activities are refused. Ask the Android Auto host
+            // instead: first the generic car navigation intent, then Waze.
+            val geo = android.net.Uri.parse(
+                String.format(java.util.Locale.US, "geo:%.6f,%.6f", latitude, longitude),
+            )
+            val attempts = listOf(
+                "car-navigate" to Intent(CAR_ACTION_NAVIGATE, geo),
+                "car-waze" to Intent(Intent.ACTION_VIEW, IduCarNativeNavigation.wazeUri(latitude, longitude))
+                    .setPackage("com.waze"),
+            )
+            for ((label, intent) in attempts) {
+                val started = runCatching { startCarActivity(intent) }
+                    .onFailure { Log.w(TAG, "navigateTo $label failed: ${it.javaClass.simpleName}: ${it.message}") }
+                    .isSuccess
+                if (started) {
+                    Log.i(TAG, "navigateTo started via $label")
+                    return
+                }
+            }
+            IduCarNativeNavigation.navigateTo(applicationContext, latitude, longitude)
+        }
     }
 
     /** CarActivity has no Activity-provided view tree owners; supply ours. */
@@ -374,6 +398,8 @@ class IduCarProjectionActivity :
 
     private companion object {
         private const val TAG = "IduCarProjection"
+        /** androidx.car.app CarContext.ACTION_NAVIGATE, handled by the Android Auto host. */
+        private const val CAR_ACTION_NAVIGATE = "androidx.car.app.action.NAVIGATE"
     }
 }
 

@@ -35,7 +35,6 @@ import com.idupi.app.data.vehicle.IduCarConfig
 import com.idupi.app.data.vehicle.IduCarHeardAlertsStore
 import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
-import com.idupi.app.data.vehicle.IduCarNativeNavigation
 import com.idupi.app.data.vehicle.IduCarSignal
 import com.idupi.app.data.vehicle.IduCarSignalBus
 import com.idupi.app.data.vehicle.IduCarSignalSource
@@ -89,6 +88,13 @@ internal interface IduCarPlatform {
     fun openAndroidSettings()
     fun openHomeSettings()
     fun openNavigation(target: com.idupi.app.data.vehicle.IduCarNativeNavTarget)
+
+    /**
+     * Starts Waze navigating to a point. It must use the visible Activity's
+     * context: Android blocks a launch from the application context as a
+     * background activity start.
+     */
+    fun navigateTo(latitude: Double, longitude: Double)
 }
 
 /**
@@ -885,7 +891,7 @@ internal class IduCarCockpitHost(
                 voice.speak(answer)
                 return@launch
             }
-            IduCarNativeNavigation.navigateTo(appContext, place.latitude, place.longitude)
+            platform.navigateTo(place.latitude, place.longitude)
             val answer = IduCarNavReplyPolicy.routeSummary(
                 label = place.label,
                 distanceMeters = route.distanceMeters,

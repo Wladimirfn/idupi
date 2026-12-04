@@ -110,6 +110,24 @@ works at a glance while driving.
     - OSRM steps publish IDUCAR_ROUTE turns from the live position;
     - the Waze deep link opens with the destination.
 
+- [ ] R7d Voice robustness (owner request, 2026-12-04):
+  - log the voice routing decision only (route, cancel, PC, local AI,
+    command), never the spoken text;
+  - cancel a stuck request:
+    - tapping the orb while it is thinking, or swiping the mic, cancels it;
+    - cancelling stops the PC agent run or the on-device inference;
+  - fix the LiteRT-LM SIGSEGV in callback_thread (cancel/close race, seen
+    2026-12-04 10:59:54);
+  - a manual switch in Ajustes for the on-device AI. It stays the
+    fallback when the PC is unreachable (owner decision);
+  - wider "take me to X" phrasing, and let the on-device AI hand a
+    destination to the route;
+  - verify on the DHU that Waze opens through the Android Auto host
+    (startCarActivity).
+- Backlog (owner, 2026-12-04): run agent providers on the phone itself
+  (opencode, Claude and others). The owner chooses, through instructions,
+  whether a request goes to the phone's agents or to the PC.
+
 ## Acceptance criteria
 
 - Each task is verified on the DHU (800x400) and on the phone with
