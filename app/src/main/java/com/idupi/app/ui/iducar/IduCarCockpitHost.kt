@@ -35,6 +35,7 @@ import com.idupi.app.data.vehicle.IduCarConfig
 import com.idupi.app.data.vehicle.IduCarHeardAlertsStore
 import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
+import com.idupi.app.data.vehicle.IduCarNativeNavigation
 import com.idupi.app.data.vehicle.IduCarSignal
 import com.idupi.app.data.vehicle.IduCarSignalBus
 import com.idupi.app.data.vehicle.IduCarSignalSource
@@ -52,6 +53,13 @@ import com.idupi.app.data.vehicle.VideoConsentPurpose
 import com.idupi.app.data.vehicle.bridge.BridgeCallResult
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeClient
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeProtocol
+import com.idupi.app.data.vehicle.nav.IduCarGeocoder
+import com.idupi.app.data.vehicle.nav.IduCarNavReplyPolicy
+import com.idupi.app.data.vehicle.nav.IduCarNavVoiceCommand
+import com.idupi.app.data.vehicle.nav.IduCarNavVoicePolicy
+import com.idupi.app.data.vehicle.nav.IduCarRouteDestination
+import com.idupi.app.data.vehicle.nav.IduCarRoutePoint
+import com.idupi.app.data.vehicle.nav.IduCarRouteSession
 import com.idupi.app.domain.model.InboxImportance
 import java.time.LocalDate
 import java.time.ZonedDateTime
@@ -324,9 +332,10 @@ internal class IduCarCockpitHost(
         _carNightMode.value = night
     }
 
-    /** Last known position, used by AUTO for sunrise/sunset. */
+    /** Last known position, used by AUTO for sunrise/sunset and by the own route. */
     fun updateLastLocation(latitude: Double, longitude: Double) {
         _lastLocation.value = IduCarSolarLocation(latitude, longitude)
+        IduCarRouteSession.onLocation(latitude, longitude)
     }
 
     private fun recomputeDrivingState() {
@@ -801,6 +810,20 @@ internal class IduCarCockpitHost(
     }
 
     private fun dispatchAssistantPrompt(spoken: String) {
+        // R7c: "llévame a X" becomes an OSRM route plus the Waze deep link.
+        when (val nav = IduCarNavVoicePolicy.match(spoken)) {
+            is IduCarNavVoiceCommand.Navigate -> {
+                startOwnRoute(nav.query)
+                return
+            }
+
+            IduCarNavVoiceCommand.Cancel -> {
+                cancelOwnRoute()
+                return
+            }
+
+            null -> Unit
+        }
         // A7: the one-mic dock's actions are voice intents now.
         if (handleVoiceCommandIntent(CarVoiceCommandIntentParser.parse(spoken))) return
         // Spanish media commands are handled before the general assistant.
@@ -824,6 +847,60 @@ internal class IduCarCockpitHost(
             _statusBanner.value = answer
             voice.speak(answer)
         }
+    }
+
+    /**
+     * Geocodes the spoken destination, fetches the OSRM route, draws it on the
+     * mini map and opens Waze navigating to it. The reply stays short and
+     * neutral because the owner is driving.
+     */
+    private fun startOwnRoute(query: String) {
+        activeVoiceJob?.cancel()
+        voice.setThinking()
+        _statusBanner.value = "Buscando $query…"
+        activeVoiceJob = scope.launch {
+            val origin = _lastLocation.value?.let { location ->
+                IduCarRoutePoint(location.latitude, location.longitude)
+            }
+            val place = withContext(Dispatchers.IO) {
+                IduCarGeocoder.search(query, origin)
+            }
+            if (place == null) {
+                val answer = IduCarNavReplyPolicy.notFound(query)
+                _statusBanner.value = answer
+                voice.speak(answer)
+                return@launch
+            }
+            val route = IduCarRouteSession.start(
+                destination = IduCarRouteDestination(
+                    latitude = place.latitude,
+                    longitude = place.longitude,
+                    label = place.label,
+                ),
+                origin = origin,
+            )
+            if (route == null) {
+                val answer = IduCarNavReplyPolicy.routeFailed(place.label)
+                _statusBanner.value = answer
+                voice.speak(answer)
+                return@launch
+            }
+            IduCarNativeNavigation.navigateTo(appContext, place.latitude, place.longitude)
+            val answer = IduCarNavReplyPolicy.routeSummary(
+                label = place.label,
+                distanceMeters = route.distanceMeters,
+                durationSeconds = route.durationSeconds,
+            )
+            _statusBanner.value = answer
+            voice.speak(answer)
+        }
+    }
+
+    private fun cancelOwnRoute() {
+        activeVoiceJob?.cancel()
+        IduCarRouteSession.stop()
+        _statusBanner.value = IduCarNavReplyPolicy.CANCELLED
+        voice.speak(IduCarNavReplyPolicy.CANCELLED)
     }
 
     private fun sendVoiceReply(target: PendingVoiceReply, spokenText: String) {

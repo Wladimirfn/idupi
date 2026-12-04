@@ -202,6 +202,18 @@ works at a glance while driving.
   - DHU checks, day and night at 800x480: all rows visible, "Ver detalle"
     opens the detail view. 2,604 tests green.
   - Not checked on the DHU: the compact 533x320 layout.
+- 2026-12-04: R7c implemented on feat/iducar-r7-route (worktree r7-route,
+  work-3), pending merge and device check.
+  - Nominatim geocoder with the app-only User-Agent, and an OSRM route client;
+    both parsers are pure and unit-tested.
+  - OSRM maneuver mapping and a pure route follower: 25 m advance, the
+    passed-step rule, and 80 m / 3 fixes off route with a 30 s reroute cap.
+    The session publishes IDUCAR_ROUTE turns and stops 20 s after arriving.
+  - GTA-style route layer on the Leaflet mini map: 13 px outline under a 9 px
+    line, day/night colours, destination pin, 400-point cap keeping the ends.
+  - Voice hook: "llévame a X" geocodes, routes, draws and opens Waze;
+    "cancela la ruta" stops. Location fixes feed the route progress.
+  - Checks: 2,647 tests green, assembleDebug green.
 - Open from R6 (deferred):
   - a preferred nav-app setting in Ajustes;
   - no offline tiles yet.
