@@ -494,6 +494,7 @@ internal fun IduCarCockpitScreen(
                                         modelPath = if (carModelPresent) carModelFile.absolutePath else null,
                                         modelVersion = carModelVersion,
                                         modelCredit = carModelCredit,
+                                        modelPaint = garage.iduCarConfig.carPaint,
                                         onSelectTab = onSelectTab,
                                         onOrbClick = onVoiceOrbClick,
                                     )

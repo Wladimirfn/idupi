@@ -70,6 +70,7 @@ import com.idupi.app.data.vehicle.IduCarCarSeverity
 import com.idupi.app.data.vehicle.IduCarCarZone
 import com.idupi.app.data.vehicle.IduCarGlbValidation
 import com.idupi.app.data.vehicle.IduCarGlbValidator
+import com.idupi.app.data.vehicle.IduCarPaint
 import com.idupi.app.ui.iducar.CockpitPalette
 import java.io.File
 import java.nio.ByteBuffer
@@ -111,6 +112,7 @@ internal fun IduCarModelView(
     health: IduCarCarHealth,
     palette: CockpitPalette,
     modifier: Modifier = Modifier,
+    paint: IduCarPaint = IduCarPaint.SILVER,
     loadingText: String? = null,
     failedText: String? = null,
     fallback: @Composable () -> Unit = {},
@@ -136,6 +138,7 @@ internal fun IduCarModelView(
     LaunchedEffect(controller, nightMode) { controller.nightMode = nightMode }
     LaunchedEffect(controller, speedKmh) { controller.speedKmh = speedKmh }
     LaunchedEffect(controller, health) { controller.health = health }
+    LaunchedEffect(controller, paint) { controller.paint = paint }
 
     Box(modifier = modifier) {
         AndroidView(
@@ -270,6 +273,9 @@ internal class IduCarModelController(
     @Volatile
     var health: IduCarCarHealth = IduCarCarHealth()
 
+    @Volatile
+    var paint: IduCarPaint = IduCarPaint.SILVER
+
     private var surfaceView: SurfaceView? = null
     private var textureView: TextureView? = null
     private var renderThread: HandlerThread? = null
@@ -380,6 +386,8 @@ internal class IduCarModelController(
     private var turntableAngle = 0f
     private var wheelAngle = 0f
     private var emissiveNight = false
+    private var appliedPaint: IduCarPaint? = null
+    private val paintInstances = mutableListOf<MaterialInstance>()
     private var spinEntities: List<Int> = emptyList()
     private val spinBaseMatrices = mutableMapOf<Int, FloatArray>()
     private val lightInstances = mutableMapOf<LightKind, MutableList<MaterialInstance>>()
@@ -535,6 +543,8 @@ internal class IduCarModelController(
 
             buildLightInstances(asset, engine)
             clearBodyEmissive(asset, engine)
+            buildPaintInstances(asset, engine)
+            applyPaint(paint)
             val hidden = hideNonModelRenderables(asset, engine)
             assetLoaded = true
             applyEmissive(nightMode)
@@ -555,7 +565,7 @@ internal class IduCarModelController(
      * Hides baked decal/shadow sheets and showroom planes that some imported
      * GLBs ship inside the car. The rules are geometric, so they also clean
      * models imported before the pipeline learned to drop these primitives:
-     *  - a flat renderable whose longest axis spans >=85% of the car length;
+     *  - a flat renderable whose longest axis spans >=96% of the car length;
      *  - a flat renderable at least 6x larger than the median car part;
      *  - a flat renderable lying entirely below the body, under the wheels.
      */
@@ -703,6 +713,43 @@ internal class IduCarModelController(
                     val material = renderables.getMaterialInstanceAt(instance, primitive)
                     if (material.nativeObject in usedOutsideLights) continue
                     lightInstances.getOrPut(kind) { mutableListOf() }.add(material)
+                }
+            }
+        }
+    }
+
+    /** Material instances of the body paint: every material named "*paint*". */
+    private fun buildPaintInstances(asset: FilamentAsset, engine: Engine) {
+        val renderables = engine.renderableManager
+        val seen = mutableSetOf<Long>()
+        paintInstances.clear()
+        asset.renderableEntities.forEach { entity ->
+            val instance = renderables.getInstance(entity)
+            if (instance == 0) return@forEach
+            for (primitive in 0 until renderables.getPrimitiveCount(instance)) {
+                val material = renderables.getMaterialInstanceAt(instance, primitive)
+                val name = runCatching { material.name }.getOrNull().orEmpty()
+                if (!name.contains("paint", ignoreCase = true)) continue
+                if (seen.add(material.nativeObject)) paintInstances += material
+            }
+        }
+        Log.i(TAG, "paint materials: ${paintInstances.size}")
+    }
+
+    private fun applyPaint(paint: IduCarPaint) {
+        appliedPaint = paint
+        val color = paint.baseColor
+        paintInstances.forEach { instance ->
+            runCatching {
+                val material = instance.material
+                if (material.hasParameter("baseColorFactor")) {
+                    instance.setParameter("baseColorFactor", color[0], color[1], color[2], 1f)
+                }
+                if (material.hasParameter("metallicFactor")) {
+                    instance.setParameter("metallicFactor", paint.metallic)
+                }
+                if (material.hasParameter("roughnessFactor")) {
+                    instance.setParameter("roughnessFactor", paint.roughness)
                 }
             }
         }
@@ -939,6 +986,7 @@ internal class IduCarModelController(
                 tm?.setTransform(instance, IduCarModelProjection.multiply(base, wheelMatrix))
             }
             if (nightMode != emissiveNight) applyEmissive(nightMode)
+            if (paint != appliedPaint) applyPaint(paint)
             resourceLoader?.asyncUpdateLoad()
             if (!sourceReleased && (resourceLoader?.asyncGetLoadProgress() ?: 0f) >= 1f) {
                 sourceReleased = true

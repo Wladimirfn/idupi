@@ -94,6 +94,28 @@ enum class IduCarThemeMode(val label: String) {
 }
 
 /**
+ * Factory paint colours of the Suzuki Celerio, applied to the imported 3D
+ * model's paint material at runtime. [swatch] is the sRGB colour shown in the
+ * picker; [baseColor] is linear RGB for the renderer, with a metallic and
+ * roughness that give each finish its look (silver needs strong metal).
+ */
+@Serializable
+enum class IduCarPaint(
+    val label: String,
+    val swatch: Long,
+    val baseColor: FloatArray,
+    val metallic: Float,
+    val roughness: Float,
+) {
+    SILVER("Plata", 0xFFB8BCC2, floatArrayOf(0.80f, 0.81f, 0.84f), 0.72f, 0.30f),
+    BLUE_METALLIC("Azul Metálico", 0xFF1F4FB8, floatArrayOf(0.00f, 0.10f, 0.59f), 0.53f, 0.05f),
+    PEARL_RED("Rojo Perla", 0xFFB3121B, floatArrayOf(0.45f, 0.008f, 0.012f), 0.35f, 0.06f),
+    PEARL_WHITE("Blanco Perla", 0xFFF1EFE8, floatArrayOf(0.82f, 0.80f, 0.76f), 0.12f, 0.08f),
+    BROWN("Marrón", 0xFF5A3A26, floatArrayOf(0.10f, 0.045f, 0.022f), 0.55f, 0.10f),
+    GRAY("Gris", 0xFF5E6268, floatArrayOf(0.11f, 0.12f, 0.13f), 0.70f, 0.14f),
+}
+
+/**
  * Resolves the persisted theme mode for files written before
  * [IduCarConfig.themeMode] existed: an explicit stored mode wins; otherwise the
  * legacy night flag maps to NIGHT/DAY and a missing flag means AUTO.
@@ -132,6 +154,8 @@ data class IduCarConfig(
     /** A5: credit shown over the owner's imported 3D model (never bundled). */
     val carModelCreditAuthor: String = "",
     val carModelCreditLicense: String = "",
+    /** A5: paint colour of the 3D car; the owner's Celerio is silver. */
+    val carPaint: IduCarPaint = IduCarPaint.SILVER,
     val launcherModeEnabled: Boolean = false,
     val bridgeRole: IduCarBridgeRole = IduCarBridgeRole.STANDALONE,
     /** One-time 6-digit pairing PIN shown on PHONE_HOST until paired or rotated. */

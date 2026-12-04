@@ -1,0 +1,117 @@
+# IDUCar cockpit redesign
+
+## Objective
+
+Make the IDUCar cockpit feel like a designed car product instead of an
+AI-generated dashboard, inspired by (not copied from) the Tesla Model 3 home
+screen. The owner's car (a silver 2023/2024 Suzuki Celerio 5MT GL) is the hero.
+
+## Problem
+
+- The current home still "looks like AI": generic cards, chips and pills.
+- The top bar repeats information the side panel already shows ("Mi Suzuki",
+  the status pill, Volante, Auto).
+- The 3D car is always the blue factory paint; the owner's car is silver.
+- The mini map is an empty slot.
+- Settings such as the steering-wheel button and light/dark mode live in the
+  top bar instead of a settings section.
+
+## Why
+
+The owner wants a premium, coherent cockpit that keeps IDUPI's own colours and
+works at a glance while driving.
+
+## Scope (owner request, 2026-12-03)
+
+- Paint colour picker with the six Celerio factory colours (Azul Metálico, Rojo
+  Perla, Blanco Perla, Marrón, Plata, Gris). Plata is the default.
+- Visual language:
+  - One UI structure with selective "liquid glass" (frosted, translucent)
+    surfaces, not glass everywhere;
+  - keep IDUPI's chosen colours.
+- Driving scene:
+  - parked → the car turns on the turntable;
+  - moving → the car is seen from behind, driving on a road that scrolls
+    under it;
+  - parked again → back to the turntable.
+- Mini map working (A8), asking for precise location when used.
+- Navigation look:
+  - the route drawn big on the map, GTA style;
+  - while driving, a rally-style turn arrow with the distance in metres.
+- Settings section: the steering-wheel options and light/dark mode move there.
+- Top bar:
+  - remove "Mi Suzuki", Volante, Auto and the parked/status pill;
+  - keep the current height, made longer;
+  - one pill with the browser's now-playing title and prev/play/next buttons;
+  - the same pill also shows the local temperature, the wind, the phone
+    battery and the signal.
+
+## Constraints
+
+- Not an exact Tesla copy: original layout and art.
+- Driver distraction: view-only map while moving; large touch targets.
+- Artifacts in English; UI copy in neutral Spanish.
+- The 3D model is runtime-imported only (CC BY-NC-SA), never bundled.
+
+## Tasks
+
+- [x] R1 Paint colour picker: six factory colours, Plata default, persisted in
+  IduCarConfig, applied to the paint material at runtime (phone preview and
+  projection).
+- [ ] R2 Settings section in the cockpit: steering-wheel button options and
+  theme (Auto/Claro/Oscuro) move out of the top bar.
+- [ ] R3 Top bar pill:
+  - browser now-playing title plus prev/play/next;
+  - temperature and wind for the current location;
+  - phone battery and signal.
+  - Remove Mi Suzuki, Volante, Auto and the status pill.
+- [ ] R4 Visual language pass: One UI layout plus selective liquid glass, IDUPI
+  palette, Tesla-inspired composition of stage, side panel and map.
+- [ ] R5 Driving scene: rear chase view with a scrolling road while moving;
+  the turntable while parked; animated transitions.
+- [ ] R6 Mini map (absorbs A8): a live map in the map slot, a precise-location
+  request on use, view-only while moving, tap to open the full map.
+- [ ] R7 Navigation guidance: the route drawn big on the map, and a rally-style
+  next-turn arrow plus metres on the stage while driving. Open decision: the
+  route source.
+
+## Acceptance criteria
+
+- Each task is verified on the DHU (800x400) and on the phone with
+  screenshots I inspect myself.
+- `:app:testDebugUnitTest` stays green.
+
+## Checks
+
+- `:app:testDebugUnitTest`
+- `:app:assembleRelease`
+- DHU and phone screenshots.
+
+## TDD
+
+- Mode: off.
+- Source: no project TDD configuration.
+- Runner: `:app:testDebugUnitTest` (JUnit4).
+
+## Delivery
+
+- Strategy: ask-on-risk.
+- Forecast: about 2,500 authored changed lines, above the 400-line budget. The
+  chain strategy is still to be confirmed with the owner.
+- Branch: feat/iducar-projection.
+
+## Progress
+
+- 2026-12-03: document created.
+- 2026-12-03: R1 done.
+  - IduCarPaint enum with six factory colours; IduCarConfig.carPaint defaults
+    to SILVER.
+  - The picker sits in Vehículo → Modelo 3D.
+  - The renderer sets baseColor, metallic and roughness on materials named
+    "*paint*".
+  - Silver was tuned on the DHU (0.80 base, 0.72 metallic, 0.30 roughness).
+  - Checks: 2,520 tests green, release build, DHU screenshot.
+
+## Next step
+
+R1 paint colour picker.

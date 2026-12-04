@@ -482,6 +482,8 @@ fun VehicleScreen(
                         carModelLicense = license
                         viewModel.setCarModelCredits(author, license)
                     },
+                    carPaint = state.iduCarConfig.carPaint,
+                    onCarPaintChange = viewModel::setCarPaint,
                 )
             }
 

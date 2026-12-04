@@ -56,6 +56,7 @@ import com.idupi.app.data.vehicle.IduCarChipTone
 import com.idupi.app.data.vehicle.IduCarHomeChip
 import com.idupi.app.data.vehicle.IduCarHomeInput
 import com.idupi.app.data.vehicle.IduCarHomeStatus
+import com.idupi.app.data.vehicle.IduCarPaint
 import com.idupi.app.data.vehicle.IduCarSignal
 import com.idupi.app.data.vehicle.IduCarSignalBus
 import com.idupi.app.data.vehicle.IduCarSignalSource as SignalSource
@@ -97,6 +98,7 @@ internal fun IduCarAutoHome(
     modelPath: String? = null,
     modelVersion: Long = 0L,
     modelCredit: String? = null,
+    modelPaint: IduCarPaint = IduCarPaint.SILVER,
     modelRenderer: (@Composable (IduCarCarHealth, Float?) -> Unit)? = null,
     mapContent: (@Composable () -> Unit)? = null,
     onSelectTab: (CockpitTab) -> Unit,
@@ -166,6 +168,7 @@ internal fun IduCarAutoHome(
                 health = healthState,
                 palette = palette,
                 modifier = Modifier.fillMaxSize(),
+                paint = modelPaint,
             )
         }
         else -> null

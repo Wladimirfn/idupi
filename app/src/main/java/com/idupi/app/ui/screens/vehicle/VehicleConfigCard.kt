@@ -1,6 +1,8 @@
 package com.idupi.app.ui.screens.vehicle
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +17,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.KeyboardVoice
@@ -31,11 +36,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.idupi.app.data.vehicle.IduCarCarHealth
 import com.idupi.app.data.vehicle.IduCarConfig
+import com.idupi.app.data.vehicle.IduCarPaint
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
 import com.idupi.app.data.vehicle.obd.ObdBondedDevice
 import com.idupi.app.data.vehicle.obd.ObdErrorKind
@@ -86,6 +91,8 @@ internal fun IduCarConfigCard(
     onImportCarModel: () -> Unit,
     onRemoveCarModel: () -> Unit,
     onCarModelCreditChange: (String, String) -> Unit,
+    carPaint: IduCarPaint = IduCarPaint.SILVER,
+    onCarPaintChange: (IduCarPaint) -> Unit = {},
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateCard),
@@ -298,6 +305,7 @@ internal fun IduCarConfigCard(
                             health = IduCarCarHealth(),
                             palette = cockpitPalette(nightMode = false).copy(surface = SlateCard),
                             modifier = Modifier.fillMaxSize(),
+                            paint = carPaint,
                             loadingText = "Cargando modelo…",
                             failedText = "No se pudo mostrar el modelo",
                         )
@@ -335,6 +343,9 @@ internal fun IduCarConfigCard(
                             modifier = Modifier.padding(horizontal = 24.dp),
                         )
                     }
+                }
+                if (carModelPresent) {
+                    CarPaintPicker(selected = carPaint, onSelect = onCarPaintChange)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
                     OutlinedButton(
@@ -495,3 +506,35 @@ private fun obdStateText(state: ObdState): String = when (state) {
     }
 }
 
+/** The six Celerio factory colours; the chosen one paints the 3D car. */
+@Composable
+private fun CarPaintPicker(selected: IduCarPaint, onSelect: (IduCarPaint) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+        Text(
+            "Color: ${selected.label}",
+            style = AppTypography.bodySmall,
+            color = TextPrimary,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+            IduCarPaint.entries.forEach { paint ->
+                val isSelected = paint == selected
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .border(
+                            width = if (isSelected) 3.dp else 1.dp,
+                            color = if (isSelected) PrimaryIndigo else SlateBorder,
+                            shape = CircleShape,
+                        )
+                        .padding(if (isSelected) 5.dp else 3.dp)
+                        .clip(CircleShape)
+                        .background(Color(paint.swatch))
+                        .clickable(role = Role.RadioButton, onClickLabel = paint.label) {
+                            onSelect(paint)
+                        },
+                )
+            }
+        }
+    }
+}

@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.idupi.app.IduPiApp
 import com.idupi.app.data.vehicle.CarQuickApp
 import com.idupi.app.data.vehicle.IduCarBridgeRole
+import com.idupi.app.data.vehicle.IduCarPaint
 import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.MaintenanceCategory
 import com.idupi.app.data.vehicle.VehicleGarageProvider
@@ -181,6 +182,10 @@ class VehicleViewModel(
 
     fun setCarModelCredits(author: String, license: String) {
         viewModelScope.launch { repository.setCarModelCredits(author, license) }
+    }
+
+    fun setCarPaint(paint: IduCarPaint) {
+        viewModelScope.launch { repository.setCarPaint(paint) }
     }
 
     fun setLauncherMode(context: Context, enabled: Boolean) {

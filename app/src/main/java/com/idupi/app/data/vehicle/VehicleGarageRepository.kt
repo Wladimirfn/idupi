@@ -251,6 +251,9 @@ class VehicleGarageRepository(context: Context) {
             )
         }
 
+    suspend fun setCarPaint(paint: IduCarPaint) =
+        updateIduCarConfig { config -> config.copy(carPaint = paint) }
+
     /** Adds an owner site to the projected Apps hub, deduplicated by URL. */
     suspend fun addCustomWebApp(app: CarWebApp) = updateIduCarConfig { config ->
         val exists = config.customWebApps.any { it.url.equals(app.url, ignoreCase = true) }
