@@ -155,16 +155,18 @@ internal object IduCarReplyDialog {
         if (text.isEmpty()) return IduCarReplyChoice.IGNORE
         val words = text.split(' ')
         val sendWords = setOf("recomendado", "recomendada", "enviala", "dale")
+        // Order matters: "respondo yo" wins, then any negation cancels, and only
+        // then a send word sends. "No, la recomendada no" must never send.
         return when {
-            text == "si" || text == "la recomendada" || words.any { it in sendWords } ->
-                IduCarReplyChoice.SEND_SUGGESTION
-
             text == "yo" || text == "respondo yo" ||
                 text.contains("respondo yo") || text.contains("yo respondo") ->
                 IduCarReplyChoice.DICTATE
 
-            text == "no" || text == "cancelar" || text.contains("cancelar") ->
+            words.any { it in NEGATION_WORDS } || text.contains("cancelar") ->
                 IduCarReplyChoice.CANCEL
+
+            text == "si" || text == "la recomendada" || words.any { it in sendWords } ->
+                IduCarReplyChoice.SEND_SUGGESTION
 
             else -> IduCarReplyChoice.IGNORE
         }
@@ -173,8 +175,10 @@ internal object IduCarReplyDialog {
     /** The driver's answer to "¿Envío: X? Sí o no". */
     fun confirmChoice(spoken: String): IduCarReplyChoice {
         val text = normalize(spoken)
+        val words = text.split(' ')
         return when {
             text in YES_WORDS -> IduCarReplyChoice.YES
+            words.any { it in NEGATION_WORDS } -> IduCarReplyChoice.NO
             text in NO_WORDS -> IduCarReplyChoice.NO
             else -> IduCarReplyChoice.RETRY
         }
@@ -227,6 +231,7 @@ internal object IduCarReplyDialog {
 
     private val YES_WORDS = setOf("si", "dale", "enviala", "correcto", "vale", "ok")
     private val NO_WORDS = setOf("no", "cancelar")
+    private val NEGATION_WORDS = setOf("no", "nunca", "tampoco")
 }
 
 /** What a single utterance means, independent of the dialog stage. */

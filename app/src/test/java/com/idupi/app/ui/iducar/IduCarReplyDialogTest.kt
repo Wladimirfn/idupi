@@ -227,4 +227,19 @@ class IduCarReplyDialogTest {
         assertEquals(IduCarReplyStage.FINISHED, send.to)
         assertEquals(IduCarReplyAction.SEND_CLEANED, send.action)
     }
+
+    @Test
+    fun `a negation never sends the suggestion`() {
+        listOf("no, la recomendada no", "no la envíes", "no dale", "nunca la recomendada").forEach {
+            assertEquals(it, IduCarReplyChoice.CANCEL, IduCarReplyDialog.offerChoice(it))
+        }
+        assertEquals(IduCarReplyChoice.DICTATE, IduCarReplyDialog.offerChoice("no, respondo yo"))
+        assertEquals(IduCarReplyChoice.SEND_SUGGESTION, IduCarReplyDialog.offerChoice("la recomendada"))
+    }
+
+    @Test
+    fun `a negated confirmation does not send`() {
+        assertEquals(IduCarReplyChoice.NO, IduCarReplyDialog.confirmChoice("no lo envíes"))
+        assertEquals(IduCarReplyChoice.YES, IduCarReplyDialog.confirmChoice("sí"))
+    }
 }
