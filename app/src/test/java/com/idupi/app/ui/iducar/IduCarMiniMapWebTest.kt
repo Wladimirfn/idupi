@@ -14,9 +14,10 @@ class IduCarMiniMapWebTest {
         assertTrue(html.contains(IduCarMiniMapWeb.LEAFLET_CSS))
         assertTrue(html.contains(IduCarMiniMapWeb.LEAFLET_JS))
         assertTrue(html.contains(IduCarMiniMapWeb.LIGHT_TILES))
-        assertTrue(html.contains(IduCarMiniMapWeb.DARK_TILES))
+        assertTrue(html.contains(IduCarMiniMapWeb.NIGHT_TILE_FILTER))
+        // CARTO dark tiles need an API key now; nothing may point at them.
+        assertFalse(html.contains("cartocdn"))
         assertTrue(html.contains(IduCarMiniMapWeb.LIGHT_ATTRIBUTION))
-        assertTrue(html.contains(IduCarMiniMapWeb.DARK_ATTRIBUTION))
         assertTrue(html.contains("window.idupiMap"))
         assertFalse(html.contains("__"))
     }

@@ -475,6 +475,12 @@ private fun createMapWebView(
             onPageReady()
         }
     }
+    webChromeClient = object : android.webkit.WebChromeClient() {
+        override fun onConsoleMessage(message: android.webkit.ConsoleMessage?): Boolean {
+            if (message != null) Log.i(TAG, "page: ${message.message().take(200)}")
+            return true
+        }
+    }
     loadDataWithBaseURL(
         IduCarMiniMapWeb.BASE_URL,
         IduCarMiniMapWeb.buildHtml(nightMode, start),

@@ -25,10 +25,13 @@ internal object IduCarMiniMapWeb {
     const val LEAFLET_JS = "https://unpkg.com/leaflet@$LEAFLET_VERSION/dist/leaflet.js"
 
     const val LIGHT_TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-    const val DARK_TILES = "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+    /**
+     * Night look: the same OSM tiles, inverted and toned down. CARTO's dark
+     * tiles now answer "API key required", so there is no free dark tile set.
+     */
+    const val NIGHT_TILE_FILTER = "invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.85) saturate(0.7)"
 
     const val LIGHT_ATTRIBUTION = "&copy; colaboradores de OpenStreetMap"
-    const val DARK_ATTRIBUTION = "&copy; colaboradores de OpenStreetMap &copy; CARTO"
 
     /** Virtual origin keeps the page on an HTTPS origin for the tile requests. */
     const val BASE_URL = "https://idupi.local/minimap"
@@ -51,9 +54,8 @@ internal object IduCarMiniMapWeb {
             .replace("__LEAFLET_CSS__", LEAFLET_CSS)
             .replace("__LEAFLET_JS__", LEAFLET_JS)
             .replace("__LIGHT_TILES__", LIGHT_TILES)
-            .replace("__DARK_TILES__", DARK_TILES)
+            .replace("__NIGHT_FILTER__", NIGHT_TILE_FILTER)
             .replace("__LIGHT_ATTRIBUTION__", LIGHT_ATTRIBUTION)
-            .replace("__DARK_ATTRIBUTION__", DARK_ATTRIBUTION)
             .replace("__LIGHT_BACKGROUND__", LIGHT_BACKGROUND)
             .replace("__DARK_BACKGROUND__", DARK_BACKGROUND)
             .replace("__LATITUDE__", formatCoordinate(start.latitude))
@@ -89,7 +91,7 @@ internal object IduCarMiniMapWeb {
     fun interactionJs(interactive: Boolean): String =
         "if(window.idupiMap){window.idupiMap.setInteractive($interactive);}"
 
-    /** Swaps the tile layer between the light OSM style and the dark CARTO one. */
+    /** Switches the map between the day tiles and the night filter. */
     fun nightJs(nightMode: Boolean): String =
         "if(window.idupiMap){window.idupiMap.setNight($nightMode);}"
 
@@ -111,6 +113,8 @@ html, body, #map { margin:0; padding:0; height:100%; width:100%; background:__LI
 .leaflet-control-attribution { font-size:9px; line-height:11px; max-width:100%; white-space:normal;
   background:rgba(2,6,23,0.55); color:#e2e8f0; padding:1px 4px; border-radius:4px; }
 .leaflet-control-attribution a { color:#7dd3fc; }
+body.night .leaflet-tile-pane { filter:__NIGHT_FILTER__; }
+body.night, body.night #map, body.night .leaflet-container { background:__DARK_BACKGROUND__; }
 .idupi-arrow { width:36px; height:36px; margin:-18px 0 0 -18px; }
 .idupi-arrow svg { width:36px; height:36px; display:block; transform-origin:50% 50%;
   filter:drop-shadow(0 1px 2px rgba(0,0,0,0.65)); }
@@ -125,10 +129,6 @@ html, body, #map { margin:0; padding:0; height:100%; width:100%; background:__LI
   var zoom = __ZOOM__;
   var maxZoom = __MAX_ZOOM__;
   var night = __NIGHT__;
-  var styles = {
-    light: { url: '__LIGHT_TILES__', attr: '__LIGHT_ATTRIBUTION__', bg: '__LIGHT_BACKGROUND__' },
-    dark: { url: '__DARK_TILES__', attr: '__DARK_ATTRIBUTION__', bg: '__DARK_BACKGROUND__' }
-  };
   var map = L.map('map', {
     zoomControl: false,
     attributionControl: true,
@@ -141,18 +141,20 @@ html, body, #map { margin:0; padding:0; height:100%; width:100%; background:__LI
   });
   map.setView(start, zoom);
   map.attributionControl.setPrefix(false);
-  var tiles = null;
+
+  var tiles = L.tileLayer('__LIGHT_TILES__', {
+    maxZoom: maxZoom,
+    detectRetina: true,
+    attribution: '__LIGHT_ATTRIBUTION__'
+  });
+  tiles.on('tileerror', function (e) {
+    console.warn('tileerror ' + (e && e.tile ? e.tile.src : ''));
+  });
+  tiles.addTo(map);
 
   function applyStyle() {
-    var style = night ? styles.dark : styles.light;
-    document.body.style.background = style.bg;
-    if (tiles) { map.removeLayer(tiles); }
-    tiles = L.tileLayer(style.url, {
-      maxZoom: maxZoom,
-      subdomains: 'abcd',
-      detectRetina: true,
-      attribution: style.attr
-    }).addTo(map);
+    document.body.classList.toggle('night', night);
+    document.body.style.background = night ? '__DARK_BACKGROUND__' : '__LIGHT_BACKGROUND__';
   }
   applyStyle();
 
