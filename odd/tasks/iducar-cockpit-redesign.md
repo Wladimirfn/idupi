@@ -67,7 +67,7 @@ works at a glance while driving.
   - Remove Mi Suzuki, Volante, Auto and the status pill.
 - [ ] R4 Visual language pass: One UI layout plus selective liquid glass, IDUPI
   palette, Tesla-inspired composition of stage, side panel and map.
-- [ ] R5 Driving scene: rear chase view with a scrolling road while moving;
+- [x] R5 Driving scene: rear chase view with a scrolling road while moving;
   the turntable while parked; animated transitions.
 - [x] R6 Mini map (absorbs A8): a live map in the map slot, a precise-location
   request on use, view-only while moving, tap to open the full map.
@@ -152,6 +152,29 @@ works at a glance while driving.
   - The map opened on the Santiago default until GPS answered. Fix: start on
     the freshest last-known fix, and cover the map until there is one. DHU
     check: it matches Google Maps' position.
+- 2026-12-04: night mode fixes.
+  - Night mini map was blank: CARTO dark tiles now require an API key. Fix:
+    OSM tiles with an inverting CSS filter (d24b1a7).
+  - Tail lamps glowed white: the export keeps front and rear lamps in
+    light_head_. Fix: lamp glow per material (IduCarLampPolicy, 2ea202a).
+- 2026-12-04: R5 merged (e0ebc3c), plus the work it needed (2ea202a, ed4ac94).
+  - The nose detection used a light_head_ piece, which can be a rear lamp,
+    so the chase camera sat in front. It now uses the fog lamps or the
+    mirrored brake light.
+  - Nothing ever published a speed (updateGps/CarSpeedKmh had no callers).
+    New IduCarGpsSpeedFeed: phone GPS speed while the cockpit is shown.
+  - The signal bus snapshot let a stale OBD sample hide live GPS; it now
+    prefers fresh readings.
+  - DHU check with a test GPS provider at about 50 km/h: rear chase view,
+    scrolling lane dashes, red tail lamps, back to the turntable when
+    stopped. 2,604 tests green.
+  - DHU speed simulation: the `speed` sensor needs
+    `-c config/default_sensors.ini`, but IDUCar does not read car sensors.
+    Use `cmd location providers add-test-provider gps` instead, and remove
+    it afterwards.
+- 2026-12-04: R4 delegated to design-2 (kimi-k3.1-pro) on
+  feat/iducar-r4-visual (worktree IDUPI-worktrees/r4-visual), with strict
+  palette, glass and both-theme rules.
 - Open from R6 (deferred):
   - a preferred nav-app setting in Ajustes;
   - no offline tiles yet.
@@ -172,4 +195,4 @@ works at a glance while driving.
 
 ## Next step
 
-Wait for the three workers, then merge and verify one by one: R6, R2/R3, R5.
+Review the R4 design worker result on the DHU (day and night, wide and compact), merge, then R7 navigation.
