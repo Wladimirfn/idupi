@@ -614,6 +614,23 @@ internal class IduCarCockpitHost(
         }
     }
 
+    fun setThemeMode(mode: IduCarThemeMode) {
+        scope.launch { garageRepo.setThemeMode(mode) }
+    }
+
+    fun setSteeringDoubleTap(enabled: Boolean) {
+        scope.launch {
+            garageRepo.updateIduCarConfig { config ->
+                config.copy(enableSteeringDoubleTap = enabled)
+            }
+        }
+    }
+
+    fun clearSteeringKey() {
+        scope.launch { garageRepo.clearSteeringKey() }
+        _statusBanner.value = "Botón del volante borrado."
+    }
+
     fun toggleLearnKey() {
         val next = !_learningSteeringKey.value
         _learningSteeringKey.value = next
@@ -1193,7 +1210,6 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
             garage.iduCarConfig.obdEnabled &&
                 garage.iduCarConfig.obdDeviceAddress != null
         },
-        themeMode = garage.iduCarConfig.themeMode,
         nightMode = nightMode,
         videoAccess = videoAccess,
         activeConsent = activeConsent,
@@ -1240,10 +1256,14 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
                 host.runAction("aprendizaje del volante") { host.toggleLearnKey() }
             }
         },
-        onCycleThemeMode = {
-            if (host.allowTopBarInput()) {
-                host.runAction("tema") { host.cycleThemeMode() }
-            }
+        onSelectThemeMode = { mode ->
+            host.runAction("tema") { host.setThemeMode(mode) }
+        },
+        onToggleSteeringDoubleTap = { enabled ->
+            host.runAction("doble toque del volante") { host.setSteeringDoubleTap(enabled) }
+        },
+        onClearSteeringKey = {
+            host.runAction("borrar botón del volante") { host.clearSteeringKey() }
         },
         onConsumePendingWebUrl = { host.consumePendingWebUrl() },
         onSignVideoConsent = { purpose, url ->

@@ -21,14 +21,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,18 +40,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.KeyboardVoice
-import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -140,6 +135,7 @@ internal enum class CockpitTab {
     ALERTS,
     DETAIL,
     HOME,
+    SETTINGS,
 }
 
 internal data class CockpitPalette(
@@ -215,7 +211,6 @@ internal fun IduCarCockpitScreen(
     signalBus: IduCarSignalBus,
     gpsSpeedPermissionGranted: Boolean,
     obdState: ObdState?,
-    themeMode: IduCarThemeMode,
     nightMode: Boolean,
     videoAccess: VideoAccess,
     activeConsent: VideoConsent?,
@@ -250,7 +245,9 @@ internal fun IduCarCockpitScreen(
     onOpenAndroidSettings: () -> Unit,
     onOpenHomeSettings: () -> Unit,
     onToggleLearnKey: () -> Unit,
-    onCycleThemeMode: () -> Unit,
+    onSelectThemeMode: (IduCarThemeMode) -> Unit,
+    onToggleSteeringDoubleTap: (Boolean) -> Unit,
+    onClearSteeringKey: () -> Unit,
     onConsumePendingWebUrl: () -> Unit,
     onSignVideoConsent: (VideoConsentPurpose, String) -> Unit,
     onWebMediaStateChanged: (WebMediaState) -> Unit,
@@ -384,11 +381,7 @@ internal fun IduCarCockpitScreen(
                             bridgeConnected = bridgeConnected,
                             projectedCarDisplay = projectedCarDisplay,
                             drivingState = drivingState,
-                            themeMode = themeMode,
-                            learningSteeringKey = learningSteeringKey,
                             compact = compactWidth,
-                            onToggleLearnKey = onToggleLearnKey,
-                            onCycleThemeMode = onCycleThemeMode,
                             onExit = onExit,
                         )
                     }
@@ -598,6 +591,18 @@ internal fun IduCarCockpitScreen(
                                     feedback = homeFeedback,
                                     projectedCarDisplay = projectedCarDisplay,
                                     onRunAction = onRunLanAction,
+                                )
+
+                                CockpitTab.SETTINGS -> IduCarSettingsPanel(
+                                    modifier = Modifier.fillMaxSize(),
+                                    palette = palette,
+                                    config = garage.iduCarConfig,
+                                    learningSteeringKey = learningSteeringKey,
+                                    compact = compactHeight || compactWidth,
+                                    onSelectThemeMode = onSelectThemeMode,
+                                    onToggleLearnKey = onToggleLearnKey,
+                                    onClearSteeringKey = onClearSteeringKey,
+                                    onToggleSteeringDoubleTap = onToggleSteeringDoubleTap,
                                 )
 
                                 CockpitTab.WEB -> Unit
@@ -992,6 +997,9 @@ private fun CockpitLeftRail(
         RailNavButton(Icons.Default.Home, "Hogar", activeTab == CockpitTab.HOME, palette, buttonSize) {
             onSelectTab(CockpitTab.HOME)
         }
+        RailNavButton(Icons.Default.Settings, "Ajustes", activeTab == CockpitTab.SETTINGS, palette, buttonSize) {
+            onSelectTab(CockpitTab.SETTINGS)
+        }
 
         if (quickApps.isNotEmpty()) {
             HorizontalDivider(color = palette.border, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
@@ -1114,11 +1122,7 @@ private fun CockpitTopBar(
     bridgeConnected: Boolean,
     projectedCarDisplay: Boolean,
     drivingState: IduCarDrivingState,
-    themeMode: IduCarThemeMode,
-    learningSteeringKey: Boolean,
     compact: Boolean,
-    onToggleLearnKey: () -> Unit,
-    onCycleThemeMode: () -> Unit,
     onExit: () -> Unit,
 ) {
     val maintColor = when (maintenanceStatus) {
@@ -1230,66 +1234,8 @@ private fun CockpitTopBar(
             }
         }
 
-        val learnShape = RoundedCornerShape(12.dp)
-        val learnInteraction = remember { MutableInteractionSource() }
-        OutlinedButton(
-            onClick = onToggleLearnKey,
-            modifier = Modifier
-                .then(if (projectedCarDisplay) Modifier.heightIn(min = 56.dp) else Modifier)
-                .then(Modifier.carFocusRing(learnInteraction, learnShape, palette.accentSecondary)),
-            shape = learnShape,
-            contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 12.dp, vertical = 4.dp),
-            interactionSource = learnInteraction,
-        ) {
-            Icon(
-                Icons.Default.KeyboardVoice,
-                contentDescription = null,
-                tint = if (learningSteeringKey) palette.warning else palette.accent,
-                modifier = Modifier.size(16.dp),
-            )
-            if (!compact) {
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = config.steeringVoiceKeyLabel?.removePrefix("KEYCODE_") ?: "Volante",
-                    color = palette.textPrimary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                )
-            }
-        }
-
         val btnSize = if (projectedCarDisplay) 56.dp else if (compact) 38.dp else 44.dp
         val actionShape = RoundedCornerShape(12.dp)
-        val themeInteraction = remember { MutableInteractionSource() }
-        val themeIcon = when (themeMode) {
-            IduCarThemeMode.AUTO -> Icons.Default.BrightnessAuto
-            IduCarThemeMode.DAY -> Icons.Default.LightMode
-            IduCarThemeMode.NIGHT -> Icons.Default.DarkMode
-        }
-        IconButton(
-            onClick = onCycleThemeMode,
-            modifier = Modifier
-                .size(btnSize)
-                .clip(actionShape)
-                .background(palette.surface)
-                .then(Modifier.carFocusRing(themeInteraction, actionShape, palette.accentSecondary)),
-            interactionSource = themeInteraction,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    themeIcon,
-                    contentDescription = "Tema: ${themeMode.label}",
-                    tint = palette.textPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(
-                    text = themeMode.label,
-                    color = palette.textSecondary,
-                    fontSize = 9.sp,
-                    maxLines = 1,
-                )
-            }
-        }
 
         val exitInteraction = remember { MutableInteractionSource() }
         IconButton(
