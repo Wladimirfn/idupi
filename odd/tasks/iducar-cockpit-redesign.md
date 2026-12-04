@@ -428,6 +428,28 @@ works at a glance while driving.
       "es"/regionCode "CL"; no body change was needed.
     - Checks: 2,830 tests (321 suites, 0 failures, 0 errors, 0 skipped),
       assembleRelease green. Pending DHU/phone check of the phone keyboard.
+- [ ] R9d Owner's first real-car drive with R9c (2026-12-04). The system
+  works in the car (KingInstaller install, installer=com.android.vending).
+  Findings and tasks:
+  - Drive log: the phone's 5 MiB logcat ring kept nothing from the drive.
+    While the projection runs, IDUCar records its own content-free log
+    lines (`logcat --pid` of its own process, IDUCar tags only) into a
+    rotating file under the app's external files dir, readable with adb.
+  - Version 2.34 so the owner can tell builds apart.
+  - Addresses: "presidente ibañez 2191" resolved to the neighbourhood
+    "Población Presidente Ibáñez" (house number dropped; verified with a
+    live probe). A query with a house number must resolve to that house
+    (structured Nominatim / Photon housenumber); otherwise hand the full
+    text to the navigation app's search instead of a wrong point.
+  - Tapping the mini map does nothing: it must open the navigation app,
+    like "Abrir mapa".
+  - The IDUPI bubble and agent were off after the reinstall (only the
+    notification listener ran), and the alerts summary never arrived:
+    restart the owner-enabled services after MY_PACKAGE_REPLACED and boot.
+  - Reply flow after a message is read aloud: "¿Respondes tú o respondo
+    con: <suggested reply>?"; "recomendado" sends the suggestion; "respondo
+    yo" asks "¿Qué quieres decir?", dictates, cleans grammar with the AI,
+    then confirms "¿Envío: <text>? Sí o no" and sends only on yes.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
