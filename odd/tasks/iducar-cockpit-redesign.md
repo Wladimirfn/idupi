@@ -129,6 +129,20 @@ works at a glance while driving.
     connection, but `/iducar/ask` keeps running on the PC. A
     `POST /iducar/ask/cancel` with a turn id is still needed for a true
     remote kill.
+- [ ] R7e Smarter routing after the owner's drive test (2026-12-04):
+  - PC first. A slow PC answer must not load the on-device model:
+    - wait for the PC agent while it is reachable, with a longer budget and
+      the swipe to cancel;
+    - use the local AI only when the PC is unreachable or the turn failed.
+    Evidence: the PC was reachable, but the 14 s budget expired and Gemma
+    loaded on GPU, which heated the phone.
+  - Geocoding of cities: "Osorno" returned the Volcán Osorno and "Temuco" a
+    street near Puerto Montt, because of the viewbox bias. Try towns and
+    cities first, then the biased search. Log the failure kind.
+  - "Abrir mapa" still uses startActivity in projection (Permission
+    Denial): route it through startCarActivity like navigateTo.
+  - The local AI must understand destinations: few-shot examples for the
+    "RUTA:" hand-off.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
