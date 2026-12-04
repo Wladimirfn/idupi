@@ -177,7 +177,7 @@ internal object IduCarGeocoder {
 
     suspend fun search(query: String, near: IduCarRoutePoint?): IduCarGeocodedPlace? {
         val cleaned = cleanQuery(query)
-        if (cleaned.isEmpty()) return logOutcome("none", null)
+        if (cleaned.isEmpty()) return logOutcome("empty-query", null)
 
         return withContext(Dispatchers.IO) {
             coroutineScope {
@@ -210,6 +210,13 @@ internal object IduCarGeocoder {
                 )?.let { return@coroutineScope logOutcome(it.kind, it.place) }
 
                 val failed = settlements.failed || biased.failed || unbounded.failed || photon.failed
+                // Shapes only (status, body size, result count): enough to tell
+                // a blocked, empty or unparsable answer apart, with no place text.
+                Log.i(
+                    LOG_TAG,
+                    "geocode miss: qlen=${cleaned.length} s=${settlements.shape()} " +
+                        "b=${biased.shape()} u=${unbounded.shape()} p=${photon.shape()}",
+                )
                 logOutcome(if (failed) "http-error" else "none", null)
             }
         }
@@ -380,7 +387,19 @@ internal object IduCarGeocoder {
     private data class GeocodeBatch(
         val places: List<IduCarGeocodedPlace>,
         val failed: Boolean,
-    )
+        /** HTTP status, or 0 when no response arrived. Diagnostics only. */
+        val status: Int = 0,
+        /** Response body length, or -1 without a body. Diagnostics only. */
+        val bodyChars: Int = -1,
+        /** Exception class name when the call threw. Diagnostics only. */
+        val error: String? = null,
+    ) {
+        /** Shape of the answer, never its content: "status/bodyChars/places[/error]". */
+        fun shape(): String = buildString {
+            append(status).append('/').append(bodyChars).append('/').append(places.size)
+            if (error != null) append('/').append(error)
+        }
+    }
 
     private fun fetch(
         url: String,
@@ -392,18 +411,23 @@ internal object IduCarGeocoder {
             .build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
-                GeocodeBatch(emptyList(), failed = true)
+                GeocodeBatch(emptyList(), failed = true, status = response.code)
             } else {
                 val body = response.body?.string()
                 if (body == null) {
-                    GeocodeBatch(emptyList(), failed = true)
+                    GeocodeBatch(emptyList(), failed = true, status = response.code)
                 } else {
-                    GeocodeBatch(parse(body), failed = false)
+                    GeocodeBatch(
+                        parse(body),
+                        failed = false,
+                        status = response.code,
+                        bodyChars = body.length,
+                    )
                 }
             }
         }
-    } catch (_: Throwable) {
-        GeocodeBatch(emptyList(), failed = true)
+    } catch (error: Throwable) {
+        GeocodeBatch(emptyList(), failed = true, error = error.javaClass.simpleName)
     }
 
     /** Logs only the outcome kind: never the query or the resolved place. */
