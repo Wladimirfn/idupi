@@ -66,6 +66,19 @@ internal sealed interface CarPcNextAction {
     object AskOnDevice : CarPcNextAction
 }
 
+/** R9e: which model produced one intent-router text, for the content-free log. */
+internal enum class CarRouterSource(val token: String) {
+    PC("pc"),
+    LOCAL("local"),
+    NONE("none"),
+}
+
+/** R9e: raw router output plus its source. The text is parsed, never logged. */
+internal data class CarRouterText(
+    val text: String,
+    val source: CarRouterSource,
+)
+
 /** Pure decision: PC outcome to the next car action. */
 internal object CarPcFallbackPolicy {
 
@@ -278,6 +291,67 @@ object CarAssistantCoordinator {
             systemInstruction = CarReplyDraftPolicy.CLEANUP_SYSTEM_INSTRUCTION,
         )
         return CarReplyDraftPolicy.normalizeGenerated(generated).ifBlank { text }
+    }
+
+    /**
+     * R9e: one short, PC-first router turn for the intent router.
+     *
+     * The PC agent answers first with the caller's short [budgetMs] (4 s from
+     * the cockpit, never the assistant's 90 s turn). The on-device model runs
+     * only when the owner enabled local AI and only after the PC is
+     * unreachable or failed, matching [handlePrompt]'s fallback rule. The
+     * router prompt is stateless: no memory context, no conversation id.
+     *
+     * Returns the raw model text and its source, or null when neither model
+     * produced an answer inside the budget. The text is parsed by the caller
+     * and is never logged or cached here.
+     */
+    internal suspend fun askRouterText(
+        context: Context,
+        prompt: String,
+        systemInstruction: String,
+        budgetMs: Long,
+    ): CarRouterText? {
+        if (prompt.isBlank()) return null
+        val appContext = context.applicationContext
+        val startedAt = SystemClock.elapsedRealtime()
+        return try {
+            when (
+                val pc = askPcAgentIfReachable(
+                    context = appContext,
+                    prompt = prompt,
+                    budgetMs = budgetMs,
+                    useMemoryContext = false,
+                )
+            ) {
+                is CarPcTurnOutcome.Answer -> pc.text.trim()
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { CarRouterText(it, CarRouterSource.PC) }
+
+                CarPcTurnOutcome.Unreachable,
+                CarPcTurnOutcome.Failed,
+                -> {
+                    if (!isOnDeviceOfflineAiEnabled()) return null
+                    val remaining = budgetMs - (SystemClock.elapsedRealtime() - startedAt)
+                    if (remaining <= 0L) return null
+                    val text = withTimeoutOrNull(remaining) {
+                        askOnDeviceAi(
+                            prompt = prompt,
+                            enabled = true,
+                            extraSystemInstruction = systemInstruction,
+                            includeContext = false,
+                        )
+                    }?.trim()?.takeIf { it.isNotEmpty() }
+                    text?.let { CarRouterText(it, CarRouterSource.LOCAL) }
+                }
+
+                CarPcTurnOutcome.TimedOut -> null
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /**
@@ -625,9 +699,12 @@ object CarAssistantCoordinator {
      * R7e: one PC agent turn with a typed outcome.
      *
      * Configure/connection failures and a rejected start are [Unreachable].
-     * Once the turn exists the poll budget is [PC_POLL_BUDGET_MS]; hitting it
-     * is [TimedOut], never a local-model fallback. A started turn that ends
-     * failed or cancelled is [Failed].
+     * Once the turn exists the poll budget is [budgetMs] ([PC_POLL_BUDGET_MS]
+     * for the assistant, the shorter router budget in R9e); hitting it is
+     * [TimedOut], never a local-model fallback. A started turn that ends
+     * failed or cancelled is [Failed]. [useMemoryContext] is false for the
+     * stateless intent router, so routing prompts never enter the phone
+     * agent's conversation or memory.
      *
      * R7f: when the budget expires or the cockpit job is cancelled while the
      * turn may still be running, the PC is asked to cancel it
@@ -636,6 +713,8 @@ object CarAssistantCoordinator {
     private suspend fun askPcAgentIfReachable(
         context: Context,
         prompt: String,
+        budgetMs: Long = PC_POLL_BUDGET_MS,
+        useMemoryContext: Boolean = true,
     ): CarPcTurnOutcome {
         val configured = runCatching {
             IduPiClientProvider.configureFromStorage(context)
@@ -643,7 +722,11 @@ object CarAssistantCoordinator {
         if (!configured) return CarPcTurnOutcome.Unreachable
         val client = runCatching { IduPiClientProvider.client }.getOrNull()
             ?: return CarPcTurnOutcome.Unreachable
-        val memCtx = PhoneMemoryProvider.getOrNull()?.buildPromptContext(prompt)
+        val memCtx = if (useMemoryContext) {
+            PhoneMemoryProvider.getOrNull()?.buildPromptContext(prompt)
+        } else {
+            null
+        }
 
         _pcTurnSlow.value = false
         val start = try {
@@ -672,7 +755,7 @@ object CarAssistantCoordinator {
 
         val turnStartedAt = SystemClock.elapsedRealtime()
         return try {
-            val outcome = withTimeoutOrNull<CarPcTurnOutcome>(PC_POLL_BUDGET_MS) {
+            val outcome = withTimeoutOrNull<CarPcTurnOutcome>(budgetMs) {
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val pollStartMs = System.currentTimeMillis()
@@ -737,6 +820,7 @@ object CarAssistantCoordinator {
         prompt: String,
         enabled: Boolean,
         extraSystemInstruction: String?,
+        includeContext: Boolean = true,
     ): String? {
         if (!enabled) return null
         val gateway = OnDeviceAiProvider.getOrNull() ?: return null
@@ -751,7 +835,17 @@ object CarAssistantCoordinator {
         // The car never keeps the local model resident: release it after every
         // answer, failure or cancel, so it cannot keep heating the phone.
         return try {
-            askLoadedOnDeviceAi(gateway, prompt, extraSystemInstruction)
+            if (includeContext) {
+                askLoadedOnDeviceAi(gateway, prompt, extraSystemInstruction)
+            } else {
+                // R9e: the intent router is stateless; history, memory and
+                // alert context could only confuse a one-object answer.
+                gateway.answerOfflinePrompt(
+                    prompt = prompt,
+                    allowDeviceActions = false,
+                    extraSystemInstruction = extraSystemInstruction,
+                )
+            }
         } finally {
             withContext(NonCancellable) {
                 runCatching { gateway.releaseNow() }

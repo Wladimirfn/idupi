@@ -1170,12 +1170,93 @@ internal class IduCarCockpitHost(
 
     /**
      * R7d: one prompt -> one routing decision -> one log line with the decision
-     * kind and elapsed time only. The spoken text and the destination are never
-     * logged.
+     * kind, whether the AI or the fallback decided, and elapsed time only. The
+     * spoken text and the destination are never logged.
+     *
+     * R9e: the AI intent router runs first, so a misheard phrase is understood
+     * instead of mis-routed by a regex. Explicit route cancellation stays
+     * deterministic and instant before the router: it must never wait for a
+     * network call. A null router result falls back to the unchanged
+     * deterministic policies. Typed prompts enter here too, through
+     * [submitTypedPrompt].
      */
     private fun dispatchAssistantPrompt(spoken: String) {
         val startedAt = SystemClock.elapsedRealtime()
+
+        // R9e: cancel phrases never wait for the model.
         val nav = IduCarNavVoicePolicy.match(spoken)
+        if (nav is IduCarNavVoiceCommand.Cancel) {
+            cancelOwnRoute()
+            logVoiceDecision(IduCarVoiceDecision.NAV_CANCEL, startedAt, IduCarVoiceSource.FALLBACK)
+            return
+        }
+
+        cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
+        voice.setThinking()
+        _statusBanner.value = ROUTER_THINKING_BANNER
+        activeVoiceJob = scope.launch {
+            val routed = IduCarIntentRouter.route(appContext, spoken)
+            // The router's THINKING ends here. Handlers that do longer work
+            // (routes, assistant, briefing) set THINKING again themselves;
+            // instant ones (media transport, recorder) must not leave the orb
+            // stuck in THINKING.
+            voice.setIdle()
+            if (routed == null) {
+                dispatchDeterministicPrompt(spoken, nav, startedAt)
+            } else {
+                dispatchRoutedPrompt(routed, spoken, startedAt)
+            }
+        }
+    }
+
+    /** R9e: routes a validated AI intent through the existing handlers. */
+    private fun dispatchRoutedPrompt(
+        routed: IduCarRoutedIntent,
+        spoken: String,
+        startedAt: Long,
+    ) {
+        when (val intent = routed.intent) {
+            is IduCarIntent.Route -> startOwnRoute(
+                query = intent.destination,
+                startedAt = startedAt,
+                source = IduCarVoiceSource.AI,
+            )
+
+            IduCarIntent.CancelRoute -> {
+                cancelOwnRoute()
+                logVoiceDecision(IduCarVoiceDecision.NAV_CANCEL, startedAt, IduCarVoiceSource.AI)
+            }
+
+            is IduCarIntent.Command -> {
+                handleVoiceCommandIntent(intent.command)
+                logVoiceDecision(IduCarVoiceDecision.COMMAND, startedAt, IduCarVoiceSource.AI)
+            }
+
+            is IduCarIntent.Media -> {
+                handleMediaVoiceIntent(CarMediaVoiceIntent.Transport(intent.command))
+                logVoiceDecision(IduCarVoiceDecision.MEDIA, startedAt, IduCarVoiceSource.AI)
+            }
+
+            IduCarIntent.Briefing -> {
+                runAlertsBriefing()
+                logVoiceDecision(IduCarVoiceDecision.COMMAND, startedAt, IduCarVoiceSource.AI)
+            }
+
+            IduCarIntent.Assistant -> askAssistant(
+                decision = assistantDecision(),
+                spoken = spoken,
+                startedAt = startedAt,
+                source = IduCarVoiceSource.AI,
+            )
+        }
+    }
+
+    /** R7d/R9e: the deterministic policies, unchanged, when the router returns null. */
+    private fun dispatchDeterministicPrompt(
+        spoken: String,
+        nav: IduCarNavVoiceCommand?,
+        startedAt: Long,
+    ) {
         val commandIntent = if (nav == null) CarVoiceCommandIntentParser.parse(spoken) else null
         val mediaIntent = if (nav == null && commandIntent == null) {
             CarMediaVoiceIntentParser.parse(spoken)
@@ -1192,33 +1273,42 @@ internal class IduCarCockpitHost(
             IduCarVoiceDecision.NAV_ROUTE -> startOwnRoute(
                 query = (nav as IduCarNavVoiceCommand.Navigate).query,
                 startedAt = startedAt,
+                source = IduCarVoiceSource.FALLBACK,
             )
 
             IduCarVoiceDecision.NAV_CANCEL -> {
                 cancelOwnRoute()
-                logVoiceDecision(decision, startedAt)
+                logVoiceDecision(decision, startedAt, IduCarVoiceSource.FALLBACK)
             }
 
             IduCarVoiceDecision.COMMAND -> {
                 handleVoiceCommandIntent(commandIntent)
-                logVoiceDecision(decision, startedAt)
+                logVoiceDecision(decision, startedAt, IduCarVoiceSource.FALLBACK)
             }
 
             IduCarVoiceDecision.MEDIA -> {
                 handleMediaVoiceIntent(mediaIntent)
-                logVoiceDecision(decision, startedAt)
+                logVoiceDecision(decision, startedAt, IduCarVoiceSource.FALLBACK)
             }
 
             IduCarVoiceDecision.BRIDGE,
             IduCarVoiceDecision.ASSISTANT,
-            -> askAssistant(decision, spoken, startedAt)
+            -> askAssistant(decision, spoken, startedAt, IduCarVoiceSource.FALLBACK)
         }
     }
+
+    private fun assistantDecision(): IduCarVoiceDecision =
+        if (isBridgeClientReady(garageRepo.state.value.iduCarConfig)) {
+            IduCarVoiceDecision.BRIDGE
+        } else {
+            IduCarVoiceDecision.ASSISTANT
+        }
 
     private fun askAssistant(
         decision: IduCarVoiceDecision,
         spoken: String,
         startedAt: Long,
+        source: IduCarVoiceSource,
     ) {
         cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
         voice.setThinking()
@@ -1277,17 +1367,22 @@ internal class IduCarCockpitHost(
                 }
             } finally {
                 slowBannerJob.cancel()
-                logVoiceDecision(decision, startedAt)
+                logVoiceDecision(decision, startedAt, source)
             }
         }
     }
 
-    private fun logVoiceDecision(decision: IduCarVoiceDecision, startedAt: Long) {
+    private fun logVoiceDecision(
+        decision: IduCarVoiceDecision,
+        startedAt: Long,
+        source: IduCarVoiceSource,
+    ) {
         Log.i(
             VOICE_LOG_TAG,
             IduCarVoiceRoutePolicy.logLine(
                 decision = decision,
                 elapsedMs = SystemClock.elapsedRealtime() - startedAt,
+                source = source,
             ),
         )
     }
@@ -1299,13 +1394,14 @@ internal class IduCarCockpitHost(
      */
     private fun startNavJob(
         startedAt: Long = SystemClock.elapsedRealtime(),
+        source: IduCarVoiceSource = IduCarVoiceSource.FALLBACK,
         block: suspend () -> Unit,
     ) {
         activeNavJob = voiceHostScope.launch {
             try {
                 block()
             } finally {
-                logVoiceDecision(IduCarVoiceDecision.NAV_ROUTE, startedAt)
+                logVoiceDecision(IduCarVoiceDecision.NAV_ROUTE, startedAt, source)
             }
         }
     }
@@ -1315,11 +1411,15 @@ internal class IduCarCockpitHost(
      * mini map and opens Waze navigating to it. The reply stays short and
      * neutral because the owner is driving.
      */
-    private fun startOwnRoute(query: String, startedAt: Long = SystemClock.elapsedRealtime()) {
+    private fun startOwnRoute(
+        query: String,
+        startedAt: Long = SystemClock.elapsedRealtime(),
+        source: IduCarVoiceSource = IduCarVoiceSource.FALLBACK,
+    ) {
         cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
         voice.setThinking()
         _statusBanner.value = "Buscando $query…"
-        startNavJob(startedAt) { runOwnRoute(query) }
+        startNavJob(startedAt, source) { runOwnRoute(query) }
     }
 
     private suspend fun runOwnRoute(query: String) {
@@ -1743,6 +1843,9 @@ internal class IduCarCockpitHost(
         const val IDLE_STATUS_BANNER = "Toca el orbe o pulsa el botón del volante para hablar."
         const val CANCELLED_STATUS_BANNER = "Solicitud cancelada."
         const val PC_THINKING_BANNER = "Tu PC está pensando…"
+
+        /** R9e: shown while the short intent router decides. */
+        private const val ROUTER_THINKING_BANNER = "Entendiendo…"
         private const val TAG = "IduCar"
         private const val VOICE_LOG_TAG = "IduCarVoice"
         private const val BRIDGE_POLL_INTERVAL_MS = 3_000L

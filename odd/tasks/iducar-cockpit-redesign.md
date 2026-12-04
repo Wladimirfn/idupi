@@ -503,6 +503,50 @@ works at a glance while driving.
   the AI fails, times out or returns nothing valid, the current
   deterministic policies decide, unchanged. Safety rules stay: sending a
   message still needs the reply dialog's confirmation.
+  - Implemented on feat/iducar-r9e-ai-intent (worktree r9e-ai-intent),
+    pending DHU/phone check:
+    - `IduCarIntentRouter`: a pure parsing/decision layer plus one thin AI
+      call. The strict Spanish prompt lists the allowed intents with one
+      JSON example each and derives the command names from the existing
+      deterministic command policy (`CarVoiceCommandIntent.wireName`:
+      toggle_recording, read_alerts_summary, vehicle_briefing), so both
+      paths share one vocabulary. Media is play/pause/next/previous;
+      briefing is the alerts summary; assistant is any general question.
+    - The prompt repairs obvious dictation errors ("llame al mall" means
+      "llévame al mall"; "llama a mamá" is a call or command, never a
+      route) and tells the model to answer with one JSON object only.
+    - The parser extracts the first balanced JSON object (string-aware),
+      tolerates code fences, prose and an enclosing array, ignores field
+      case, and validates the intent plus its required fields. Garbage,
+      partial JSON, unknown intents, unknown command names, invalid media
+      actions and blank destinations return null.
+    - AI call: PC agent first through the coordinator with a dedicated 4 s
+      budget (`IduCarIntentRouter.BUDGET_MS`), never the assistant's 90 s
+      turn. The on-device model runs only when the owner enabled local AI
+      and only after an unreachable/failed PC, under the remaining budget,
+      with `releaseNow` after the turn. The router prompt carries no memory
+      context and no conversation id. Timeout, unavailable or invalid
+      output returns null immediately.
+    - Dispatch order: deterministic cancel phrases ("cancela la ruta" and
+      the rest) run instantly before the router, so cancelling never waits
+      for a network call; then the router; a valid intent goes through the
+      existing handlers (`startOwnRoute` with the AI's destination,
+      `cancelOwnRoute`, `handleVoiceCommandIntent`,
+      `handleMediaVoiceIntent`, `runAlertsBriefing`, the normal assistant
+      turn); null runs the unchanged deterministic dispatch. Typed prompts
+      enter the same path. The R9d reply dialog keeps its own
+      deterministic, negation-safe matching and is never routed.
+    - Logs stay content-free: the router logs
+      `intent router: <intent|fallback> source=<pc|local|none> elapsedMs=<n>`,
+      and the existing decision line now reads
+      `decision=<kind> via=<ai|fallback> elapsedMs=<n>`. Words,
+      destinations and model replies are never logged or cached.
+    - Tests: `IduCarIntentRouterTest` (21 cases: prompt builder, shared
+      command vocabulary, valid fixtures, code fences/prose, garbage,
+      partial JSON, unknown intents, wrong fields, media/command maps, log
+      line) plus the updated `IduCarVoiceRoutePolicyTest`.
+    - Checks: 2,907 tests (327 suites, 0 failures, 0 errors, 0 skipped),
+      assembleRelease green. Router budget: 4 s.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
@@ -737,4 +781,27 @@ Review the R4 design worker result on the DHU (day and night, wide and compact),
     the accessibility bubble/agent rebind on boot and MY_PACKAGE_REPLACED.
     The missing alerts summary was the car bridge service being off.
   - Checks: 2,873 tests (325 suites, 0 failures, 0 errors, 0 skipped),
+    assembleRelease green.
+- 2026-12-04: R9e AI-first voice commands implemented on
+  feat/iducar-r9e-ai-intent (worktree r9e-ai-intent), pending DHU/phone check.
+  - `IduCarIntentRouter`: strict Spanish router prompt with route,
+    cancel_route, command, media, briefing and assistant. Command names come
+    from the existing `CarVoiceCommandIntent` wire names, so both paths share
+    one vocabulary; media is play/pause/next/previous.
+  - Parser: first balanced JSON object (string-aware), code fences, prose and
+    an enclosing array tolerated, field case ignored; unknown intents, unknown
+    command names, invalid media actions, blank destinations and malformed
+    JSON return null.
+  - AI call: PC agent first through the coordinator with a dedicated 4 s
+    budget, on-device only when local AI is enabled and the PC is
+    unreachable/failed, releaseNow after the turn, no memory context or
+    conversation id. Timeout, unavailable or invalid output returns null.
+  - Dispatch: deterministic cancel phrases stay instant before the router;
+    then the router; valid intents reuse the existing handlers; null runs the
+    unchanged deterministic dispatch. Typed prompts share the path; the R9d
+    reply dialog stays deterministic and is never routed.
+  - Logs: `intent router: <intent|fallback> source=<pc|local|none>
+    elapsedMs=<n>`, and the decision line now carries `via=<ai|fallback>`.
+    No words, destinations or model replies are logged or cached.
+  - Checks: 2,907 tests (327 suites, 0 failures, 0 errors, 0 skipped),
     assembleRelease green.
