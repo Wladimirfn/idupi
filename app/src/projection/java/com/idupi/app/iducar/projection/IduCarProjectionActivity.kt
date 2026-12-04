@@ -196,6 +196,30 @@ class IduCarProjectionActivity :
             }
         }
 
+        /**
+         * R6 mini map: a car surface cannot show a runtime permission dialog.
+         * Ask the owner to grant precise location on the phone, exactly like
+         * the microphone request above.
+         */
+        override fun requestLocationPermission() {
+            val granted = ContextCompat.checkSelfPermission(
+                this@IduCarProjectionActivity,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) return
+
+            host?.setStatusBanner("Concede la ubicación a IDUPI en el teléfono")
+            runCatching {
+                AppNavigationIntents.request(Screen.SETTINGS)
+                startActivity(
+                    Intent(this@IduCarProjectionActivity, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure {
+                Log.w(TAG, "could not open the phone location settings", it)
+            }
+        }
+
         override fun exit() {
             // Finishing the projection activity is not meaningful while the
             // owner is driving; send the cockpit back to its voice tab.

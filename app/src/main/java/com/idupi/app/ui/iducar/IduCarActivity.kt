@@ -44,6 +44,24 @@ class IduCarActivity : ComponentActivity() {
         host.onMicPermissionResult(granted)
     }
 
+    /**
+     * R6 mini map: the first time the projected map appears it asks for precise
+     * location here, on the phone (a car surface cannot show the dialog).
+     */
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        val fine = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+        if (::host.isInitialized) {
+            host.setGpsSpeedPermissionGranted(fine)
+            updateLastKnownLocation()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val isProjected = detectProjectedCarDisplay(intent)
@@ -63,6 +81,15 @@ class IduCarActivity : ComponentActivity() {
             platform = object : IduCarPlatform {
                 override fun requestMicPermission() {
                     micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+
+                override fun requestLocationPermission() {
+                    locationPermissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                        ),
+                    )
                 }
 
                 override fun exit() {
