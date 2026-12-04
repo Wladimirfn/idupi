@@ -276,6 +276,12 @@ internal class IduCarModelController(
     @Volatile
     var paint: IduCarPaint = IduCarPaint.SILVER
 
+    /** Debug-only speed override; always null in release builds. */
+    @Volatile
+    private var driveDebugKmh: Float? = null
+
+    private val driveDebugHook = IduCarDriveDebugHook(context) { speed -> driveDebugKmh = speed }
+
     private var surfaceView: SurfaceView? = null
     private var textureView: TextureView? = null
     private var renderThread: HandlerThread? = null
@@ -288,6 +294,7 @@ internal class IduCarModelController(
     fun start() {
         if (started) return
         started = true
+        driveDebugHook.start()
         if (!supportsGles3(context)) {
             Log.w(TAG, "GLES3 is not advertised; using the Canvas fallback")
             setState(IduCarModelState.Failed)
@@ -321,6 +328,7 @@ internal class IduCarModelController(
     fun dispose() {
         if (disposed) return
         disposed = true
+        driveDebugHook.stop()
         handler?.post { releaseAll() }
         renderThread?.quitSafely()
         container.removeAllViews()
@@ -385,6 +393,15 @@ internal class IduCarModelController(
     private var lastFrameNanos = 0L
     private var turntableAngle = 0f
     private var wheelAngle = 0f
+    private var driveMode = IduCarDriveScene.Mode.PARKED
+    private var driveBlend = 0f
+    private var dashScroll = 0f
+    private var roadRenderer: IduCarRoadRenderer? = null
+    private var chaseAzimuth = 180f
+    private var parkedFraming = IduCarDriveScene.parkedFraming(1f, 1f)
+    private var sceneLength = TARGET_LENGTH
+    private var sceneHeight = TARGET_LENGTH * 0.42f
+    private var driveFlipped = false
     private var emissiveNight = false
     private var appliedPaint: IduCarPaint? = null
     private val paintInstances = mutableListOf<MaterialInstance>()
@@ -494,8 +511,17 @@ internal class IduCarModelController(
             if (box.isEmpty) return fail("model has an empty bounding box")
             pivotScale = TARGET_LENGTH / max(0.0001f, box.halfExtentZ * 2f)
             pivotCenter = floatArrayOf(box.centerX, box.centerY - box.halfExtentY, box.centerZ)
+            // Which way the nose points is read in the asset's own space, before
+            // [applyPivot] rewrites the root with the scale and re-centring. The
+            // bounding box and every entity transform are in that space, so the
+            // lamp and the car centre are comparable there.
+            val forward = IduCarDriveScene.forwardSign(
+                box.centerZ,
+                listOf(noseZ(asset, engine, box.centerZ)),
+            )
             applyPivot(0f)
             frameCamera(box, pivotScale)
+            configureDriveScene(box, forward)
 
             fun addAnchor(zone: IduCarCarZone, x: Float, y: Float, z: Float) {
                 baseAnchors += zone to floatArrayOf(x, y, z)
@@ -824,6 +850,89 @@ internal class IduCarModelController(
         )
     }
 
+    /** Places the camera on the blend between the turntable and chase views. */
+    private fun frameDriveScene(blend: Float) {
+        val camera = camera ?: return
+        // [IduCarDriveScene.framing] eases the raw blend itself, so it must get
+        // the raw blend and not the eased one (which would smooth it twice).
+        val framing = if (blend <= 0f) {
+            parkedFraming
+        } else {
+            IduCarDriveScene.framing(blend, sceneLength, sceneHeight, chaseAzimuth)
+        }
+        camera.lookAt(
+            framing.eyeX.toDouble(), framing.eyeY.toDouble(), framing.eyeZ.toDouble(),
+            framing.targetX.toDouble(), framing.targetY.toDouble(), framing.targetZ.toDouble(),
+            0.0, 1.0, 0.0,
+        )
+    }
+
+    /**
+     * Prepares the two framings the driving scene blends between, from the
+     * model's [forward] sign along Z (+1 when the nose is at +Z). The road and
+     * the chase camera are both authored in chase space, so a model facing -Z
+     * gets the road turned around to keep it running away from the camera.
+     */
+    private fun configureDriveScene(box: Box, forward: Float) {
+        val engine = engine ?: return
+        sceneLength = box.halfExtentZ * 2f * pivotScale
+        sceneHeight = box.halfExtentY * 2f * pivotScale
+        chaseAzimuth = IduCarDriveScene.chaseAzimuth(forward)
+        driveFlipped = forward < 0f
+        parkedFraming = IduCarDriveScene.parkedFraming(sceneLength, sceneHeight)
+        buildRoad(engine)
+        Log.i(
+            TAG,
+            "drive scene: forward=$forward azimuth=$chaseAzimuth flipped=$driveFlipped",
+        )
+    }
+
+    /** Builds the procedural road; a provider without an unlit variant leaves it off. */
+    private fun buildRoad(engine: Engine) {
+        if (roadRenderer != null) return
+        val provider = materialProvider ?: return
+        val scene = scene ?: return
+        val renderer = IduCarRoadRenderer(engine, provider, scene)
+        if (renderer.create()) {
+            // Parked is the default mode, so the road starts fully transparent:
+            // the turntable stage must look exactly as it did before R5.
+            renderer.hide()
+            roadRenderer = renderer
+            Log.i(TAG, "road ready: ${IduCarRoadGeometry.asphaltQuads().size} quads + " +
+                "${IduCarRoadGeometry.DASH_COUNT * 2} dashes")
+        } else {
+            Log.w(TAG, "road material unavailable; driving scene without a road")
+            renderer.destroy()
+        }
+    }
+
+    /** World-space Z of the model's front feature, or the box centre. */
+    private fun noseZ(asset: FilamentAsset, engine: Engine, centerZ: Float): Float {
+        val rm = engine.renderableManager
+        val tm = engine.transformManager
+        val world = FloatArray(16)
+        fun featureZ(entity: Int): Float? {
+            val ri = rm.getInstance(entity)
+            if (ri == 0) return null
+            val instance = tm.getInstance(entity)
+            if (instance == 0) return null
+            tm.getWorldTransform(instance, world)
+            val local = rm.getAxisAlignedBoundingBox(ri)
+            val x = local.centerX
+            val y = local.centerY
+            val z = local.centerZ
+            return world[2] * x + world[6] * y + world[10] * z + world[14]
+        }
+        asset.getEntitiesByPrefix("light_head_").forEach { entity ->
+            featureZ(entity)?.let { return it }
+        }
+        listOf("wheel_fl", "wheel_fr").forEach { name ->
+            val entity = asset.getFirstEntityByName(name)
+            if (entity != 0) featureZ(entity)?.let { return it }
+        }
+        return centerZ
+    }
+
 
 
     private fun pivotTransform(angleDegrees: Float): FloatArray {
@@ -967,14 +1076,18 @@ internal class IduCarModelController(
         val view = view ?: return
         val swapChain = swapChain ?: return
         if (assetLoaded) {
-            val kmh = (speedKmh ?: 0f).takeIf { !it.isNaN() } ?: 0f
-            val moving = kmh > 1f
-            turntableAngle = if (moving) {
-                turntableAngle - (turntableAngle * 4f * dt).coerceIn(0f, 360f)
-            } else {
-                (turntableAngle + 360f * dt / 20f) % 360f
+            val kmh = IduCarDriveScene.sanitizeSpeed(driveDebugKmh ?: speedKmh ?: 0f)
+            driveMode = IduCarDriveScene.mode(driveMode, kmh)
+            driveBlend = IduCarDriveScene.advanceBlend(
+                driveBlend,
+                IduCarDriveScene.blendTarget(driveMode),
+                dt,
+            )
+            val eased = IduCarDriveScene.ease(driveBlend)
+            if (driveMode == IduCarDriveScene.Mode.PARKED) {
+                turntableAngle = (turntableAngle + 360f * dt / 20f) % 360f
             }
-            applyPivot(turntableAngle)
+            applyPivot(IduCarDriveScene.turntableCarAngle(turntableAngle, eased))
             val revolutions = (kmh.coerceIn(0f, 240f) / 3.6f) / (2f * Math.PI.toFloat() * 0.29f)
             wheelAngle = (wheelAngle + revolutions * 360f * dt) % 360f
             val wheelMatrix = rotationXMatrix(wheelAngle)
@@ -985,6 +1098,14 @@ internal class IduCarModelController(
                 if (instance == 0) return@forEach
                 tm?.setTransform(instance, IduCarModelProjection.multiply(base, wheelMatrix))
             }
+            dashScroll = IduCarDriveScene.dashOffset(
+                dashScroll,
+                kmh,
+                dt,
+                IduCarRoadGeometry.DASH_PERIOD,
+            )
+            roadRenderer?.update(eased, dashScroll, driveFlipped)
+            frameDriveScene(driveBlend)
             if (nightMode != emissiveNight) applyEmissive(nightMode)
             if (paint != appliedPaint) applyPaint(paint)
             resourceLoader?.asyncUpdateLoad()
@@ -1059,6 +1180,8 @@ internal class IduCarModelController(
     }
 
     private fun releaseAll() {
+        runCatching { roadRenderer?.destroy() }
+        roadRenderer = null
         runCatching { swapChain?.let { engine?.destroySwapChain(it) } }
         swapChain = null
         runCatching { ownedSurface?.release() }
