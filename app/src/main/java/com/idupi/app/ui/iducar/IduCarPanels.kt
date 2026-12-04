@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -53,7 +54,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +64,8 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,10 +88,14 @@ internal fun VoiceCoreStage(
     compact: Boolean,
     projectedCarDisplay: Boolean,
     onOrbClick: () -> Unit,
+    onOrbCancel: () -> Unit,
     onReadSummary: () -> Unit,
     onToggleRecorder: () -> Unit,
     onVehicleStatus: () -> Unit,
 ) {
+    var cancelDragActive by remember { mutableStateOf(false) }
+    val cancelHintVisible = cancelDragActive &&
+        (voiceState == CockpitVoiceState.THINKING || voiceState == CockpitVoiceState.LISTENING)
     val pulseTransition = rememberInfiniteTransition(label = "orb_pulse")
     val pulseScale by pulseTransition.animateFloat(
         initialValue = 1f,
@@ -139,6 +148,10 @@ internal fun VoiceCoreStage(
                         .background(Brush.radialGradient(listOf(orbColor, orbColor.copy(alpha = 0.35f))))
                         .border(2.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                         .then(Modifier.carFocusRing(orbInteraction, CircleShape, palette.accentSecondary, width = 3.dp))
+                        .orbCancelGesture(
+                            onDraggingChanged = { cancelDragActive = it },
+                            onCancel = onOrbCancel,
+                        )
                         .clickable(
                             interactionSource = orbInteraction,
                             indication = LocalIndication.current,
@@ -162,6 +175,13 @@ internal fun VoiceCoreStage(
                     fontSize = if (compact) 14.sp else 16.sp,
                     fontWeight = FontWeight.Bold,
                 )
+                if (cancelHintVisible) {
+                    Text(
+                        text = "Desliza para cancelar",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                    )
+                }
             }
 
             Column(
@@ -596,3 +616,39 @@ internal fun CarHomeControlPanel(
         }
     }
 }
+
+/**
+ * R7d: a horizontal or downward drag past ~48 dp on the voice orb/mic cancels
+ * the request in flight. [onDraggingChanged] reports the drag so the dock can
+ * show the "Desliza para cancelar" hint only while THINKING/LISTENING.
+ */
+@Composable
+internal fun Modifier.orbCancelGesture(
+    onDraggingChanged: (Boolean) -> Unit,
+    onCancel: () -> Unit,
+): Modifier {
+    val thresholdPx = with(LocalDensity.current) { ORB_CANCEL_DRAG_DP.dp.toPx() }
+    return pointerInput(thresholdPx, onCancel) {
+        var travelled = 0f
+        detectDragGestures(
+            onDragStart = {
+                travelled = 0f
+                onDraggingChanged(true)
+            },
+            onDragCancel = { onDraggingChanged(false) },
+            onDragEnd = {
+                onDraggingChanged(false)
+                if (travelled >= thresholdPx) onCancel()
+            },
+            onDrag = { change, dragAmount ->
+                change.consume()
+                travelled += maxOf(
+                    kotlin.math.abs(dragAmount.x),
+                    dragAmount.y.coerceAtLeast(0f),
+                )
+            },
+        )
+    }
+}
+
+private const val ORB_CANCEL_DRAG_DP = 48

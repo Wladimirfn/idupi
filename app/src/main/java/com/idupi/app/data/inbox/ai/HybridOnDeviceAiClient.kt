@@ -416,6 +416,7 @@ class HybridOnDeviceAiClient(
         compactedSummary: String?,
         memoryContext: String?,
         allowDeviceActions: Boolean,
+        extraSystemInstruction: String?,
     ): String? = withContext(Dispatchers.IO) {
         if (prompt.isBlank()) return@withContext null
         val availability = if (_state.value.availability == OnDeviceAiAvailability.UNKNOWN) {
@@ -433,6 +434,7 @@ class HybridOnDeviceAiClient(
                 compactedSummary = compactedSummary,
                 memoryContext = memoryContext,
                 allowDeviceActions = allowDeviceActions,
+                extraSystemInstruction = extraSystemInstruction,
             )
             if (!aiCoreReply.isNullOrBlank()) return@withContext aiCoreReply
         }
@@ -448,6 +450,7 @@ class HybridOnDeviceAiClient(
             compactedSummary = compactedSummary,
             memoryContext = memoryContext,
             allowDeviceActions = allowDeviceActions,
+            extraSystemInstruction = extraSystemInstruction,
         )
         _state.update { it.copy(engineKind = liteRtClient.currentEngineKind()) }
         reply

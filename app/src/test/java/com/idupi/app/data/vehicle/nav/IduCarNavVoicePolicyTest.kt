@@ -13,18 +13,51 @@ class IduCarNavVoicePolicyTest {
     }
 
     @Test
-    fun `the accentless form and other navigation phrasings also match`() {
+    fun `every supported navigation verb matches`() {
+        val cases = listOf(
+            "llévame a Costanera Center" to "Costanera Center",
+            "llevame a Costanera Center" to "Costanera Center",
+            "lleva me al aeropuerto" to "aeropuerto",
+            "quiero ir a la playa" to "la playa",
+            "vamos a Providencia" to "Providencia",
+            "ir a Ñuñoa" to "Ñuñoa",
+            "cómo llego a Plaza Italia" to "Plaza Italia",
+            "como llegar a Plaza Italia" to "Plaza Italia",
+            "navega a mi casa" to "mi casa",
+            "navegar a mi casa" to "mi casa",
+            "ruta a Valparaíso" to "Valparaíso",
+            "ruta hacia Valparaíso" to "Valparaíso",
+            "dirígeme a Costanera" to "Costanera",
+            "guíame a Costanera" to "Costanera",
+            "take me to Costanera Center" to "Costanera Center",
+            "navigate to Costanera Center" to "Costanera Center",
+        )
+        cases.forEach { (phrase, place) ->
+            assertEquals(
+                phrase,
+                IduCarNavVoiceCommand.Navigate(place),
+                IduCarNavVoicePolicy.match(phrase),
+            )
+        }
+    }
+
+    @Test
+    fun `leading fillers and mixed case are tolerated`() {
         assertEquals(
-            IduCarNavVoiceCommand.Navigate("aeropuerto"),
-            IduCarNavVoicePolicy.match("llevame al aeropuerto"),
+            IduCarNavVoiceCommand.Navigate("Costanera"),
+            IduCarNavVoicePolicy.match("Oye, por favor llévame a Costanera"),
         )
         assertEquals(
-            IduCarNavVoiceCommand.Navigate("Plaza Italia"),
-            IduCarNavVoicePolicy.match("cómo llego a Plaza Italia"),
+            IduCarNavVoiceCommand.Navigate("Costanera"),
+            IduCarNavVoicePolicy.match("IDUPI llévame a Costanera"),
         )
         assertEquals(
-            IduCarNavVoiceCommand.Navigate("mi casa"),
-            IduCarNavVoicePolicy.match("navega a mi casa"),
+            IduCarNavVoiceCommand.Navigate("Costanera"),
+            IduCarNavVoicePolicy.match("¿Cómo llego a Costanera?"),
+        )
+        assertEquals(
+            IduCarNavVoiceCommand.Navigate("Costanera"),
+            IduCarNavVoicePolicy.match("llévame a Costanera por favor"),
         )
     }
 

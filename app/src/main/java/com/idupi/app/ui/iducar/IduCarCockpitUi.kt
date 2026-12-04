@@ -286,8 +286,11 @@ internal fun IduCarCockpitScreen(
     replyTarget: PendingVoiceReply?,
     homeDevices: List<LanDevice>,
     homeFeedback: String?,
+    onDeviceAiEnabled: Boolean,
     onSelectTab: (CockpitTab) -> Unit,
     onVoiceOrbClick: () -> Unit,
+    onOrbCancel: () -> Unit,
+    onToggleOnDeviceAi: (Boolean) -> Unit,
     onReadSummary: () -> Unit,
     onToggleRecorder: () -> Unit,
     onVehicleStatus: () -> Unit,
@@ -556,6 +559,7 @@ internal fun IduCarCockpitScreen(
                                         },
                                         onSelectTab = onSelectTab,
                                         onOrbClick = onVoiceOrbClick,
+                                        onOrbCancel = onOrbCancel,
                                     )
                                 } else {
                                     Row(
@@ -577,6 +581,7 @@ internal fun IduCarCockpitScreen(
                                             compact = compactHeight || compactWidth,
                                             projectedCarDisplay = projectedCarDisplay,
                                             onOrbClick = onVoiceOrbClick,
+                                            onOrbCancel = onOrbCancel,
                                             onReadSummary = onReadSummary,
                                             onToggleRecorder = onToggleRecorder,
                                             onVehicleStatus = onVehicleStatus,
@@ -664,11 +669,13 @@ internal fun IduCarCockpitScreen(
                                     palette = palette,
                                     config = garage.iduCarConfig,
                                     learningSteeringKey = learningSteeringKey,
+                                    onDeviceAiEnabled = onDeviceAiEnabled,
                                     compact = compactHeight || compactWidth,
                                     onSelectThemeMode = onSelectThemeMode,
                                     onToggleLearnKey = onToggleLearnKey,
                                     onClearSteeringKey = onClearSteeringKey,
                                     onToggleSteeringDoubleTap = onToggleSteeringDoubleTap,
+                                    onToggleOnDeviceAi = onToggleOnDeviceAi,
                                 )
 
                                 CockpitTab.WEB -> Unit

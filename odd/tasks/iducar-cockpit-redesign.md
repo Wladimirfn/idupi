@@ -124,6 +124,11 @@ works at a glance while driving.
     destination to the route;
   - verify on the DHU that Waze opens through the Android Auto host
     (startCarActivity).
+  - PC bridge cancel note (2026-12-04): the bridge has no cancel endpoint.
+    Cancelling the cockpit coroutine aborts the OkHttp call and closes the
+    connection, but `/iducar/ask` keeps running on the PC. A
+    `POST /iducar/ask/cancel` with a turn id is still needed for a true
+    remote kill.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
@@ -262,3 +267,24 @@ works at a glance while driving.
 ## Next step
 
 Review the R4 design worker result on the DHU (day and night, wide and compact), merge, then R7 navigation.
+
+- 2026-12-04: R7d implemented on feat/iducar-r7d-voice (worktree r7d-voice),
+  pending DHU/phone check.
+  - Routing log: one Log.i line per prompt under tag `IduCarVoice` with the
+    decision kind and elapsed ms only (never the prompt or destination).
+  - Cancel: orb tap while THINKING or while a job runs, plus a 48 dp
+    horizontal/downward swipe on either orb, cancels the job, returns to IDLE
+    and shows "Solicitud cancelada." without a long spoken reply.
+  - LiteRT-LM close gate: after cancelProcess() the closer waits up to 3 s
+    for onDone/onError, late callbacks no-op after close, and the handle is
+    never closed concurrently with sendMessageAsync/generateContentStream.
+  - Ajustes switch "IA local sin conexión" (default ON); askOnDeviceAi and the
+    car briefing honour it. With it OFF and the PC unreachable the reply is
+    "Sin conexión con tu PC. La IA local está apagada en Ajustes."
+  - Wider nav phrasing (llévame/lleva me, quiero ir a, vamos a, ir a, cómo
+    llego a, como llegar a, navega/navegar a, ruta a/hacia, dirígeme a,
+    guíame a, take me to, navigate to) with fillers and accents.
+  - The car on-device prompt gets the "RUTA: <lugar>" system line; the host
+    parses it and starts the own route instead of speaking it.
+  - PC side still needs a cancel endpoint (see the R7d note above).
+  - Checks: 2,728 tests green, assembleDebug green.

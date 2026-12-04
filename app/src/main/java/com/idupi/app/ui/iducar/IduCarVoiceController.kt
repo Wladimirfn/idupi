@@ -120,6 +120,10 @@ internal class IduCarVoiceController(
         _voiceState.value = CockpitVoiceState.THINKING
     }
 
+    fun setIdle() {
+        _voiceState.value = CockpitVoiceState.IDLE
+    }
+
     fun startListening(reply: PendingVoiceReply?) {
         stopSpeaking()
         stopListening()
