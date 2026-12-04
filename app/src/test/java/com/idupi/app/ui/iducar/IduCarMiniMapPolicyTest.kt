@@ -136,4 +136,33 @@ class IduCarMiniMapPolicyTest {
         assertFalse(IduCarMiniMapPolicy.isValidFix(0.0, 181.0))
         assertFalse(IduCarMiniMapPolicy.isValidFix(Double.NaN, 0.0))
     }
+
+    @Test
+    fun `the first map position always pushes`() {
+        assertTrue(IduCarMiniMapPolicy.shouldPushPosition(null, 10_000L, 0.0, moving = false))
+        assertTrue(IduCarMiniMapPolicy.shouldPushPosition(null, 10_000L, Double.NaN, moving = false))
+    }
+
+    @Test
+    fun `the map never pushes more than once per second`() {
+        assertFalse(IduCarMiniMapPolicy.shouldPushPosition(1_000L, 1_500L, 60.0, moving = true))
+        assertTrue(IduCarMiniMapPolicy.shouldPushPosition(1_000L, 2_000L, 1.0, moving = true))
+    }
+
+    @Test
+    fun `a parked map only pushes after a five metre move`() {
+        assertFalse(IduCarMiniMapPolicy.shouldPushPosition(1_000L, 5_000L, 2.0, moving = false))
+        assertTrue(IduCarMiniMapPolicy.shouldPushPosition(1_000L, 5_000L, 5.0, moving = false))
+        assertTrue(IduCarMiniMapPolicy.shouldPushPosition(1_000L, 5_000L, 8.0, moving = false))
+    }
+
+    @Test
+    fun `an unknown distance does not move a parked map`() {
+        assertFalse(IduCarMiniMapPolicy.shouldPushPosition(1_000L, 5_000L, Double.NaN, moving = false))
+    }
+
+    @Test
+    fun `a backwards clock does not block the map`() {
+        assertTrue(IduCarMiniMapPolicy.shouldPushPosition(5_000L, 1_000L, 0.0, moving = false))
+    }
 }

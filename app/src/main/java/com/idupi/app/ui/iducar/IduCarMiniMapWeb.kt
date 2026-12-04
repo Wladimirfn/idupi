@@ -190,6 +190,8 @@ body.night, body.night #map, body.night .leaflet-container { background:__DARK_B
   var zoom = __ZOOM__;
   var maxZoom = __MAX_ZOOM__;
   var night = __NIGHT__;
+  // R8: no continuous map animation on a car display. Leaflet's zoom, fade
+  // and marker transitions would redraw the tile pane for every frame.
   var map = L.map('map', {
     zoomControl: false,
     attributionControl: true,
@@ -198,7 +200,10 @@ body.night, body.night #map, body.night .leaflet-container { background:__DARK_B
     doubleClickZoom: false,
     scrollWheelZoom: false,
     boxZoom: false,
-    keyboard: false
+    keyboard: false,
+    zoomAnimation: false,
+    fadeAnimation: false,
+    markerZoomAnimation: false
   });
   map.setView(start, zoom);
   map.attributionControl.setPrefix(false);

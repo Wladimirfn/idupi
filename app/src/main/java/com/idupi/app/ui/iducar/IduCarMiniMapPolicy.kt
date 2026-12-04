@@ -35,6 +35,12 @@ internal object IduCarMiniMapPolicy {
     const val DEFAULT_ZOOM = 17
     const val MAX_ZOOM = 19
 
+    /** R8: the WebView gets at most one position push per second. */
+    const val POSITION_MIN_INTERVAL_MS = 1_000L
+
+    /** R8: while parked, the map only redraws after the car really moved. */
+    const val POSITION_MIN_DISTANCE_M = 5.0
+
     /** Earth radius in metres, for the fix-to-fix distance. */
     private const val EARTH_RADIUS_M = 6_371_000.0
 
@@ -120,5 +126,32 @@ internal object IduCarMiniMapPolicy {
         if (latitude == null || longitude == null) return false
         if (!latitude.isFinite() || !longitude.isFinite()) return false
         return abs(latitude) <= 90.0 && abs(longitude) <= 180.0
+    }
+
+    /**
+     * R8 throttle for the JavaScript position push. The WebView is the second
+     * most expensive piece of the parked cockpit, so:
+     *  - the first fix always pushes (the map has to open on the car);
+     *  - one push per second at most, hard cap;
+     *  - while moving, every allowed push follows the car;
+     *  - while parked, a push only happens after the car moved 5 m, so GPS
+     *    jitter does not keep Leaflet redrawing a static map.
+     *
+     * [lastPushElapsedMs] is null when nothing was pushed yet;
+     * [distanceSinceLastPushM] is NaN or infinite when it cannot be computed.
+     */
+    fun shouldPushPosition(
+        lastPushElapsedMs: Long?,
+        nowElapsedMs: Long,
+        distanceSinceLastPushM: Double,
+        moving: Boolean,
+    ): Boolean {
+        val last = lastPushElapsedMs ?: return true
+        val elapsed = nowElapsedMs - last
+        // A clock reset must not block the map forever.
+        if (elapsed < 0L) return true
+        if (elapsed < POSITION_MIN_INTERVAL_MS) return false
+        if (moving) return true
+        return distanceSinceLastPushM.isFinite() && distanceSinceLastPushM >= POSITION_MIN_DISTANCE_M
     }
 }
