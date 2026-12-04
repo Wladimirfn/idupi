@@ -351,6 +351,21 @@ works at a glance while driving.
       this branch only renders the supplied list.
     - Checks: 2,799 tests (317 suites, 0 failures, 0 errors, 0 skipped),
       assembleRelease green. Pending DHU/phone screenshots.
+  - Merged with R9a into feat/iducar-projection (33914cc): 2,820 tests
+    green, installed, DHU screenshot shows the three piles and the keyboard
+    button. Owner test: candidates and reroute work (268 ms reroute).
+- [ ] R9c Owner's review of R9 (2026-12-04):
+  - Right column: the map takes the old speed-pile plus map area (top); the
+    bottom pile, aligned with the voice dock, shows the speed and the
+    odometer instead of alerts and maintenance (the rail bell keeps the
+    alert count).
+  - Typing opens the phone's own soft keyboard: the dock keyboard button
+    opens a small phone-side input screen; its text enters the same
+    dispatch as a spoken prompt.
+  - Turn guidance moves into the top media pill, sharing its space with the
+    player, with redrawn, clearer turn arrows.
+  - Places answered HTTP 400 on every call: log Google's error status and
+    reason (never the key or the query) to tell a bad key from a bad body.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
