@@ -50,6 +50,7 @@ import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarNativeNavigation
 import com.idupi.app.data.vehicle.obd.ObdRepository
 import com.idupi.app.data.vehicle.obd.ObdRepositoryProvider
+import com.idupi.app.data.vehicle.nav.IduCarRouteSession
 import com.idupi.app.ui.iducar.CockpitTab
 import com.idupi.app.ui.iducar.IduCarCockpitHost
 import com.idupi.app.ui.iducar.IduCarCockpitHostContent
@@ -246,46 +247,39 @@ class IduCarProjectionActivity :
         }
 
         override fun openNavigation(target: IduCarNativeNavTarget) {
-            // A plain startActivity targets the car's virtual display, where
-            // third-party activities are refused (Permission Denial). Ask the
-            // Android Auto host first, exactly like navigateTo.
-            val packageName = when (target) {
-                IduCarNativeNavTarget.WAZE -> "com.waze"
-                IduCarNativeNavTarget.GOOGLE_MAPS -> "com.google.android.apps.maps"
-            }
-            val attempts = buildList {
-                add(
-                    "car-launch" to Intent(Intent.ACTION_MAIN).apply {
-                        addCategory(Intent.CATEGORY_LAUNCHER)
-                        setPackage(packageName)
-                    },
+            // R9a: a MAIN/LAUNCHER intent is accepted by the car host and
+            // silently ignored (owner's logcat, 2026-12-04: five attempts,
+            // no screen change). The car NAVIGATE intent is the one that
+            // actually brings the navigation app up, exactly like navigateTo.
+            val destination = IduCarRouteSession.active.value?.destination
+            val position = host?.lastLocation?.value
+            val geo = when {
+                destination != null -> String.format(
+                    java.util.Locale.US,
+                    "geo:%.6f,%.6f",
+                    destination.latitude,
+                    destination.longitude,
                 )
-                val position = host?.lastLocation?.value
-                if (position != null) {
-                    val geo = android.net.Uri.parse(
-                        String.format(
-                            java.util.Locale.US,
-                            "geo:%.6f,%.6f",
-                            position.latitude,
-                            position.longitude,
-                        ),
-                    )
-                    add("car-navigate" to Intent(CAR_ACTION_NAVIGATE, geo))
-                }
+
+                position != null -> String.format(
+                    java.util.Locale.US,
+                    "geo:%.6f,%.6f",
+                    position.latitude,
+                    position.longitude,
+                )
+
+                // No fix and no own route: open the navigation app's search.
+                else -> "geo:0,0?q="
             }
-            for ((label, intent) in attempts) {
-                val started = runCatching { startCarActivity(intent) }
-                    .onFailure {
-                        Log.w(
-                            TAG,
-                            "openNavigation $label failed: ${it.javaClass.simpleName}: ${it.message}",
-                        )
-                    }
-                    .isSuccess
-                if (started) {
-                    Log.i(TAG, "openNavigation ${target.name} started via $label")
-                    return
-                }
+            val label = if (destination == null && position == null) "car-search" else "car-navigate"
+            val started = runCatching {
+                startCarActivity(Intent(CAR_ACTION_NAVIGATE, android.net.Uri.parse(geo)))
+            }.onFailure {
+                Log.w(TAG, "openNavigation $label failed: ${it.javaClass.simpleName}: ${it.message}")
+            }.isSuccess
+            if (started) {
+                Log.i(TAG, "openNavigation ${target.name} started via $label")
+                return
             }
             Log.i(TAG, "openNavigation ${target.name} falling back to the native launcher")
             IduCarNativeNavigation.open(this@IduCarProjectionActivity, target)
