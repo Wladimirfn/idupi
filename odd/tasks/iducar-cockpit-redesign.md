@@ -214,6 +214,15 @@ works at a glance while driving.
   - Voice hook: "llévame a X" geocodes, routes, draws and opens Waze;
     "cancela la ruta" stops. Location fixes feed the route progress.
   - Checks: 2,647 tests green, assembleDebug green.
+- 2026-12-04: R7a/R7b merged (cb660d0) and R7c merged, from work-1 and
+  work-3.
+  - Merged build: 2,712 tests green, release build installed on the phone.
+  - DHU check still pending. The DHU window could not take the foreground
+    while the owner was using the PC, so two test taps landed on the owner's
+    browser. I stopped and removed the test GPS provider.
+  - Risk to confirm with the recordings from a real drive: if Waze only
+    re-posts when the maneuver changes, a 20 s freshness window hides the
+    arrow mid-leg.
 - Open from R6 (deferred):
   - a preferred nav-app setting in Ajustes;
   - no offline tiles yet.
