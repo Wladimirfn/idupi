@@ -1,6 +1,7 @@
 package com.idupi.app.ui.iducar
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.pow
@@ -12,13 +13,21 @@ import kotlin.math.pow
  */
 internal object IduCarTokens {
 
-    val cardRadius = 22.dp
-    val chipRadius = 12.dp
-    val stageRadius = 22.dp
-    val gaugeStroke = 7.dp
+    val largeRadius = 24.dp
+    val mediumRadius = 16.dp
+    val cardRadius = largeRadius
+    val chipRadius = mediumRadius
+    val stageRadius = largeRadius
+    val gaugeStroke = 4.dp
+    val glassAlpha = 0.76f
+    val glassShadow = 12.dp
+    val touchTarget = 48.dp
 
+    val speedSize = 56.sp
     val valueSize = 28.sp
-    val labelSize = 11.sp
+    val labelSize = 12.sp
+
+    fun valueSize(unit: String): TextUnit = if (unit == "km/h") speedSize else valueSize
 
     /** WCAG AA for normal-size text. */
     const val MIN_TEXT_CONTRAST = 4.5f

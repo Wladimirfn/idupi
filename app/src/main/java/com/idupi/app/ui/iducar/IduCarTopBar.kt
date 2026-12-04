@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Air
@@ -122,12 +123,12 @@ private fun CockpitTopBarContent(
     // small inset, so nothing pokes out above or below it.
     val mediaButtonSize = when {
         !projectedCarDisplay -> 36.dp
-        compact -> 40.dp
-        else -> 44.dp
+        compact -> 48.dp
+        else -> 48.dp
     }
     val pillHeight = mediaButtonSize + 8.dp
-    val exitSize = if (projectedCarDisplay) 56.dp else if (compact) 38.dp else 44.dp
-    val pillShape = RoundedCornerShape(20.dp)
+    val exitSize = if (projectedCarDisplay && !compact) 56.dp else if (projectedCarDisplay) 48.dp else if (compact) 38.dp else 44.dp
+    val pillShape = CircleShape
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -146,9 +147,7 @@ private fun CockpitTopBarContent(
             modifier = Modifier
                 .weight(1f)
                 .height(pillHeight)
-                .clip(pillShape)
-                .background(palette.surface)
-                .border(1.dp, palette.border, pillShape)
+                .cockpitGlass(palette, pillShape)
                 .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -204,7 +203,7 @@ private fun CockpitTopBarContent(
         }
 
         val exitInteraction = remember { MutableInteractionSource() }
-        val exitShape = RoundedCornerShape(12.dp)
+        val exitShape = if (projectedCarDisplay) CircleShape else RoundedCornerShape(12.dp)
         IconButton(
             onClick = onExit,
             modifier = Modifier
@@ -270,7 +269,7 @@ private fun PillDivider(palette: CockpitPalette) {
         modifier = Modifier
             .width(1.dp)
             .height(26.dp)
-            .background(palette.border),
+            .background(palette.border.copy(alpha = 0.55f)),
     )
     Spacer(modifier = Modifier.width(4.dp))
 }

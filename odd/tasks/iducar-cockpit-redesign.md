@@ -65,7 +65,7 @@ works at a glance while driving.
   - temperature and wind for the current location;
   - phone battery and signal.
   - Remove Mi Suzuki, Volante, Auto and the status pill.
-- [ ] R4 Visual language pass: One UI layout plus selective liquid glass, IDUPI
+- [x] R4 Visual language pass: One UI layout plus selective liquid glass, IDUPI
   palette, Tesla-inspired composition of stage, side panel and map.
 - [x] R5 Driving scene: rear chase view with a scrolling road while moving;
   the turntable while parked; animated transitions.
@@ -175,6 +175,17 @@ works at a glance while driving.
 - 2026-12-04: R4 delegated to design-2 (kimi-k3.1-pro) on
   feat/iducar-r4-visual (worktree IDUPI-worktrees/r4-visual), with strict
   palette, glass and both-theme rules.
+- 2026-12-04: R4 done.
+  - design-2 (kimi-k3.1-pro) did two passes but stopped mid-work twice without
+    committing. I finished it in the main checkout: a missing Offset import,
+    an opaque voice dock (the 3D view edge showed through the glass as a
+    white band in day), and shorter read-only rows so "Ver detalle" fits.
+  - Result: glass top pill, no stage box with a floor glow, a typographic
+    speed readout without a ring, a hairline-divided status list, tone colours
+    in both themes.
+  - DHU checks, day and night at 800x480: all rows visible, "Ver detalle"
+    opens the detail view. 2,604 tests green.
+  - Not checked on the DHU: the compact 533x320 layout.
 - Open from R6 (deferred):
   - a preferred nav-app setting in Ajustes;
   - no offline tiles yet.

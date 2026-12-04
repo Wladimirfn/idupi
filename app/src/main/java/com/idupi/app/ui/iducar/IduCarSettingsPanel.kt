@@ -60,15 +60,15 @@ internal fun IduCarSettingsPanel(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(if (compact) 8.dp else 12.dp)
+            .padding(if (compact) 8.dp else 16.dp)
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 16.dp),
     ) {
         Text(
             text = "Ajustes",
             color = palette.textPrimary,
-            fontSize = if (compact) 17.sp else 20.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = if (compact) 20.sp else 24.sp,
+            fontWeight = FontWeight.Medium,
         )
 
         SettingsSection(palette = palette, title = "Apariencia") {
@@ -204,8 +204,7 @@ private fun SettingsSection(
             .fillMaxWidth()
             .clip(RoundedCornerShape(IduCarTokens.cardRadius))
             .background(palette.surface)
-            .border(1.dp, palette.border, RoundedCornerShape(IduCarTokens.cardRadius))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
@@ -236,12 +235,12 @@ private fun ThemeChoice(
     Row(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(IduCarTokens.chipRadius))
+            .clip(RoundedCornerShape(50))
             .background(background)
             .border(
                 width = 1.dp,
                 color = if (selected) palette.accent else palette.border,
-                shape = RoundedCornerShape(IduCarTokens.chipRadius),
+                shape = RoundedCornerShape(50),
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp),
@@ -260,10 +259,33 @@ private fun ThemeChoice(
     }
 }
 
-@Preview(name = "Ajustes 800x400", widthDp = 800, heightDp = 400, showBackground = true)
+@Preview(name = "Settings night 800x480", widthDp = 800, heightDp = 480, showBackground = true)
 @Composable
 private fun IduCarSettingsPanelPreviewWide() {
-    val palette = cockpitPalette(nightMode = true)
+    SettingsPanelPreview(nightMode = true, compact = false)
+}
+
+@Preview(name = "Settings day 533x320", widthDp = 533, heightDp = 320, showBackground = true)
+@Composable
+private fun IduCarSettingsPanelPreviewCompact() {
+    SettingsPanelPreview(nightMode = false, compact = true)
+}
+
+@Preview(name = "Settings day 800x480", widthDp = 800, heightDp = 480, showBackground = true)
+@Composable
+private fun IduCarSettingsPanelPreviewDayWide() {
+    SettingsPanelPreview(nightMode = false, compact = false)
+}
+
+@Preview(name = "Settings night 533x320", widthDp = 533, heightDp = 320, showBackground = true)
+@Composable
+private fun IduCarSettingsPanelPreviewNightCompact() {
+    SettingsPanelPreview(nightMode = true, compact = true)
+}
+
+@Composable
+private fun SettingsPanelPreview(nightMode: Boolean, compact: Boolean) {
+    val palette = cockpitPalette(nightMode = nightMode)
     Box(
         modifier = Modifier.fillMaxSize().background(palette.bg),
     ) {
@@ -276,7 +298,7 @@ private fun IduCarSettingsPanelPreviewWide() {
                 steeringVoiceKeyLabel = "KEYCODE_HEADSETHOOK",
             ),
             learningSteeringKey = false,
-            compact = false,
+            compact = compact,
             onSelectThemeMode = {},
             onToggleLearnKey = {},
             onClearSteeringKey = {},
@@ -285,9 +307,9 @@ private fun IduCarSettingsPanelPreviewWide() {
     }
 }
 
-@Preview(name = "Ajustes 533x320", widthDp = 533, heightDp = 320, showBackground = true)
+@Preview(name = "Settings day original compact", widthDp = 533, heightDp = 320, showBackground = true)
 @Composable
-private fun IduCarSettingsPanelPreviewCompact() {
+private fun IduCarSettingsPanelPreviewCompactOriginal() {
     val palette = cockpitPalette(nightMode = false)
     Box(
         modifier = Modifier.fillMaxSize().background(palette.bg),

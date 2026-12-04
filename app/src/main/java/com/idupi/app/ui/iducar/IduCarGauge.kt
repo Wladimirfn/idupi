@@ -85,8 +85,8 @@ internal fun IduCarGauge(
                         Text(
                             text = display,
                             color = palette.textPrimary,
-                            fontSize = IduCarTokens.valueSize,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = IduCarTokens.valueSize(unit),
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                         )
                         Text(
@@ -145,8 +145,8 @@ internal fun IduCarGauge(
                         Text(
                             text = display,
                             color = palette.textPrimary,
-                            fontSize = 34.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = IduCarTokens.valueSize(unit),
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                         )
                         Text(

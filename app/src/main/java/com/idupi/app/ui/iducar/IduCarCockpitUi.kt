@@ -72,12 +72,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -141,6 +149,8 @@ internal data class CockpitPalette(
     val border: Color,
     val textPrimary: Color,
     val textSecondary: Color,
+    val glassHighlight: Color,
+    val stageFloor: Color,
     val accent: Color,
     val accentSecondary: Color,
     val success: Color,
@@ -153,9 +163,11 @@ internal fun cockpitPalette(nightMode: Boolean): CockpitPalette = if (nightMode)
         bg = Color(0xFF060912),
         surface = Color(0xFF101727),
         surfaceElevated = Color(0xFF172238),
-        border = Color(0xFF26334D),
+        border = Color(0xFF202B40),
         textPrimary = Color(0xFFF8FAFC),
-        textSecondary = Color(0xFF94A3B8),
+        textSecondary = Color(0xFFA3B1C6),
+        glassHighlight = Color(0xFF59677E),
+        stageFloor = Color(0xFF1C2A44),
         accent = Color(0xFF6366F1),
         accentSecondary = Color(0xFF38BDF8),
         success = Color(0xFF10B981),
@@ -167,9 +179,11 @@ internal fun cockpitPalette(nightMode: Boolean): CockpitPalette = if (nightMode)
         bg = Color(0xFFEFF3F8),
         surface = Color(0xFFFFFFFF),
         surfaceElevated = Color(0xFFF8FAFC),
-        border = Color(0xFFCBD5E1),
+        border = Color(0xFFD7DFE9),
         textPrimary = Color(0xFF0F172A),
         textSecondary = Color(0xFF475569),
+        glassHighlight = Color(0xFFFFFFFF),
+        stageFloor = Color(0xFFCFD8E6),
         accent = Color(0xFF4F46E5),
         accentSecondary = Color(0xFF0284C7),
         success = Color(0xFF059669),
@@ -177,6 +191,54 @@ internal fun cockpitPalette(nightMode: Boolean): CockpitPalette = if (nightMode)
         danger = Color(0xFFDC2626),
     )
 }
+
+/**
+ * Selective frosted chrome: only the top bar, voice dock and optional status
+ * panel use this. The vertical border lights the top edge; no content blur.
+ */
+internal fun Modifier.cockpitGlass(
+    palette: CockpitPalette,
+    shape: Shape,
+    opaque: Boolean = false,
+): Modifier = this
+    .shadow(IduCarTokens.glassShadow, shape, clip = false)
+    .clip(shape)
+    // Opaque over the 3D stage: its view edge showed through as a white band
+    // in the day theme.
+    .background(palette.surface.copy(alpha = if (opaque) 1f else IduCarTokens.glassAlpha))
+    .drawWithContent {
+        drawContent()
+        val outline = shape.createOutline(size, layoutDirection, this)
+        when (outline) {
+            is Outline.Rectangle -> drawRect(
+                brush = Brush.verticalGradient(
+                    listOf(palette.glassHighlight, palette.border.copy(alpha = 0.35f)),
+                ),
+                topLeft = Offset.Zero,
+                size = size,
+                style = Stroke(width = 1.dp.toPx()),
+            )
+            is Outline.Rounded -> drawRoundRect(
+                brush = Brush.verticalGradient(
+                    listOf(palette.glassHighlight, palette.border.copy(alpha = 0.35f)),
+                ),
+                topLeft = Offset.Zero,
+                size = size,
+                cornerRadius = CornerRadius(
+                    outline.roundRect.topLeftCornerRadius.x,
+                    outline.roundRect.topLeftCornerRadius.y,
+                ),
+                style = Stroke(width = 1.dp.toPx()),
+            )
+            is Outline.Generic -> drawPath(
+                path = outline.path,
+                brush = Brush.verticalGradient(
+                    listOf(palette.glassHighlight, palette.border.copy(alpha = 0.35f)),
+                ),
+                style = Stroke(width = 1.dp.toPx()),
+            )
+        }
+    }
 
 /**
  * Visual focus ring for D-pad/rotary navigation. Relies on the focus
@@ -325,9 +387,9 @@ internal fun IduCarCockpitScreen(
     Surface(modifier = Modifier.fillMaxSize(), color = palette.bg) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             // Supports both 800x480 mdpi (480dp) and 800x480 hdpi (533x320dp) Suzuki head units.
-            val compactHeight = maxHeight < 500.dp
+            val compactHeight = maxHeight < 360.dp
             val compactWidth = maxWidth < 680.dp
-            val railWidth = if (compactHeight || compactWidth) 68.dp else 80.dp
+            val railWidth = if (compactHeight || compactWidth) 64.dp else 72.dp
             Row(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
@@ -954,11 +1016,10 @@ private fun CockpitLeftRail(
     val webIcon = rememberWebAppIcon(currentWebApp, sizePx = 96)
     Column(
         modifier = Modifier
-            .width(if (compact) 68.dp else 80.dp)
+            .width(if (compact) 64.dp else 72.dp)
             .fillMaxHeight()
-            .background(palette.surface)
-            .border(width = 1.dp, color = palette.border)
-            .padding(vertical = if (compact) 4.dp else 10.dp)
+            .background(palette.bg)
+            .padding(vertical = if (compact) 4.dp else 8.dp)
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 10.dp),
@@ -1023,7 +1084,6 @@ private fun CockpitLeftRail(
                         .size(buttonSize)
                         .clip(RoundedCornerShape(16.dp))
                         .background(palette.surfaceElevated)
-                        .border(1.dp, palette.border, RoundedCornerShape(16.dp))
                         .clickable { onLaunchQuickApp(app) },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1058,7 +1118,7 @@ private fun RailNavButton(
     focusRequester: FocusRequester? = null,
     onClick: () -> Unit,
 ) {
-    val bg = if (selected) palette.accent else palette.surfaceElevated
+    val bg = if (selected) palette.accent else palette.surface
     val fg = if (selected) Color.White else palette.textSecondary
     val shape = RoundedCornerShape(16.dp)
     val interaction = remember { MutableInteractionSource() }
@@ -1091,7 +1151,7 @@ private fun RailNavButton(
                     Icon(
                         overlayIcon,
                         contentDescription = null,
-                        tint = palette.accentSecondary,
+                        tint = if (selected) Color.White else palette.accentSecondary,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .size(11.dp),
