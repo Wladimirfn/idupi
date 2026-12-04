@@ -13,29 +13,24 @@ import android.view.SurfaceView
 import android.view.TextureView
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
-import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Brush
@@ -145,7 +140,21 @@ internal fun IduCarModelView(
             factory = { container },
             modifier = Modifier
                 .fillMaxSize()
-                .alpha(if (state is IduCarModelState.Ready) 1f else 0f),
+                .alpha(if (state is IduCarModelState.Ready) 1f else 0f)
+                // R8: a horizontal drag turns the parked car. The detector only
+                // wins after horizontal touch slop, so taps on the voice dock and
+                // vertical scrolling around the stage keep working.
+                .pointerInput(controller) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { controller.onModelDragStart() },
+                        onDragEnd = { controller.onModelDragEnd() },
+                        onDragCancel = { controller.onModelDragEnd() },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            controller.onModelDrag(dragAmount)
+                        },
+                    )
+                },
         )
         when (val current = state) {
             IduCarModelState.Ready -> IduCarAlertMarkers(
@@ -200,14 +209,17 @@ private fun IduCarAlertMarkers(
     palette: CockpitPalette,
     modifier: Modifier = Modifier,
 ) {
-    val pulse = rememberMarkerPulse()
+    // R8: the alert halo is static. The old infinite pulse kept Compose
+    // recomposing every frame while the car was parked, which is exactly the
+    // idle cost this task removes; the ring and the radial glow still read at
+    // a glance.
     Canvas(modifier = modifier) {
         anchors.forEach { anchor ->
             val severity = health.severity(anchor.zone)
             if (severity == IduCarCarSeverity.OK) return@forEach
             val color = if (severity == IduCarCarSeverity.DANGER) palette.danger else palette.warning
             val center = Offset(anchor.point.x, anchor.point.y)
-            val radius = 13.dp.toPx() * pulse
+            val radius = 13.dp.toPx()
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(color.copy(alpha = 0.40f), Color.Transparent),
@@ -232,21 +244,6 @@ private fun IduCarAlertMarkers(
     }
 }
 
-@Composable
-private fun rememberMarkerPulse(): Float {
-    val transition = rememberInfiniteTransition(label = "model_markers")
-    val pulse by transition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.18f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1_300, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "model_marker_pulse",
-    )
-    return pulse
-}
-
 /**
  * Filament lives entirely on [renderThread]. The controller is created on the
  * UI thread but never touches Filament there; surface and size events are
@@ -266,21 +263,37 @@ internal class IduCarModelController(
 
     @Volatile
     var speedKmh: Float? = null
+        set(value) {
+            field = value
+            invalidate()
+        }
 
     @Volatile
     var nightMode: Boolean = false
+        set(value) {
+            field = value
+            invalidate()
+        }
 
+    /** Health only feeds the Compose alert markers, so it does not dirty the 3D scene. */
     @Volatile
     var health: IduCarCarHealth = IduCarCarHealth()
 
     @Volatile
     var paint: IduCarPaint = IduCarPaint.SILVER
+        set(value) {
+            field = value
+            invalidate()
+        }
 
     /** Debug-only speed override; always null in release builds. */
     @Volatile
     private var driveDebugKmh: Float? = null
 
-    private val driveDebugHook = IduCarDriveDebugHook(context) { speed -> driveDebugKmh = speed }
+    private val driveDebugHook = IduCarDriveDebugHook(context) { speed ->
+        driveDebugKmh = speed
+        invalidate()
+    }
 
     private var surfaceView: SurfaceView? = null
     private var textureView: TextureView? = null
@@ -388,6 +401,7 @@ internal class IduCarModelController(
     private var assetLoaded = false
     private var firstFrameRendered = false
     private var sourceReleased = false
+    private var loadStartedNanos = 0L
     private var failed = false
     private var ownedSurface: Surface? = null
     private var lastFrameNanos = 0L
@@ -412,10 +426,22 @@ internal class IduCarModelController(
     private var pivotScale = 1f
     private var pivotCenter = floatArrayOf(0f, 0f, 0f)
     private var pivotMatrix = identityMatrix()
-    private val frameTimes = ArrayList<Long>(900)
-    private var lastStatsNanos = 0L
     private var lastAnchorPublishNanos = 0L
     private var choreographer: Choreographer? = null
+
+    // R8 pacing. [dirty] is written from the UI thread when a state changes and
+    // consumed by the render thread when it paints; the rest is render-thread
+    // only. Drag events arrive on the UI thread and are posted to [handler].
+    @Volatile
+    private var dirty = true
+    private var framesRendered = 0L
+    private var framesSkipped = 0L
+    private var lastPacingLogNanos = 0L
+    private var dragActive = false
+    private var pendingDragPx = 0f
+    private var inertiaVelocity = 0f
+    private var lastDragNanos = 0L
+    private var dragVelocityDps = 0f
 
     private fun initEngine() {
         try {
@@ -473,6 +499,7 @@ internal class IduCarModelController(
             resourceLoader = ResourceLoader(created)
             choreographer = Choreographer.getInstance()
             lastFrameNanos = System.nanoTime()
+            lastPacingLogNanos = lastFrameNanos
             choreographer?.postFrameCallback(frameCallback)
 
             loadExecutor.execute {
@@ -503,6 +530,7 @@ internal class IduCarModelController(
             this.asset = asset
             val scene = scene ?: return
             scene.addEntities(asset.entities)
+            loadStartedNanos = System.nanoTime()
             resourceLoader?.asyncBeginLoad(asset)
 
             val box = asset.boundingBox
@@ -517,7 +545,12 @@ internal class IduCarModelController(
                 box.centerZ,
                 listOf(noseZ(asset, engine, box.centerZ)),
             )
-            applyPivot(0f)
+            // R8: the car rests in the side profile that shows the driver-side
+            // flank, or wherever the owner last dragged it this session. No
+            // turntable spin: the pivot only moves when a drag or the driving
+            // blend changes it.
+            turntableAngle = rememberedAngle() ?: IduCarDriveScene.parkedCarAngle(forward)
+            applyPivot(turntableAngle)
             frameCamera(box, pivotScale)
             configureDriveScene(box, forward)
 
@@ -572,6 +605,8 @@ internal class IduCarModelController(
             val hidden = hideNonModelRenderables(asset, engine)
             assetLoaded = true
             applyEmissive(nightMode)
+            // The first ready frame still has to render, even from the idle pace.
+            invalidate()
             val triangles = runCatching {
                 (IduCarGlbValidator.inspect(bytes) as? IduCarGlbValidation.Valid)?.triangles
             }.getOrNull()
@@ -1043,6 +1078,8 @@ internal class IduCarModelController(
             if (releaseSurface) {
                 // The Surface wrapper is kept alive by the swap chain until detach.
             }
+            // A new surface needs one frame even from the idle pace.
+            invalidate()
         } catch (error: Throwable) {
             fail("surface attach failed: ${error.message}")
         }
@@ -1059,6 +1096,7 @@ internal class IduCarModelController(
             TARGET_LENGTH * 12.0,
             Camera.Fov.VERTICAL,
         )
+        invalidate()
     }
 
     private fun detachSurface() {
@@ -1071,19 +1109,53 @@ internal class IduCarModelController(
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (disposed || failed) return
-            renderFrame(frameTimeNanos)
+            val now = System.nanoTime()
+            val sinceLastFrame = (now - lastFrameNanos).coerceAtLeast(0L)
+            val input = IduCarFramePacer.Input(
+                mode = driveMode,
+                dragging = dragActive || inertiaVelocity != 0f,
+                blending = driveBlend != IduCarDriveScene.blendTarget(driveMode),
+                // Keep the 30 fps active pace while the asset loads and while
+                // its textures stream in, but never longer than the streaming
+                // window: a loader that stops reporting progress must not pin
+                // the surface at 30 fps forever.
+                loading = !assetLoaded || (
+                    !sourceReleased &&
+                        now - loadStartedNanos < LOAD_STREAMING_WINDOW_NANOS
+                    ),
+                dirty = dirty,
+                sinceLastFrameNanos = sinceLastFrame,
+            )
+            if (IduCarFramePacer.shouldRender(input)) {
+                if (renderFrame(now, sinceLastFrame)) {
+                    framesRendered++
+                } else {
+                    framesSkipped++
+                }
+            } else {
+                framesSkipped++
+            }
+            logFramePacing(now)
             choreographer?.postFrameCallback(this)
         }
     }
 
-    private fun renderFrame(frameTimeNanos: Long) {
-        val now = System.nanoTime()
-        val durationNanos = (now - lastFrameNanos).coerceAtLeast(0L)
-        val dt = (durationNanos / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
+    /**
+     * Renders one frame. [sinceLastFrameNanos] is the time since the last
+     * rendered frame, not since the last vsync, so skipped frames accumulate
+     * into dt and the scene does not jump when it wakes up.
+     *
+     * Returns true only when the swap chain actually presented a frame.
+     */
+    private fun renderFrame(now: Long, sinceLastFrameNanos: Long): Boolean {
+        val dt = (sinceLastFrameNanos / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
         lastFrameNanos = now
-        val renderer = renderer ?: return
-        val view = view ?: return
-        val swapChain = swapChain ?: return
+        // Clear before the update, so a state change that lands during this
+        // frame keeps its own dirty flag for the next vsync.
+        dirty = false
+        val renderer = renderer ?: return false
+        val view = view ?: return false
+        val swapChain = swapChain ?: return false
         if (assetLoaded) {
             val kmh = IduCarDriveScene.sanitizeSpeed(driveDebugKmh ?: speedKmh ?: 0f)
             driveMode = IduCarDriveScene.mode(driveMode, kmh)
@@ -1094,7 +1166,11 @@ internal class IduCarModelController(
             )
             val eased = IduCarDriveScene.ease(driveBlend)
             if (driveMode == IduCarDriveScene.Mode.PARKED) {
-                turntableAngle = (turntableAngle + 360f * dt / 20f) % 360f
+                applyParkedDrag(dt)
+            } else {
+                // A drag started while the car moved must not turn it later.
+                pendingDragPx = 0f
+                inertiaVelocity = 0f
             }
             applyPivot(IduCarDriveScene.turntableCarAngle(turntableAngle, eased))
             val revolutions = (kmh.coerceIn(0f, 240f) / 3.6f) / (2f * Math.PI.toFloat() * 0.29f)
@@ -1123,6 +1199,11 @@ internal class IduCarModelController(
                 runCatching { asset?.releaseSourceData() }
             }
             publishAnchors(now)
+        } else {
+            // A drag on an invisible loading surface must not spin the car
+            // once it appears.
+            pendingDragPx = 0f
+            inertiaVelocity = 0f
         }
 
         val began = runCatching { renderer.beginFrame(swapChain) }.getOrDefault(false)
@@ -1134,7 +1215,95 @@ internal class IduCarModelController(
                 setState(IduCarModelState.Ready)
             }
         }
-        recordFrame(durationNanos)
+        return began
+    }
+
+    /** Drag / inertia step for the parked car, on the render thread. */
+    private fun applyParkedDrag(dt: Float) {
+        var turned = false
+        val delta = pendingDragPx
+        if (delta != 0f) {
+            pendingDragPx = 0f
+            turntableAngle = IduCarParkedPose.drag(turntableAngle, delta)
+            rememberAngle()
+            turned = true
+        }
+        if (inertiaVelocity != 0f) {
+            val spin = IduCarParkedPose.advance(turntableAngle, inertiaVelocity, dt)
+            turntableAngle = spin.angleDegrees
+            inertiaVelocity = spin.velocityDps
+            rememberAngle()
+            turned = true
+        }
+        // A turned car moves its alert anchors: never leave them on the old
+        // angle until the next heartbeat.
+        if (turned) lastAnchorPublishNanos = 0L
+    }
+
+    /**
+     * A dirty flag the next vsync cannot miss: paint, night mode, speed, the
+     * debug speed override, a resize, a new surface or a finished asset load.
+     */
+    private fun invalidate() {
+        dirty = true
+    }
+
+    // --- drag, from the UI thread ------------------------------------------
+
+    /** Horizontal drag started on the model surface; only parked turns the car. */
+    fun onModelDragStart() {
+        lastDragNanos = 0L
+        dragVelocityDps = 0f
+        handler?.post {
+            dragActive = true
+            inertiaVelocity = 0f
+        }
+    }
+
+    /** Horizontal drag delta in pixels, about 0.4 degrees of car per pixel. */
+    fun onModelDrag(deltaXPx: Float) {
+        if (!deltaXPx.isFinite()) return
+        val now = System.nanoTime()
+        if (lastDragNanos != 0L) {
+            val dt = ((now - lastDragNanos) / 1_000_000_000.0).toFloat().coerceIn(0.001f, 0.1f)
+            val instant = deltaXPx * IduCarParkedPose.DEGREES_PER_PIXEL / dt
+            dragVelocityDps = dragVelocityDps * 0.4f + instant * 0.6f
+        }
+        lastDragNanos = now
+        handler?.post { pendingDragPx += deltaXPx }
+    }
+
+    /** Drag released: keep a short inertia and paint the last delta. */
+    fun onModelDragEnd() {
+        val inertia = IduCarParkedPose.inertia(dragVelocityDps)
+        dragVelocityDps = 0f
+        lastDragNanos = 0L
+        handler?.post {
+            dragActive = false
+            inertiaVelocity = inertia
+            // Even without inertia the last delta needs its frame.
+            invalidate()
+        }
+    }
+
+    private fun logFramePacing(now: Long) {
+        if (lastPacingLogNanos == 0L) {
+            lastPacingLogNanos = now
+            return
+        }
+        val window = now - lastPacingLogNanos
+        if (window < PACING_LOG_INTERVAL_NANOS) return
+        val windowMs = window / 1_000_000L
+        val fpsX10 = if (windowMs > 0L) framesRendered * 10_000L / windowMs else 0L
+        // R8 debug line for the parent: rendered vs skipped frames. No personal data.
+        Log.d(
+            RENDER_TAG,
+            "pacing: rendered=$framesRendered skipped=$framesSkipped windowMs=$windowMs " +
+                "fps=${fpsX10 / 10}.${fpsX10 % 10} mode=$driveMode",
+        )
+        framesRendered = 0L
+        framesSkipped = 0L
+        lastPacingLogNanos = now
     }
 
     private fun publishAnchors(now: Long) {
@@ -1160,20 +1329,13 @@ internal class IduCarModelController(
         _anchors.value = out
     }
 
-    private fun recordFrame(durationNanos: Long) {
-        val now = System.nanoTime()
-        frameTimes += durationNanos
-        if (frameTimes.size > 900) frameTimes.removeAt(0)
-        if (lastStatsNanos == 0L) lastStatsNanos = now
-        if (now - lastStatsNanos >= 10_000_000_000L) {
-            val sorted = frameTimes.sorted()
-            if (sorted.size > 10) {
-                val p50 = sorted[sorted.size / 2] / 1_000_000.0
-                val p95 = sorted[(sorted.size * 95) / 100] / 1_000_000.0
-                Log.i(TAG, "frames p50=%.1fms p95=%.1fms samples=%d".format(p50, p95, sorted.size))
-            }
-            frameTimes.clear()
-            lastStatsNanos = now
+    private fun rememberedAngle(): Float? = synchronized(sessionAngles) {
+        sessionAngles[modelPath]
+    }
+
+    private fun rememberAngle() {
+        synchronized(sessionAngles) {
+            sessionAngles[modelPath] = turntableAngle
         }
     }
 
@@ -1252,6 +1414,12 @@ internal class IduCarModelController(
 
     private companion object {
         private const val TAG = "IduCarModel"
+
+        /** R8: rendered/skipped debug line the parent reads on the device. */
+        private const val RENDER_TAG = "IduCarRender"
+        private const val PACING_LOG_INTERVAL_NANOS = 10_000_000_000L
+        /** How long the active pace may wait for texture streaming. */
+        private const val LOAD_STREAMING_WINDOW_NANOS = 5_000_000_000L
         private const val TARGET_LENGTH = 3.6f
         private const val ANCHOR_INTERVAL_NANOS = 100_000_000L
         /** Scale of the studio environment, in Filament's physical units. */
@@ -1260,5 +1428,11 @@ internal class IduCarModelController(
         private const val KEY_LIGHT_LUX = 30_000f
         /** Name fragments of lens and bulb parts inside a light_* group. */
         private val LENS_KEYWORDS = listOf("glass", "bulb", "reflector", "orange", "glow", "red")
+
+        /**
+         * Last parked angle per model, in memory for the app session only.
+         * R8: the owner's drag survives leaving and re-entering the cockpit.
+         */
+        private val sessionAngles = HashMap<String, Float>()
     }
 }

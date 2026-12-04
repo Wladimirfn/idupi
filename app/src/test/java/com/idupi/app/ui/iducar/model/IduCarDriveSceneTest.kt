@@ -1,6 +1,9 @@
 package com.idupi.app.ui.iducar.model
 
 import com.idupi.app.ui.iducar.model.IduCarDriveScene.Mode
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -136,6 +139,32 @@ class IduCarDriveSceneTest {
     fun `the turntable angle folds to the shortest way round`() {
         assertEquals(-30f, IduCarDriveScene.shortestAngle(330f), 1e-4f)
         assertEquals(30f, IduCarDriveScene.shortestAngle(390f), 1e-4f)
+    }
+
+    @Test
+    fun `the parked angle shows the driver side flank to the camera`() {
+        val angle = IduCarDriveScene.parkedCarAngle(1f)
+        // Documented R8 side view: about 118 degrees for a +Z nose (298).
+        assertEquals(118f, angle, 0.5f)
+        val framing = IduCarDriveScene.parkedFraming(length, height)
+        val radius = hypot(framing.eyeX, framing.eyeZ)
+        val radians = Math.toRadians(angle.toDouble())
+        // The car's -X flank (the driver side with the nose at +Z) is square
+        // to the camera when its rotated normal matches the camera direction.
+        assertEquals(framing.eyeX / radius, -cos(radians).toFloat(), 1e-3f)
+        assertEquals(framing.eyeZ / radius, sin(radians).toFloat(), 1e-3f)
+    }
+
+    @Test
+    fun `a model facing the other way gets the opposite parked angle`() {
+        val reversed = IduCarDriveScene.parkedCarAngle(-1f)
+        assertEquals(-62f, reversed, 0.5f)
+        // Its own driver side is +X, so the angle is half a turn away.
+        val radians = Math.toRadians(reversed.toDouble())
+        val framing = IduCarDriveScene.parkedFraming(length, height)
+        val radius = hypot(framing.eyeX, framing.eyeZ)
+        assertEquals(framing.eyeX / radius, cos(radians).toFloat(), 1e-3f)
+        assertEquals(framing.eyeZ / radius, -sin(radians).toFloat(), 1e-3f)
     }
 
     @Test
