@@ -110,6 +110,9 @@ class NeutralSpanishCopyTest {
     private val inputVocabularyExemptions = mapOf(
         "BubbleVoiceConfirm.kt" to setOf("dale"),
         "ApprovalAnswerClassifier.kt" to setOf("dale"),
+        // R9d: the reply dialog accepts "dale" as the driver's answer to the
+        // offer; it is recognized speech, never shown or spoken.
+        "IduCarReplyDialog.kt" to setOf("dale"),
     )
 
     private fun violationsInKotlinStrings(file: File): List<String> {

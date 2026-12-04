@@ -238,6 +238,83 @@ object CarAssistantCoordinator {
         return clean
     }
 
+    /**
+     * R9d: one short suggested reply for an alert the car just read aloud.
+     *
+     * It reuses the same PC-first, on-device-fallback policy as the rest of
+     * the car assistant. A blank result means the dialog must fall back to
+     * dictation; it never invents text locally. The message and the result are
+     * never logged.
+     */
+    suspend fun draftReplySuggestion(context: Context, group: CarAlertGroup): String {
+        val message = group.newest.summary.ifBlank { group.newest.text }.trim()
+        if (message.isEmpty()) return ""
+        val prompt = CarReplyDraftPolicy.draftPrompt(
+            senderLabel = group.senderLabel,
+            appLabel = group.appLabel,
+            message = message,
+        )
+        val generated = askCarText(
+            context = context,
+            prompt = prompt,
+            systemInstruction = CarReplyDraftPolicy.DRAFT_SYSTEM_INSTRUCTION,
+        )
+        return CarReplyDraftPolicy.normalizeGenerated(generated)
+    }
+
+    /**
+     * R9d: fixes grammar and speech-to-text errors in a dictated reply without
+     * changing its meaning. When both the PC and the local model are
+     * unavailable the dictated text is returned unchanged so the driver can
+     * still confirm and send it.
+     */
+    suspend fun cleanDictatedReply(context: Context, dictated: String): String {
+        val text = dictated.trim()
+        if (text.isEmpty()) return ""
+        val prompt = CarReplyDraftPolicy.cleanupPrompt(text)
+        val generated = askCarText(
+            context = context,
+            prompt = prompt,
+            systemInstruction = CarReplyDraftPolicy.CLEANUP_SYSTEM_INSTRUCTION,
+        )
+        return CarReplyDraftPolicy.normalizeGenerated(generated).ifBlank { text }
+    }
+
+    /**
+     * R9d: the shared PC-first text turn for the reply dialog. The local model
+     * runs only when the PC is unreachable or failed, matching [handlePrompt].
+     */
+    private suspend fun askCarText(
+        context: Context,
+        prompt: String,
+        systemInstruction: String,
+    ): String {
+        val appContext = context.applicationContext
+        return try {
+            when (val pc = askPcAgentIfReachable(appContext, prompt)) {
+                is CarPcTurnOutcome.Answer -> pc.text
+                CarPcTurnOutcome.Unreachable,
+                CarPcTurnOutcome.Failed,
+                -> if (isOnDeviceOfflineAiEnabled()) {
+                    askOnDeviceAi(
+                        prompt = prompt,
+                        enabled = true,
+                        extraSystemInstruction = systemInstruction,
+                    ).orEmpty()
+                } else {
+                    ""
+                }
+
+                CarPcTurnOutcome.TimedOut -> ""
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            Log.w(TAG, "reply text turn failed: ${error.javaClass.simpleName}")
+            ""
+        }
+    }
+
     /** Sends a voice reply to an open messaging conversation captured by Alertas. */
     fun replyToAlert(context: Context, conversationKey: String, replyText: String): CarReplyOutcome {
         val clean = replyText.trim()

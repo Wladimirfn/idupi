@@ -446,6 +446,12 @@ works at a glance while driving.
   - The IDUPI bubble and agent were off after the reinstall (only the
     notification listener ran), and the alerts summary never arrived:
     restart the owner-enabled services after MY_PACKAGE_REPLACED and boot.
+    Implemented on feat/iducar-r9d-reply: StartupServiceRestarter restarts the
+    local car bridge when the role is PHONE_HOST (same credential check as the
+    Vehículo screen) and requests the accessibility bubble/agent rebind when
+    phone control or the bubble is enabled. The summary never arrived because
+    the car (CAR_CLIENT) fetches its briefing and reply targets from the phone
+    host bridge: with the bridge service dead the cockpit had no link.
   - Reply flow after a message is read aloud: "¿Respondes tú o respondo
     con: <suggested reply>?"; "recomendado" sends the suggestion; "respondo
     yo" asks "¿Qué quieres decir?", dictates, cleans grammar with the AI,
@@ -486,6 +492,10 @@ works at a glance while driving.
       untouched.
     - Checks: 2,851 tests (323 suites, 0 failures, 0 errors, 0 skipped),
       assembleRelease green.
+    Implemented on feat/iducar-r9d-reply: pure IduCarReplyDialog state machine
+    (states, utterance → next state/action) with the host as a thin driver
+    over requestVoiceCapture/PendingVoiceReply. Group chats and conversations
+    without a live reply action skip the read-aloud dialog.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
@@ -705,4 +715,19 @@ Review the R4 design worker result on the DHU (day and night, wide and compact),
     with a preview gallery for all 14 maneuvers and no new assets.
   - Voice dock, typed prompt and IduCarCockpitHost.kt untouched.
   - Checks: 2,831 tests (321 suites, 0 failures, 0 errors, 0 skipped),
+    assembleRelease green.
+- 2026-12-04: R9d reply dialog and post-update service restart implemented on
+  feat/iducar-r9d-reply, pending phone/car check.
+  - `IduCarReplyDialog` is a pure state machine (offer, dictate, clean,
+    confirm, done). The host only speaks, listens, cleans and sends through
+    the existing `requestVoiceCapture`/`PendingVoiceReply`.
+  - The suggestion is the Alertas card's draft; when absent, the assistant
+    drafts one short sentence with the existing PC-first/local fallback.
+    Dictation is cleaned the same way and confirmed before sending.
+  - Read-aloud paths offer the dialog; group chats and conversations without
+    a live reply action skip it. The Responder button keeps dictation.
+  - `StartupServiceRestarter` restarts the PHONE_HOST car bridge and requests
+    the accessibility bubble/agent rebind on boot and MY_PACKAGE_REPLACED.
+    The missing alerts summary was the car bridge service being off.
+  - Checks: 2,873 tests (325 suites, 0 failures, 0 errors, 0 skipped),
     assembleRelease green.

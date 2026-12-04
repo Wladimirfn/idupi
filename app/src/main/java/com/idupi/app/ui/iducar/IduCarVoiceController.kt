@@ -31,10 +31,21 @@ internal enum class CockpitVoiceState {
     SPEAKING,
 }
 
+/**
+ * R9d: one open reply session. The stage tells the host what the next captured
+ * utterance means; [suggestion] and [pendingText] carry only what the dialog
+ * needs, never a log line.
+ */
 internal data class PendingVoiceReply(
     val conversationKey: String,
     val senderLabel: String,
     val group: CarAlertGroup,
+    val stage: IduCarReplyStage = IduCarReplyStage.DICTATE,
+    val suggestion: String = "",
+    val pendingText: String = "",
+    val attempt: Int = 0,
+    /** True when the dialog followed a read-aloud; finishing without a send dismisses the alert. */
+    val dismissOnEnd: Boolean = false,
 )
 
 /**
@@ -146,8 +157,12 @@ internal class IduCarVoiceController(
         // Pause/duck cabin music before opening the mic so speech recognition hears the driver.
         requestAudioFocus(exclusive = true)
         onStatusBanner(
-            if (reply != null) "Dicta tu respuesta para ${reply.senderLabel}…"
-            else "Escuchando… habla ahora."
+            when {
+                reply == null -> "Escuchando… habla ahora."
+                reply.stage == IduCarReplyStage.OFFER -> "Escuchando tu elección…"
+                reply.stage == IduCarReplyStage.CONFIRM -> "Escuchando tu confirmación…"
+                else -> "Dicta tu respuesta para ${reply.senderLabel}…"
+            }
         )
         playListenCue()
 
