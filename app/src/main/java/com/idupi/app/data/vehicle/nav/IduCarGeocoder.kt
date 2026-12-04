@@ -62,6 +62,8 @@ data class IduCarGeocodedPlace(
  */
 internal object IduCarGeocoder {
 
+    private val CITY_CONNECTOR = Regex("""\s+en\s+""", RegexOption.IGNORE_CASE)
+
     const val USER_AGENT = "IDUPI-IDUCar/1.0"
 
     private const val ENDPOINT = "https://nominatim.openstreetmap.org/search"
@@ -71,7 +73,7 @@ internal object IduCarGeocoder {
     private const val VIEWBOX_DEGREES = 0.5
     private const val SETTLEMENT_LIMIT = 3
     private const val BIASED_LIMIT = 5
-    private const val PHOTON_LIMIT = 5
+    private const val PHOTON_LIMIT = 8
     private const val LOG_TAG = "IduCarVoice"
 
     /** Longest first, so "la ciudad de Temuco" loses the whole filler. */
@@ -150,12 +152,29 @@ internal object IduCarGeocoder {
                 }
             }
         }
-        return current.trimEnd(*TRAILING_DECORATION).trim()
+        return joinCityConnector(current.trimEnd(*TRAILING_DECORATION).trim())
     }
 
     /**
-     * Chile-wide search biased around [near] when a position is known. The
-     * viewbox is a hint only (`bounded=0`), so a place outside it still wins.
+     * "mall costanera en puerto montt" returns nothing from Nominatim, while
+     * "mall costanera, puerto montt" finds the mall: the spoken "en" before
+     * the city becomes a comma. Only the last connector is replaced, and never
+     * at the start or the end of the query.
+     */
+    private fun joinCityConnector(query: String): String {
+        val match = CITY_CONNECTOR.findAll(query).lastOrNull() ?: return query
+        val before = query.substring(0, match.range.first).trimEnd(',', ' ')
+        val after = query.substring(match.range.last + 1).trimStart()
+        if (before.isEmpty() || after.isEmpty()) return query
+        return "$before, $after"
+    }
+
+    /**
+     * Search restricted to the viewbox around [near] when a position is known
+     * (`bounded=1`): a generic place such as "terminal de buses" must resolve
+     * to the local one, not to the best-ranked one in Valparaíso. Far places
+     * still resolve through the settlement search, the unbounded retry
+     * (`near == null`) and Photon.
      */
     fun requestUrl(
         query: String,
@@ -176,7 +195,7 @@ internal object IduCarGeocoder {
             append(formatCoordinate(near.longitude + VIEWBOX_DEGREES))
             append(',')
             append(formatCoordinate(near.latitude - VIEWBOX_DEGREES))
-            append("&bounded=0")
+            append("&bounded=1")
         }
     }
 
@@ -278,8 +297,14 @@ internal object IduCarGeocoder {
         unbounded: List<IduCarGeocodedPlace>,
         cleanedQuery: String,
     ): Choice? {
-        selectSettlement(settlements, cleanedQuery)?.let { return Choice(it, "settlement") }
+        // A city wins outright ("osorno" is the city, not the volcano nearby).
+        // A smaller settlement with the same name as a common word loses to a
+        // local match: "hospital" is the local hospital, not the town of
+        // Hospital near Santiago.
+        val settlement = selectSettlement(settlements, cleanedQuery)
+        if (settlement != null && settlement.osmValue == "city") return Choice(settlement, "settlement")
         selectContaining(biased, cleanedQuery)?.let { return Choice(it, "biased") }
+        settlement?.let { return Choice(it, "settlement") }
         selectContaining(unbounded, cleanedQuery)?.let { return Choice(it, "unbounded") }
         return null
     }
@@ -368,9 +393,16 @@ internal object IduCarGeocoder {
         if (wanted.isEmpty()) return null
         val accepted = results.filter { photonMatches(it, cleanedQuery) }
         if (accepted.isEmpty()) return null
+        // Equal spellings tie-break on the place size: "punta arena" means the
+        // city of Punta Arenas, not the hamlet of the same name near Ancud
+        // that the location bias ranks first.
         val fuzzy = accepted
             .filter { photonAccepts(it.label, cleanedQuery) }
-            .minByOrNull { editDistance(normalizeForCompare(it.label), normalizeForCompare(cleanedQuery)) }
+            .minWithOrNull(
+                compareBy<IduCarGeocodedPlace> {
+                    editDistance(normalizeForCompare(it.label), normalizeForCompare(cleanedQuery))
+                }.thenBy { placeRank(it.osmValue) },
+            )
         val winner = fuzzy ?: accepted.maxByOrNull { matchedTokens(it, wanted) } ?: return null
         return preferHouseNumber(winner, accepted, cleanedQuery)
     }
@@ -407,6 +439,16 @@ internal object IduCarGeocoder {
             .split(TOKEN_SPLIT)
             .filter { it.isNotEmpty() && it !in STOPWORDS && it.toLongOrNull() == null }
 
+    /** Lower is larger: cities before towns, villages and hamlets; other features last. */
+    fun placeRank(osmValue: String?): Int = when (osmValue) {
+        "city" -> 0
+        "town" -> 1
+        "village" -> 2
+        "suburb", "neighbourhood", "quarter" -> 3
+        "hamlet", "locality", "isolated_dwelling" -> 4
+        else -> 5
+    }
+
     /** Levenshtein distance; two rows, no allocations inside the loops. */
     fun editDistance(a: String, b: String): Int {
         if (a == b) return 0
@@ -442,6 +484,7 @@ internal object IduCarGeocoder {
                 latitude = latitude,
                 longitude = longitude,
                 label = label.take(80),
+                osmValue = (first["addresstype"] ?: first["type"])?.jsonPrimitive?.content,
             )
         }
     }.getOrDefault(emptyList())

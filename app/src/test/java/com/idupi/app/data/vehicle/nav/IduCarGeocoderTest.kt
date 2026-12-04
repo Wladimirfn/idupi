@@ -26,7 +26,7 @@ class IduCarGeocoderTest {
             near = IduCarRoutePoint(-33.4489, -70.6693),
         )
         assertTrue(url.contains("viewbox=-71.1693,-32.9489,-70.1693,-33.9489"))
-        assertTrue(url.contains("bounded=0"))
+        assertTrue(url.contains("bounded=1"))
     }
 
     @Test
@@ -57,6 +57,11 @@ class IduCarGeocoderTest {
         assertEquals("Osorno", IduCarGeocoder.cleanQuery("la ciudad de Osorno."))
         assertEquals("Temuco", IduCarGeocoder.cleanQuery("  El Temuco!  "))
         assertEquals("mall", IduCarGeocoder.cleanQuery("al mall"))
+        assertEquals(
+            "mall costanera, puerto montt",
+            IduCarGeocoder.cleanQuery("al mall costanera en puerto montt"),
+        )
+        assertEquals("en", IduCarGeocoder.cleanQuery("en"))
         assertEquals("playa", IduCarGeocoder.cleanQuery("a la playa"))
         assertEquals("Osorno", IduCarGeocoder.cleanQuery("a Osorno?"))
         assertEquals("Valparaíso", IduCarGeocoder.cleanQuery("«la ciudad de Valparaíso»"))
@@ -152,11 +157,11 @@ class IduCarGeocoderTest {
     }
 
     @Test
-    fun `photon url targets chile with any feature and five results`() {
+    fun `photon url targets chile with any feature and eight results`() {
         val url = IduCarGeocoder.photonUrl("punta arena", near = null)
         assertTrue(url.startsWith("https://photon.komoot.io/api/?"))
         assertTrue(url.contains("q=punta%20arena"))
-        assertTrue(url.contains("limit=5"))
+        assertTrue(url.contains("limit=8"))
         assertTrue(!url.contains("osm_tag="))
         assertTrue(url.contains("bbox=-76,-56,-66,-17"))
         assertTrue(!url.contains("lat="))
@@ -416,6 +421,16 @@ class IduCarGeocoderTest {
             cleanedQuery = "mall costanera puerto montt",
         )
         assertNull(choice)
+    }
+
+    @Test
+    fun `an equal spelling prefers the city over a nearby hamlet`() {
+        val hamlet = place("Punta Arenas").copy(osmValue = "hamlet")
+        val city = place("Punta Arenas").copy(osmValue = "city", latitude = -53.16)
+
+        val chosen = IduCarGeocoder.selectPhoton(listOf(hamlet, city), "punta arena")
+
+        assertEquals(-53.16, chosen!!.latitude, 0.0001)
     }
 
     private fun place(name: String): IduCarGeocodedPlace =
