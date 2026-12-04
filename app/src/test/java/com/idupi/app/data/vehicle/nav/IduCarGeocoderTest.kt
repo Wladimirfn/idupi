@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.test.runTest
 
 class IduCarGeocoderTest {
 
@@ -431,6 +432,71 @@ class IduCarGeocoderTest {
         val chosen = IduCarGeocoder.selectPhoton(listOf(hamlet, city), "punta arena")
 
         assertEquals(-53.16, chosen!!.latitude, 0.0001)
+    }
+
+    @Test
+    fun `google places answers first and carries the candidates`() = runTest {
+        val google = listOf(
+            place("Mall Costanera").copy(latitude = -41.47, city = "Puerto Montt"),
+            place("Mall Paseo").copy(latitude = -41.48, city = "Puerto Montt"),
+            place("Costanera Center").copy(latitude = -33.41, city = "Santiago"),
+        )
+        val fake = FakePlaces(IduCarPlacesOutcome.Found(google))
+
+        val result = IduCarGeocoder.searchDetailed(
+            query = "  la ciudad de Mall Costanera ",
+            near = IduCarRoutePoint(-41.47, -72.94),
+            places = fake,
+        )
+
+        assertEquals(1, fake.calls)
+        assertEquals("Mall Costanera", fake.lastQuery)
+        assertEquals("google", result.kind)
+        assertEquals("Mall Costanera", result.place?.label)
+        assertEquals(3, result.candidates.size)
+        assertEquals("Mall Costanera", result.candidates.first().label)
+    }
+
+    @Test
+    fun `search candidates takes the limit from the winning source`() = runTest {
+        val google = (1..5).map { index ->
+            place("Lugar $index").copy(latitude = -41.40 - index.toDouble() / 100.0)
+        }
+        val fake = FakePlaces(IduCarPlacesOutcome.Found(google))
+
+        val candidates = IduCarGeocoder.searchCandidates(
+            query = "mall",
+            near = null,
+            limit = 2,
+            places = fake,
+        )
+
+        assertEquals(listOf("Lugar 1", "Lugar 2"), candidates.map { it.label })
+    }
+
+    @Test
+    fun `candidates keep the chosen place first and drop its duplicate`() {
+        val chosen = place("Mall Costanera").copy(latitude = -41.47)
+        val candidates = IduCarGeocoder.candidatesFrom(
+            choice = IduCarGeocoder.Choice(chosen, "biased"),
+            settlements = emptyList(),
+            biased = listOf(chosen.copy(), place("Mall Paseo").copy(latitude = -41.48)),
+            unbounded = emptyList(),
+            photon = emptyList(),
+        )
+
+        assertEquals(listOf("Mall Costanera", "Mall Paseo"), candidates.map { it.label })
+    }
+
+    private class FakePlaces(private val outcome: IduCarPlacesOutcome) : IduCarPlacesSource {
+        var calls = 0
+        var lastQuery: String? = null
+
+        override suspend fun search(query: String, near: IduCarRoutePoint?): IduCarPlacesOutcome {
+            calls += 1
+            lastQuery = query
+            return outcome
+        }
     }
 
     private fun place(name: String): IduCarGeocodedPlace =

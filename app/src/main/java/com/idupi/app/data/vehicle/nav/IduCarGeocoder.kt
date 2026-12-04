@@ -38,6 +38,16 @@ data class IduCarGeocodedPlace(
 }
 
 /**
+ * R9a: the resolved place, the other candidates of the same source (best
+ * first, resolved place included) and the outcome kind that was logged.
+ */
+data class IduCarGeocodeResult(
+    val place: IduCarGeocodedPlace?,
+    val candidates: List<IduCarGeocodedPlace>,
+    val kind: String,
+)
+
+/**
  * Nominatim search for "llévame a X". Requests carry only the app's own
  * User-Agent: no email, no account, no personal data.
  *
@@ -233,9 +243,37 @@ internal object IduCarGeocoder {
         }
     }
 
-    suspend fun search(query: String, near: IduCarRoutePoint?): IduCarGeocodedPlace? {
+    suspend fun search(query: String, near: IduCarRoutePoint?): IduCarGeocodedPlace? =
+        searchDetailed(query, near, places = null).place
+
+    /**
+     * R9a: the whole navigation search as one value, so the host can offer the
+     * other candidates of the source that answered without asking it again.
+     * [places] is the optional Google Places source; a missing key, an empty
+     * answer or a reached cap falls through to the unchanged OSM chain.
+     */
+    suspend fun searchDetailed(
+        query: String,
+        near: IduCarRoutePoint?,
+        places: IduCarPlacesSource? = null,
+    ): IduCarGeocodeResult {
         val cleaned = cleanQuery(query)
-        if (cleaned.isEmpty()) return logOutcome("empty-query", null)
+        if (cleaned.isEmpty()) {
+            return result("empty-query", place = null, candidates = emptyList())
+        }
+
+        when (val outcome = places?.search(cleaned, near)) {
+            is IduCarPlacesOutcome.Found -> {
+                val winner = outcome.places.first()
+                return result("google", winner, outcome.places)
+            }
+
+            // R9a: never pass the free cap. The OSM chain still answers.
+            IduCarPlacesOutcome.Capped -> Log.i(LOG_TAG, "geocode: google-cap")
+            IduCarPlacesOutcome.Empty,
+            IduCarPlacesOutcome.NoKey,
+            null -> Unit
+        }
 
         return withContext(Dispatchers.IO) {
             coroutineScope {
@@ -249,13 +287,31 @@ internal object IduCarGeocoder {
                 val biased = biasedBatch.await()
 
                 chooseNameMatch(settlements.places, biased.places, emptyList(), cleaned)
-                    ?.let { return@coroutineScope logOutcome(it.kind, it.place) }
+                    ?.let {
+                        return@coroutineScope result(
+                            it.kind,
+                            it.place,
+                            candidatesFrom(it, settlements.places, biased.places, emptyList(), emptyList()),
+                        )
+                    }
 
                 var unbounded = GeocodeBatch(emptyList(), failed = false)
                 if (near != null) {
                     unbounded = fetch(requestUrl(cleaned, near = null, limit = BIASED_LIMIT))
                     chooseNameMatch(settlements.places, biased.places, unbounded.places, cleaned)
-                        ?.let { return@coroutineScope logOutcome(it.kind, it.place) }
+                        ?.let {
+                            return@coroutineScope result(
+                                it.kind,
+                                it.place,
+                                candidatesFrom(
+                                    it,
+                                    settlements.places,
+                                    biased.places,
+                                    unbounded.places,
+                                    emptyList(),
+                                ),
+                            )
+                        }
                 }
 
                 val photon = fetch(photonUrl(cleaned, near), ::parsePhotonAll)
@@ -265,7 +321,19 @@ internal object IduCarGeocoder {
                     unbounded = unbounded.places,
                     photon = photon.places,
                     cleanedQuery = cleaned,
-                )?.let { return@coroutineScope logOutcome(it.kind, it.place) }
+                )?.let {
+                    return@coroutineScope result(
+                        it.kind,
+                        it.place,
+                        candidatesFrom(
+                            it,
+                            settlements.places,
+                            biased.places,
+                            unbounded.places,
+                            photon.places,
+                        ),
+                    )
+                }
 
                 val failed = settlements.failed || biased.failed || unbounded.failed || photon.failed
                 // Shapes only (status, body size, result count): enough to tell
@@ -275,9 +343,55 @@ internal object IduCarGeocoder {
                     "geocode miss: qlen=${cleaned.length} s=${settlements.shape()} " +
                         "b=${biased.shape()} u=${unbounded.shape()} p=${photon.shape()}",
                 )
-                logOutcome(if (failed) "http-error" else "none", null)
+                result(if (failed) "http-error" else "none", place = null, candidates = emptyList())
             }
         }
+    }
+
+    /**
+     * R9a: destination candidates for the cockpit, best first, from the same
+     * source that answered [search]. Never logs and never returns more than
+     * [limit].
+     */
+    suspend fun searchCandidates(
+        query: String,
+        near: IduCarRoutePoint?,
+        limit: Int = 3,
+        places: IduCarPlacesSource? = null,
+    ): List<IduCarGeocodedPlace> {
+        if (limit <= 0) return emptyList()
+        return searchDetailed(query, near, places).candidates.take(limit)
+    }
+
+    /** Results of the winning source, the chosen place first. */
+    internal fun candidatesFrom(
+        choice: Choice,
+        settlements: List<IduCarGeocodedPlace>,
+        biased: List<IduCarGeocodedPlace>,
+        unbounded: List<IduCarGeocodedPlace>,
+        photon: List<IduCarGeocodedPlace>,
+    ): List<IduCarGeocodedPlace> {
+        val source = when (choice.kind) {
+            "settlement" -> settlements
+            "biased" -> biased
+            "unbounded" -> unbounded
+            "photon" -> photon
+            else -> emptyList()
+        }
+        return listOf(choice.place) + source.filterNot { candidate ->
+            candidate.label.equals(choice.place.label, ignoreCase = true) &&
+                candidate.latitude == choice.place.latitude &&
+                candidate.longitude == choice.place.longitude
+        }
+    }
+
+    private fun result(
+        kind: String,
+        place: IduCarGeocodedPlace?,
+        candidates: List<IduCarGeocodedPlace>,
+    ): IduCarGeocodeResult {
+        logOutcome(kind, place)
+        return IduCarGeocodeResult(place = place, candidates = candidates, kind = kind)
     }
 
     /** One resolved place and the source that produced it, for the log line. */
