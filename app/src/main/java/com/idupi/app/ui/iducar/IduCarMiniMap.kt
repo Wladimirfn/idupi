@@ -359,7 +359,7 @@ private fun MapSurface(
 
 /** The newest last-known fix across providers, or null without one or without permission. */
 @SuppressLint("MissingPermission")
-private fun freshestLastKnown(context: Context): IduCarMiniMapPoint? {
+internal fun freshestLastKnown(context: Context): IduCarMiniMapPoint? {
     val manager = context.getSystemService(LocationManager::class.java) ?: return null
     return listOf(
         LocationManager.FUSED_PROVIDER,

@@ -9,6 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -56,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -618,9 +621,14 @@ internal fun CarHomeControlPanel(
 }
 
 /**
- * R7d: a horizontal or downward drag past ~48 dp on the voice orb/mic cancels
+ * R7d: a short drag in any direction that starts on the voice dock cancels
  * the request in flight. [onDraggingChanged] reports the drag so the dock can
  * show the "Desliza para cancelar" hint only while THINKING/LISTENING.
+ *
+ * The gesture measures the straight distance from the first touch, so slow
+ * projected touch streams still count. Its callbacks are read through
+ * rememberUpdatedState: keying pointerInput on a fresh lambda restarted the
+ * detector on every recomposition and dropped the drag halfway.
  */
 @Composable
 internal fun Modifier.orbCancelGesture(
@@ -628,27 +636,31 @@ internal fun Modifier.orbCancelGesture(
     onCancel: () -> Unit,
 ): Modifier {
     val thresholdPx = with(LocalDensity.current) { ORB_CANCEL_DRAG_DP.dp.toPx() }
-    return pointerInput(thresholdPx, onCancel) {
-        var travelled = 0f
-        detectDragGestures(
-            onDragStart = {
-                travelled = 0f
-                onDraggingChanged(true)
-            },
-            onDragCancel = { onDraggingChanged(false) },
-            onDragEnd = {
-                onDraggingChanged(false)
-                if (travelled >= thresholdPx) onCancel()
-            },
-            onDrag = { change, dragAmount ->
-                change.consume()
-                travelled += maxOf(
-                    kotlin.math.abs(dragAmount.x),
-                    dragAmount.y.coerceAtLeast(0f),
-                )
-            },
-        )
+    val latestDragging by rememberUpdatedState(onDraggingChanged)
+    val latestCancel by rememberUpdatedState(onCancel)
+    return pointerInput(thresholdPx) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var dragging = false
+            var distance = 0f
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                distance = (change.position - down.position).getDistance()
+                if (!dragging && distance > viewConfiguration.touchSlop) {
+                    dragging = true
+                    latestDragging(true)
+                }
+                // Consuming the moves cancels the orb's own click.
+                if (dragging) change.consume()
+                if (!change.pressed) break
+            }
+            if (dragging) {
+                latestDragging(false)
+                if (distance >= thresholdPx) latestCancel()
+            }
+        }
     }
 }
 
-private const val ORB_CANCEL_DRAG_DP = 48
+private const val ORB_CANCEL_DRAG_DP = 36

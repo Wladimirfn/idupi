@@ -95,5 +95,8 @@ internal object IduCarNavReplyPolicy {
 
     fun routeFailed(label: String): String = "No pude calcular la ruta a $label."
 
+    /** Our own route failed, but Waze still navigates there on its own. */
+    fun wazeOnly(label: String): String = "Abriendo Waze hacia $label."
+
     const val CANCELLED = "Navegación cancelada."
 }

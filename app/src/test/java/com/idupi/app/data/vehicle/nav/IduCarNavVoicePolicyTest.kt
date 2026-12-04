@@ -91,5 +91,6 @@ class IduCarNavVoicePolicyTest {
             IduCarNavReplyPolicy.routeSummary("Rancagua", 87_400.0, 4_400.0),
         )
         assertEquals("No encontré Costanera.", IduCarNavReplyPolicy.notFound("Costanera"))
+        assertEquals("Abriendo Waze hacia Costanera.", IduCarNavReplyPolicy.wazeOnly("Costanera"))
     }
 }

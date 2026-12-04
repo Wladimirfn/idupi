@@ -983,13 +983,16 @@ internal class IduCarCockpitHost(
     }
 
     private suspend fun runOwnRoute(query: String) {
+        // Indoors the live feed may have no fix yet: fall back to the
+        // freshest last-known position the phone already has.
         val origin = _lastLocation.value?.let { location ->
             IduCarRoutePoint(location.latitude, location.longitude)
-        }
+        } ?: freshestLastKnown(appContext)?.let { IduCarRoutePoint(it.latitude, it.longitude) }
         val place = withContext(Dispatchers.IO) {
             IduCarGeocoder.search(query, origin)
         }
         if (place == null) {
+            Log.i(VOICE_LOG_TAG, "route: destination not found")
             val answer = IduCarNavReplyPolicy.notFound(query)
             _statusBanner.value = answer
             voice.speak(answer)
@@ -1004,7 +1007,10 @@ internal class IduCarCockpitHost(
             origin = origin,
         )
         if (route == null) {
-            val answer = IduCarNavReplyPolicy.routeFailed(place.label)
+            // Waze routes on its own, so it still opens without our line.
+            Log.i(VOICE_LOG_TAG, "route: no own route (origin=${origin != null}); opening Waze anyway")
+            platform.navigateTo(place.latitude, place.longitude)
+            val answer = IduCarNavReplyPolicy.wazeOnly(place.label)
             _statusBanner.value = answer
             voice.speak(answer)
             return

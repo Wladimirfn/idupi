@@ -451,6 +451,13 @@ private fun VoiceDock(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
+            // The whole dock row takes the swipe, not only the orb.
+            modifier = Modifier
+                .fillMaxWidth()
+                .orbCancelGesture(
+                    onDraggingChanged = { cancelDragActive = it },
+                    onCancel = onOrbCancel,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -464,10 +471,6 @@ private fun VoiceDock(
                         ),
                     )
                     .border(2.dp, palette.glassHighlight.copy(alpha = 0.55f), CircleShape)
-                    .orbCancelGesture(
-                        onDraggingChanged = { cancelDragActive = it },
-                        onCancel = onOrbCancel,
-                    )
                     .clickable(onClick = onOrbClick),
                 contentAlignment = Alignment.Center,
             ) {
