@@ -54,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.idupi.app.data.vehicle.IduCarSignal
 import com.idupi.app.data.vehicle.IduCarSignalBus
+import com.idupi.app.data.vehicle.nav.IduCarRouteSession
 import kotlinx.coroutines.delay
 
 /**
@@ -185,6 +186,8 @@ private fun MapSurface(
     var point by remember { mutableStateOf<IduCarMiniMapPoint?>(null) }
     var headingDeg by remember { mutableStateOf<Float?>(null) }
     var positionedOnce by remember { mutableStateOf(false) }
+    // R7c: the own route from "llévame a X", drawn GTA style once it arrives.
+    val activeRoute by IduCarRouteSession.active.collectAsState()
 
     // Open the page on the freshest fix the phone already has, so the map never
     // flashes the built-in default city before GPS answers.
@@ -297,6 +300,19 @@ private fun MapSurface(
     LaunchedEffect(webView, pageReady, interactive) {
         if (!pageReady) return@LaunchedEffect
         runCatching { webView.evaluateJavascript(IduCarMiniMapWeb.interactionJs(interactive), null) }
+    }
+
+    LaunchedEffect(webView, pageReady, activeRoute) {
+        if (!pageReady) return@LaunchedEffect
+        val points = activeRoute?.route?.points.orEmpty().map {
+            IduCarMiniMapPoint(it.latitude, it.longitude)
+        }
+        val script = if (points.isNotEmpty()) {
+            IduCarMiniMapWeb.routeJs(points)
+        } else {
+            IduCarMiniMapWeb.clearRouteJs()
+        }
+        runCatching { webView.evaluateJavascript(script, null) }
     }
 
     LaunchedEffect(webView, pageReady, point, headingDeg, interactive) {

@@ -43,6 +43,16 @@ internal object IduCarMiniMapWeb {
     const val LIGHT_BACKGROUND = "#e2e8f0"
     const val DARK_BACKGROUND = "#0b1220"
 
+    /** GTA-style route look; the night colour is the IDUPI accent. */
+    const val ROUTE_DAY_COLOR = "#4F46E5"
+    const val ROUTE_NIGHT_COLOR = "#6366F1"
+    const val ROUTE_DAY_OUTLINE = "#ffffff"
+    const val ROUTE_NIGHT_OUTLINE = "#0b1220"
+    const val ROUTE_WEIGHT = 9
+    const val ROUTE_OUTLINE_WEIGHT = 13
+    /** Leaflet chokes on huge polylines in a WebView; keep the shape cheap. */
+    const val ROUTE_MAX_POINTS = 400
+
     fun buildHtml(nightMode: Boolean, point: IduCarMiniMapPoint?): String {
         val start = if (IduCarMiniMapPolicy.isValidFix(point?.latitude, point?.longitude)) {
             point!!
@@ -58,6 +68,12 @@ internal object IduCarMiniMapWeb {
             .replace("__LIGHT_ATTRIBUTION__", LIGHT_ATTRIBUTION)
             .replace("__LIGHT_BACKGROUND__", LIGHT_BACKGROUND)
             .replace("__DARK_BACKGROUND__", DARK_BACKGROUND)
+            .replace("__ROUTE_DAY_COLOR__", ROUTE_DAY_COLOR)
+            .replace("__ROUTE_NIGHT_COLOR__", ROUTE_NIGHT_COLOR)
+            .replace("__ROUTE_DAY_OUTLINE__", ROUTE_DAY_OUTLINE)
+            .replace("__ROUTE_NIGHT_OUTLINE__", ROUTE_NIGHT_OUTLINE)
+            .replace("__ROUTE_WEIGHT__", ROUTE_WEIGHT.toString())
+            .replace("__ROUTE_OUTLINE_WEIGHT__", ROUTE_OUTLINE_WEIGHT.toString())
             .replace("__LATITUDE__", formatCoordinate(start.latitude))
             .replace("__LONGITUDE__", formatCoordinate(start.longitude))
             .replace("__ZOOM__", IduCarMiniMapPolicy.DEFAULT_ZOOM.toString())
@@ -95,6 +111,48 @@ internal object IduCarMiniMapWeb {
     fun nightJs(nightMode: Boolean): String =
         "if(window.idupiMap){window.idupiMap.setNight($nightMode);}"
 
+    /**
+     * Draws the GTA-style route: an outline under a thick accent line plus the
+     * destination marker. Empty for no points; the page handles the fit.
+     */
+    fun routeJs(points: List<IduCarMiniMapPoint>): String {
+        val simplified = simplifyRoute(points)
+        if (simplified.size < 2) return ""
+        val latlngs = simplified.joinToString(separator = ",") { point ->
+            "[" + formatCoordinate(point.latitude) + "," +
+                formatCoordinate(point.longitude) + "]"
+        }
+        return "if(window.idupiMap){window.idupiMap.setRoute([$latlngs]);}"
+    }
+
+    /** Removes the route and its destination marker from the page. */
+    fun clearRouteJs(): String =
+        "if(window.idupiMap){window.idupiMap.clearRoute();}"
+
+    /**
+     * Keeps every Nth point to bound the polyline, always keeping the first and
+     * the last so the drawn route still starts at the car and ends at the
+     * destination.
+     */
+    fun simplifyRoute(
+        points: List<IduCarMiniMapPoint>,
+        maxPoints: Int = ROUTE_MAX_POINTS,
+    ): List<IduCarMiniMapPoint> {
+        if (points.size <= maxPoints || maxPoints < 2) return points
+        val step = kotlin.math.ceil(
+            (points.size - 1).toDouble() / (maxPoints - 1).toDouble(),
+        ).toInt().coerceAtLeast(1)
+        val result = ArrayList<IduCarMiniMapPoint>(maxPoints)
+        result.add(points.first())
+        var index = step
+        while (index < points.lastIndex) {
+            result.add(points[index])
+            index += step
+        }
+        result.add(points.last())
+        return result
+    }
+
     /** Locale-independent decimal: a comma here would break the JS call. */
     fun formatCoordinate(value: Double): String = String.format(Locale.US, "%.6f", value)
 
@@ -117,6 +175,9 @@ body.night .leaflet-tile-pane { filter:__NIGHT_FILTER__; }
 body.night, body.night #map, body.night .leaflet-container { background:__DARK_BACKGROUND__; }
 .idupi-arrow { width:36px; height:36px; margin:-18px 0 0 -18px; }
 .idupi-arrow svg { width:36px; height:36px; display:block; transform-origin:50% 50%;
+  filter:drop-shadow(0 1px 2px rgba(0,0,0,0.65)); }
+.idupi-dest { width:22px; height:30px; margin:-30px 0 0 -11px; }
+.idupi-dest svg { width:22px; height:30px; display:block;
   filter:drop-shadow(0 1px 2px rgba(0,0,0,0.65)); }
 </style>
 </head>
@@ -168,6 +229,62 @@ body.night, body.night #map, body.night .leaflet-container { background:__DARK_B
   });
   var marker = L.marker(start, { icon: icon, interactive: false, keyboard: false }).addTo(map);
 
+  var destPin = '<svg viewBox="0 0 22 30"><path d="M11 1 C5.5 1 1 5.5 1 11 C1 18 11 29 11 29 C11 29 21 18 21 11 C21 5.5 16.5 1 11 1 Z" ' +
+    'fill="__ROUTE_NIGHT_COLOR__" stroke="__ROUTE_NIGHT_OUTLINE__" stroke-width="1.4"/><circle cx="11" cy="11" r="3.6" fill="#ffffff"/></svg>';
+  var destIcon = L.divIcon({
+    className: 'idupi-dest',
+    html: destPin,
+    iconSize: [22, 30],
+    iconAnchor: [11, 30]
+  });
+  var routeOutline = null;
+  var routeLine = null;
+  var destinationMarker = null;
+
+  function routeColors() {
+    return {
+      line: night ? '__ROUTE_NIGHT_COLOR__' : '__ROUTE_DAY_COLOR__',
+      outline: night ? '__ROUTE_NIGHT_OUTLINE__' : '__ROUTE_DAY_OUTLINE__'
+    };
+  }
+
+  function clearRoute() {
+    if (routeOutline) { map.removeLayer(routeOutline); routeOutline = null; }
+    if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
+    if (destinationMarker) { map.removeLayer(destinationMarker); destinationMarker = null; }
+  }
+
+  function setRoute(latlngs) {
+    clearRoute();
+    if (!latlngs || latlngs.length < 2) { return; }
+    var colors = routeColors();
+    routeOutline = L.polyline(latlngs, {
+      color: colors.outline,
+      weight: __ROUTE_OUTLINE_WEIGHT__,
+      opacity: 0.9,
+      lineCap: 'round',
+      lineJoin: 'round',
+      interactive: false
+    }).addTo(map);
+    routeLine = L.polyline(latlngs, {
+      color: colors.line,
+      weight: __ROUTE_WEIGHT__,
+      opacity: 1,
+      lineCap: 'round',
+      lineJoin: 'round',
+      interactive: false
+    }).addTo(map);
+    destinationMarker = L.marker(latlngs[latlngs.length - 1], {
+      icon: destIcon,
+      interactive: false,
+      keyboard: false
+    }).addTo(map);
+    // Fit once, when the route arrives. Keep that overview zoom for the trip
+    // so following the car shows the big GTA line instead of jumping back in.
+    map.fitBounds(L.latLngBounds(latlngs), { padding: [22, 22], animate: false });
+    zoom = map.getZoom();
+  }
+
   function setInteractive(value) {
     var interactive = !!value;
     map.dragging[interactive ? 'enable' : 'disable']();
@@ -195,13 +312,20 @@ body.night, body.night #map, body.night .leaflet-container { background:__DARK_B
   function setNight(value) {
     night = !!value;
     applyStyle();
+    if (routeOutline && routeLine) {
+      var colors = routeColors();
+      routeOutline.setStyle({ color: colors.outline });
+      routeLine.setStyle({ color: colors.line });
+    }
   }
 
   setInteractive(false);
   window.idupiMap = {
     setPosition: setPosition,
     setInteractive: setInteractive,
-    setNight: setNight
+    setNight: setNight,
+    setRoute: setRoute,
+    clearRoute: clearRoute
   };
 })();
 </script>
