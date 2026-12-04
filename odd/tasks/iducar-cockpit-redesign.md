@@ -547,6 +547,20 @@ works at a glance while driving.
       line) plus the updated `IduCarVoiceRoutePolicyTest`.
     - Checks: 2,907 tests (327 suites, 0 failures, 0 errors, 0 skipped),
       assembleRelease green. Router budget: 4 s.
+- [ ] R9f map focus mode and readable arrows (owner DHU review, 2026-12-04):
+  - Arrows: bigger in the media pill; turn arrows get a longer final leg
+    in the turn direction (reads like "->"), so left and right are told
+    apart at a glance.
+  - Map tap toggles a focus mode instead of opening Waze (no button):
+    the map grows to fill the home area and the 3D car hides behind it;
+    the agent pile collapses to the mic orb floating over the map (tapping
+    the orb shows the full agent pile); the speed pile shrinks toward its
+    nearest edge and turns translucent. A second map tap restores the
+    normal layout. Waze still opens when a route starts.
+  - Auto zoom: when the car starts moving the map zooms in to show the
+    streets; on arrival (or when the route ends) it returns to the normal
+    zoom. The focus map keeps showing the destination and route like the
+    small one.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
