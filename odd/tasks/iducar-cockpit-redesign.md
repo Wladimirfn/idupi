@@ -58,9 +58,9 @@ works at a glance while driving.
 - [x] R1 Paint colour picker: six factory colours, Plata default, persisted in
   IduCarConfig, applied to the paint material at runtime (phone preview and
   projection).
-- [ ] R2 Settings section in the cockpit: steering-wheel button options and
+- [x] R2 Settings section in the cockpit: steering-wheel button options and
   theme (Auto/Claro/Oscuro) move out of the top bar.
-- [ ] R3 Top bar pill:
+- [x] R3 Top bar pill:
   - browser now-playing title plus prev/play/next;
   - temperature and wind for the current location;
   - phone battery and signal.
@@ -69,7 +69,7 @@ works at a glance while driving.
   palette, Tesla-inspired composition of stage, side panel and map.
 - [ ] R5 Driving scene: rear chase view with a scrolling road while moving;
   the turntable while parked; animated transitions.
-- [ ] R6 Mini map (absorbs A8): a live map in the map slot, a precise-location
+- [x] R6 Mini map (absorbs A8): a live map in the map slot, a precise-location
   request on use, view-only while moving, tap to open the full map.
 - [ ] R7 Navigation guidance (owner decision, 2026-12-03: hybrid, Waze
   preferred).
@@ -130,6 +130,22 @@ works at a glance while driving.
     "*paint*".
   - Silver was tuned on the DHU (0.80 base, 0.72 metallic, 0.30 roughness).
   - Checks: 2,520 tests green, release build, DHU screenshot.
+
+- 2026-12-04: R6 merged (39e6f1e).
+  - Leaflet + OSM in a WebView; it follows by setLatLng without reloads.
+  - CARTO dark tiles at night.
+  - "Abrir mapa" opens Waze (the owner's preference).
+  - DHU check: real location, heading arrow.
+- 2026-12-04: R2/R3 merged (31a1f20).
+  - New Ajustes rail tab with the theme and the steering-wheel button.
+  - The top bar is one pill: web now playing with prev/play/next, Open-Meteo
+    temperature and wind, battery and signal.
+  - The merge dropped drivingState, which the mini map needs; re-threaded it.
+  - Checks: 2,560 tests green, release build, DHU screenshots of the home and
+    Ajustes.
+- Open from R6 (deferred):
+  - a preferred nav-app setting in Ajustes;
+  - no offline tiles yet.
 
 ## Parallel plan (owner asked for several workers that do not collide)
 

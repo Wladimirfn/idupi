@@ -1153,6 +1153,7 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     val remote by host.remoteBridge.collectAsState()
     val isLauncher by host.launcherEnabled.collectAsState()
     val isProjected by host.projectedCarDisplay.collectAsState()
+    val driving by host.drivingState.collectAsState()
     val gpsSpeedGranted by host.gpsSpeedPermissionGranted.collectAsState()
     val obd by host.obdState.collectAsState()
     val carNight by host.carNightMode.collectAsState()
@@ -1198,6 +1199,7 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         remoteReplyableKeys = remoteReplyableKeys,
         filteredNoiseCount = activeNoiseCount,
         projectedCarDisplay = isProjected,
+        drivingState = driving,
         signalBus = host.signalBus,
         gpsSpeedPermissionGranted = gpsSpeedGranted,
         obdState = obd.takeIf {

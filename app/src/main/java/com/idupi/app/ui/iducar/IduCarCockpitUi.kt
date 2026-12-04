@@ -201,6 +201,7 @@ internal fun IduCarCockpitScreen(
     remoteReplyableKeys: Set<String>?,
     filteredNoiseCount: Int,
     projectedCarDisplay: Boolean,
+    drivingState: IduCarDrivingState,
     signalBus: IduCarSignalBus,
     gpsSpeedPermissionGranted: Boolean,
     obdState: ObdState?,
@@ -487,7 +488,7 @@ internal fun IduCarCockpitScreen(
                                                 drivingState = drivingState,
                                                 onRequestLocationPermission = onRequestLocationPermission,
                                                 onOpenNavigation = {
-                                                    onOpenNativeNavigation(IduCarNativeNavTarget.GOOGLE_MAPS)
+                                                    onOpenNativeNavigation(IduCarNativeNavTarget.WAZE)
                                                 },
                                             )
                                         },
