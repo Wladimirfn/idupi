@@ -183,6 +183,39 @@ works at a glance while driving.
     asset load) instead of every vsync.
   - Driving: cap the 3D frame rate (about 30 fps). Throttle the idle
     marker and orb pulses and the map updates.
+  - Implemented on feat/iducar-r8-render (worktree r8-render), pending device
+    check:
+    - `IduCarFramePacer` (pure, tested): parked and idle only a 1 fps safety
+      heartbeat; dragging, drag inertia, the parked/driving blend, asset
+      loading/streaming and driving cap at 30 fps; a dirty flag (paint,
+      night mode, speed, debug speed, resize, surface attach, asset ready)
+      always renders the next vsync. The Choreographer stays registered;
+      only `renderer.beginFrame`/`render` and the scene update are skipped.
+    - dt is measured since the last rendered frame (clamped to 0.1 s), so
+      animations do not jump after a skip.
+    - Parked pose: no turntable advance. The default is the driver-side
+      profile: `IduCarDriveScene.parkedCarAngle` = 118.0° for a nose at +Z
+      (298 on the turntable), -62° for a nose at -Z. It is the parked camera
+      azimuth (about 28°) plus 90°, which squares the car's left,
+      driver-side flank (+Z nose, left-hand-drive) to the camera.
+    - Drag: horizontal drag on the model surface turns the car at 0.4°/px
+      plus a short release inertia that stops in about 0.47 s
+      (`IduCarParkedPose`, tested). Taps still work: the detector only wins
+      after horizontal touch slop, so the voice dock and vertical scrolling
+      are untouched. The last angle is remembered in memory per model for
+      the app session.
+    - `model_markers` pulse removed (static halo); `orb_pulse` only runs
+      while LISTENING or THINKING.
+    - Mini map: at most one JS position push per second, and while parked
+      only after a 5 m move; Leaflet zoom/fade/marker animations disabled.
+      R7c route layer untouched. The page had no pulsing marker or other
+      always-running CSS/JS animation, so the push throttle is its whole
+      change.
+    - Debug: `Log.d` under tag `IduCarRender` every 10 s with frames
+      rendered, frames skipped, the window and the current mode (no personal
+      data).
+    - Checks: 2,767 tests green (315 suites, 0 failures, 0 errors,
+      0 skipped), assembleDebug green.
 - [ ] R7f Cancel the PC turn: a server endpoint to cancel a phone agent
   turn, plus a client call from the car cancel and the 90 s expiry.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
@@ -357,4 +390,12 @@ Review the R4 design worker result on the DHU (day and night, wide and compact),
     startCarActivity; the local AI system line has destination examples and
     the parser accepts the extra forms.
   - Checks: 2,742 tests green (313 suites, 0 failures, 0 errors, 0 skipped),
+    assembleDebug green.
+- 2026-12-04: R8 implemented on feat/iducar-r8-render (worktree r8-render),
+  pending device check.
+  - Frame pacer with a parked 1 fps heartbeat and a 30 fps active cap,
+    parked driver-side pose, drag + short inertia, static alert halo,
+    conditional orb pulse, mini map push throttle and Leaflet animations
+    off.
+  - Checks: 2,767 tests green (315 suites, 0 failures, 0 errors, 0 skipped),
     assembleDebug green.
