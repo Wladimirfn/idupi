@@ -75,9 +75,24 @@ internal object CarMediaVoiceIntentParser {
 
 /** In-car actions that used to live in the voice dock's action row (A7). */
 internal sealed interface CarVoiceCommandIntent {
-    data object ToggleRecording : CarVoiceCommandIntent
-    data object ReadAlertsSummary : CarVoiceCommandIntent
-    data object VehicleBriefing : CarVoiceCommandIntent
+
+    /**
+     * R9e: stable wire name shared by the deterministic parser and the AI
+     * intent router, so both paths use the same command vocabulary.
+     */
+    val wireName: String
+
+    data object ToggleRecording : CarVoiceCommandIntent {
+        override val wireName: String = "toggle_recording"
+    }
+
+    data object ReadAlertsSummary : CarVoiceCommandIntent {
+        override val wireName: String = "read_alerts_summary"
+    }
+
+    data object VehicleBriefing : CarVoiceCommandIntent {
+        override val wireName: String = "vehicle_briefing"
+    }
 }
 
 /**

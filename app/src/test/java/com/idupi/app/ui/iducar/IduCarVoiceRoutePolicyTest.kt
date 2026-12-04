@@ -73,14 +73,28 @@ class IduCarVoiceRoutePolicyTest {
     }
 
     @Test
-    fun `log line carries only the decision and elapsed time`() {
-        assertEquals("decision=NAV_ROUTE elapsedMs=1234", IduCarVoiceRoutePolicy.logLine(
-            decision = IduCarVoiceDecision.NAV_ROUTE,
-            elapsedMs = 1234L,
-        ))
-        assertEquals("decision=ASSISTANT elapsedMs=0", IduCarVoiceRoutePolicy.logLine(
-            decision = IduCarVoiceDecision.ASSISTANT,
-            elapsedMs = -5L,
-        ))
+    fun `log line carries the decision, its source and elapsed time`() {
+        assertEquals(
+            "decision=NAV_ROUTE via=ai elapsedMs=1234",
+            IduCarVoiceRoutePolicy.logLine(
+                decision = IduCarVoiceDecision.NAV_ROUTE,
+                elapsedMs = 1234L,
+                source = IduCarVoiceSource.AI,
+            ),
+        )
+        assertEquals(
+            "decision=ASSISTANT via=fallback elapsedMs=0",
+            IduCarVoiceRoutePolicy.logLine(
+                decision = IduCarVoiceDecision.ASSISTANT,
+                elapsedMs = -5L,
+                source = IduCarVoiceSource.FALLBACK,
+            ),
+        )
+    }
+
+    @Test
+    fun `voice sources use the log tokens the owner asked for`() {
+        assertEquals("ai", IduCarVoiceSource.AI.token)
+        assertEquals("fallback", IduCarVoiceSource.FALLBACK.token)
     }
 }
