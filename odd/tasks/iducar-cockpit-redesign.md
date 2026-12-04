@@ -366,6 +366,35 @@ works at a glance while driving.
     player, with redrawn, clearer turn arrows.
   - Places answered HTTP 400 on every call: log Google's error status and
     reason (never the key or the query) to tell a bad key from a bad body.
+  - Implemented the typing and Places-diagnostics halves on
+    feat/iducar-r9c-typing (worktree r9c-typing):
+    - Typing: the dock keyboard button (48 dp, "Escribir al asistente") no
+      longer opens the inline field; it calls the host's new
+      requestTypedPrompt() through IduCarPlatform. Both hosts (IduCarActivity
+      and the projection) launch IduCarTypePromptActivity on the phone's
+      default display with ActivityOptions.setLaunchDisplayId and
+      FLAG_ACTIVITY_NEW_TASK. The activity is exported=false,
+      excludeFromRecents, singleTop and stateAlwaysVisible|adjustResize; it
+      shows a focused single-line field (placeholder "Escribe al asistente"),
+      an "Enviar" button and the Send IME action, hands the trimmed text to
+      IduCarTypedPromptBus (SharedFlow, replay 0, extraBufferCapacity 1) and
+      finishes. The host collects the bus for its whole life and runs
+      submitTypedPrompt -> dispatchAssistantPrompt, the recognized-spoken
+      path. Blank input is ignored; Back and Cancel close. Logs only
+      "typed prompt: phone input opened" and
+      "typed prompt: submitted len=<n>". The phone app uses the same activity,
+      so there is one input UI; only the dock's inline field was removed.
+      IduCarTypedPromptPolicy is unit tested (trim, blank, log line, bus).
+    - Places: a non-2xx response now logs one line
+      "places: http <code> status=<status> reason=<reason|none>" parsed from
+      Google's error JSON; the message, the key and the query are never
+      logged. IduCarPlacesErrorParser is pure and unit tested with the 400
+      API_KEY_INVALID sample, a 403 API_KEY_SERVICE_BLOCKED and a non-JSON
+      body. The body matches the Text Search (New) spec: pageSize 5 (1-20),
+      locationBias circle radius 30,000 m (<= 50,000) and languageCode
+      "es"/regionCode "CL"; no body change was needed.
+    - Checks: 2,830 tests (321 suites, 0 failures, 0 errors, 0 skipped),
+      assembleRelease green. Pending DHU/phone check of the phone keyboard.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
