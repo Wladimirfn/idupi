@@ -491,6 +491,19 @@
             android:label="Conectar cuenta"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- R9c: typed prompt input on the phone. The car display has no
+             practical keyboard, so the voice dock's keyboard button opens this
+             small screen on the phone's default display. It finishes as soon
+             as the text is handed to the cockpit; never exported, never in
+             recents, and the keyboard comes up with the field. -->
+        <activity
+            android:name="com.idupi.app.ui.iducar.IduCarTypePromptActivity"
+            android:exported="false"
+            android:label="Escribir al asistente"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
+
         <activity
             android:name="com.idupi.app.data.phone.bubble.AssistEntryActivity"
             android:exported="true"
