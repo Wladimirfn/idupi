@@ -71,9 +71,19 @@ works at a glance while driving.
   the turntable while parked; animated transitions.
 - [ ] R6 Mini map (absorbs A8): a live map in the map slot, a precise-location
   request on use, view-only while moving, tap to open the full map.
-- [ ] R7 Navigation guidance: the route drawn big on the map, and a rally-style
-  next-turn arrow plus metres on the stage while driving. Open decision: the
-  route source.
+- [ ] R7 Navigation guidance (owner decision, 2026-12-03: hybrid, Waze
+  preferred).
+  - The mini map stays OpenStreetMap.
+  - Guidance comes from Waze or Google Maps, which keep their live traffic.
+    IDUCar reads their navigation notification (next turn, metres, street,
+    ETA) and shows a rally-style arrow plus metres on the stage.
+  - Route line: when the trip starts from IDUCar ("llévame a X"), IDUCar knows
+    the destination. It opens Waze with it (waze:// deep link), geocodes it
+    and draws its own OSM route big on the mini map, GTA style.
+  - Trips started directly in Waze get the arrow and metres only, unless the
+    notification exposes the destination.
+  - First step: capture real Waze and Google Maps navigation notifications on
+    the owner's phone to learn their exact format.
 
 ## Acceptance criteria
 
