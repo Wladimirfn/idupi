@@ -10,6 +10,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -32,17 +34,26 @@ data class IduCarGeocodedPlace(
  * R7e: cities first. The viewbox bias around the car used to win over a city
  * name ("Osorno" resolved to the volcano, "Temuco" to a street near Puerto
  * Montt). A settlement search without the viewbox now runs in parallel with
- * the biased search, and an exact settlement name wins. The parsers and the
- * selection rules are pure so the JVM tests cover them.
+ * the biased search, and an exact settlement name wins.
+ *
+ * R8b: a spoken name can lose a letter ("llévame a punta arena"). A result
+ * that does not carry the query in its name is no longer accepted at once: it
+ * becomes the last resort after a Photon lookup, which tolerates a small edit
+ * distance. The parsers and the selection rules are pure so the JVM tests
+ * cover them.
  */
 internal object IduCarGeocoder {
 
     const val USER_AGENT = "IDUPI-IDUCar/1.0"
 
     private const val ENDPOINT = "https://nominatim.openstreetmap.org/search"
+    private const val PHOTON_ENDPOINT = "https://photon.komoot.io/api/"
+    /** Chile only: west, south, east, north. The same query without it finds Venezuela. */
+    private const val CHILE_BBOX = "-76,-56,-66,-17"
     private const val VIEWBOX_DEGREES = 0.5
     private const val SETTLEMENT_LIMIT = 3
     private const val BIASED_LIMIT = 5
+    private const val PHOTON_LIMIT = 5
     private const val LOG_TAG = "IduCarVoice"
 
     /** Longest first, so "la ciudad de Temuco" loses the whole filler. */
@@ -142,6 +153,28 @@ internal object IduCarGeocoder {
         append(encode(query))
     }
 
+    /**
+     * R8b: Photon tolerates a misspelling, so it runs only when neither
+     * Nominatim source produced a name match. The Chile bbox keeps the result
+     * in the country; [near] biases it around the car when the position is
+     * known. It shares the client (and therefore the timeouts) of Nominatim.
+     */
+    fun photonUrl(query: String, near: IduCarRoutePoint?): String = buildString {
+        append(PHOTON_ENDPOINT)
+        append("?q=")
+        append(encode(query))
+        append("&limit=")
+        append(PHOTON_LIMIT)
+        append("&osm_tag=place&bbox=")
+        append(CHILE_BBOX)
+        if (near != null) {
+            append("&lat=")
+            append(formatCoordinate(near.latitude))
+            append("&lon=")
+            append(formatCoordinate(near.longitude))
+        }
+    }
+
     suspend fun search(query: String, near: IduCarRoutePoint?): IduCarGeocodedPlace? {
         val cleaned = cleanQuery(query)
         if (cleaned.isEmpty()) return logOutcome("none", null)
@@ -150,36 +183,79 @@ internal object IduCarGeocoder {
             coroutineScope {
                 // Nominatim etiquette: the common path is exactly these two
                 // parallel requests. The unbounded retry only runs when the
-                // biased search is empty.
+                // biased search finds no name match, and Photon only runs on a
+                // miss after that.
                 val settlementBatch = async { fetch(settlementUrl(cleaned)) }
                 val biasedBatch = async { fetch(requestUrl(cleaned, near, limit = BIASED_LIMIT)) }
                 val settlements = settlementBatch.await()
                 val biased = biasedBatch.await()
 
-                selectSettlement(settlements.places, cleaned)?.let { place ->
-                    return@coroutineScope logOutcome("settlement", place)
-                }
-                selectBiased(biased.places, cleaned)?.let { place ->
-                    return@coroutineScope logOutcome("biased", place)
-                }
+                chooseNameMatch(settlements.places, biased.places, emptyList(), cleaned)
+                    ?.let { return@coroutineScope logOutcome(it.kind, it.place) }
 
-                var unboundedFailed = false
+                var unbounded = GeocodeBatch(emptyList(), failed = false)
                 if (near != null) {
-                    val unbounded = fetch(requestUrl(cleaned, near = null, limit = BIASED_LIMIT))
-                    unboundedFailed = unbounded.failed
-                    selectBiased(unbounded.places, cleaned)?.let { place ->
-                        return@coroutineScope logOutcome("unbounded", place)
-                    }
+                    unbounded = fetch(requestUrl(cleaned, near = null, limit = BIASED_LIMIT))
+                    chooseNameMatch(settlements.places, biased.places, unbounded.places, cleaned)
+                        ?.let { return@coroutineScope logOutcome(it.kind, it.place) }
                 }
 
-                settlements.places.firstOrNull()?.let { place ->
-                    return@coroutineScope logOutcome("settlement", place)
-                }
+                val photon = fetch(photonUrl(cleaned, near), ::parsePhotonAll)
+                choosePlace(
+                    settlements = settlements.places,
+                    biased = biased.places,
+                    unbounded = unbounded.places,
+                    photon = photon.places,
+                    cleanedQuery = cleaned,
+                )?.let { return@coroutineScope logOutcome(it.kind, it.place) }
 
-                val failed = settlements.failed || biased.failed || unboundedFailed
+                val failed = settlements.failed || biased.failed || unbounded.failed || photon.failed
                 logOutcome(if (failed) "http-error" else "none", null)
             }
         }
+    }
+
+    /** One resolved place and the source that produced it, for the log line. */
+    data class Choice(
+        val place: IduCarGeocodedPlace,
+        val kind: String,
+    )
+
+    /**
+     * The name-match half of [choosePlace]: an exact settlement, then a biased
+     * result whose name contains the query, then an unbounded one. Search
+     * returns here as soon as one of them resolves.
+     */
+    fun chooseNameMatch(
+        settlements: List<IduCarGeocodedPlace>,
+        biased: List<IduCarGeocodedPlace>,
+        unbounded: List<IduCarGeocodedPlace>,
+        cleanedQuery: String,
+    ): Choice? {
+        selectSettlement(settlements, cleanedQuery)?.let { return Choice(it, "settlement") }
+        selectContaining(biased, cleanedQuery)?.let { return Choice(it, "biased") }
+        selectContaining(unbounded, cleanedQuery)?.let { return Choice(it, "unbounded") }
+        return null
+    }
+
+    /**
+     * R8b: the whole fallback order once every source has answered. A fuzzy
+     * Photon match comes before the old first-result fallbacks, so a biased
+     * result that does not carry the query no longer wins immediately.
+     */
+    fun choosePlace(
+        settlements: List<IduCarGeocodedPlace>,
+        biased: List<IduCarGeocodedPlace>,
+        unbounded: List<IduCarGeocodedPlace>,
+        photon: List<IduCarGeocodedPlace>,
+        cleanedQuery: String,
+    ): Choice? {
+        chooseNameMatch(settlements, biased, unbounded, cleanedQuery)?.let { return it }
+        selectPhoton(photon, cleanedQuery)?.let { return Choice(it, "photon") }
+        biased.firstOrNull()?.let { return Choice(it, "biased") }
+        unbounded.firstOrNull()?.let { return Choice(it, "unbounded") }
+        settlements.firstOrNull()?.let { return Choice(it, "settlement") }
+        return null
     }
 
     /** First result whose name equals the cleaned query, ignoring case and accents. */
@@ -192,17 +268,57 @@ internal object IduCarGeocoder {
         return results.firstOrNull { normalizeForCompare(it.label) == wanted }
     }
 
-    /** First result whose name contains the query; otherwise the first result. */
-    fun selectBiased(
+    /** First result whose name contains the query, ignoring case and accents. */
+    fun selectContaining(
         results: List<IduCarGeocodedPlace>,
         cleanedQuery: String,
     ): IduCarGeocodedPlace? {
-        if (results.isEmpty()) return null
         val wanted = normalizeForCompare(cleanedQuery)
-        if (wanted.isNotEmpty()) {
-            results.firstOrNull { normalizeForCompare(it.label).contains(wanted) }?.let { return it }
+        if (wanted.isEmpty()) return null
+        return results.firstOrNull { normalizeForCompare(it.label).contains(wanted) }
+    }
+
+    /**
+     * R8b: a Photon name is accepted when it starts with the cleaned query or
+     * sits within a small edit distance of it. Speech recognition tends to drop
+     * or swap one letter ("punta arena", "temuko"); anything further away is a
+     * different place ("Puerto Octay" for "osorno").
+     */
+    fun photonAccepts(name: String, cleanedQuery: String): Boolean {
+        val wanted = normalizeForCompare(cleanedQuery)
+        if (wanted.isEmpty()) return false
+        val candidate = normalizeForCompare(name)
+        if (candidate.isEmpty()) return false
+        if (candidate.startsWith(wanted)) return true
+        val allowedEdits = if (wanted.length >= 10) 3 else 2
+        return editDistance(candidate, wanted) <= allowedEdits
+    }
+
+    /** First Photon feature accepted by [photonAccepts], in Photon's own order. */
+    fun selectPhoton(
+        results: List<IduCarGeocodedPlace>,
+        cleanedQuery: String,
+    ): IduCarGeocodedPlace? =
+        results.firstOrNull { photonAccepts(it.label, cleanedQuery) }
+
+    /** Levenshtein distance; two rows, no allocations inside the loops. */
+    fun editDistance(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        var previous = IntArray(b.length + 1) { it }
+        var current = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            current[0] = i
+            for (j in 1..b.length) {
+                val substitution = previous[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1
+                current[j] = minOf(current[j - 1] + 1, previous[j] + 1, substitution)
+            }
+            val swap = previous
+            previous = current
+            current = swap
         }
-        return results.first()
+        return previous[b.length]
     }
 
     /** Reads every Nominatim result that carries a usable point and name. */
@@ -227,12 +343,49 @@ internal object IduCarGeocoder {
     /** Reads the first Nominatim result, or null when the answer is empty. */
     fun parse(raw: String): IduCarGeocodedPlace? = parseAll(raw).firstOrNull()
 
+    /**
+     * Reads Photon's GeoJSON: `features[].geometry.coordinates` is
+     * `[lon, lat]` and the label is `properties.name`. Features without a
+     * usable point or name are dropped; one malformed feature never discards
+     * the rest of the answer.
+     */
+    fun parsePhotonAll(raw: String): List<IduCarGeocodedPlace> = runCatching {
+        Json.parseToJsonElement(raw).jsonObject["features"]?.jsonArray.orEmpty().mapNotNull { element ->
+            runCatching { parsePhotonFeature(element) }.getOrNull()
+        }
+    }.getOrDefault(emptyList())
+
+    private fun parsePhotonFeature(element: JsonElement): IduCarGeocodedPlace? {
+        val feature = element.jsonObject
+        val label = feature["properties"]?.jsonObject
+            ?.get("name")?.jsonPrimitive?.contentOrNull
+            ?.trim()
+            .orEmpty()
+        if (label.isEmpty()) return null
+        val coordinates = feature["geometry"]?.jsonObject
+            ?.get("coordinates")?.jsonArray
+            ?: return null
+        val longitude = coordinates.getOrNull(0)?.jsonPrimitive?.content?.toDoubleOrNull()
+            ?: return null
+        val latitude = coordinates.getOrNull(1)?.jsonPrimitive?.content?.toDoubleOrNull()
+            ?: return null
+        if (!latitude.isFinite() || !longitude.isFinite()) return null
+        return IduCarGeocodedPlace(
+            latitude = latitude,
+            longitude = longitude,
+            label = label.take(80),
+        )
+    }
+
     private data class GeocodeBatch(
         val places: List<IduCarGeocodedPlace>,
         val failed: Boolean,
     )
 
-    private fun fetch(url: String): GeocodeBatch = try {
+    private fun fetch(
+        url: String,
+        parse: (String) -> List<IduCarGeocodedPlace> = ::parseAll,
+    ): GeocodeBatch = try {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
@@ -245,7 +398,7 @@ internal object IduCarGeocoder {
                 if (body == null) {
                     GeocodeBatch(emptyList(), failed = true)
                 } else {
-                    GeocodeBatch(parseAll(body), failed = false)
+                    GeocodeBatch(parse(body), failed = false)
                 }
             }
         }
