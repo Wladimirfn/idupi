@@ -115,13 +115,38 @@ internal object IduCarDriveScene {
     }
 
     /**
-     * Turntable angle handed to the pivot. At rest it is the spinning angle
-     * itself (a 360° offset means the same orientation); while easing into the
+     * Turntable angle handed to the pivot. At rest it is the parked angle
+     * itself (or the angle the owner dragged it to); while easing into the
      * driving view it converges to 0, so the car squares up with its back to
-     * the camera.
+     * the camera. With R8 the angle no longer advances on its own: parked, the
+     * car only turns when the owner drags it.
      */
     fun turntableCarAngle(turntableDegrees: Float, easedBlend: Float): Float =
         shortestAngle(turntableDegrees) * (1f - easedBlend.coerceIn(0f, 1f))
+
+    /**
+     * Turntable angle of the parked resting pose: a side profile of the
+     * driver-side flank.
+     *
+     * The parked camera sits at `atan2(eyeX, eyeZ)` around +Z (about 28 degrees
+     * with the studio framing below). A car whose nose points at +Z with +Y up
+     * has its right side at +X (`right = up x forward`), so its left, driver
+     * side is -X for a left-hand-drive car. Turning the car to that azimuth
+     * plus 90 degrees puts the -X flank square to the camera: the chosen R8
+     * side view is about 118 degrees (or 298 on the turntable). A model whose
+     * nose points at -Z gets 180 degrees added, which shows the same physical
+     * flank, about -62 degrees.
+     *
+     * If an imported model is mirrored along X, flip the sign of [forwardSign]
+     * at the call site; everything else stays the same.
+     */
+    fun parkedCarAngle(forwardSign: Float): Float {
+        val parked = parkedFraming(1f, 1f)
+        val cameraAzimuth = Math.toDegrees(atan2(parked.eyeX.toDouble(), parked.eyeZ.toDouble()))
+            .toFloat()
+        val flip = if (forwardSign >= 0f) 0f else 180f
+        return shortestAngle(cameraAzimuth + 90f + flip)
+    }
 
     /**
      * Azimuth of the chase camera: the car must be seen from behind, so it is

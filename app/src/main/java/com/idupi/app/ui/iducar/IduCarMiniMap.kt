@@ -9,6 +9,7 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.net.Uri
 import android.os.Bundle
@@ -186,6 +187,8 @@ private fun MapSurface(
     var point by remember { mutableStateOf<IduCarMiniMapPoint?>(null) }
     var headingDeg by remember { mutableStateOf<Float?>(null) }
     var positionedOnce by remember { mutableStateOf(false) }
+    // R8: last position actually pushed into the page, for the throttle.
+    var lastPush by remember { mutableStateOf<IduCarPositionPush?>(null) }
     // R7c: the own route from "llévame a X", drawn GTA style once it arrives.
     val activeRoute by IduCarRouteSession.active.collectAsState()
 
@@ -318,6 +321,30 @@ private fun MapSurface(
     LaunchedEffect(webView, pageReady, point, headingDeg, interactive) {
         if (!pageReady) return@LaunchedEffect
         val current = point ?: return@LaunchedEffect
+        // R8: at most one JS push per second, and while parked only after a
+        // real 5 m move. A static map must not keep Leaflet redrawing.
+        val nowMs = SystemClock.elapsedRealtime()
+        val previous = lastPush
+        val distance = if (previous == null) {
+            0.0
+        } else {
+            IduCarMiniMapPolicy.distanceMeters(
+                previous.point.latitude,
+                previous.point.longitude,
+                current.latitude,
+                current.longitude,
+            )
+        }
+        if (
+            !IduCarMiniMapPolicy.shouldPushPosition(
+                lastPushElapsedMs = previous?.elapsedMs,
+                nowElapsedMs = nowMs,
+                distanceSinceLastPushM = distance,
+                moving = !interactive,
+            )
+        ) {
+            return@LaunchedEffect
+        }
         // While moving the map follows the car. While parked it recentres only
         // on the first fix, so the owner can pan without being pulled back.
         val recenter = !interactive || !positionedOnce
@@ -330,6 +357,7 @@ private fun MapSurface(
         if (script.isNotEmpty()) {
             runCatching { webView.evaluateJavascript(script, null) }
             positionedOnce = true
+            lastPush = IduCarPositionPush(nowMs, current)
         }
     }
 
@@ -518,5 +546,11 @@ private fun releaseWebView(webView: WebView, released: androidx.compose.runtime.
         webView.destroy()
     }
 }
+
+/** R8: one position already pushed into the Leaflet page, for the throttle. */
+private data class IduCarPositionPush(
+    val elapsedMs: Long,
+    val point: IduCarMiniMapPoint,
+)
 
 private const val TAG = "IduCarMiniMap"

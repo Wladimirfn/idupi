@@ -23,6 +23,15 @@ class IduCarMiniMapWebTest {
     }
 
     @Test
+    fun `the map page runs no zoom or fade animation`() {
+        val html = IduCarMiniMapWeb.buildHtml(nightMode = false, point = null)
+        // R8: a car display must not redraw the tile pane for a transition.
+        assertTrue(html.contains("zoomAnimation: false"))
+        assertTrue(html.contains("fadeAnimation: false"))
+        assertTrue(html.contains("markerZoomAnimation: false"))
+    }
+
+    @Test
     fun `html starts in the requested night mode and default position`() {
         val day = IduCarMiniMapWeb.buildHtml(nightMode = false, point = null)
         val night = IduCarMiniMapWeb.buildHtml(nightMode = true, point = null)

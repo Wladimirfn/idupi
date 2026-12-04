@@ -79,6 +79,25 @@ import com.idupi.app.data.lan.LanAction
 import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.domain.model.InboxImportance
 
+/**
+ * R8: 850 ms breathing scale for the voice orb. Only composed while the
+ * assistant is listening or thinking; at idle the orb is static.
+ */
+@Composable
+private fun rememberOrbPulse(): Float {
+    val transition = rememberInfiniteTransition(label = "orb_pulse")
+    val pulse by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.09f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "orb_scale",
+    )
+    return pulse
+}
+
 @Composable
 internal fun VoiceCoreStage(
     modifier: Modifier,
@@ -99,16 +118,13 @@ internal fun VoiceCoreStage(
     var cancelDragActive by remember { mutableStateOf(false) }
     val cancelHintVisible = cancelDragActive &&
         (voiceState == CockpitVoiceState.THINKING || voiceState == CockpitVoiceState.LISTENING)
-    val pulseTransition = rememberInfiniteTransition(label = "orb_pulse")
-    val pulseScale by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (voiceState == CockpitVoiceState.LISTENING || voiceState == CockpitVoiceState.SPEAKING) 1.09f else 1.02f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "orb_scale",
-    )
+    // R8: the pulse only exists while the assistant is listening or thinking.
+    // An infinite transition left running at idle keeps the whole stage
+    // recomposing every frame, which is exactly the parked idle cost this
+    // task removes.
+    val pulseActive = voiceState == CockpitVoiceState.LISTENING ||
+        voiceState == CockpitVoiceState.THINKING
+    val pulseScale = if (pulseActive) rememberOrbPulse() else 1f
 
     val orbColor = when {
         isRecording -> palette.danger
