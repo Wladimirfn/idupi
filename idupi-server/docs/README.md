@@ -32,7 +32,7 @@ Everything except the loopback-only browser terminal page requires the bearer to
   `lib/system-metrics-routes.mjs`, `lib/os-processes-routes.mjs`,
   `lib/screen-routes.mjs`, `lib/inbox-routes.mjs`, `lib/phone-routes.mjs`,
   `lib/phone-calendar-routes.mjs`, `lib/xiaomi-link-routes.mjs`,
-  `lib/health-routes.mjs`) are mounted after
+  `lib/health-routes.mjs`, `lib/desk-routes.mjs`) are mounted after
   `requireAuth`.
 
 ## API routes
@@ -301,6 +301,10 @@ Source: [`lib/screen-routes.mjs`](../lib/screen-routes.mjs).
 | GET / POST | `/api/v1/screen/clipboard` | Bearer | Read or set the PC clipboard |
 | GET | `/api/v1/screen/audio` | Bearer | Audio capture |
 | GET / POST | `/api/v1/screen/virtual-display` | Bearer | Query or change the virtual display |
+
+`/api/v1/desk/computer/*` (G5a) lets the desk agent see and operate the PC with
+the same Go helper; its routes, safety rules and privacy notes are in
+[`desk.md`](desk.md).
 
 ### Agent chat and activity
 
