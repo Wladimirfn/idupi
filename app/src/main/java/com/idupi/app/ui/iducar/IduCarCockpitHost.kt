@@ -47,7 +47,9 @@ import com.idupi.app.data.vehicle.VehicleGarageProvider
 import com.idupi.app.data.vehicle.obd.ObdRepositoryProvider
 import com.idupi.app.data.vehicle.obd.ObdState
 import com.idupi.app.data.vehicle.VehicleGarageState
+import com.idupi.app.data.vehicle.VehicleLiveSnapshot
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
+import com.idupi.app.data.vehicle.VehicleSpokenStatusPolicy
 import com.idupi.app.data.vehicle.VideoConsent
 import com.idupi.app.data.vehicle.VideoConsentPurpose
 import com.idupi.app.data.vehicle.bridge.BridgeCallResult
@@ -1743,10 +1745,18 @@ internal class IduCarCockpitHost(
 
     fun speakVehicleBriefing() {
         val state = garageRepo.state.value
-        val script = VehicleMaintenancePolicy.buildVehicleSpokenBriefing(
-            vehicle = state.activeVehicle,
-            records = state.records,
-            todayIso = LocalDate.now().toString(),
+        val snapshot = signalBus.snapshot.value
+        val nowMillis = System.currentTimeMillis()
+        val live = VehicleLiveSnapshot(
+            coolantC = snapshot.fresh(IduCarSignal.COOLANT_C, nowMillis)?.value,
+            batteryV = snapshot.fresh(IduCarSignal.VOLTAGE_V, nowMillis)?.value,
+            rpm = snapshot.fresh(IduCarSignal.RPM, nowMillis)?.value,
+            speedKmh = snapshot.fresh(IduCarSignal.SPEED_KMH, nowMillis)?.value,
+        )
+        val script = VehicleSpokenStatusPolicy.build(
+            state = state,
+            today = LocalDate.now(),
+            live = live,
         )
         _statusBanner.value = script
         voice.speak(script)
