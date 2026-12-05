@@ -182,4 +182,60 @@ class TvProtoTest {
         }.toByteArray()
         assertEquals(7, TvRemoteCodec.decode(withUnknown).configure?.code1)
     }
+
+    @Test
+    fun `ime batch edit carries the text and caret fields`() {
+        val raw = TvRemoteCodec.encodeImeText("hola", imeCounter = 3, fieldCounter = 7)
+        val reader = ProtoReader(raw)
+        var imeCounter = -1
+        var fieldCounter = -1
+        var insert = -1
+        var start = -1
+        var end = -1
+        var value: String? = null
+        while (reader.hasMore()) {
+            val tag = reader.nextTag()
+            if (tag ushr 3 != 21) {
+                reader.skip(tag and 7)
+                continue
+            }
+            val batch = ProtoReader(reader.readBytes())
+            while (batch.hasMore()) {
+                val inner = batch.nextTag()
+                when (inner ushr 3) {
+                    1 -> imeCounter = batch.readVarint().toInt()
+                    2 -> fieldCounter = batch.readVarint().toInt()
+                    3 -> {
+                        val edit = ProtoReader(batch.readBytes())
+                        while (edit.hasMore()) {
+                            val field = edit.nextTag()
+                            when (field ushr 3) {
+                                1 -> insert = edit.readVarint().toInt()
+                                2 -> {
+                                    val status = ProtoReader(edit.readBytes())
+                                    while (status.hasMore()) {
+                                        val s = status.nextTag()
+                                        when (s ushr 3) {
+                                            1 -> start = status.readVarint().toInt()
+                                            2 -> end = status.readVarint().toInt()
+                                            3 -> value = status.readString()
+                                            else -> status.skip(s and 7)
+                                        }
+                                    }
+                                }
+                                else -> edit.skip(field and 7)
+                            }
+                        }
+                    }
+                    else -> batch.skip(inner and 7)
+                }
+            }
+        }
+        assertEquals(3, imeCounter)
+        assertEquals(7, fieldCounter)
+        assertEquals(1, insert)
+        assertEquals(4, start)
+        assertEquals(4, end)
+        assertEquals("hola", value)
+    }
 }

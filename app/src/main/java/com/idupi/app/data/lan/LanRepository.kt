@@ -37,6 +37,7 @@ class LanRepository private constructor(
     private val store = LanDeviceStore(appContext)
     private val homeStore = LanHomeStore(appContext)
     private val discovery = LanDiscovery(appContext)
+    private val ouis = OuiVendor.fromAsset(appContext)
     private val careService = LanCareService(appContext, driverFor = { device -> drivers.driverFor(device) })
     private val drivers = LanDriverRegistry(
         listOf(
@@ -66,9 +67,14 @@ class LanRepository private constructor(
         return sorted(refreshed + extras)
     }
 
-    /** Scans the Wi-Fi, merges into the last-known list and returns it. */
+    /**
+     * Scans the Wi-Fi, merges into the last-known list and returns it. Brands
+     * come from the MAC OUI (C3); when discovery has no MAC for a device the
+     * neighbour table supplies one, which also feeds Wake-on-LAN.
+     */
     suspend fun scan(): List<LanDevice> = withContext(Dispatchers.IO) {
-        val found = discovery.discover().map { device ->
+        val arp = LanNeighbours.read()
+        val found = ouis.enrich(discovery.discover(), arp).map { device ->
             val driver = drivers.driverFor(device)
             device.copy(
                 driver = drivers.idFor(device),

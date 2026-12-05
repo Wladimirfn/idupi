@@ -109,6 +109,7 @@ object LanRegistry {
             manufacturer = incoming.manufacturer?.takeIf { it.isNotBlank() }
                 ?: existing.manufacturer,
             model = incoming.model?.takeIf { it.isNotBlank() } ?: existing.model,
+            vendor = incoming.vendor?.takeIf { it.isNotBlank() } ?: existing.vendor,
             driver = incoming.driver ?: existing.driver,
             capabilities = incoming.capabilities.ifEmpty { existing.capabilities },
             paired = existing.paired || incoming.paired,

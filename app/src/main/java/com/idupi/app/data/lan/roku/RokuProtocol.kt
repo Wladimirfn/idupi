@@ -47,6 +47,8 @@ object RokuProtocol {
         LanAction.Right -> "Right"
         LanAction.Ok -> "Select"
         LanAction.Play, LanAction.Pause -> "Play"
+        // ECP's search key (C4) opens the Roku search screen.
+        LanAction.TvSearch -> "Search"
         else -> null
     }
 

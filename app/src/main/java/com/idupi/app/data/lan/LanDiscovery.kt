@@ -42,6 +42,7 @@ import okhttp3.Request
 class LanDiscovery(
     context: Context,
     private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val ouis: OuiVendor = OuiVendor.fromAsset(context),
 ) {
 
     private val appContext = context.applicationContext
@@ -197,12 +198,16 @@ class LanDiscovery(
         val idValue = txt["id"]
         val mac = LanRegistry.macOrNull(idValue)
         val uuid = idValue?.takeIf { mac == null }
+        val ports = listOfNotNull(info.port.takeIf { it > 0 })
+        val vendor = ouis.label(mac)
         val kind = KindInference.infer(
             LanEvidence(
                 name = name,
                 services = setOf(serviceType),
                 txt = txt,
                 model = txt["md"] ?: txt["model"],
+                vendor = vendor,
+                ports = ports,
             )
         )
         return LanDevice(
@@ -212,12 +217,13 @@ class LanDiscovery(
             kind = kind,
             manufacturer = txt["manufacturer"],
             model = txt["md"] ?: txt["model"],
+            vendor = vendor,
             lastSeenMillis = nowMillis(),
             mac = mac,
             uuid = uuid,
             services = listOf(serviceType),
             txt = txt,
-            ports = listOfNotNull(info.port.takeIf { it > 0 }),
+            ports = ports,
         )
     }
 
@@ -289,12 +295,16 @@ class LanDiscovery(
             ?: host
         val deviceType = description?.deviceType ?: response.st
         val udn = description?.udn?.removePrefix("uuid:")?.takeIf { it.isNotBlank() }
+        val ports = listOfNotNull(location.port.takeIf { it > 0 })
+        val vendor = ouis.label(description?.serialNumber?.let(LanRegistry::macOrNull))
         val evidence = LanEvidence(
             name = name,
             services = setOfNotNull(response.st),
             upnpDeviceType = deviceType,
             manufacturer = description?.manufacturer,
             model = description?.modelName,
+            vendor = vendor,
+            ports = ports,
         )
         LanDevice(
             id = LanRegistry.stableId(null, udn, host),
@@ -303,10 +313,12 @@ class LanDiscovery(
             kind = KindInference.infer(evidence),
             manufacturer = description?.manufacturer,
             model = description?.modelName,
+            vendor = vendor,
             lastSeenMillis = nowMillis(),
             uuid = udn,
+            mac = description?.serialNumber?.let(LanRegistry::macOrNull),
             services = listOfNotNull(response.st),
-            ports = listOfNotNull(location.port.takeIf { it > 0 }),
+            ports = ports,
         )
     }.getOrElse {
         if (it is CancellationException) throw it

@@ -18,9 +18,12 @@ object TvKeys {
     const val OK = 23
     const val PLAY_PAUSE = 85
     const val MENU = 82
+
+    /** KEYCODE_SEARCH (C4): opens the TV's search or the voice prompt. */
+    const val SEARCH = 84
 }
 
-/** Features we implement and advertise (IME and VOICE are intentionally off). */
+/** Features we implement and advertise (VOICE is intentionally off). */
 object TvFeatures {
     const val PING = 1
     const val KEY = 2
@@ -30,7 +33,12 @@ object TvFeatures {
     const val VOLUME = 64
     const val APP_LINK = 512
 
-    const val SUPPORTED = PING or KEY or POWER or VOLUME or APP_LINK
+    /**
+     * C4 adds IME: the owner cannot type on the TV with the D-pad, so the phone
+     * keyboard sends text through `remote_ime_batch_edit`. Advertised only when
+     * the TV's own mask offers it (see [negotiate]).
+     */
+    const val SUPPORTED = PING or KEY or IME or POWER or VOLUME or APP_LINK
 
     fun negotiate(tvMask: Int): Int = tvMask and SUPPORTED
 }
@@ -157,6 +165,31 @@ object TvRemoteCodec {
 
     fun encodeAppLink(appLink: String): ByteArray = ProtoWriter().apply {
         message(90) { string(1, appLink) }
+    }.toByteArray()
+
+    /**
+     * `remote_ime_batch_edit` (field 21) inserting [text] at the remote cursor:
+     * one `edit_info` with `insert=1` whose text-field status carries the whole
+     * value, so the TV leaves the caret after the inserted text. Counters come
+     * from the last IME status the TV sent; zero is accepted when it never did.
+     */
+    fun encodeImeText(
+        text: String,
+        imeCounter: Int = 0,
+        fieldCounter: Int = 0,
+    ): ByteArray = ProtoWriter().apply {
+        message(21) {
+            int32(1, imeCounter)
+            int32(2, fieldCounter)
+            message(3) {
+                int32(1, 1)
+                message(2) {
+                    int32(1, text.length)
+                    int32(2, text.length)
+                    string(3, text)
+                }
+            }
+        }
     }.toByteArray()
 
     fun decode(data: ByteArray): RemoteFrame {

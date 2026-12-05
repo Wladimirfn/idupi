@@ -59,6 +59,12 @@ data class LanDevice(
     val kind: LanKind = LanKind.OTHER,
     val manufacturer: String? = null,
     val model: String? = null,
+    /**
+     * Brand resolved from the MAC OUI (C3), or "MAC privada (teléfono o PC)".
+     * Shown when [name] is cryptic, and used by [KindInference]. Null when the
+     * OUI is not in the offline table, so it is skipped silently.
+     */
+    val vendor: String? = null,
     /** Driver id (`lg-webos`), or null when no known driver matches. */
     val driver: String? = null,
     /** True when the driver is written to a public protocol but untested-live. */
@@ -90,4 +96,8 @@ data class LanEvidence(
     val upnpDeviceType: String? = null,
     val manufacturer: String? = null,
     val model: String? = null,
+    /** MAC-OUI brand (C3); a recognizable brand also infers the kind. */
+    val vendor: String? = null,
+    /** Ports discovery already learned, for brand hints like LG's AirPlay. */
+    val ports: List<Int> = emptyList(),
 )

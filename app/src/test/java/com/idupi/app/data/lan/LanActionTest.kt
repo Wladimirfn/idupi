@@ -112,4 +112,17 @@ class LanActionTest {
         assertNull(LanAction.parse("open_url"))
         assertEquals(LanAction.PowerOff, LanAction.parse("power_off", "ignored"))
     }
+
+    @Test
+    fun `parses the tv search and phone-typed text`() {
+        assertEquals(LanAction.TvSearch, LanAction.parse("buscar"))
+        assertEquals(LanAction.TvSearch, LanAction.parse("busca"))
+        assertEquals(LanAction.TvSearch, LanAction.parse("search"))
+        assertEquals(LanAction.SendText("hola mundo"), LanAction.parse("escribe hola mundo"))
+        assertEquals(LanAction.SendText("hola"), LanAction.parse("text", "hola"))
+        assertNull(LanAction.parse("text", ""))
+        assertNull(LanAction.parse("escribe   "))
+        assertEquals("key_search", LanAction.TvSearch.wireName())
+        assertEquals("send_text", LanAction.SendText("x").wireName())
+    }
 }
