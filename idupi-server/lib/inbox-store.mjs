@@ -89,6 +89,9 @@ const MAX_CATEGORY_CHARS = 60;
 const MAX_ERROR_CHARS = 300;
 const MAX_CONFIG_MODEL_CHARS = 200;
 const MAX_RELATED_ITEMS = 5;
+/** B5: bounded VIP names carried as classifier context. */
+const MAX_VIP_CONTEXT_ITEMS = 20;
+const MAX_VIP_CONTEXT_CHARS = 80;
 
 const BIDI_MARKS = /[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 const SPECIAL_SPACES = /[\u00A0\u2007\u202F]/g;
@@ -476,6 +479,15 @@ export function createInboxStore({
         // visible; the group digest timer summarizes it every N minutes.
         const isGroup = input.isGroup === true;
         const digestOnly = input.digestOnly === true;
+        // B5: bounded names of the owner's important people/apps, classifier
+        // context only. Never message text; empty for older clients.
+        const vipContext = Array.isArray(input.vipContext)
+            ? input.vipContext
+                .filter((entry) => typeof entry === "string")
+                .map((entry) => singleLine(entry, MAX_VIP_CONTEXT_CHARS))
+                .filter((entry) => entry.length > 0)
+                .slice(0, MAX_VIP_CONTEXT_ITEMS)
+            : [];
         const normalizedConversation = normalizeConversationName(input.conversation) || String(input.conversation ?? "");
         const item = {
             id: `inb-${randomBytes(6).toString("hex")}`,
@@ -503,6 +515,8 @@ export function createInboxStore({
             // older messages of a stack).
             isGroup,
             supersededBy: null,
+            // B5: names only, used as classifier context for this capture.
+            vipContext,
             event: null,
             eventConflicts: [],
             error: null,

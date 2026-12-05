@@ -169,6 +169,21 @@ test("prompt wraps the message as untrusted data and states the exact JSON contr
     assert.match(prompt, /\nnone$/);
 });
 
+test("prompt includes the VIP names as classifier context and caps them", () => {
+    const prompt = buildInboxPrompt(ITEM, [], { vip: ["Ana", "Banco de Chile"] });
+    assert.match(prompt, /VIP list \(important people and apps\): Ana, Banco de Chile/);
+    assert.match(prompt, /never classify them as promotions/);
+
+    const none = buildInboxPrompt(ITEM, []);
+    assert.match(none, /VIP list \(important people and apps\): none/);
+
+    const many = buildInboxPrompt(ITEM, [], {
+        vip: Array.from({ length: 30 }, (_, index) => `Persona ${index}`),
+    });
+    assert.ok(many.includes("Persona 19"));
+    assert.ok(!many.includes("Persona 20"));
+});
+
 test("prompt shows the phone label with the app id as fallback", () => {
     const labelled = buildInboxPrompt(
         { ...ITEM, app: "org.telegram.messenger", appLabel: "Telegram" },
