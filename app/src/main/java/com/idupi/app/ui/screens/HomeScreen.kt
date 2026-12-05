@@ -32,6 +32,7 @@ import com.idupi.app.data.lan.HomeGroup
 import com.idupi.app.data.lan.LanAction
 import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanKind
+import com.idupi.app.data.lan.LanPending
 import com.idupi.app.data.lan.LanPermissions
 import com.idupi.app.data.lan.canRepeat
 import com.idupi.app.data.lan.care.CareCatalog
@@ -56,6 +57,7 @@ import com.idupi.app.viewmodel.XiaomiSheetState
 import com.idupi.app.ui.theme.AppShapes
 import com.idupi.app.ui.theme.AppSpacing
 import com.idupi.app.ui.theme.AppTypography
+import com.idupi.app.ui.theme.AccentSoft
 import com.idupi.app.ui.theme.PrimaryIndigo
 import com.idupi.app.ui.theme.SlateBg
 import com.idupi.app.ui.theme.SlateBorder
@@ -189,6 +191,12 @@ fun HomeScreen(
                     )
                 }
             } else {
+                if (ui.pending.isNotEmpty()) {
+                    PendingPairingCard(
+                        pending = ui.pending,
+                        onOpen = viewModel::open,
+                    )
+                }
                 HomeDeviceList(
                     groups = ui.groups,
                     cloudOnly = ui.xiaomiCloudOnly,
@@ -230,6 +238,82 @@ private fun HomeDeviceList(
                     cloudOnly = home.device.id in cloudOnly,
                     onOpen = { onOpen(home.device.id) },
                 )
+            }
+        }
+    }
+}
+
+/**
+ * The "N dispositivos para vincular" callout (C1): devices IDUPI already sees
+ * on the Wi-Fi whose driver still needs the owner to tap Vincular. Before this
+ * card they only appeared buried in the rooms list with a "sin vincular" tag.
+ */
+@Composable
+private fun PendingPairingCard(pending: List<HomeDevice>, onOpen: (String) -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = AppSpacing.md),
+        colors = CardDefaults.cardColors(containerColor = AccentSoft),
+        shape = AppShapes.card,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(AppSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.Link,
+                    contentDescription = null,
+                    tint = PrimaryIndigo,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(AppSpacing.sm))
+                Text(
+                    text = LanPending.label(pending.size),
+                    style = AppTypography.titleSmall,
+                    color = TextPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            pending.forEach { home ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AppShapes.button)
+                        .clickable { onOpen(home.device.id) }
+                        .padding(vertical = AppSpacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        lanKindIcon(home.device.kind),
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(AppSpacing.sm))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = home.displayName,
+                            style = AppTypography.bodySmall,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = home.device.ip,
+                            style = AppTypography.bodySmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TextButton(onClick = { onOpen(home.device.id) }) {
+                        Text("Vincular", style = AppTypography.bodySmall, color = PrimaryIndigo)
+                    }
+                }
             }
         }
     }
