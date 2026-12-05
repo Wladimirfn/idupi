@@ -128,6 +128,13 @@ feat/iducar-projection; no push without the owner's request.
   `res/raw/idupi_water_drop.wav` from it (0.385 s, mono 44.1 kHz 16-bit,
   peak -6.1 dBFS); the synthetic generator was removed.
   IduPiWaterDropSoundTest 4/4 green. Pending: hear it in the 2.42 build.
+- 2026-12-05 A1+A3 (work-3, run IDU-20261205144719-work-3-j2bi): commits
+  5131a82 (Ajustes → "Servidor del PC" with copyable start/restart commands,
+  checked against start-server.ps1 params) and 6558d6a (IduCarPalettePolicy:
+  "Igual que IDUPI" default keeps the indigo/obsidian look, presets per
+  IDUCar, WCAG AA text clamp, live repaint). Orchestrator check: 3089 tests,
+  0 failures in the worktree; merged as b67cfc0. Boxes stay open until the
+  owner sees them on 2.42.
 
 ## Next step
 
