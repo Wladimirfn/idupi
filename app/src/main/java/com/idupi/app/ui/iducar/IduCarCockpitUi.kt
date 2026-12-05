@@ -108,6 +108,7 @@ import androidx.compose.ui.unit.sp
 import com.idupi.app.data.car.CarAlertGroup
 import com.idupi.app.data.lan.LanAction
 import com.idupi.app.data.lan.LanDevice
+import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.vehicle.CarQuickApp
 import com.idupi.app.data.vehicle.CarWebApp
 import com.idupi.app.data.vehicle.IduCarBubbleEdge
@@ -125,6 +126,7 @@ import com.idupi.app.data.vehicle.VideoConsent
 import com.idupi.app.data.vehicle.VideoConsentPurpose
 import com.idupi.app.data.vehicle.VehicleGarageState
 import com.idupi.app.data.vehicle.VehicleProfile
+import com.idupi.app.domain.model.ThemeSettings
 import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.util.Date
@@ -331,8 +333,17 @@ internal fun IduCarCockpitScreen(
     onRunLanAction: (LanDevice, LanAction) -> Unit,
     onExit: () -> Unit,
 ) {
-    val palette = remember(nightMode) {
-        cockpitPalette(nightMode)
+    // A3: the cockpit follows IDUPI's palette (or a preset picked for IDUCar)
+    // and updates live: the settings flow emits on every theme change, so the
+    // phone cockpit and the projected car screen repaint together.
+    val idupiTheme by SettingsProvider.repository.themeSettings
+        .collectAsState(initial = ThemeSettings())
+    val palette = remember(nightMode, idupiTheme, garage.iduCarConfig.paletteChoice) {
+        IduCarPalettePolicy.resolve(
+            choice = garage.iduCarConfig.paletteChoice,
+            idupiTheme = idupiTheme,
+            nightMode = nightMode,
+        )
     }
     val vehicle = garage.activeVehicle
     val todayIso = remember { LocalDate.now().toString() }

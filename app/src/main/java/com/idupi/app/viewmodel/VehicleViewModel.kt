@@ -11,8 +11,9 @@ import androidx.lifecycle.viewModelScope
 import com.idupi.app.IduPiApp
 import com.idupi.app.data.vehicle.CarQuickApp
 import com.idupi.app.data.vehicle.IduCarBridgeRole
-import com.idupi.app.data.vehicle.IduCarPaint
 import com.idupi.app.data.vehicle.IduCarLauncherManager
+import com.idupi.app.data.vehicle.IduCarPaint
+import com.idupi.app.data.vehicle.IduCarPaletteChoice
 import com.idupi.app.data.vehicle.MaintenanceCategory
 import com.idupi.app.data.vehicle.VehicleGarageProvider
 import com.idupi.app.data.vehicle.VehicleGarageRepository
@@ -215,6 +216,11 @@ class VehicleViewModel(
 
     fun setCarPaint(paint: IduCarPaint) {
         viewModelScope.launch { repository.setCarPaint(paint) }
+    }
+
+    /** A3: which palette paints the IDUCar cockpit (IDUPI's or a preset). */
+    fun setPaletteChoice(choice: IduCarPaletteChoice) {
+        viewModelScope.launch { repository.setPaletteChoice(choice) }
     }
 
     fun setLauncherMode(context: Context, enabled: Boolean) {

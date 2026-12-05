@@ -557,6 +557,8 @@ fun VehicleScreen(
                     },
                     carPaint = state.iduCarConfig.carPaint,
                     onCarPaintChange = viewModel::setCarPaint,
+                    paletteChoice = state.iduCarConfig.paletteChoice,
+                    onPaletteChoiceChange = viewModel::setPaletteChoice,
                 )
             }
 
