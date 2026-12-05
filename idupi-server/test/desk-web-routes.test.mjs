@@ -217,6 +217,43 @@ test("the stylesheet keeps the transparent shell, glass and reduced-motion fallb
     assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
 
+test("the native in-shell mode removes only the duplicate outer frame", async (t) => {
+    const base = await startServer(t);
+    const css = await (await fetch(base + "/desk/app.css")).text();
+    const block = (selector) => {
+        const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const match = css.match(new RegExp(escaped + "\\s*\\{([^}]*)\\}", "s"));
+        assert.ok(match, `missing ${selector}`);
+        return match[1];
+    };
+
+    assert.match(css, /html\.in-shell\s*\{[^}]*background:\s*transparent/s);
+    const body = block("html.in-shell body");
+    assert.match(body, /padding:\s*0;/);
+    const app = block("html.in-shell .app");
+    for (const declaration of [
+        /max-width:\s*none;/,
+        /margin:\s*0;/,
+        /border:\s*0;/,
+        /border-radius:\s*0;/,
+        /box-shadow:\s*none;/,
+        /backdrop-filter:\s*none;/,
+        /-webkit-backdrop-filter:\s*none;/,
+    ]) {
+        assert.match(app, declaration);
+    }
+    for (const surface of [body, app]) {
+        for (const match of surface.matchAll(/rgba\(.*?,\s*(0?\.\d+)\s*\)/g)) {
+            assert.ok(Number(match[1]) <= 0.35, `outer tint is too opaque: ${match[0]}`);
+        }
+    }
+    assert.match(block("html.in-shell .ambient"), /display:\s*none;/);
+    assert.match(css, /html,\s*\n\s*body\s*\{[^}]*background:\s*transparent/);
+    assert.match(css, /padding:\s*8px;/);
+    assert.match(css, /border-radius:\s*22px;/);
+    assert.match(css, /-webkit-app-region:\s*drag/);
+});
+
 test("/desk redirects to /desk/", async (t) => {
     const base = await startServer(t);
     const res = await fetch(base + "/desk", { redirect: "manual" });
