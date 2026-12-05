@@ -66,7 +66,8 @@ class BubbleProjectFlowTest {
         assertTrue(fake.startedPhoneTurns.isEmpty())
         val prompt = controller.state.value.projectPrompt!!
         assertEquals(ProjectOpenStep.AGENT, prompt.step)
-        assertEquals(listOf("Claude Code", "OpenCode"), prompt.options)
+        // The remembered default (OpenCode) leads the one-tap list.
+        assertEquals(listOf("OpenCode", "Claude Code"), prompt.options)
     }
 
     @Test
@@ -89,7 +90,7 @@ class BubbleProjectFlowTest {
 
         controller.send("sigamos con IDUPI")
         advanceUntilIdle()
-        controller.chooseAgent(0) // Claude Code
+        controller.chooseAgent(1) // Claude Code (the default, OpenCode, is first)
         controller.chooseTarget(1) // PC
         advanceUntilIdle()
 
@@ -111,7 +112,7 @@ class BubbleProjectFlowTest {
 
         controller.send("abre el proyecto optico")
         advanceUntilIdle()
-        controller.chooseAgent(1) // OpenCode
+        controller.chooseAgent(0) // OpenCode is the remembered default
         controller.chooseTarget(0) // Teléfono
         advanceUntilIdle()
 

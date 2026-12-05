@@ -53,7 +53,7 @@ object ProjectOpenFlow {
     const val TITLE_AGENT = "¿Con qué agente?"
     const val TITLE_TARGET = "¿Dónde lo abro?"
     const val HINT_PROJECT = "Elige uno o dime el nombre."
-    const val HINT_AGENT = "Puedes decir el nombre o el número."
+    const val HINT_AGENT = "El primero es el predeterminado; di el nombre o el número."
     const val HINT_TARGET = "Puedes decir «en el PC», «en el teléfono» o «en los dos»."
     const val HINT_NO_AGENTS =
         "No hay agentes disponibles en la PC. Instala uno y toca «Volver a detectar»."
@@ -191,7 +191,9 @@ object ProjectOpenFlow {
                 step = ProjectOpenStep.PROJECT,
                 title = TITLE_PROJECT,
                 hint = hint,
-                projects = candidates,
+                // Most recently used first: the PC exposes no activity
+                // timestamp, so the active project leads the list.
+                projects = candidates.sortedByDescending { it.isActive },
                 // The agent step is built from these once a project is picked.
                 agents = TerminalAgentPicker.detected(agents),
                 target = target,
@@ -208,12 +210,19 @@ object ProjectOpenFlow {
         val available = TerminalAgentPicker.detected(agents)
         val selected = explicitAgent(agentQuery, available)
             ?: TerminalAgentPicker.resolve(preferences, project.id, agents)
+        // The remembered/default agent leads the list, so "one tap" on the
+        // first option opens the project with the same agent as last time.
+        val ordered = if (selected != null) {
+            available.sortedByDescending { it.id == selected }
+        } else {
+            available
+        }
         return ProjectOpenDecision(
             ProjectOpenState(
                 step = ProjectOpenStep.AGENT,
                 title = TITLE_AGENT,
                 hint = if (available.isEmpty()) HINT_NO_AGENTS else HINT_AGENT,
-                agents = available,
+                agents = ordered,
                 selectedProject = project,
                 selectedAgentId = selected,
                 target = target,

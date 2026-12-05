@@ -108,7 +108,7 @@ class ProjectOpenFlowTest {
             projects, agents, preferences, query = "idupi", agentQuery = null,
             target = null, lastTarget = null,
         )
-        val agent = ProjectOpenFlow.chooseAgent(start.state!!, 1)
+        val agent = ProjectOpenFlow.chooseAgent(start.state!!, 0)
         val action = ProjectOpenFlow.chooseTarget(agent.state!!, ProjectTarget.PC)
         assertTrue(action.state!!.busy)
         val create = action.actions.single() as ProjectOpenAction.CreateTerminal
