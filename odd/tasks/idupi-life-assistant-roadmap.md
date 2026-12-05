@@ -156,6 +156,15 @@ feat/iducar-projection; no push without the owner's request.
   files) → fixed in ea07d31; server 1263 tests, 1262 pass, 1 skipped.
   APK pushed to /sdcard/Download/IDUPI-2.42.apk (verified with ls);
   server restarted via WMI after /api/v1/pty showed no terminals.
+- 2026-12-05 batch 2 started at the owner's request ("ve avanzando con lo
+  demás; al final reordenamos y corregimos bugs"): owner bug list from 2.42
+  is collected for a final fix pass. Dispatched from 7ed8a9d:
+  work-1 E1 finance (IDU-20261205180126-work-1-498l, feat/idupi-e-finance),
+  work-3 D1+D2 health (IDU-20261205180129-work-3-zj9p, feat/idupi-d-health),
+  work-2 G1 project terminal (IDU-20261205180133-work-2-dxiq,
+  feat/idupi-g1-project-terminal; small scope because of its 100-turn cap).
+  Next wave: G2, G3, F1, H1; F2 targets the separate idu-pi repo; G4 waits
+  for the owner's clarification.
 
 ## Next step
 
