@@ -97,22 +97,55 @@ page that reads the fragment keeps working unchanged.
   counted as a notification when its event name, or the payload's
   `type`/`kind`/`event`, contains `notification` (or the name is
   `inbox`/`inbox_item`). A numeric `unread`/`unreadCount` field, when present,
-  sets the badge count instead of incrementing it.
+  sets the badge count instead of incrementing it. The liquid also reads
+  `turn`/`turn_finished` (`turn.status`), `approval` (`id`) and
+  `approval_resolved` (`id`), and `trust` (`trust.enabled`). The `computer`
+  event (`{active, turnId}`) and the `snapshot` event's `computer.active`
+  drive the sky-blue controlling ring and the tray tooltip.
+- `GET /api/v1/desk/approvals` — `{approvals:[{id,…}]}`; read once per stream
+  (re)connect so a shell restart starts with the real pending set.
+- `GET /api/v1/desk/trust` — `{trust:{enabled,…}}`; read on the same occasion.
 
 ## Behaviour
 
 - **Bubble** — layered popup (`UpdateLayeredWindow`), per-pixel alpha, soft
-  shadow, indigo `#6366F1` ring on obsidian (`#1B253A`→`#090D16`), the water
-  drop in `#A5B4FC`. Always on top, no taskbar entry, never steals focus.
-  While the desk agent controls the PC (server SSE event `computer` with
-  `{active}`) the ring turns sky blue `#38BDF8` and the tray tooltip says
-  “controlando la PC”.
-  - left click → toggle the panel; drag → move, the position is saved;
+  shadow, and a living glass orb: a translucent indigo-glass vessel holding
+  water with a back wave, a gradient front body, a bottom caustic, three rising
+  micro-bubbles, a luminous meniscus, a dome specular and a rim gradient. It is
+  a Go port of the phone's `BubbleLiquidFill` / `BubbleLiquidPhysics`, so the
+  desk orb and the phone bubble share the same liquid. Always on top, no
+  taskbar entry, never steals focus. While the desk agent controls the PC
+  (server SSE event `computer` with `{active}`) the ring turns sky blue
+  `#38BDF8` and the tray tooltip says “controlando la PC”.
+  - left click → toggle the panel; drag → move (with liquid inertia), the
+    position is saved;
   - right click → the tray menu;
-  - files dropped on it → uploaded to the attachments endpoint, with an amber
-    ring while uploading, green/red flash after, and a balloon with counts only;
+  - files dropped on it → a splash, then uploaded to the attachments endpoint,
+    with an amber ring while uploading, green/red flash after, and a balloon
+    with counts only;
   - red badge with the unread count (`1..99`); the status dot turns amber when
     the server is unreachable and red when the token is rejected.
+
+  | State | Look |
+  | --- | --- |
+  | ready | calm fill (0.47), 4.2 s breathing, indigo `#6366F1` ring |
+  | working (a desk turn runs) | fuller fill (0.59), faster waves, `#818CF8` ring |
+  | needs you (pending approval) | amber `#F59E0B` ring, badge, arrival splash |
+  | controlling the PC (agent drives the mouse) | sky blue `#38BDF8` ring and wider rim, working-like waves (outranks needs-you, only unavailable outranks it) |
+  | unavailable (offline/unauthorized) | drained (0.18), dim ring, no dome glow, no breathing |
+  | trust mode on | small amber bolt so the owner sees approvals are off |
+
+  Opening the panel drains the water (`drain`), closing it absorbs it back with
+  a soft ripple; an incoming approval, a file drop and a drag each splash or
+  slosh the surface.
+
+- **Animation budget** — one goroutine steps the physics with the real elapsed
+  time and rasterises away from the window thread, posting one redraw at a time
+  (atomic pending flag) and double-buffering the frame. It runs at ~30 fps while
+  the water moves, drops to ~10 fps when idle and calm, and stops rendering
+  while the window is hidden. `go test -bench BenchmarkRenderFrame` reports the
+  per-frame cost; on a Ryzen 5 5600X it is ~0.26 ms at the 150 px bubble, which
+  is ~0.8 % of a core at 30 fps and ~0.26 % at the idle cadence.
 - **Panel** — WebView2 window (`IDUPI Desk`), tool-window (no taskbar/Alt-Tab),
   minimum 380×520 logical px, position/size remembered. The close button hides
   it (WebView2 stays warm) instead of destroying it.
@@ -147,9 +180,12 @@ replies, file names, or notification content. Balloons report counts only.
 | --- | --- |
 | `main.go` | wiring, single instance, message loop, console hiding |
 | `config.go` | flags/env/token resolution, navigation URL, URL redaction |
-| `app.go` | shared state, badge/status, probe and SSE watchers, uploads |
+| `app.go` | shared state, badge/status/liquid state, probe and SSE watchers, uploads |
 | `bubble_windows.go` | layered bubble window, drag/click, drop target |
-| `sprite.go` | pure-Go bubble/tray raster (testable, previewable) |
+| `animation.go` | frame driver: physics step, off-thread raster, one redraw at a time |
+| `liquid.go` | pure liquid physics ported from the phone (`step`, `splash`, `drain`, `absorb`) |
+| `signals.go` | turn/approval/trust signal parsing and the two read endpoints |
+| `sprite.go` | pure-Go glass orb raster (static layer cache + per-frame water) |
 | `tray_windows.go` | tray icon, menu, global hotkey |
 | `panel.go` | WebView2 panel, runtime check, offline page, init script |
 | `win32.go` | Win32 bindings and helpers |
@@ -165,16 +201,23 @@ replies, file names, or notification content. Balloons report counts only.
 ```powershell
 go vet ./...
 go test ./...
+go test -bench . -run '^$' ./...
 go build -o idupi-desk.exe .
 ```
 
-Tests cover the pure parts: hotkey parsing, state persistence (including
-legacy/partial JSON), rectangle clamping, the sprite raster (alpha, ring, badge,
-premultiply, the controlling ring), SSE parsing plus notification and computer
-classification, the panic-stop HTTP request, the attachment multipart upload,
-token/config precedence and reachability. Set
-`IDUPI_SPRITE_PREVIEW=<dir>` when running `go test` to dump PNG previews of the
-bubble states.
+Tests cover the pure parts: liquid physics (phases, splash, spring settle, fill
+glide, drain/absorb), the live sprite (alpha, ring per state including the
+controlling ring, water level, badge, status dot, trust bolt, unpremultiply),
+the animation cadence, the signal classifier and its HTTP client, hotkey
+parsing, state persistence (including legacy/partial JSON), rectangle clamping,
+SSE parsing plus notification and computer classification, the panic-stop HTTP
+request, the attachment multipart upload, token/config precedence and
+reachability. Set `IDUPI_SPRITE_PREVIEW=<dir>` when running `go test` to dump
+three PNG frames per bubble state.
+
+The benchmark `BenchmarkRenderFrame` is the CPU budget check: it rasterises one
+150 px frame with the water in motion. At 30 fps, `ns/op / 33333333` is the
+fraction of one core the animation uses.
 
 ## Not done here
 
@@ -182,4 +225,6 @@ bubble states.
   it to logon is a deliberate owner decision (see
   `scripts/install-autostart.ps1` for the server and extend it yourself if you
   want the shell there too).
-- No voice input, no phone bubble replacement (out of scope for G4b).
+- No voice input. The desk orb now mirrors the phone bubble's glass and liquid
+  (G4c); the phone-specific behaviours (voice, notices panel, swipe rows) stay
+  on the phone.

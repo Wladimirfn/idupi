@@ -4,8 +4,15 @@ import "math"
 
 // The floating bubble is drawn here, in pure Go, straight into a 32-bit BGRA
 // buffer that the Win32 layer uploads with UpdateLayeredWindow. Keeping the
-// rasteriser free of Win32 imports makes the identity (the IDUPI water drop on
-// obsidian) unit-testable and previewable without a screen.
+// rasteriser free of Win32 imports makes the glass orb unit-testable and
+// previewable without a screen (see IDUPI_SPRITE_PREVIEW).
+//
+// The look is a Go port of the phone's collapsed bubble (source of truth:
+// app/src/main/java/com/idupi/app/data/phone/bubble/BubbleLiquidFill.kt and
+// BubbleGlassStyle.kt): a translucent glass vessel holding water with a back
+// wave, a gradient front body, a bottom caustic, three rising micro-bubbles, a
+// luminous meniscus, a dome specular and a rim gradient. Static layers are built
+// once per state and breathing step; only the water is composited per frame.
 //
 // Palette values mirror app/src/main/java/com/idupi/app/ui/theme/Color.kt:
 // obsidian backgrounds, indigo primary, the status inks.
@@ -27,11 +34,11 @@ var (
 	colObsidianTop    = rgb(0x1B253A) // surfaceElevated
 	colObsidianBottom = rgb(0x090D16) // bg
 	colIndigo         = rgb(0x6366F1) // primary
-	colIndigoLight    = rgb(0x818CF8)
-	colDrop           = rgb(0xA5B4FC)
+	colIndigoLight    = rgb(0x818CF8) // secondary
 	colWhite          = rgb(0xF8FAFC)
-	colAmber          = rgb(0xF59E0B) // statusWorking
-	colRed            = rgb(0xF43F5E) // statusError
+	colPureWhite      = rgb(0xFFFFFF) // Color.WHITE, used by the glass specular
+	colAmber          = rgb(0xF59E0B) // statusWorking / warnings
+	colRed            = rgb(0xF43F5E) // statusError / badge
 	colGreen          = rgb(0x22C55E) // statusConnected
 	colShadow         = rgb(0x020617)
 	colControl        = rgb(0x38BDF8) // the agent is driving the PC
@@ -58,230 +65,749 @@ const (
 	flashError
 )
 
+// bubbleState is what the water is reacting to: the agent working, driving the
+// PC, a pending approval, or the server being out of reach.
+type bubbleState int
+
+const (
+	bubbleReady bubbleState = iota
+	bubbleWorking
+	bubbleNeedsYou
+	bubbleControlling
+	bubbleUnavailable
+)
+
 type bubbleOptions struct {
-	Hover       bool
-	Unread      int
-	Status      serverState
-	Flash       bubbleFlash
-	Shadow      bool
-	Controlling bool
+	Hover  bool
+	Unread int
+	Status serverState
+	Flash  bubbleFlash
+	Shadow bool
+	State  bubbleState
+	Trust  bool
 }
 
-// renderBubble returns size*size pixels in BGRA order with straight (not
-// premultiplied) alpha. The caller premultiplies before UpdateLayeredWindow.
-func renderBubble(size int, opts bubbleOptions) []byte {
+// Geometry, as fractions of the sprite size. The orb leaves a margin for the
+// shadow and the badge, exactly like the desktop sprite it replaces.
+const (
+	bubbleRadiusFactor = 0.445
+	bubbleShadowFactor = 0.045
+
+	// The phone breathes the orb between 0.97 and 1.0 of its size. The desktop
+	// caches one static layer per quantised step instead of rescaling per frame.
+	breathSteps = 12
+	breathMin   = 0.97
+)
+
+// liquidPalette holds the derived glass colours. Alphas come from
+// BubbleLiquidFill's dark-theme branch, which is the desk shell's palette.
+type liquidPalette struct {
+	glassBody    rgba
+	backWave     rgba
+	frontSurface rgba
+	frontDeep    rgba
+	meniscus     rgba
+	caustic      rgba
+	domeTop      rgba
+	microBubble  rgba
+}
+
+func newLiquidPalette(glow float64) liquidPalette {
+	return liquidPalette{
+		// bg blended 18% towards primary at a glassy alpha, so the desktop shows through.
+		glassBody:    withAlpha(mix(colObsidianBottom, colIndigo, 0.18), 108.0/255),
+		backWave:     withAlpha(mix(colIndigoLight, colIndigo, 0.55), 66.0/255),
+		frontSurface: withAlpha(mix(colIndigo, colPureWhite, 0.16), 96.0/255),
+		frontDeep:    withAlpha(mix(colIndigo, colIndigoLight, 0.35), 142.0/255),
+		meniscus:     withAlpha(mix(colPureWhite, colIndigo, 0.24), 166.0/255),
+		caustic:      withAlpha(mix(colPureWhite, colIndigo, 0.52), 56.0/255),
+		domeTop:      withAlpha(colPureWhite, 68.0/255*glow),
+		microBubble:  withAlpha(mix(colPureWhite, colIndigo, 0.25), 74.0/255),
+	}
+}
+
+// bubbleBase is the cached static part of one breathing step: the glass body
+// under the water, and the dome/rim/badge/status over it.
+type bubbleBase struct {
+	radius float64
+	clipR  float64
+	under  []byte // straight-alpha BGRA
+	over   []byte // straight-alpha BGRA
+	// caustic holds the pooled bottom light's alpha (0..255) per pixel; the
+	// frame scales it by ripple energy before blending.
+	caustic   []uint8
+	colTop    []float64
+	colBottom []float64
+}
+
+type bubbleRenderer struct {
+	size      int
+	opts      bubbleOptions
+	fs        float64
+	cx, cy    float64
+	ringWidth float64
+	pal       liquidPalette
+	ring      rgba
+	rowsFront []premulColor
+	bases     [breathSteps]*bubbleBase
+	// work is the reusable premultiplied float frame. Keeping it in float and
+	// premultiplied removes every per-blend byte conversion and division.
+	work []float32
+}
+
+// premulColor is a premultiplied (rgb*a) straight-alpha colour in float.
+type premulColor struct {
+	r, g, b, a float32
+}
+
+func premul(c rgba) premulColor {
+	return premulColor{
+		r: float32(c.r * c.a),
+		g: float32(c.g * c.a),
+		b: float32(c.b * c.a),
+		a: float32(c.a),
+	}
+}
+
+func premulOf(c rgba, alpha float64) premulColor {
+	return premulColor{
+		r: float32(c.r * alpha),
+		g: float32(c.g * alpha),
+		b: float32(c.b * alpha),
+		a: float32(alpha),
+	}
+}
+
+func newBubbleRenderer(size int, opts bubbleOptions) *bubbleRenderer {
 	if size < 8 {
 		size = 8
 	}
 	fs := float64(size)
-	cx, cy := fs/2, fs/2
-	radius := fs * 0.445
-	ringWidth := fs*0.013 + 1
+	glow := 1.0
+	if opts.State == bubbleUnavailable {
+		// No glow while the server is out of reach.
+		glow = 0.15
+	}
+	r := &bubbleRenderer{
+		size:      size,
+		opts:      opts,
+		fs:        fs,
+		cx:        fs / 2,
+		cy:        fs / 2,
+		ringWidth: fs*0.013 + 1,
+		pal:       newLiquidPalette(glow),
+		ring:      ringColorFor(opts),
+	}
 	if opts.Hover {
-		ringWidth = fs*0.02 + 1
+		r.ringWidth = fs*0.02 + 1
 	}
-
-	ringColor := colIndigo
-	switch opts.Flash {
-	case flashUploading:
-		ringColor = colAmber
-	case flashSuccess:
-		ringColor = colGreen
-	case flashError:
-		ringColor = colRed
-	}
-	if opts.Controlling && opts.Flash == flashNone {
+	if opts.State == bubbleControlling {
 		// A distinct ring while the agent drives the PC: visible at a glance,
 		// and the tray tooltip says it in words too.
-		ringColor = colControl
-		ringWidth += fs * 0.005
+		r.ringWidth += fs * 0.005
 	}
-	if opts.Hover && opts.Flash == flashNone && !opts.Controlling {
-		ringColor = colIndigoLight
+	r.rowsFront = make([]premulColor, size)
+	for y := 0; y < size; y++ {
+		t := clamp01((float64(y) - fs*0.34) / (fs - fs*0.34))
+		r.rowsFront[y] = premul(mix(r.pal.frontSurface, r.pal.frontDeep, t))
 	}
+	return r
+}
 
-	// The water drop: a filled circle plus the tangent triangle that forms the
-	// tip. Values are fractions of the bubble size.
-	dropCY := fs * 0.545
-	dropR := fs * 0.168
-	apexY := fs * 0.215
-	dropApex := point{cx, apexY}
-	tip1, tip2 := tangentPoints(dropApex, point{cx, dropCY}, dropR)
+// ringColorFor picks the ring ink: transients first, then the agent state.
+// A lost server outranks everything; the agent driving the PC outranks the
+// softer signals, because the owner must notice it at a glance.
+func ringColorFor(opts bubbleOptions) rgba {
+	switch opts.Flash {
+	case flashUploading:
+		return colAmber
+	case flashSuccess:
+		return colGreen
+	case flashError:
+		return colRed
+	}
+	switch opts.State {
+	case bubbleUnavailable:
+		return withAlpha(colIndigo, 0.45)
+	case bubbleControlling:
+		return colControl
+	case bubbleNeedsYou:
+		return colAmber
+	case bubbleWorking:
+		return colIndigoLight
+	}
+	if opts.Hover {
+		return colIndigoLight
+	}
+	return colIndigo
+}
 
-	badgeR := fs * 0.150
-	badgeInnerR := badgeR - math.Max(1.5, fs*0.02)
-	badgeCX, badgeCY := fs*0.775, fs*0.225
-	dotR := fs * 0.055
-	dotCX, dotCY := fs*0.775, fs*0.775
+// fillTargetForState is the resting water height for a state, before the
+// panel's drain/absorb overrides it.
+func fillTargetForState(state bubbleState) float64 {
+	switch state {
+	case bubbleUnavailable:
+		return liquidDrainedFill
+	case bubbleWorking, bubbleControlling:
+		return liquidActiveFill + 0.03
+	case bubbleNeedsYou:
+		return liquidActiveFill
+	default:
+		return liquidCalmFill
+	}
+}
 
-	out := make([]byte, size*size*4)
-	const samples = 4
-	const inv = 1.0 / (samples * samples)
+func breathScaleAt(index int) float64 {
+	if index <= 0 {
+		return breathMin
+	}
+	if index >= breathSteps-1 {
+		return 1
+	}
+	return breathMin + (1-breathMin)*float64(index)/float64(breathSteps-1)
+}
 
-	for py := 0; py < size; py++ {
-		for px := 0; px < size; px++ {
-			var circleCov, ringCov, dropCov, badgeCov, badgeInnerCov, dotCov, shadowCov float64
-			for sy := 0; sy < samples; sy++ {
-				for sx := 0; sx < samples; sx++ {
-					x := float64(px) + (float64(sx)+0.5)/samples
-					y := float64(py) + (float64(sy)+0.5)/samples
-					dx, dy := x-cx, y-cy
-					d2 := dx*dx + dy*dy
-					if d2 <= radius*radius {
-						circleCov += inv
-						if d2 >= (radius-ringWidth)*(radius-ringWidth) {
-							ringCov += inv
-						}
-					} else if opts.Shadow {
-						// Soft drop shadow just outside the ring.
-						outer := radius + fs*0.045
-						if d2 <= outer*outer {
-							t := (math.Sqrt(d2) - radius) / (outer - radius)
-							shadowCov += inv * (1 - t)
-						}
-					}
-					if pointInDrop(x, y, point{cx, dropCY}, dropR, dropApex, tip1, tip2) {
-						dropCov += inv
-					}
-					bdx, bdy := x-badgeCX, y-badgeCY
-					if opts.Unread > 0 && bdx*bdx+bdy*bdy <= badgeR*badgeR {
-						badgeCov += inv
-						if bdx*bdx+bdy*bdy <= badgeInnerR*badgeInnerR {
-							badgeInnerCov += inv
-						}
-					}
-					ddx, ddy := x-dotCX, y-dotCY
-					if opts.Status != serverOnline && opts.Status != serverUnknown &&
-						ddx*ddx+ddy*ddy <= dotR*dotR {
-						dotCov += inv
-					}
+func breathIndex(scale float64) int {
+	t := (scale - breathMin) / (1 - breathMin)
+	index := int(math.Round(t * float64(breathSteps-1)))
+	if index < 0 {
+		return 0
+	}
+	if index > breathSteps-1 {
+		return breathSteps - 1
+	}
+	return index
+}
+
+func (r *bubbleRenderer) baseAt(index int) *bubbleBase {
+	if index < 0 {
+		index = 0
+	}
+	if index >= breathSteps {
+		index = breathSteps - 1
+	}
+	if r.bases[index] == nil {
+		r.bases[index] = r.buildBase(breathScaleAt(index))
+	}
+	return r.bases[index]
+}
+
+// buildBase rasterises the static layers for one breathing step. Only edges are
+// antialiased: interior pixels use one sample, boundaries use a one-pixel
+// analytic coverage ramp instead of supersampling the whole sprite.
+func (r *bubbleRenderer) buildBase(scale float64) *bubbleBase {
+	fs := r.fs
+	radius := fs * bubbleRadiusFactor * scale
+	clipR := radius - r.ringWidth*0.35
+	n := r.size * r.size
+	base := &bubbleBase{
+		radius:    radius,
+		clipR:     clipR,
+		under:     make([]byte, n*4),
+		over:      make([]byte, n*4),
+		caustic:   make([]uint8, n),
+		colTop:    make([]float64, r.size),
+		colBottom: make([]float64, r.size),
+	}
+	shadowOuter := radius + fs*bubbleShadowFactor
+	domeCX, domeCY := r.cx-radius*0.28, r.cy-radius*0.42
+	domeR := radius * 0.92
+	causticCX, causticCY := r.cx+radius*0.08, fs-radius*0.26
+	causticR := radius * 0.72
+
+	for x := 0; x < r.size; x++ {
+		dx := float64(x) + 0.5 - r.cx
+		if math.Abs(dx) < clipR {
+			dy := math.Sqrt(clipR*clipR - dx*dx)
+			base.colTop[x] = r.cy - dy
+			base.colBottom[x] = r.cy + dy
+		} else {
+			base.colTop[x], base.colBottom[x] = 1, 0
+		}
+		for y := 0; y < r.size; y++ {
+			px, py := float64(x)+0.5, float64(y)+0.5
+			d := math.Hypot(px-r.cx, py-r.cy)
+			i := (y*r.size + x) * 4
+
+			var under rgba
+			if r.opts.Shadow && d > radius && d < shadowOuter {
+				t := (d - radius) / (shadowOuter - radius)
+				under = over(under, withAlpha(colShadow, 0.55*(1-t)), 1)
+			}
+			under = over(under, r.pal.glassBody, edgeCoverage(d, radius))
+			writeRGBA(base.under[i:], under)
+			if d < clipR {
+				if cd := math.Hypot(px-causticCX, py-causticCY); cd < causticR {
+					f := 1 - cd/causticR
+					base.caustic[y*r.size+x] = uint8(math.Round(255 * r.pal.caustic.a * f))
 				}
 			}
 
-			// Vertical gradient inside the circle, plus a faint top-left sheen.
-			t := (float64(py) - (cy - radius)) / (2 * radius)
-			if t < 0 {
-				t = 0
-			} else if t > 1 {
-				t = 1
-			}
-			base := mix(colObsidianTop, colObsidianBottom, t)
-			sheen := 0.10 * clamp01(1-(distance(float64(px), float64(py), cx-radius*0.35, cy-radius*0.45)/(radius*1.3)))
-			base = add(base, rgba{sheen, sheen, sheen, 0})
-
-			var c rgba
-			c = over(c, withAlpha(colShadow, 0.55), shadowCov)
-			c = over(c, base, circleCov)
-			c = over(c, ringColor, ringCov)
-			c = over(c, colDrop, dropCov*0.98)
-
-			// Highlight inside the lower-left of the drop for volume.
-			if dropCov > 0 {
-				hlX, hlY := cx-fs*0.035, dropCY+fs*0.045
-				hl := clamp01(1 - distance(float64(px), float64(py), hlX, hlY)/(fs*0.045))
-				if hl > 0 {
-					c = over(c, rgba{1, 1, 1, 0.20 * hl * dropCov}, 1)
+			var front rgba
+			if inside := edgeCoverage(d, clipR); inside > 0 {
+				if dd := math.Hypot(px-domeCX, py-domeCY); dd < domeR {
+					domeA := clamp01(1 - dd/domeR)
+					if domeA > 0 {
+						front = over(front, withAlpha(colPureWhite, r.pal.domeTop.a*domeA), inside)
+					}
 				}
 			}
-
-			if badgeCov > 0 {
-				c = over(c, colWhite, badgeCov)
-				c = over(c, colRed, badgeInnerCov)
+			if cov := bandCoverage(d, radius-r.ringWidth, radius); cov > 0 {
+				t := clamp01((px + py - 1) / (2 * (fs - 1)))
+				// The rim keeps the state ink; a slight top light gives it the
+				// glass gradient without washing out the signal colour.
+				band := withAlpha(mix(r.ring, colPureWhite, 0.10*(1-t)), r.ring.a)
+				front = over(front, band, cov)
 			}
-			if dotCov > 0 {
-				dotColor := colAmber
-				if opts.Status == serverUnauthorized {
-					dotColor = colRed
-				}
-				c = over(c, colObsidianBottom, dotCov)
-				// Slightly smaller coloured centre inside the dark rim.
-				c = over(c, dotColor, dotCov*0.72)
-			}
-
-			i := (py*size + px) * 4
-			out[i+0] = toByte(c.b)
-			out[i+1] = toByte(c.g)
-			out[i+2] = toByte(c.r)
-			out[i+3] = toByte(c.a)
+			writePremulRGBA(base.over[i:], front)
 		}
 	}
 
-	// The badge digits are painted last, in white, straight over the badge.
-	if opts.Unread > 0 {
-		drawBadgeCount(out, size, opts.Unread, badgeCX, badgeCY)
+	if r.opts.Unread > 0 {
+		r.drawBadge(base)
 	}
+	if r.opts.Status != serverOnline && r.opts.Status != serverUnknown {
+		r.drawStatusDot(base)
+	}
+	if r.opts.Trust {
+		r.drawTrustMark(base)
+	}
+	return base
+}
+
+// drawBadge paints the unread badge: white disc, red core, then the digits.
+func (r *bubbleRenderer) drawBadge(base *bubbleBase) {
+	badgeR := r.fs * 0.150
+	innerR := badgeR - math.Max(1.5, r.fs*0.02)
+	cx, cy := r.fs*0.775, r.fs*0.225
+	for y := int(cy - badgeR - 1); y <= int(cy+badgeR+1); y++ {
+		for x := int(cx - badgeR - 1); x <= int(cx+badgeR+1); x++ {
+			if x < 0 || y < 0 || x >= r.size || y >= r.size {
+				continue
+			}
+			d := math.Hypot(float64(x)+0.5-cx, float64(y)+0.5-cy)
+			i := (y*r.size + x) * 4
+			blendPremulPixel(base.over, i, colWhite, edgeCoverage(d, badgeR))
+			blendPremulPixel(base.over, i, colRed, edgeCoverage(d, innerR))
+		}
+	}
+	drawBadgeCount(base.over, r.size, r.opts.Unread, cx, cy)
+}
+
+// drawStatusDot keeps the existing offline/unauthorized cue: a dark disc with a
+// coloured centre.
+func (r *bubbleRenderer) drawStatusDot(base *bubbleBase) {
+	dotR := r.fs * 0.055
+	cx, cy := r.fs*0.775, r.fs*0.775
+	dotColor := colAmber
+	if r.opts.Status == serverUnauthorized {
+		dotColor = colRed
+	}
+	for y := int(cy - dotR - 1); y <= int(cy+dotR+1); y++ {
+		for x := int(cx - dotR - 1); x <= int(cx+dotR+1); x++ {
+			if x < 0 || y < 0 || x >= r.size || y >= r.size {
+				continue
+			}
+			cov := edgeCoverage(math.Hypot(float64(x)+0.5-cx, float64(y)+0.5-cy), dotR)
+			if cov <= 0 {
+				continue
+			}
+			i := (y*r.size + x) * 4
+			blendPremulPixel(base.over, i, colObsidianBottom, cov)
+			blendPremulPixel(base.over, i, dotColor, cov*0.72)
+		}
+	}
+}
+
+// trustPolygon is a lightning bolt in unit coordinates (x right, y down).
+var trustPolygon = [][2]float64{
+	{-0.10, -0.50},
+	{0.38, -0.50},
+	{0.02, -0.02},
+	{0.40, -0.02},
+	{-0.28, 0.50},
+	{-0.02, 0.04},
+	{-0.36, 0.04},
+}
+
+// drawTrustMark shows a small amber bolt so the owner sees approvals are off.
+// It is supersampled 3x3 inside its own bounding box only.
+func (r *bubbleRenderer) drawTrustMark(base *bubbleBase) {
+	cx, cy := r.fs*0.30, r.fs*0.70
+	w, h := r.fs*0.15, r.fs*0.21
+	x0, x1 := int(cx-w/2-1), int(cx+w/2+1)
+	y0, y1 := int(cy-h/2-1), int(cy+h/2+1)
+	const samples = 3
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			if x < 0 || y < 0 || x >= r.size || y >= r.size {
+				continue
+			}
+			hits := 0
+			for sy := 0; sy < samples; sy++ {
+				for sx := 0; sx < samples; sx++ {
+					u := (float64(x) + (float64(sx)+0.5)/samples - cx) / w
+					v := (float64(y) + (float64(sy)+0.5)/samples - cy) / h
+					if pointInPolygon(u, v, trustPolygon) {
+						hits++
+					}
+				}
+			}
+			if hits == 0 {
+				continue
+			}
+			cov := float64(hits) / (samples * samples)
+			blendPremulPixel(base.over, (y*r.size+x)*4, withAlpha(colAmber, 0.95), cov)
+		}
+	}
+}
+
+// renderFrame composites one animated frame in straight-alpha BGRA.
+func (r *bubbleRenderer) renderFrame(snap liquidSnapshot, breathScale float64) []byte {
+	out := make([]byte, r.size*r.size*4)
+	r.renderIntoPremultiplied(out, snap, breathScale)
+	unpremultiplyBGRA(out)
 	return out
 }
 
-// renderIcon returns a tray/app icon: the bubble without shadow, badge or dot,
-// at the requested square size.
-func renderIcon(size int) []byte {
+// renderIntoPremultiplied composites one frame as premultiplied BGRA, which is
+// exactly what UpdateLayeredWindow expects. All blending happens on a reusable
+// float32 buffer, so no blend does a byte conversion or a division.
+func (r *bubbleRenderer) renderIntoPremultiplied(dst []byte, snap liquidSnapshot, breathScale float64) {
+	n := r.size * r.size * 4
+	if cap(r.work) < n {
+		r.work = make([]float32, n)
+	}
+	buf := r.work[:n]
+	base := r.baseAt(breathIndex(breathScale))
+
+	expandPremultiplied(buf, base.under)
+	r.fillWater(buf, base, snap)
+	r.drawMicroBubbles(buf, base, snap)
+	r.drawMeniscus(buf, base, snap)
+	compositeOverlay(buf, base.over)
+	writePremultipliedBytes(dst, buf)
+}
+
+// fillWater draws the back wave and, in the same column pass, the front body
+// with its vertical gradient and bottom caustic. The back wave only fills the
+// thin band that the front body will not cover.
+func (r *bubbleRenderer) fillWater(buf []float32, base *bubbleBase, snap liquidSnapshot) {
+	fs := r.fs
+	waterBaseY := fs - fs*snap.FillLevel
+	tiltSlope := math.Tan(snap.TiltRadians) * fs * 0.56
+	baseAmp := fs * (0.042 + snap.RippleEnergy*0.046)
+	backColor := premul(r.pal.backWave)
+	causticFactor := float64(0.65 + snap.RippleEnergy*0.35)
+	causticCol := r.pal.caustic
+
+	for x := 0; x < r.size; x++ {
+		top, bottom := base.colTop[x], base.colBottom[x]
+		if bottom <= top {
+			continue
+		}
+		nx := (float64(x) + 0.5) / fs
+		frontY := liquidSurfaceY(nx, waterBaseY, tiltSlope, baseAmp, snap.PrimaryPhase, snap.SecondaryPhase*1.15)
+		backY := liquidSurfaceY(nx, waterBaseY-fs*0.028, -tiltSlope*0.52, baseAmp*0.82, snap.SecondaryPhase, -snap.PrimaryPhase*0.7)
+
+		// Back band: only the sliver above the front surface is ever visible.
+		if bandEnd := math.Min(frontY+0.5, bottom); backY < bandEnd {
+			start := math.Max(backY, top)
+			if start < bandEnd {
+				y0 := int(math.Floor(start))
+				covTop := float32(1 - (start - math.Floor(start)))
+				for y := y0; y < int(bandEnd); y++ {
+					cov := float32(1)
+					if y == y0 {
+						cov = covTop
+					}
+					blendFloat(buf, (y*r.size+x)*4, backColor, cov)
+				}
+			}
+		}
+
+		// Front body, its vertical gradient and the pooled bottom caustic.
+		start := math.Max(frontY, top)
+		if start >= bottom {
+			continue
+		}
+		y0 := int(math.Floor(start))
+		covTop := float32(1 - (start - math.Floor(start)))
+		for y := y0; y < int(bottom); y++ {
+			cov := float32(1)
+			if y == y0 {
+				cov = covTop
+			}
+			i := (y*r.size + x) * 4
+			blendFloat(buf, i, r.rowsFront[y], cov)
+			if a := base.caustic[y*r.size+x]; a > 0 {
+				alpha := float32(float64(a)/255*causticFactor) * cov
+				blendFloat(buf, i, premulOf(causticCol, float64(alpha)), 1)
+			}
+		}
+	}
+}
+
+func (r *bubbleRenderer) drawMicroBubbles(buf []float32, base *bubbleBase, snap liquidSnapshot) {
+	fs := r.fs
+	waterBaseY := fs - fs*snap.FillLevel
+	tiltSlope := math.Tan(snap.TiltRadians) * fs * 0.56
+	waterDepth := fs - waterBaseY
+	if waterDepth < fs*0.16 {
+		return
+	}
+	phase := snap.AmbientPhase / liquidTwoPi
+	stroke := math.Max(r.ringWidth*0.65, 0.8)
+	for index := 0; index < 3; index++ {
+		cycle := math.Mod(phase+float64(index)*0.37, 1)
+		if cycle < 0 {
+			cycle++
+		}
+		nx := 0.28 + float64(index)*0.22 + math.Sin(snap.PrimaryPhase+float64(index)*2.1)*0.04
+		localSurface := waterBaseY + (nx-0.5)*tiltSlope
+		travel := math.Max(fs-localSurface-fs*0.08, 0)
+		if travel <= 2 {
+			continue
+		}
+		y := fs - fs*0.05 - cycle*travel
+		fade := clamp01(math.Sin(cycle * math.Pi))
+		radius := fs * (0.018 + float64(index%2)*0.009)
+		color := withAlpha(r.pal.microBubble, r.pal.microBubble.a*fade)
+		drawRing(buf, r.size, base.clipR, nx*fs, y, radius, stroke, color)
+	}
+}
+
+func (r *bubbleRenderer) drawMeniscus(buf []float32, base *bubbleBase, snap liquidSnapshot) {
+	fs := r.fs
+	waterBaseY := fs - fs*snap.FillLevel
+	tiltSlope := math.Tan(snap.TiltRadians) * fs * 0.56
+	baseAmp := fs * (0.042 + snap.RippleEnergy*0.046)
+	stroke := math.Max(r.ringWidth*1.15, 1.2)
+	color := premul(r.pal.meniscus)
+	for x := 0; x < r.size; x++ {
+		top, bottom := base.colTop[x], base.colBottom[x]
+		if bottom <= top {
+			continue
+		}
+		nx := (float64(x) + 0.5) / fs
+		surface := liquidSurfaceY(nx, waterBaseY, tiltSlope, baseAmp, snap.PrimaryPhase, snap.SecondaryPhase*1.15)
+		lo, hi := surface-stroke/2, surface+stroke/2
+		for y := int(math.Floor(lo)); y <= int(math.Ceil(hi)); y++ {
+			if y < 0 || y >= r.size {
+				continue
+			}
+			if float64(y)+0.5 < top || float64(y)+0.5 > bottom {
+				continue
+			}
+			if cov := overlapSpan(float64(y), float64(y)+1, lo, hi); cov > 0 {
+				blendFloat(buf, (y*r.size+x)*4, color, float32(cov))
+			}
+		}
+	}
+}
+
+// drawRing paints a stroked circle clipped to the orb's inner circle, so a
+// micro-bubble can never leak onto the shadow outside the glass.
+func drawRing(buf []float32, size int, clipR, cx, cy, radius, stroke float64, color rgba) {
+	lo, hi := radius-stroke/2, radius+stroke/2
+	orbCX, orbCY := float64(size)/2, float64(size)/2
+	src := premul(color)
+	for y := int(cy - hi - 1); y <= int(cy+hi+1); y++ {
+		for x := int(cx - hi - 1); x <= int(cx+hi+1); x++ {
+			if x < 0 || y < 0 || x >= size || y >= size {
+				continue
+			}
+			pxX, pxY := float64(x)+0.5, float64(y)+0.5
+			cov := bandCoverage(math.Hypot(pxX-cx, pxY-cy), lo, hi)
+			if cov <= 0 {
+				continue
+			}
+			if math.Hypot(pxX-orbCX, pxY-orbCY) > clipR {
+				continue
+			}
+			blendFloat(buf, (y*size+x)*4, src, float32(cov))
+		}
+	}
+}
+
+// compositeOverlay blends the cached overlay (dome, rim, badge, marks) over the
+// animated water. The overlay is premultiplied, so the blend is four multiplies
+// per channel; fully transparent pixels are skipped.
+func compositeOverlay(buf []float32, overlay []byte) {
+	const inv255 = 1.0 / 255
+	for i := 0; i+3 < len(overlay); i += 4 {
+		a := float32(overlay[i+3]) * inv255
+		if a == 0 {
+			continue
+		}
+		inv := 1 - a
+		buf[i+0] = buf[i+0]*inv + float32(overlay[i+0])*inv255
+		buf[i+1] = buf[i+1]*inv + float32(overlay[i+1])*inv255
+		buf[i+2] = buf[i+2]*inv + float32(overlay[i+2])*inv255
+		buf[i+3] = buf[i+3]*inv + a
+	}
+}
+
+// blendFloat composites a premultiplied source over the premultiplied float
+// buffer with a coverage multiplier.
+func blendFloat(buf []float32, i int, src premulColor, coverage float32) {
+	sa := src.a * coverage
+	if sa <= 0 {
+		return
+	}
+	inv := 1 - sa
+	buf[i+0] = buf[i+0]*inv + src.b*coverage
+	buf[i+1] = buf[i+1]*inv + src.g*coverage
+	buf[i+2] = buf[i+2]*inv + src.r*coverage
+	buf[i+3] = buf[i+3]*inv + sa
+}
+
+// expandPremultiplied loads a straight-alpha byte layer into the float buffer,
+// premultiplying as it copies.
+func expandPremultiplied(dst []float32, src []byte) {
+	const inv255 = 1.0 / 255
+	for i := 0; i+3 < len(src); i += 4 {
+		a := float32(src[i+3]) * inv255
+		dst[i+0] = float32(src[i+0]) * inv255 * a
+		dst[i+1] = float32(src[i+1]) * inv255 * a
+		dst[i+2] = float32(src[i+2]) * inv255 * a
+		dst[i+3] = a
+	}
+}
+
+func writePremultipliedBytes(dst []byte, buf []float32) {
+	for i := 0; i+3 < len(dst); i += 4 {
+		dst[i+0] = toByteF(buf[i+0])
+		dst[i+1] = toByteF(buf[i+1])
+		dst[i+2] = toByteF(buf[i+2])
+		dst[i+3] = toByteF(buf[i+3])
+	}
+}
+
+// blendPremulPixel composites a straight-alpha colour over a premultiplied
+// byte layer. It is used while building the static overlay, not per frame.
+func blendPremulPixel(px []byte, i int, src rgba, coverage float64) {
+	sa := src.a * coverage
+	if sa <= 0 {
+		return
+	}
+	const inv255 = 1.0 / 255
+	inv := 1 - sa
+	px[i+0] = toByte(float64(px[i+0])*inv255*inv + src.b*sa)
+	px[i+1] = toByte(float64(px[i+1])*inv255*inv + src.g*sa)
+	px[i+2] = toByte(float64(px[i+2])*inv255*inv + src.r*sa)
+	px[i+3] = toByte(float64(px[i+3])*inv255 + sa)
+}
+
+func writeRGBA(px []byte, c rgba) {
+	px[0] = toByte(c.b)
+	px[1] = toByte(c.g)
+	px[2] = toByte(c.r)
+	px[3] = toByte(c.a)
+}
+
+func writePremulRGBA(px []byte, c rgba) {
+	px[0] = toByte(c.b * c.a)
+	px[1] = toByte(c.g * c.a)
+	px[2] = toByte(c.r * c.a)
+	px[3] = toByte(c.a)
+}
+
+func toByteF(v float32) byte {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 255
+	}
+	return byte(v*255 + 0.5)
+}
+
+// renderBubble returns size*size pixels in BGRA order with straight (not
+// premultiplied) alpha, at the resting state for opts. Used by the tray/app
+// icons and the tests; the layered window path renders premultiplied directly.
+func renderBubble(size int, opts bubbleOptions) []byte {
 	if size < 8 {
 		size = 8
 	}
-	return renderBubble(size, bubbleOptions{Shadow: false})
+	r := newBubbleRenderer(size, opts)
+	snap := liquidSnapshot{
+		SecondaryPhase: 1.9,
+		AmbientPhase:   0.6,
+		FillLevel:      fillTargetForState(opts.State),
+	}
+	return r.renderFrame(snap, 1)
 }
 
-// premultiplyBGRA converts straight BGRA to the premultiplied form
-// UpdateLayeredWindow expects.
-func premultiplyBGRA(px []byte) {
+// renderIcon returns a tray/app icon: the orb without shadow, badge or dot, at
+// the requested square size.
+func renderIcon(size int) []byte {
+	return renderBubble(size, bubbleOptions{State: bubbleReady})
+}
+
+// unpremultiplyBGRA turns the renderer's premultiplied frame into the
+// straight-alpha form the PNG previews and Win32 icons consume. Fully
+// transparent pixels stay black, not NaN.
+func unpremultiplyBGRA(px []byte) {
 	for i := 0; i+3 < len(px); i += 4 {
-		a := uint32(px[i+3])
-		px[i+0] = byte(uint32(px[i+0]) * a / 255)
-		px[i+1] = byte(uint32(px[i+1]) * a / 255)
-		px[i+2] = byte(uint32(px[i+2]) * a / 255)
+		a := px[i+3]
+		if a == 0 {
+			px[i+0], px[i+1], px[i+2] = 0, 0, 0
+			continue
+		}
+		if a == 255 {
+			continue
+		}
+		inv := 255.0 / float64(a)
+		px[i+0] = clampByte(float64(px[i+0]) * inv)
+		px[i+1] = clampByte(float64(px[i+1]) * inv)
+		px[i+2] = clampByte(float64(px[i+2]) * inv)
 	}
 }
 
-type point struct{ x, y float64 }
-
-// tangentPoints returns the two points where the tangent lines from apex touch
-// the circle centred at c with radius r. When the apex is inside the circle the
-// drop degenerates to the circle (both points equal the apex).
-func tangentPoints(apex, c point, r float64) (point, point) {
-	dx, dy := c.x-apex.x, c.y-apex.y
-	d := math.Hypot(dx, dy)
-	if d <= r {
-		return apex, apex
+// clampByte rounds a 0..255 value and clamps it.
+func clampByte(v float64) byte {
+	if v <= 0 {
+		return 0
 	}
-	// v points from the centre towards the apex; the tangency points sit at
-	// +/- the angle theta = acos(r/d) around -v.
-	vx, vy := -dx/d, -dy/d
-	cosT, sinT := r/d, math.Sqrt(1-(r/d)*(r/d))
-	p1 := point{
-		x: c.x + r*(vx*cosT-vy*sinT),
-		y: c.y + r*(vy*cosT+vx*sinT),
+	if v >= 255 {
+		return 255
 	}
-	p2 := point{
-		x: c.x + r*(vx*cosT+vy*sinT),
-		y: c.y + r*(vy*cosT-vx*sinT),
-	}
-	return p1, p2
+	return byte(v + 0.5)
 }
 
-func pointInDrop(x, y float64, c point, r float64, apex, t1, t2 point) bool {
-	dx, dy := x-c.x, y-c.y
-	if dx*dx+dy*dy <= r*r {
-		return true
+// edgeCoverage returns a one-pixel analytic coverage ramp for a disc edge.
+func edgeCoverage(d, radius float64) float64 {
+	return clamp01(radius + 0.5 - d)
+}
+
+// bandCoverage returns the coverage of an annulus band [lo,hi] at distance d.
+func bandCoverage(d, lo, hi float64) float64 {
+	if hi <= lo || d < lo-0.5 || d > hi+0.5 {
+		return 0
 	}
-	return pointInTriangle(point{x, y}, apex, t1, t2)
+	return clamp01(math.Min(d-lo, hi-d) + 0.5)
 }
 
-func pointInTriangle(p, a, b, c point) bool {
-	d1 := sign(p, a, b)
-	d2 := sign(p, b, c)
-	d3 := sign(p, c, a)
-	hasNeg := d1 < 0 || d2 < 0 || d3 < 0
-	hasPos := d1 > 0 || d2 > 0 || d3 > 0
-	return !(hasNeg && hasPos)
+// overlapSpan is how much of [a0,a1] lies inside [b0,b1].
+func overlapSpan(a0, a1, b0, b1 float64) float64 {
+	return math.Max(0, math.Min(a1, b1)-math.Max(a0, b0))
 }
 
-func sign(p1, p2, p3 point) float64 {
-	return (p1.x-p3.x)*(p2.y-p3.y) - (p2.x-p3.x)*(p1.y-p3.y)
-}
-
-func distance(x1, y1, x2, y2 float64) float64 {
-	return math.Hypot(x1-x2, y1-y2)
+func pointInPolygon(x, y float64, poly [][2]float64) bool {
+	inside := false
+	j := len(poly) - 1
+	for i := 0; i < len(poly); i++ {
+		yi, yj := poly[i][1], poly[j][1]
+		if (yi > y) != (yj > y) {
+			xi, xj := poly[i][0], poly[j][0]
+			if x < (xj-xi)*(y-yi)/(yj-yi)+xi {
+				inside = !inside
+			}
+		}
+		j = i
+	}
+	return inside
 }
 
 func mix(a, b rgba, t float64) rgba {
@@ -291,10 +817,6 @@ func mix(a, b rgba, t float64) rgba {
 		b: a.b + (b.b-a.b)*t,
 		a: a.a + (b.a-a.a)*t,
 	}
-}
-
-func add(a, b rgba) rgba {
-	return rgba{r: a.r + b.r, g: a.g + b.g, b: a.b + b.b, a: a.a}
 }
 
 func withAlpha(c rgba, a float64) rgba {
@@ -404,7 +926,7 @@ func drawBadgeCount(px []byte, size int, n int, badgeCX, badgeCY float64) {
 							continue
 						}
 						i := (y*size + x) * 4
-						// White pixels are premultiplied already (a=255).
+						// White pixels are opaque, so straight alpha matches premultiplied.
 						px[i+0], px[i+1], px[i+2], px[i+3] = 255, 255, 255, 255
 					}
 				}

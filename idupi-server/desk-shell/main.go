@@ -72,6 +72,10 @@ func run() error {
 	a.addTray()
 	a.registerHotkey()
 
+	// The panel object exists before the bubble so the animator can read its
+	// visibility from the first tick. Creating it only starts its own goroutine.
+	a.startPanel()
+
 	if err := a.createBubble(); err != nil {
 		return fmt.Errorf("no se pudo crear la burbuja: %v", errKind(err))
 	}
@@ -79,8 +83,6 @@ func run() error {
 	go a.runProbe()
 	go a.runSSE()
 	go a.watchInstanceEvent()
-
-	a.startPanel()
 
 	a.messageLoop()
 	a.shutdown()
@@ -141,6 +143,7 @@ func (a *app) shutdown() {
 			a.panel.persistRect()
 		}
 	}
+	a.stopBubbleAnimator()
 	a.unregisterHotkey()
 	a.removeTray()
 	a.cancel()

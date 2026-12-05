@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -59,13 +60,16 @@ func (a *app) createBubble() error {
 	}
 	a.bubbleHWND = hwnd
 	procDragAcceptFiles.Call(hwnd, 1)
+	a.startBubbleAnimator()
 	a.drawBubble()
 	setWindowPos(hwnd, hWndTopMost, rect{X: state.Bubble.X, Y: state.Bubble.Y, W: size, H: size}, swpNoActivate|swpShowWindow)
 	showWindow(hwnd, swShowNoActivate)
 	return nil
 }
 
-// uploadBubble pushes a straight-alpha BGRA sprite to the layered window.
+// uploadBubble pushes a premultiplied BGRA sprite to the layered window. The
+// animator produces premultiplied frames directly, so no conversion happens on
+// the window thread.
 func (a *app) uploadBubble(bgra []byte) {
 	hwnd := a.bubbleHWND
 	size := int(a.bubbleSize)
@@ -75,7 +79,6 @@ func (a *app) uploadBubble(bgra []byte) {
 	if len(bgra) < size*size*4 {
 		return
 	}
-	premultiplyBGRA(bgra)
 
 	hdcScreen, _, _ := procGetDC.Call(0)
 	if hdcScreen == 0 {
@@ -149,6 +152,8 @@ func bubbleWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		mouseDown = true
 		mouseMoved = false
 		dragStartCursor = getCursorPos()
+		dragLastCursor = dragStartCursor
+		dragLastAt = time.Now()
 		r := windowRectOf(hwnd)
 		dragStartWindow = point32{X: r.X, Y: r.Y}
 		procSetCapture.Call(hwnd)
@@ -167,6 +172,9 @@ func bubbleWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 				mouseMoved = true
 			}
 			if mouseMoved {
+				now := time.Now()
+				a.dragBubble(float64(pt.X-dragLastCursor.X), float64(pt.Y-dragLastCursor.Y), now.Sub(dragLastAt).Seconds())
+				dragLastCursor, dragLastAt = pt, now
 				setWindowPos(hwnd, 0, rect{
 					X: dragStartWindow.X + dx,
 					Y: dragStartWindow.Y + dy,
@@ -213,6 +221,8 @@ var (
 	mouseTracking   bool
 	dragStartCursor point32
 	dragStartWindow point32
+	dragLastCursor  point32
+	dragLastAt      time.Time
 )
 
 func defWindowProc(hwnd, msg, wp, lp uintptr) uintptr {
