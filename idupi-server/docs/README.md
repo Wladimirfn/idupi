@@ -333,6 +333,25 @@ not use them.
 | [`scripts/sensors-helper.ps1`](../scripts/sensors-helper.ps1) | Elevated helper that writes `%ProgramData%\IDUPI\sensors.json` every 2 s |
 | [`scripts/sensors-deps.json`](../scripts/sensors-deps.json) | Pinned versions, URLs and SHA-256 hashes of the downloaded sensor dependencies |
 
+### Reiniciar el servidor
+
+Ejecuta estos comandos en **PowerShell** dentro de la carpeta IDUPI
+(`cd $HOME\AndroidStudioProjects\IDUPI`). El script vive en
+`idupi-server\scripts\`, así que la ruta relativa debe partir de la raíz del
+repositorio:
+
+```powershell
+# Reiniciar (detiene el servidor actual y lo vuelve a iniciar)
+.\idupi-server\scripts\start-server.ps1 -Restart
+
+# Iniciar si no está corriendo (si ya escucha, no hace nada)
+.\idupi-server\scripts\start-server.ps1
+```
+
+`-Restart` cierra las terminales que estén abiertas dentro de IDUPI, pero el
+reinicio sigue por fuera y deja su salida en `idupi-server\logs\restart.log`.
+`-Port` cambia el puerto (por defecto `8788`).
+
 ## Command-line tools
 
 | Tool | Usage |

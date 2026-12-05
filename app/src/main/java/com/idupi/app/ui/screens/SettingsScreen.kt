@@ -52,6 +52,8 @@ import com.idupi.app.ui.screens.settings.AccountProviderKind
 import com.idupi.app.ui.screens.settings.AccountsSection
 import com.idupi.app.ui.screens.settings.COLORS_EXPANDED_ON_ENTRY
 import com.idupi.app.ui.screens.settings.HELP_CATEGORY_SUMMARY
+import com.idupi.app.ui.screens.settings.PC_SERVER_CATEGORY_SUMMARY
+import com.idupi.app.ui.screens.settings.PcServerSection
 import com.idupi.app.ui.screens.settings.SettingsCategoryRow
 import com.idupi.app.ui.screens.settings.SettingsRoute
 import com.idupi.app.ui.screens.settings.SettingsSubScreen
@@ -146,6 +148,9 @@ fun SettingsScreen(
             onNavigateToCommands = onNavigateToCommands,
             onOpenRoute = openRoute,
         )
+        SettingsRoute.PcServer -> SettingsSubScreen("Servidor del PC", onBack = goBack) {
+            PcServerSection()
+        }
         SettingsRoute.Appearance -> SettingsSubScreen("Apariencia", onBack = goBack) {
             AppearanceSection(
                 settings = themeSettings,
@@ -301,6 +306,13 @@ private fun SettingsHub(
                 title = "Conexión",
                 summary = connectionSummary(savedProfileName, savedProfileHost),
                 onClick = onNavigateToConnection,
+            )
+
+            SettingsCategoryRow(
+                icon = IdupiIcons.Terminal,
+                title = "Servidor del PC",
+                summary = PC_SERVER_CATEGORY_SUMMARY,
+                onClick = { onOpenRoute(SettingsRoute.PcServer) },
             )
 
             SettingsCategoryRow(
