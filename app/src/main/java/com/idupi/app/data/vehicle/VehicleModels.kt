@@ -33,6 +33,8 @@ data class VehicleProfile(
     val createdAtMillis: Long = 0L,
     /** R10e: technical spec sheet; null until the owner loads or types one. */
     val specs: VehicleSpecSheet? = null,
+    /** R10f: permit, market value and maintenance plan; each block is optional. */
+    val documents: VehicleDocuments = VehicleDocuments(),
 ) {
     val displayTitle: String
         get() = name.ifBlank {

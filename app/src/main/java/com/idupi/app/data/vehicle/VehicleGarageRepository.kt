@@ -130,6 +130,46 @@ class VehicleGarageRepository(context: Context) {
     }
 
     /**
+     * R10f: replaces the vehicle's permiso de circulación. A null permit
+     * clears the block so the card returns to its empty state.
+     */
+    suspend fun setPermit(vehicleId: String, permit: VehiclePermitInfo?) = mutate { current ->
+        val list = current.vehicles.map {
+            if (it.id == vehicleId) {
+                it.copy(documents = it.documents.copy(permit = permit))
+            } else {
+                it
+            }
+        }
+        current.copy(vehicles = list) to Unit
+    }
+
+    /** R10f: replaces or clears the referential used-market value. */
+    suspend fun setMarketValue(vehicleId: String, value: VehicleMarketValue?) = mutate { current ->
+        val list = current.vehicles.map {
+            if (it.id == vehicleId) {
+                it.copy(documents = it.documents.copy(marketValue = value))
+            } else {
+                it
+            }
+        }
+        current.copy(vehicles = list) to Unit
+    }
+
+    /** R10f: replaces or clears the manufacturer maintenance schedule. */
+    suspend fun setMaintenancePlan(vehicleId: String, plan: VehicleMaintenancePlan?) =
+        mutate { current ->
+            val list = current.vehicles.map {
+                if (it.id == vehicleId) {
+                    it.copy(documents = it.documents.copy(maintenancePlan = plan))
+                } else {
+                    it
+                }
+            }
+            current.copy(vehicles = list) to Unit
+        }
+
+    /**
      * R10b: credits whole kilometres of the running drive to the active
      * vehicle. Called from GPS fixes; it writes only when a kilometre is
      * crossed, and a repeated call for the same distance adds nothing.
