@@ -41,6 +41,7 @@ var (
 	colRed            = rgb(0xF43F5E) // statusError / badge
 	colGreen          = rgb(0x22C55E) // statusConnected
 	colShadow         = rgb(0x020617)
+	colControl        = rgb(0x38BDF8) // the agent is driving the PC
 )
 
 // serverState drives the small status dot on the bubble.
@@ -64,14 +65,15 @@ const (
 	flashError
 )
 
-// bubbleState is what the water is reacting to: the agent's work, a pending
-// approval, or the server being out of reach.
+// bubbleState is what the water is reacting to: the agent working, driving the
+// PC, a pending approval, or the server being out of reach.
 type bubbleState int
 
 const (
 	bubbleReady bubbleState = iota
 	bubbleWorking
 	bubbleNeedsYou
+	bubbleControlling
 	bubbleUnavailable
 )
 
@@ -199,6 +201,11 @@ func newBubbleRenderer(size int, opts bubbleOptions) *bubbleRenderer {
 	if opts.Hover {
 		r.ringWidth = fs*0.02 + 1
 	}
+	if opts.State == bubbleControlling {
+		// A distinct ring while the agent drives the PC: visible at a glance,
+		// and the tray tooltip says it in words too.
+		r.ringWidth += fs * 0.005
+	}
 	r.rowsFront = make([]premulColor, size)
 	for y := 0; y < size; y++ {
 		t := clamp01((float64(y) - fs*0.34) / (fs - fs*0.34))
@@ -208,6 +215,8 @@ func newBubbleRenderer(size int, opts bubbleOptions) *bubbleRenderer {
 }
 
 // ringColorFor picks the ring ink: transients first, then the agent state.
+// A lost server outranks everything; the agent driving the PC outranks the
+// softer signals, because the owner must notice it at a glance.
 func ringColorFor(opts bubbleOptions) rgba {
 	switch opts.Flash {
 	case flashUploading:
@@ -218,12 +227,14 @@ func ringColorFor(opts bubbleOptions) rgba {
 		return colRed
 	}
 	switch opts.State {
+	case bubbleUnavailable:
+		return withAlpha(colIndigo, 0.45)
+	case bubbleControlling:
+		return colControl
 	case bubbleNeedsYou:
 		return colAmber
 	case bubbleWorking:
 		return colIndigoLight
-	case bubbleUnavailable:
-		return withAlpha(colIndigo, 0.45)
 	}
 	if opts.Hover {
 		return colIndigoLight
@@ -237,7 +248,7 @@ func fillTargetForState(state bubbleState) float64 {
 	switch state {
 	case bubbleUnavailable:
 		return liquidDrainedFill
-	case bubbleWorking:
+	case bubbleWorking, bubbleControlling:
 		return liquidActiveFill + 0.03
 	case bubbleNeedsYou:
 		return liquidActiveFill

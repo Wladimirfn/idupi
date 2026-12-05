@@ -9,6 +9,7 @@ func TestCalmFactorFor(t *testing.T) {
 		want      float64
 	}{
 		{bubbleOptions{State: bubbleWorking}, false, 1.25},
+		{bubbleOptions{State: bubbleControlling}, false, 1.25},
 		{bubbleOptions{State: bubbleReady}, false, 1},
 		{bubbleOptions{State: bubbleReady}, true, 0.55},
 		{bubbleOptions{State: bubbleUnavailable}, false, 0.25},

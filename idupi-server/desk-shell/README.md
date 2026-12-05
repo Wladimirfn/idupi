@@ -70,6 +70,7 @@ Flags win over environment, environment over discovery.
 | `-token` | `IDUPI_TOKEN` | — | explicit bearer token |
 | `-token-file` | `IDUPI_TOKEN_FILE` | discovered | file holding the token |
 | `-hotkey` | `IDUPI_DESK_HOTKEY` | `ctrl+alt+space` | global toggle hotkey |
+| `-stop-hotkey` | `IDUPI_DESK_STOP_HOTKEY` | `ctrl+alt+esc` | global panic stop for computer control |
 
 Token discovery order: `-token` → `IDUPI_TOKEN` → `-token-file` →
 `IDUPI_TOKEN_FILE` → `.idupi-token` found by walking up from the executable
@@ -98,7 +99,9 @@ page that reads the fragment keeps working unchanged.
   `inbox`/`inbox_item`). A numeric `unread`/`unreadCount` field, when present,
   sets the badge count instead of incrementing it. The liquid also reads
   `turn`/`turn_finished` (`turn.status`), `approval` (`id`) and
-  `approval_resolved` (`id`), and `trust` (`trust.enabled`).
+  `approval_resolved` (`id`), and `trust` (`trust.enabled`). The `computer`
+  event (`{active, turnId}`) and the `snapshot` event's `computer.active`
+  drive the sky-blue controlling ring and the tray tooltip.
 - `GET /api/v1/desk/approvals` — `{approvals:[{id,…}]}`; read once per stream
   (re)connect so a shell restart starts with the real pending set.
 - `GET /api/v1/desk/trust` — `{trust:{enabled,…}}`; read on the same occasion.
@@ -111,7 +114,9 @@ page that reads the fragment keeps working unchanged.
   micro-bubbles, a luminous meniscus, a dome specular and a rim gradient. It is
   a Go port of the phone's `BubbleLiquidFill` / `BubbleLiquidPhysics`, so the
   desk orb and the phone bubble share the same liquid. Always on top, no
-  taskbar entry, never steals focus.
+  taskbar entry, never steals focus. While the desk agent controls the PC
+  (server SSE event `computer` with `{active}`) the ring turns sky blue
+  `#38BDF8` and the tray tooltip says “controlando la PC”.
   - left click → toggle the panel; drag → move (with liquid inertia), the
     position is saved;
   - right click → the tray menu;
@@ -126,6 +131,7 @@ page that reads the fragment keeps working unchanged.
   | ready | calm fill (0.47), 4.2 s breathing, indigo `#6366F1` ring |
   | working (a desk turn runs) | fuller fill (0.59), faster waves, `#818CF8` ring |
   | needs you (pending approval) | amber `#F59E0B` ring, badge, arrival splash |
+  | controlling the PC (agent drives the mouse) | sky blue `#38BDF8` ring and wider rim, working-like waves (outranks needs-you, only unavailable outranks it) |
   | unavailable (offline/unauthorized) | drained (0.18), dim ring, no dome glow, no breathing |
   | trust mode on | small amber bolt so the owner sees approvals are off |
 
@@ -143,10 +149,13 @@ page that reads the fragment keeps working unchanged.
 - **Panel** — WebView2 window (`IDUPI Desk`), tool-window (no taskbar/Alt-Tab),
   minimum 380×520 logical px, position/size remembered. The close button hides
   it (WebView2 stays warm) instead of destroying it.
-- **Hotkey** — `RegisterHotKey` with `MOD_NOREPEAT` on a hidden message window;
-  if the combination is taken the shell logs it and keeps the tray working.
-- **Tray** — Abrir / Ocultar / Salir, with a tooltip showing unread count and
-  server state.
+- **Hotkeys** — `RegisterHotKey` with `MOD_NOREPEAT` on a hidden message
+  window: `Ctrl+Alt+Space` toggles the panel, `Ctrl+Alt+Esc` is the panic stop
+  (`POST /api/v1/desk/computer/stop`, no turn header, so it works even if the
+  server lost the turn). If a combination is taken the shell logs it and keeps
+  the other one working.
+- **Tray** — Abrir / Ocultar / Detener el control del PC / Salir, with a
+  tooltip showing the control state, unread count and server state.
 - **Offline state** — a TCP probe of the server port plus the SSE connection
   drive the state. When the server is down (or the token is rejected) the panel
   shows a self-contained local page: “IDUPI no está corriendo”, how to start it,
@@ -185,6 +194,7 @@ replies, file names, or notification content. Balloons report counts only.
 | `probe.go` | TCP reachability probe |
 | `state.go` | persisted window state (defaults, atomic save, clamp) |
 | `hotkey.go` | hotkey spec parser |
+| `computer_stop.go` | panic-stop request (hotkey, tray) |
 
 ## Tests
 
@@ -196,13 +206,14 @@ go build -o idupi-desk.exe .
 ```
 
 Tests cover the pure parts: liquid physics (phases, splash, spring settle, fill
-glide, drain/absorb), the live sprite (alpha, ring per state, water level,
-badge, status dot, trust bolt, unpremultiply), the animation cadence, the
-signal classifier and its HTTP client, hotkey parsing, state persistence
-(including legacy/partial JSON), rectangle clamping, SSE parsing and
-notification classification, the attachment multipart upload, token/config
-precedence and reachability. Set `IDUPI_SPRITE_PREVIEW=<dir>` when running
-`go test` to dump three PNG frames per bubble state.
+glide, drain/absorb), the live sprite (alpha, ring per state including the
+controlling ring, water level, badge, status dot, trust bolt, unpremultiply),
+the animation cadence, the signal classifier and its HTTP client, hotkey
+parsing, state persistence (including legacy/partial JSON), rectangle clamping,
+SSE parsing plus notification and computer classification, the panic-stop HTTP
+request, the attachment multipart upload, token/config precedence and
+reachability. Set `IDUPI_SPRITE_PREVIEW=<dir>` when running `go test` to dump
+three PNG frames per bubble state.
 
 The benchmark `BenchmarkRenderFrame` is the CPU budget check: it rasterises one
 150 px frame with the water in motion. At 30 fps, `ns/op / 33333333` is the

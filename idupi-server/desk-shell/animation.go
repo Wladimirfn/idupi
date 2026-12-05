@@ -271,7 +271,7 @@ func calmFactorFor(opts bubbleOptions, panelOpen bool) float64 {
 		return 0.25
 	case panelOpen:
 		return 0.55
-	case opts.State == bubbleWorking:
+	case opts.State == bubbleWorking, opts.State == bubbleControlling:
 		return 1.25
 	default:
 		return 1

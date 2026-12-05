@@ -122,3 +122,41 @@ func TestSSEClientReportsUnauthorized(t *testing.T) {
 		t.Errorf("state = %v, want sseUnauthorized", state)
 	}
 }
+
+func TestClassifyComputer(t *testing.T) {
+	cases := []struct {
+		name   string
+		frame  sseFrame
+		want   bool
+		wantOK bool
+	}{
+		{"computer active", sseFrame{Event: "computer", Data: `{"active":true,"turnId":"dst-1"}`}, true, true},
+		{"computer inactive", sseFrame{Event: "computer", Data: `{"active":false}`}, false, true},
+		{"snapshot carries the state", sseFrame{Event: "snapshot", Data: `{"computer":{"active":true}}`}, true, true},
+		{"snapshot without computer", sseFrame{Event: "snapshot", Data: `{"trust":{}}`}, false, false},
+		{"other event", sseFrame{Event: "turn", Data: `{"active":true}`}, false, false},
+		{"malformed", sseFrame{Event: "computer", Data: `not json`}, false, false},
+		{"missing active", sseFrame{Event: "computer", Data: `{}`}, false, false},
+	}
+	for _, tc := range cases {
+		got, ok := classifyComputer(tc.frame)
+		if got != tc.want || ok != tc.wantOK {
+			t.Errorf("%s: classifyComputer = (%v,%v), want (%v,%v)", tc.name, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}
+
+func TestSetControllingUpdatesState(t *testing.T) {
+	a := &app{}
+	if a.isControlling() {
+		t.Fatal("a fresh app is not controlling")
+	}
+	a.setControlling(true)
+	if !a.isControlling() {
+		t.Fatal("setControlling(true) did not stick")
+	}
+	a.setControlling(false)
+	if a.isControlling() {
+		t.Fatal("setControlling(false) did not clear")
+	}
+}

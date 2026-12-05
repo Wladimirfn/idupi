@@ -30,9 +30,10 @@ Everything except the loopback-only browser terminal page requires the bearer to
   clients get `403`, so the page is never exposed to the LAN or Tailscale.
 - Handlers split out of `index.mjs` (`lib/pty-routes.mjs`, `lib/delivery-routes.mjs`,
   `lib/system-metrics-routes.mjs`, `lib/os-processes-routes.mjs`,
-  `lib/screen-routes.mjs`, `lib/inbox-routes.mjs`, `lib/phone-routes.mjs`,
+  `lib/screen-routes.mjs`, `lib/inbox-routes.mjs`, `lib/project-routes.mjs`,
+  `lib/phone-routes.mjs`,
   `lib/phone-calendar-routes.mjs`, `lib/xiaomi-link-routes.mjs`,
-  `lib/health-routes.mjs`) are mounted after
+  `lib/health-routes.mjs`, `lib/desk-routes.mjs`) are mounted after
   `requireAuth`.
 
 ## API routes
@@ -124,6 +125,66 @@ Source: [`lib/terminal-web-routes.mjs`](../lib/terminal-web-routes.mjs), page in
 fragment, stores it in `sessionStorage` and sends it as `Authorization: Bearer`
 to the API.
 
+### Project doors (resume and handoff)
+
+Source: [`lib/project-routes.mjs`](../lib/project-routes.mjs), brief in
+[`lib/project-memory.mjs`](../lib/project-memory.mjs), argv/markdown in
+[`lib/project-handoff.mjs`](../lib/project-handoff.mjs), idle notification in
+[`lib/project-idle.mjs`](../lib/project-idle.mjs).
+
+| Method | Path | Auth | Purpose |
+|--------|------|------|---------|
+| GET | `/api/v1/projects/{id}/resume` | Bearer | `{projectId, available, engramProject, lastActivityAt, summary, sources}`; `404` when the id is unknown; `available:false` when Engram is down |
+| POST | `/api/v1/projects/{id}/handoff` | Bearer | Body `{agentId, request, conversation? (≤ 10 × 500 chars), target: "pc"\|"phone"\|"both"}` → `{ptyId, path, agentId, startWith, status: "working"}` |
+
+**Resume.** The registered project is matched to one Engram project by its
+directories (case, slashes and trailing separators normalized; a
+`<repo>-worktrees/<x>` directory maps to `<repo>`) and, failing that, by its
+normalized name (case/accent/separator-insensitive, most observations wins).
+The brief reads Engram `GET /context?project=` plus the top five
+`GET /search?q=progress next step&project=` hits and the newest
+`<project>/odd/tasks/*.md` document (≤ 4 KB, read-only). `summary` is built
+deterministically — "Meta"/"Siguiente paso"/"Último avance" lines when the
+observations carry them, otherwise the newest observation titles — capped at
+700 chars. Every Engram call times out at 2 s; a down Engram answers
+`{available: false}` instead of throwing.
+
+**Handoff.** The server writes `idupi-server/data/handoffs/<id>.md` (gitignored,
+never inside the project repository) with the project name and path, the resume
+brief, the owner's request, the recent conversation and the instruction
+"Continúa este trabajo; di primero en una línea con qué vas a empezar".
+It then opens the project terminal with the chosen agent and passes **only a
+fixed short prompt** naming the handoff path (`Lee <path> y continúa`); no owner
+text ever reaches a command line, and an unsafe path refuses the handoff.
+
+Engram HTTP endpoints used (loopback `http://127.0.0.1:7437`, no auth):
+`GET /projects`, `GET /context?project=`, `GET /search?q=&project=&limit=`,
+`POST /sessions {id, project, directory?}` and
+`POST /observations {session_id, project, type, title, content}`. After a
+successful handoff the server saves an "IDUPI handoff" note in that project's
+memory (best effort).
+
+The prompt reaches the agent by flag (verified against each CLI's `--help`):
+
+| Agent | How the initial prompt is passed |
+|-------|----------------------------------|
+| `claude` | positional prompt (interactive) |
+| `opencode` | `--prompt <text>` |
+| `codex` | positional `[PROMPT]` |
+| `gemini` | positional query (interactive) |
+| `qwen` | `-i <text>` (its positional prompt is one-shot) |
+| `pi` | positional initial prompt |
+| `cmdc` | positional `[prompt]` |
+
+Any other agent id has no verified prompt flag, so the fixed prompt is typed
+into the PTY once the CLI is ready. `startWith` is the agent's first meaningful
+line after the handoff (ANSI stripped, ≤ 200 chars, or `null` after 45 s).
+
+**Idle notification.** After a handoff the server watches that PTY: when it has
+produced output and then stays quiet for 90 s, or exits, it adds one inbox
+notification (`«Proyecto» terminó o te necesita` plus the last three non-empty,
+ANSI-stripped lines, ≤ 300 chars). One notification per quiet period.
+
 ### App data
 
 | Method | Path | Auth | Purpose |
@@ -136,6 +197,7 @@ to the API.
 | DELETE | `/api/v1/projects/{id}` | Bearer | Remove a project by id |
 | GET | `/api/v1/projects/{id}/files` | Bearer | List project files |
 | GET | `/api/v1/projects/{id}/file-content?path=` | Bearer | Read one project file |
+| GET | `/api/v1/projects/{id}/resume` | Bearer | Where the owner left off: `{projectId, available, engramProject, lastActivityAt, summary, sources}` |
 | GET | `/api/v1/fs/browse` | Bearer | Browse the filesystem to add a project |
 | GET | `/api/v1/models` | Bearer | Available models |
 | POST | `/api/v1/model/switch` | Bearer | Select a model |
@@ -302,6 +364,10 @@ Source: [`lib/screen-routes.mjs`](../lib/screen-routes.mjs).
 | GET | `/api/v1/screen/audio` | Bearer | Audio capture |
 | GET / POST | `/api/v1/screen/virtual-display` | Bearer | Query or change the virtual display |
 
+`/api/v1/desk/computer/*` (G5a) lets the desk agent see and operate the PC with
+the same Go helper; its routes, safety rules and privacy notes are in
+[`desk.md`](desk.md).
+
 ### Agent chat and activity
 
 These routes remain in the server. The current app has no chat screen; the
@@ -392,7 +458,7 @@ is unreachable.
 | `.idupi-token` | Access token (repo root) |
 | `idupi-server/projects.json` | Registered projects and active project |
 | `idupi-server/deliveries/` | Delivery index and file snapshots (newest 10) |
-| `idupi-server/data/` | Phone inbox items/config, conversation digests, owner style samples, `phone-status.json`, `phone-calendar.json`, `phone-calendar-proposals.json`, `health.json` and `adb-targets.json` (gitignored) |
+| `idupi-server/data/` | Phone inbox items/config, conversation digests, owner style samples, `phone-status.json`, `phone-calendar.json`, `phone-calendar-proposals.json`, `health.json`, `adb-targets.json` and `handoffs/<project>.md` (gitignored) |
 | `idupi-server/logs/` | Server stdout/stderr from `start-server.ps1` |
 | `%ProgramData%\IDUPI\` | Sensor helper, LibreHardwareMonitor DLLs and `sensors.json` |
 

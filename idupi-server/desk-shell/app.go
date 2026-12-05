@@ -38,16 +38,17 @@ type app struct {
 	panel *panel
 	tray  trayIcon
 
-	uiMu      sync.Mutex
-	unread    int
-	status    serverState
-	hover     bool
-	flash     bubbleFlash
-	flashGen  int
-	flashEnd  time.Time
-	working   bool
-	approvals map[string]struct{}
-	trust     bool
+	uiMu        sync.Mutex
+	unread      int
+	controlling bool
+	status      serverState
+	hover       bool
+	flash       bubbleFlash
+	flashGen    int
+	flashEnd    time.Time
+	working     bool
+	approvals   map[string]struct{}
+	trust       bool
 
 	// sprite is the liquid animator; nil until the bubble window exists. It is
 	// swapped atomically because the stream goroutine pokes it from a command
@@ -227,6 +228,25 @@ func (a *app) setUnread(n int) {
 		a.requestRedraw()
 		a.updateTrayTip()
 	}
+}
+
+// setControlling mirrors the server's `computer` event on the bubble and the
+// tray tooltip. It never decides policy; the server does.
+func (a *app) setControlling(v bool) {
+	a.uiMu.Lock()
+	changed := a.controlling != v
+	a.controlling = v
+	a.uiMu.Unlock()
+	if changed {
+		a.requestRedraw()
+		a.updateTrayTip()
+	}
+}
+
+func (a *app) isControlling() bool {
+	a.uiMu.Lock()
+	defer a.uiMu.Unlock()
+	return a.controlling
 }
 
 func (a *app) bumpUnread() {
@@ -417,16 +437,21 @@ func (a *app) bubbleOptionsLocked() bubbleOptions {
 	case serverOffline, serverUnauthorized:
 		state = bubbleUnavailable
 	case serverOnline:
-		if len(a.approvals) > 0 {
+		switch {
+		case a.controlling:
+			// The agent is driving the PC: the owner must notice it even while
+			// an approval or a turn is also in flight.
+			state = bubbleControlling
+		case len(a.approvals) > 0:
 			state = bubbleNeedsYou
-		} else if a.working {
+		case a.working:
 			state = bubbleWorking
 		}
 	}
 	// A waiting approval is itself a badge: the owner must see it even when no
-	// separate notification arrived.
+	// separate notification arrived, and even while another state owns the ring.
 	badge := a.unread
-	if state == bubbleNeedsYou && badge < 1 {
+	if len(a.approvals) > 0 && badge < 1 {
 		badge = 1
 	}
 	return bubbleOptions{
@@ -640,6 +665,11 @@ func (a *app) runSSE() {
 			return
 		}
 		err := client.stream(a.ctx, func(f sseFrame) {
+			// The computer-control state is its own signal: it decides the
+			// sky-blue ring and the tray tooltip.
+			if active, ok := classifyComputer(f); ok {
+				a.setControlling(active)
+			}
 			// Turn/approval/trust frames move the liquid; the notification
 			// frames move the badge. Both are classified independently.
 			if sig := classifyDeskSignal(f); sig.Kind != deskSignalNone {

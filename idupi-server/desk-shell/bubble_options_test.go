@@ -29,14 +29,33 @@ func TestBubbleOptionsStatePriority(t *testing.T) {
 		t.Errorf("pending approval should force the badge, unread = %d", got.Unread)
 	}
 
+	// The agent driving the PC outranks both the working and the approval state.
+	a.controlling = true
+	if got := a.bubbleOptionsLocked(); got.State != bubbleControlling {
+		t.Errorf("controlling state = %d, want controlling", got.State)
+	}
+
 	a.status = serverOffline
 	if got := a.bubbleOptionsLocked(); got.State != bubbleUnavailable {
-		t.Errorf("offline state = %d, want unavailable", got.State)
+		t.Errorf("offline state = %d, want unavailable (outranks controlling)", got.State)
 	}
+	a.controlling = false
 
 	a.status = serverUnauthorized
 	if got := a.bubbleOptionsLocked(); got.State != bubbleUnavailable {
 		t.Errorf("unauthorized state = %d, want unavailable", got.State)
+	}
+}
+
+func TestSetControllingFeedsTheBubbleState(t *testing.T) {
+	a := &app{status: serverOnline}
+	a.setControlling(true)
+	if got := a.bubbleOptionsLocked(); got.State != bubbleControlling {
+		t.Errorf("setControlling(true) state = %d, want controlling", got.State)
+	}
+	a.setControlling(false)
+	if got := a.bubbleOptionsLocked(); got.State != bubbleReady {
+		t.Errorf("setControlling(false) state = %d, want ready", got.State)
 	}
 }
 

@@ -46,11 +46,16 @@
   var sendButton = document.getElementById("send");
   var dropzone = document.getElementById("dropzone");
   var noticeEl = document.getElementById("notice");
+  var computerEl = document.getElementById("computer");
+  var computerLabel = document.getElementById("computer-label");
+  var computerStop = document.getElementById("computer-stop");
+  var computerKeep = document.getElementById("computer-keep");
 
   // --- state --------------------------------------------------------------
 
   var token = "";
   var trust = { enabled: false, expiresAt: null };
+  var computer = { active: false, keepScreenshots: false };
   var projects = [];
   var selectedProjectId = null;
   var approvals = new Map();
@@ -346,6 +351,14 @@
 
   // --- rendering: trust ---------------------------------------------------
 
+  function renderComputer() {
+    computerEl.dataset.active = computer.active === true ? "true" : "false";
+    computerLabel.textContent = computer.active === true
+      ? "IDUPI está controlando la PC"
+      : "Control del PC: inactivo";
+    computerKeep.checked = computer.keepScreenshots === true;
+  }
+
   function renderTrust() {
     trustToggle.checked = trust.enabled === true;
     if (trust.enabled) trustForever.checked = trust.forever === true;
@@ -489,7 +502,9 @@
     clear(approvalsEl);
     Array.from(approvals.values()).forEach(function (approval) {
       var card = el("article", "approval");
-      card.appendChild(el("h3", "", "Permiso para ejecutar en la PC"));
+      // The server owns the card title: "Ejecutar comando", "IDUPI quiere usar
+      // tu PC" or "Acción riesgosa".
+      card.appendChild(el("h3", "", approval.title || "Permiso para ejecutar en la PC"));
       if (approval.suspicious) {
         card.appendChild(el("p", "approval-warning", "El comando contiene caracteres ocultos"));
       }
@@ -556,6 +571,9 @@
   function applySnapshot(snapshot) {
     var data = snapshot || {};
     trust = data.trust || { enabled: false, expiresAt: null };
+    computer = data.computer && typeof data.computer === "object"
+      ? data.computer
+      : { active: false, keepScreenshots: false };
     projects = Array.isArray(data.projects) ? data.projects : [];
     approvals.clear();
     (Array.isArray(data.approvals) ? data.approvals : []).forEach(function (approval) {
@@ -578,6 +596,7 @@
     });
     if (selectedProjectId && !selectedProject()) selectedProjectId = null;
     renderTrust();
+    renderComputer();
     renderProjects();
     renderSelection();
     renderNotifications();
@@ -634,6 +653,11 @@
     if (event === "trust" && data && data.trust) {
       trust = data.trust;
       renderTrust();
+      return;
+    }
+    if (event === "computer" && data) {
+      computer.active = data.active === true;
+      renderComputer();
       return;
     }
   }
@@ -849,6 +873,45 @@
     }
   }
 
+  async function stopComputer() {
+    computerStop.disabled = true;
+    try {
+      var res = await api("/api/v1/desk/computer/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}"
+      });
+      if (res.status === 200) showNotice("Control de la PC detenido.");
+      else showNotice("No se pudo detener el control.", "error");
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo detener el control.", "error");
+    }
+    computerStop.disabled = false;
+  }
+
+  async function toggleKeepScreenshots() {
+    var wanted = computerKeep.checked;
+    try {
+      var res = await api("/api/v1/desk/computer/keep", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: wanted })
+      });
+      if (res.status === 200) {
+        var body = await res.json();
+        computer.keepScreenshots = body.keepScreenshots === true;
+        showNotice(computer.keepScreenshots
+          ? "Las capturas de pantalla se conservarán al terminar el pedido."
+          : "Las capturas de pantalla se borrarán al terminar el pedido.");
+      } else {
+        showNotice("No se pudo guardar esa preferencia.", "error");
+      }
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo guardar esa preferencia.", "error");
+    }
+    renderComputer();
+  }
+
   async function toggleTrust() {
     var wanted = trustToggle.checked;
     trustToggle.disabled = true;
@@ -975,6 +1038,14 @@
   });
   trustToggle.addEventListener("change", function () {
     void toggleTrust();
+  });
+
+  computerStop.addEventListener("click", function () {
+    void stopComputer();
+  });
+
+  computerKeep.addEventListener("change", function () {
+    void toggleKeepScreenshots();
   });
 
   selectionClear.addEventListener("click", function () {

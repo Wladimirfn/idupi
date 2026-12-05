@@ -35,6 +35,9 @@ var (
 	procGetDC            = user32.NewProc("GetDC")
 	procReleaseDC        = user32.NewProc("ReleaseDC")
 	procGetDpiForMonitor = shcore.NewProc("GetDpiForMonitor")
+
+	procSetProcessDpiCtx   = user32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDPIAware = user32.NewProc("SetProcessDPIAware")
 )
 
 const (
@@ -107,8 +110,8 @@ type monitorEntry struct {
 }
 
 var (
-	enumMu            sync.Mutex
-	enumScratch       []monitorEntry
+	enumMu               sync.Mutex
+	enumScratch          []monitorEntry
 	procGetSystemMetrics = user32.NewProc("GetSystemMetrics")
 )
 
@@ -182,4 +185,15 @@ func enumerateMonitors() ([]Monitor, error) {
 		})
 	}
 	return out, nil
+}
+
+// enableDPIAwareness asks for per-monitor v2 so GetMonitorInfo, capture and
+// SendInput all speak physical pixels on scaled displays. Older Windows falls
+// back to system awareness; a failure is not fatal.
+func enableDPIAwareness() {
+	const perMonitorAwareV2 = ^uintptr(3) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+	if r, _, _ := procSetProcessDpiCtx.Call(perMonitorAwareV2); r != 0 {
+		return
+	}
+	procSetProcessDPIAware.Call()
 }

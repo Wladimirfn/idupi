@@ -44,6 +44,9 @@ type request struct {
 	Delta        *int     `json:"delta"`
 	Code         *int     `json:"code"` // keychar: UTF-16 unit | keyvk: Windows VK
 	Text         string   `json:"text"`
+	// mode switches the screenshot command between the whole virtual desktop
+	// ("desktop", default) and the foreground window ("window").
+	Mode string `json:"mode"`
 }
 
 type tileRef struct {
@@ -67,6 +70,9 @@ type frameMeta struct {
 }
 
 func main() {
+	// Physical pixels everywhere: the desk computer-use mapping assumes the
+	// rects this helper reports and the points it clicks are DPI-aware.
+	enableDPIAwareness()
 	// PTY host mode replaces the whole NDJSON helper loop (see pty_windows.go).
 	if len(os.Args) > 1 && os.Args[1] == "pty" {
 		os.Exit(runPty(os.Args[2:]))
@@ -144,6 +150,10 @@ func dispatch(out *bufio.Writer, req *request) {
 		captureCommand(out, req)
 	case "input":
 		inputCommand(out, req)
+	case "screenshot":
+		screenshotCommand(out, req)
+	case "window":
+		windowCommand(out, req)
 	case "clipboard_get":
 		text, err := getClipboardText()
 		if err != nil {

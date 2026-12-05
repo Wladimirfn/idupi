@@ -229,6 +229,7 @@ func TestFillTargetForState(t *testing.T) {
 		bubbleReady:       liquidCalmFill,
 		bubbleWorking:     liquidActiveFill + 0.03,
 		bubbleNeedsYou:    liquidActiveFill,
+		bubbleControlling: liquidActiveFill + 0.03,
 		bubbleUnavailable: liquidDrainedFill,
 	}
 	for state, want := range cases {
@@ -303,6 +304,7 @@ func TestRenderPreview(t *testing.T) {
 		{"ready-hover", bubbleOptions{State: bubbleReady, Shadow: true, Hover: true}, false},
 		{"working", bubbleOptions{State: bubbleWorking, Shadow: true}, false},
 		{"needs-you", bubbleOptions{State: bubbleNeedsYou, Shadow: true, Unread: 3}, false},
+		{"controlling", bubbleOptions{State: bubbleControlling, Shadow: true}, false},
 		{"unavailable", bubbleOptions{State: bubbleUnavailable, Shadow: true, Status: serverOffline}, false},
 		{"trust", bubbleOptions{State: bubbleReady, Shadow: true, Trust: true}, false},
 		{"panel-open", bubbleOptions{State: bubbleReady, Shadow: true}, true},
@@ -341,4 +343,25 @@ func writePNG(t *testing.T, path string, size int, bgra []byte) {
 	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRenderBubbleControllingRing(t *testing.T) {
+	const size = 100
+	normal := renderBubble(size, bubbleOptions{})
+	controlling := renderBubble(size, bubbleOptions{State: bubbleControlling})
+	if string(normal) == string(controlling) {
+		t.Fatal("the controlling state must repaint the bubble")
+	}
+	// Walk into the ring from the left: the controlling ring is sky blue.
+	for x := 0; x < size/2; x++ {
+		r, g, b, a := pixelAt(controlling, size, x, size/2)
+		if a < 200 {
+			continue
+		}
+		if b < 180 || g < 140 || r > 150 {
+			t.Fatalf("controlling ring at x=%d = rgb(%d,%d,%d)", x, r, g, b)
+		}
+		return
+	}
+	t.Fatal("no opaque controlling ring pixel found")
 }

@@ -63,6 +63,13 @@ import { createPtyContext } from "./lib/pty-context.mjs";
 // (G1): PATH probe of the known CLIs, cached, behind the same token.
 import { createAgentRegistry } from "./lib/agents.mjs";
 import { createAgentRoutes } from "./lib/agent-routes.mjs";
+// Project doors (G5e): resume a registered project with its Engram memory and
+// hand the work off to that project's agent. The routes live in
+// lib/project-routes.mjs, the brief in lib/project-memory.mjs and the idle
+// notification in lib/project-idle.mjs.
+import { createProjectRoutes } from "./lib/project-routes.mjs";
+import { resumeBrief, saveHandoffObservation } from "./lib/project-memory.mjs";
+import { createIdleNotifier, createIdleNotifierRegistry } from "./lib/project-idle.mjs";
 // PC -> phone APK deliveries (T1): register() snapshots each APK into
 // idupi-server/deliveries/, so a rebuild cannot change bytes mid-download.
 import { createDeliveryRegistry } from "./lib/delivery-registry.mjs";
@@ -109,6 +116,10 @@ import { createDeskAgentRunner } from "./lib/desk-agent.mjs";
 import { createDeskAttachmentStore, MAX_DESK_ATTACHMENT_BYTES } from "./lib/desk-workspace.mjs";
 import { createProjectTerminalOpener, createDefaultAppOpener } from "./lib/desk-actions.mjs";
 import { createDeskRoutes, DESK_TURN_ID_PATTERN } from "./lib/desk-routes.mjs";
+import {
+    ensureDeskComputerReady,
+    getDeskComputerHelper,
+} from "./lib/desk-computer-helper.mjs";
 import { createDeskWebRoutes } from "./lib/desk-web-routes.mjs";
 // PC-assisted Xiaomi account link (odd/tasks/xiaomi-home.md, T9): the primary
 // route is the official extractor driven on the PC (engine A), with the native
@@ -1368,6 +1379,11 @@ const handlePtyRoute = createPtyRoutes(ptyManager, {
     openOnPc: (target) => openPtyOnPc(target),
 });
 
+// Project doors (G5e): resume a registered project from its Engram memory and
+// hand the work off to that project's agent. The inbox store is created below,
+// so the idle notifier's `notify` closure reads it at fire time.
+const projectIdleNotifiers = createIdleNotifierRegistry({ log: console });
+
 // PC -> phone file deliveries: the snapshot store lives next to this file and
 // travels with the server checkout. The registry loads its index synchronously
 // (at most maxEntries rows), so construction stays cheap at module scope.
@@ -1446,6 +1462,36 @@ const handleInboxRoute = createInboxRoutes({
 const inboxGroupDigestScheduler = createInboxGroupDigestScheduler({
     runGroupDigests: () => handleInboxRoute.runGroupDigests(),
     getIntervalMs: () => inboxStore.getConfig().groupDigestMinutes * 60 * 1000,
+});
+
+// Project doors (G5e): resume/handoff for a registered project. The brief comes
+// from Engram plus the newest odd/tasks document; the handoff writes
+// data/handoffs/<id>.md, opens the project terminal with the chosen agent and
+// waits for its first line. Once the terminal exists an idle watcher adds one
+// inbox notification per quiet period ("terminó o te necesita").
+const projectDataDir = fileURLToPath(new URL("./data", import.meta.url));
+const handleProjectRoute = createProjectRoutes({
+    projects: () => registeredProjects,
+    getBrief: (project) => resumeBrief(project),
+    saveMemory: ({ project, request }) => saveHandoffObservation({
+        projectName: project.name ?? project.id,
+        projectPath: typeof project.path === "string" ? project.path : null,
+        request,
+    }),
+    dataDir: projectDataDir,
+    manager: ptyManager,
+    // Same server-side agent table the project terminal uses.
+    resolveAgent: (agentId) => agentRegistry.commandFor(agentId),
+    openOnPc: (target) => openPtyOnPc(target),
+    onHandoff: ({ ptyId, project }) => {
+        projectIdleNotifiers.track(createIdleNotifier({
+            ptyId,
+            projectName: project.name ?? project.id,
+            subscribe: (id, onData, onExit) => ptyManager.subscribe(id, onData, onExit),
+            isAlive: (id) => ptyManager.get(id)?.alive === true,
+            notify: (notification) => inboxStore.add(notification),
+        }), ptyId);
+    },
 });
 
 // Phone agent: the phone reports status and collects queued commands here; the
@@ -1575,6 +1621,33 @@ const deskProjectTerminal = createProjectTerminalOpener({
     openExternal: deskOpenExternal,
     terminalPageUrl: () => `http://127.0.0.1:${PORT}/terminal/`,
 });
+// Computer use (G5a): one long-lived screen helper instance, driven through
+// the same Go binary the phone remote screen uses. Everything else (session
+// grant, blocklist, risk cards, rate limit, panic stop, cleanup) lives in
+// lib/desk-computer.mjs behind this thin transport.
+const deskComputerHelper = {
+    monitors: async () => (await ensureDeskComputerReady()).list(),
+    window: async (options = {}) => {
+        const helper = await ensureDeskComputerReady();
+        return helper.request({
+            cmd: "window",
+            ...(Number.isFinite(options.x) && Number.isFinite(options.y)
+                ? { x: options.x, y: options.y }
+                : {}),
+        });
+    },
+    input: async (payload) => (await ensureDeskComputerReady()).request({
+        cmd: "input",
+        ...payload,
+    }),
+    screenshot: async ({ path, maxLongSide, mode }) => (await ensureDeskComputerReady()).request({
+        cmd: "screenshot",
+        text: path,
+        width: maxLongSide,
+        mode,
+    }),
+};
+
 const handleDeskRoute = createDeskRoutes({
     store: deskTurnStore,
     runner: deskAgentRunner,
@@ -1595,6 +1668,10 @@ const handleDeskRoute = createDeskRoutes({
     openProjectTerminal: deskProjectTerminal,
     openExternal: deskOpenExternal,
     trustFile: join(DESK_DATA_DIR, "desk-trust.json"),
+    computer: {
+        helper: deskComputerHelper,
+        keepFile: join(DESK_DATA_DIR, "desk-keep-screenshots.json"),
+    },
     now: () => new Date(),
 });
 
@@ -3731,6 +3808,10 @@ const handleRequest = async (req, res) => {
     if (await handleOsProcessesRoute(req, res, pathname)) return;
     // Phone inbox items, agent config and model catalog (lib/inbox-routes.mjs).
     if (await handleInboxRoute(req, res, pathname)) return;
+    // Project doors (G5e): resume and handoff for a registered project
+    // (lib/project-routes.mjs). Mounted before the legacy /projects/:id routes
+    // so /resume and /handoff never fall through to them.
+    if (await handleProjectRoute(req, res, pathname)) return;
     // Phone bubble turns: POST a request, long-poll its answer
     // (lib/phone-agent-routes.mjs). Mounted before the phone agent so
     // /agent/turns is never mistaken for a command path.
@@ -5962,6 +6043,15 @@ process.on("exit", shutdownScreen);
 // stdin synchronously (the Go job object reaps the tree) before its promise.
 process.on("exit", () => {
     ptyManager.shutdownAll().catch(() => {});
+});
+// Project door idle watchers hold timers and PTY subscriptions; drop them
+// before the PTYs they watch go away.
+process.on("exit", () => {
+    try {
+        projectIdleNotifiers.stopAll();
+    } catch {
+        /* process is exiting */
+    }
 });
 
 

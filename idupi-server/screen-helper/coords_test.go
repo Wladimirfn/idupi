@@ -68,3 +68,38 @@ func TestAbsolutePointerRejectsDegenerateBounds(t *testing.T) {
 		t.Fatal("expected failure for zero-width monitor")
 	}
 }
+
+func TestShotSizeCapsTheLongSide(t *testing.T) {
+	cases := []struct {
+		w, h, max, wantW, wantH int32
+	}{
+		{2560, 1440, 1280, 1280, 720},
+		{1440, 2560, 1280, 720, 1280},
+		{800, 600, 1280, 800, 600},
+		{1920, 1080, 1000, 1000, 563},
+		{0, 100, 1280, 0, 0},
+		{100, 100, 0, 0, 0},
+	}
+	for _, tc := range cases {
+		gotW, gotH := ShotSize(tc.w, tc.h, tc.max)
+		if gotW != tc.wantW || gotH != tc.wantH {
+			t.Errorf("ShotSize(%d,%d,%d) = (%d,%d), want (%d,%d)",
+				tc.w, tc.h, tc.max, gotW, gotH, tc.wantW, tc.wantH)
+		}
+	}
+}
+
+func TestProcessBaseNameNormalisesPaths(t *testing.T) {
+	cases := map[string]string{
+		`C:\Program Files\Bitwarden\Bitwarden.exe`: "bitwarden",
+		`C:/Windows/System32/consent.exe`:          "consent",
+		`C:\Apps\1Password\1Password.exe`:          "1password",
+		"chrome.exe":                               "chrome",
+		"":                                         "",
+	}
+	for input, want := range cases {
+		if got := ProcessBaseName(input); got != want {
+			t.Errorf("ProcessBaseName(%q) = %q, want %q", input, got, want)
+		}
+	}
+}

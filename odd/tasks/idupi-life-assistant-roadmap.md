@@ -246,6 +246,40 @@ feat/iducar-projection; no push without the owner's request.
   cancel. Fix dispatched as SEC1 (work-1, IDU-20261205193647-work-1-gz7r,
   branch fix/idupi-desk-hardening). Bash prefix parser and approval second
   factor documented as known limitations.
+- 2026-12-05 SEC1 (work-1): 426c8fc, 6bade08, a62227b, d27c317, 9e65452,
+  82b2497 + orchestrator 85aac9f (secret-like URL paths need approval).
+  Merged; server 1391 tests, 0 fail.
+- 2026-12-05 owner decision: no constant approvals. 87a5b96 — trust mode
+  also lets `open` launch programs/any URL and gains "Siempre" (until turned
+  off, persisted in data/desk-trust.json). Token/secret read denials and log
+  redaction stay on in every mode. Server 1394 tests, 0 fail.
+- 2026-12-05 release 2.43 (144): 346414e; app 3349 tests 0 failures,
+  assembleRelease ok; APK pushed to /sdcard/Download/IDUPI-2.43.apk; server
+  restarted via start-server.ps1 -Restart (0 open PTYs).
+- 2026-12-05 owner pointed at Gentle Dot (MIT, Tauri+Node daemon, rose
+  widget, one continuous chat with Engram memory, computer use with session
+  grant/panic stop/blocklist/risky-word confirmations, voice, connectors; no
+  phone side; Windows computer use not shipped yet) as the target feel for
+  PC + phone, using the phone's glass+liquid bubble. New tasks:
+  - [ ] G4c living glass+liquid bubble on the PC (work-3,
+    IDU-20261205195614-work-3-n8bc).
+  - [ ] G5a computer use for the desk agent (work-1,
+    IDU-20261205195616-work-1-66zu).
+  - [ ] G5b PC voice (push-to-talk + spoken replies, local STT).
+  - [ ] G5c one continuous desk conversation with Engram memory and
+    summary rollover (today: 6 turns / 4 h of context).
+  - [ ] G5d connectors with send approvals (Gmail, Notion, Slack...).
+  - [ ] G5e "project doors" (owner vision 2026-12-05): a project mention
+    resolves among registered projects, reads that project's Engram memory
+    (verified: one DB, HTTP API 127.0.0.1:7437 /projects with directories,
+    /context?project=, /search?project=), says where it left off, takes
+    extra instructions, opens the project with its agent and hands over the
+    context via a server-side handoff file, reports what it starts with and
+    notifies when the agent goes idle. Server part dispatched (work-2,
+    IDU-20261205201446-work-2-wvi1); phone bubble + desk UI next.
+  - [ ] G5f personal memory used across agents: relationships and habits
+    ("mi mujer" → the right contact), learned from usage and confirmed once,
+    shared by the phone bubble and the PC desk.
 
 ## Next step
 

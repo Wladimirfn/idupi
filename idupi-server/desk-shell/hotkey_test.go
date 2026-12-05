@@ -9,6 +9,7 @@ func TestParseHotkeyValid(t *testing.T) {
 		vk   uint32
 	}{
 		{"ctrl+alt+space", modControl | modAlt, 0x20},
+		{"ctrl+alt+esc", modControl | modAlt, 0x1B},
 		{"Ctrl + Alt + Space", modControl | modAlt, 0x20},
 		{"ctrl+shift+f12", modControl | modShift, 0x70 + 11},
 		{"win+a", modWin, 0x41},
