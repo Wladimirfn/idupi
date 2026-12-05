@@ -123,6 +123,11 @@ feat/iducar-projection; no push without the owner's request.
   Download/IDUPI-sonidos/gota-NN-<id>.ogg; waiting for the owner's pick.
   Rejected: Google Actions sound library (terms forbid use outside Actions),
   Wikimedia Waterharpsound.ogg (35 s, CC BY-SA).
+- 2026-12-05 A2: owner picked gota-08 (Freesound 533146 "Drop - Water",
+  CC0). `tools/build_idupi_water_drop.py` reproducibly rebuilds
+  `res/raw/idupi_water_drop.wav` from it (0.385 s, mono 44.1 kHz 16-bit,
+  peak -6.1 dBFS); the synthetic generator was removed.
+  IduPiWaterDropSoundTest 4/4 green. Pending: hear it in the 2.42 build.
 
 ## Next step
 
