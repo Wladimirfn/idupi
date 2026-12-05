@@ -47,13 +47,18 @@ object InboxAlertPolicy {
         item: InboxItem,
         level: String,
         alreadyAnnounced: Set<String> = emptySet(),
-        isSilenced: (String) -> Boolean = { false },
+        isSilenced: (InboxItem) -> Boolean = { false },
+        isVip: (InboxItem) -> Boolean = { false },
     ): Boolean {
         if (item.id.isBlank() || item.id in alreadyAnnounced) return false
-        if (isSilenced(inboxConversationKey(item.app, item.conversation))) return false
+        val vip = isVip(item)
+        if (!vip && isSilenced(item)) return false
         if (item.state != InboxItemState.OPEN) return false
-        if (item.status != InboxItemStatus.READY) return false
         if (item.promotion || item.isSuperseded) return false
+        // B5: a VIP app/person always alerts, whatever the bubble level says
+        // and even while its analysis is still running.
+        if (vip) return true
+        if (item.status != InboxItemStatus.READY) return false
         val importance = effectiveImportance(item)
         return when (BubbleAlertLevel.normalize(level)) {
             BubbleAlertLevel.HIGH -> importance == InboxImportance.HIGH
@@ -70,14 +75,16 @@ object InboxAlertPolicy {
      *
      * [isSilenced] implements "silence but read" (polish round T1): a chat the
      * owner silenced inside IDUPI never pops, whatever the importance says.
+     * [isVip] is the opposite rule (B5): VIP sources always pop.
      */
     fun select(
         items: List<InboxItem>,
         level: String,
         alreadyAnnounced: Set<String> = emptySet(),
-        isSilenced: (String) -> Boolean = { false },
+        isSilenced: (InboxItem) -> Boolean = { false },
+        isVip: (InboxItem) -> Boolean = { false },
     ): List<InboxItem> = items.asSequence()
-        .filter { qualifies(it, level, alreadyAnnounced, isSilenced) }
+        .filter { qualifies(it, level, alreadyAnnounced, isSilenced, isVip) }
         .groupBy { InboxConversationNormalizer.matchKey(it.app, it.conversation) }
         .values
         .mapNotNull { group -> group.maxByOrNull(InboxConversationGroups::newestMillis) }

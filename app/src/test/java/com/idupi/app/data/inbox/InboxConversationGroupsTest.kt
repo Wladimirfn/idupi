@@ -3,6 +3,7 @@ package com.idupi.app.data.inbox
 import com.idupi.app.domain.model.InboxDigest
 import com.idupi.app.domain.model.InboxItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -227,5 +228,31 @@ class InboxConversationGroupsTest {
         )
 
         assertEquals(listOf("new", "old"), InboxConversationGroups.promotionItems(items).map { it.id })
+    }
+
+    @Test
+    fun `rule-silenced items form one summaries group before promotions`() {
+        val groups = InboxConversationGroups.group(
+            listOf(
+                item("visible", conversation = "Ana", receivedAt = "2026-11-24T09:00:00Z"),
+                item("silenced", conversation = "Grupo", receivedAt = "2026-11-24T10:00:00Z"),
+                item("promo", conversation = "Ofertas", receivedAt = "2026-11-24T11:00:00Z", promotion = true),
+            ),
+        ) { it.id == "silenced" }
+
+        assertEquals(
+            listOf("whatsapp|Ana", InboxConversationGroups.SUMMARIES_KEY, InboxConversationGroups.PROMOTIONS_KEY),
+            groups.map { it.conversationKey },
+        )
+        assertEquals(listOf("silenced"), groups[1].items.map { it.id })
+        assertEquals("Resúmenes", groups[1].conversation)
+    }
+
+    @Test
+    fun `without hidden items there is no summaries group`() {
+        val groups = InboxConversationGroups.group(listOf(item("visible")))
+
+        assertEquals(1, groups.size)
+        assertFalse(groups.any { it.conversationKey == InboxConversationGroups.SUMMARIES_KEY })
     }
 }
