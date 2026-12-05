@@ -18,11 +18,18 @@ object KindInference {
             listOfNotNull(evidence.manufacturer, evidence.model, evidence.name)
                 .joinToString(" ")
         )
+        val vendor = evidence.vendor?.let { normalize(it) }.orEmpty()
         val md = evidence.txt["md"]?.lowercase(Locale.ROOT).orEmpty()
         val upnp = evidence.upnpDeviceType?.lowercase(Locale.ROOT).orEmpty()
 
         // Protocol signals are stronger than names.
         if (services.any { it.startsWith("_androidtvremote2") } || md == "webos") {
+            return LanKind.TV
+        }
+        // C3: a signed MAC vendor is stronger than a cryptic name. LG Innotek
+        // ships TV network modules, so LG + an open AirPlay port (:7000) is a
+        // TV even when the friendly name is an OEM string like "XP1GE".
+        if (vendor == "lg" && (AIRPLAY_PORT in evidence.ports || hasWord(text, TV_WORDS))) {
             return LanKind.TV
         }
         if (upnp.contains("internetgatewaydevice") || upnp.contains("wandevice")) {
@@ -120,6 +127,9 @@ object KindInference {
         "zigbee",
     )
     private val ROUTER_WORDS = setOf("router", "gateway")
+
+    /** AirPlay receiver port; an LG-branded host with it open is a TV. */
+    private const val AIRPLAY_PORT = 7000
 
     /** Whole-token match: `tv` never matches `smartview`, `sonos` never `sonosx`. */
     private fun hasWord(text: String, words: Set<String>): Boolean {

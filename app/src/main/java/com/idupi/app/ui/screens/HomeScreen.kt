@@ -34,6 +34,7 @@ import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanKind
 import com.idupi.app.data.lan.LanPending
 import com.idupi.app.data.lan.LanPermissions
+import com.idupi.app.data.lan.VendorLabel
 import com.idupi.app.data.lan.canRepeat
 import com.idupi.app.data.lan.care.CareCatalog
 import com.idupi.app.data.lan.care.CareNeed
@@ -303,7 +304,10 @@ private fun PendingPairingCard(pending: List<HomeDevice>, onOpen: (String) -> Un
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = home.device.ip,
+                            text = listOfNotNull(
+                                home.device.ip,
+                                home.device.vendor?.takeIf { it.isNotBlank() },
+                            ).joinToString(" · "),
                             style = AppTypography.bodySmall,
                             color = TextSecondary,
                             maxLines = 1,
@@ -365,6 +369,16 @@ private fun HomeDeviceRow(home: HomeDevice, cloudOnly: Boolean, onOpen: () -> Un
                     style = AppTypography.bodySmall,
                     color = TextSecondary,
                 )
+                // C3: a cryptic OEM name ("XP1GE") gets its brand from the OUI.
+                VendorLabel.brandLine(home.device)?.let { brand ->
+                    Text(
+                        text = brand,
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Text(
                 text = status,
