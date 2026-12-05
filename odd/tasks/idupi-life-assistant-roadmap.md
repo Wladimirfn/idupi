@@ -91,7 +91,7 @@ Hogar devices, and grow health, finance, agent and project features.
   them ("un dot en PC más vitaminado"). Decided architecture: server desk API
   + web UI at /desk (G4a) and a small Go WebView2 floating bubble (G4b).
   Spec: odd/tasks/idupi-desk.md.
-- [ ] H1 Routines: learn the owner's routines, prepare things ahead and suggest
+- [x] H1 Routines: learn the owner's routines, prepare things ahead and suggest
   actions (aperitivo, jugar, retomar un trabajo, alarmas ya programadas).
 
 ## Acceptance criteria
@@ -231,6 +231,21 @@ feat/iducar-projection; no push without the owner's request.
   through Entregas. python-pptx 1.0.2 installed for the PC user. Merged;
   server 1378 tests, 1377 pass, 1 skipped.
   Follow-up idea: D2 meal photos could reuse the media upload path.
+- 2026-12-05 H1 (work-2): 5bb4d61, c81ab32 — routine learner (21-day
+  category x hour histograms, >= 60 % of matching days), suggestion policy
+  (upcoming routine, evening alarm check, unfinished PC work, meals; max
+  3/day, 2 h apart, 08:00-22:30, 24 h per-kind cooldown, 7-day dismiss),
+  hourly WorkManager pass, water-drop notifier, "Sugerencias de rutina"
+  switch. Kind/count-only logs. Merged. Main app integration run after
+  G2+G3+G4+F1+H1: 3349 tests, 0 failures.
+- 2026-12-05 desk security audit (audit-3) verified by the orchestrator:
+  HIGH pre-approved `open` launches executables via explorer.exe; HIGH token
+  readable through Grep/Glob (deny covered Read only) and exfiltrable via
+  open-URL; MEDIUM auth-failure log printed token prefixes and query
+  strings; plus adb-shell auto-approval, bidi approval spoofing, run after
+  cancel. Fix dispatched as SEC1 (work-1, IDU-20261205193647-work-1-gz7r,
+  branch fix/idupi-desk-hardening). Bash prefix parser and approval second
+  factor documented as known limitations.
 
 ## Next step
 
