@@ -12,6 +12,7 @@ class IduCarThemePolicyTest {
 
     private val santiago = IduCarSolarLocation(latitude = -33.45, longitude = -70.67)
     private val tromso = IduCarSolarLocation(latitude = 69.65, longitude = 18.96)
+    private val puertoMontt = IduCarSolarLocation(latitude = -41.47, longitude = -72.94)
 
     private fun local(zone: String, dateTime: String): ZonedDateTime =
         LocalDateTime.parse(dateTime).atZone(ZoneId.of(zone))
@@ -35,14 +36,64 @@ class IduCarThemePolicyTest {
     }
 
     @Test
-    fun `auto prefers the car night signal`() {
+    fun `a car night signal turns night on but never off`() {
         assertTrue(isNight(IduCarThemeMode.AUTO, carNight = true, dateTime = "2026-06-21T12:00"))
-        assertFalse(
+        // R9g: the DHU (and a real car with the headlights off) reports false
+        // all night; sunset still has to turn the theme to night.
+        assertTrue(
             isNight(
                 IduCarThemeMode.AUTO,
                 carNight = false,
                 location = santiago,
                 dateTime = "2026-06-21T23:30",
+            ),
+        )
+    }
+
+    @Test
+    fun `DHU car night false at 2343 in Puerto Montt is night`() {
+        // The owner's 2.36 report: 23:43, AUTO stayed light on the DHU.
+        assertTrue(
+            isNight(
+                IduCarThemeMode.AUTO,
+                carNight = false,
+                location = puertoMontt,
+                dateTime = "2026-12-04T23:43",
+            ),
+        )
+    }
+
+    @Test
+    fun `car night true at noon is night`() {
+        assertTrue(
+            isNight(
+                IduCarThemeMode.AUTO,
+                carNight = true,
+                location = santiago,
+                dateTime = "2026-12-04T12:00",
+            ),
+        )
+    }
+
+    @Test
+    fun `car night false at noon is day`() {
+        assertFalse(
+            isNight(
+                IduCarThemeMode.AUTO,
+                carNight = false,
+                location = santiago,
+                dateTime = "2026-12-04T12:00",
+            ),
+        )
+    }
+
+    @Test
+    fun `car night false without a location falls back to the time rule`() {
+        assertTrue(
+            isNight(
+                IduCarThemeMode.AUTO,
+                carNight = false,
+                dateTime = "2026-12-04T23:43",
             ),
         )
     }

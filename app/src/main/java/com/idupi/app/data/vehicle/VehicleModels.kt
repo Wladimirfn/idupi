@@ -83,8 +83,9 @@ enum class IduCarBridgeRole(val label: String) {
 /**
  * Persisted day/night preference for the IDUCar cockpit.
  *
- * AUTO follows the car's night signal, then the sunrise/sunset at the last
- * known location, then the 19:00-07:00 local time rule.
+ * AUTO is night when the car reports night OR the sun has set at the last
+ * known location, with the 19:00-07:00 local time rule when there is no
+ * location. A car signal of false never forces day.
  */
 @Serializable
 enum class IduCarThemeMode(val label: String) {

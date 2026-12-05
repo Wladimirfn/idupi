@@ -25,8 +25,11 @@ internal data class IduCarSolarLocation(
 /**
  * Pure resolution of the persisted theme mode into "is it night right now".
  *
- * AUTO order: car NIGHT signal, then sunrise/sunset at the last known
- * location, then the 19:00-07:00 local time rule. DAY/NIGHT are fixed.
+ * AUTO (R9g): the car's NIGHT signal can only turn night ON, never off; a DHU
+ * or a car with the headlights off reports false all night. Otherwise the
+ * sunrise/sunset at the last known location decides, and the 19:00-07:00
+ * local time rule is the fallback when there is no location yet. DAY/NIGHT are
+ * fixed.
  */
 internal object IduCarThemePolicy {
 
@@ -42,7 +45,8 @@ internal object IduCarThemePolicy {
     ): Boolean = when (mode) {
         IduCarThemeMode.DAY -> false
         IduCarThemeMode.NIGHT -> true
-        IduCarThemeMode.AUTO -> carNight ?: solarNight(location, now) ?: timeRuleNight(now)
+        IduCarThemeMode.AUTO -> carNight == true ||
+            (solarNight(location, now) ?: timeRuleNight(now))
     }
 
     private fun timeRuleNight(now: ZonedDateTime): Boolean =
