@@ -11,9 +11,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,6 +57,7 @@ import com.idupi.app.data.xiaomi.miio.XiaomiDeviceController
 import com.idupi.app.viewmodel.HomeRemoteState
 import com.idupi.app.viewmodel.HomeSheetState
 import com.idupi.app.viewmodel.HomeViewModel
+import com.idupi.app.viewmodel.RemoteLink
 import com.idupi.app.viewmodel.XiaomiControlValue
 import com.idupi.app.viewmodel.XiaomiSheetState
 import com.idupi.app.ui.theme.AppShapes
@@ -65,6 +70,7 @@ import com.idupi.app.ui.theme.SlateBorder
 import com.idupi.app.ui.theme.SlateCard
 import com.idupi.app.ui.theme.StatusConnected
 import com.idupi.app.ui.theme.StatusError
+import com.idupi.app.ui.theme.StatusWorking
 import com.idupi.app.ui.theme.TextPrimary
 import com.idupi.app.ui.theme.TextSecondary
 import kotlinx.serialization.json.JsonElement
@@ -1122,14 +1128,15 @@ private fun CareExplanationDialog(
     )
 }
 
-/** Fixed-height status slot: a command never pushes the remote around. */
+/** Fixed-height status slot: the connection pill plus the last command's text. */
 @Composable
 private fun HomeRemoteStatus(sheet: HomeSheetState) {
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(24.dp),
-        contentAlignment = Alignment.CenterStart,
+            .heightIn(min = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
     ) {
         if (sheet.remote.inFlight > 0) {
             CircularProgressIndicator(
@@ -1137,15 +1144,48 @@ private fun HomeRemoteStatus(sheet: HomeSheetState) {
                 color = PrimaryIndigo,
                 strokeWidth = 2.dp,
             )
-        } else {
-            Text(
-                text = sheet.remote.status.ifBlank { " " },
-                style = AppTypography.bodySmall,
-                color = if (sheet.remote.failed) StatusError else TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
+        // C4: the owner always sees whether the remote is reaching the TV.
+        LinkPill(sheet.remote.link)
+        Text(
+            text = sheet.remote.status.ifBlank { " " },
+            style = AppTypography.bodySmall,
+            color = if (sheet.remote.failed) StatusError else TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** "Conectado" / "Reconectando…" / "Sin conexión" with its status colour. */
+@Composable
+private fun LinkPill(link: RemoteLink) {
+    val color = when (link) {
+        RemoteLink.CONNECTED -> StatusConnected
+        RemoteLink.RECONNECTING -> StatusWorking
+        RemoteLink.OFFLINE -> TextSecondary
+    }
+    Row(
+        modifier = Modifier
+            .clip(AppShapes.button)
+            .background(color.copy(alpha = 0.14f))
+            .padding(horizontal = AppSpacing.sm, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Text(
+            text = link.label,
+            style = AppTypography.bodySmall,
+            color = color,
+            maxLines = 1,
+        )
     }
 }
 
@@ -1295,6 +1335,14 @@ private fun HomeRemote(
                 ) { press(LanAction.Back) }
             }
 
+            // C4: Search opens the TV's own search screen.
+            if (supported(LanAction.TvSearch)) {
+                BuildTvKeyRow(
+                    enabled = canPress(LanAction.TvSearch),
+                    onSearch = { press(LanAction.TvSearch) },
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1314,11 +1362,77 @@ private fun HomeRemote(
                 )
             }
 
+            // C4: phone keyboard for the TV's text fields.
+            if (supported(LanAction.SendText(""))) {
+                PhoneKeyboard(
+                    enabled = enabled && remote.inFlight == 0,
+                    onSend = { text -> press(LanAction.SendText(text)) },
+                )
+            }
+
             if (sheet.supportsLaunch) {
                 AppShortcuts(onRun = ::press, enabled = enabled && remote.inFlight == 0)
             }
         }
     }
+}
+
+/** The Search key row (C4), centred under the transport controls. */
+@Composable
+private fun BuildTvKeyRow(enabled: Boolean, onSearch: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        AssistChip(
+            onClick = onSearch,
+            enabled = enabled,
+            label = { Text("Buscar", style = AppTypography.bodySmall) },
+            leadingIcon = {
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+        )
+    }
+}
+
+/**
+ * The phone keyboard bridge (C4). Text typed here goes straight to the TV's
+ * focused field; webOS needs the TV keyboard open, Android TV does not.
+ */
+@Composable
+private fun PhoneKeyboard(enabled: Boolean, onSend: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    fun submit() {
+        val trimmed = text.trim()
+        if (trimmed.isNotEmpty()) {
+            onSend(trimmed)
+            text = ""
+        }
+    }
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it.take(200) },
+        enabled = enabled,
+        label = { Text("Escribe en la TV", style = AppTypography.bodySmall) },
+        placeholder = { Text("Texto para el campo de la TV", style = AppTypography.bodySmall) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+        keyboardActions = KeyboardActions(onSend = { submit() }),
+        trailingIcon = {
+            IconButton(onClick = ::submit, enabled = enabled && text.isNotBlank()) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Send,
+                    contentDescription = "Enviar texto a la TV",
+                    tint = if (enabled && text.isNotBlank()) PrimaryIndigo else TextSecondary,
+                )
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable

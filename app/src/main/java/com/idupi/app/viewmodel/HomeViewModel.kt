@@ -85,6 +85,13 @@ data class XiaomiSheetState(
         }
 }
 
+/** The remote pill (C4): whether the last command reached the TV. */
+enum class RemoteLink(val label: String) {
+    CONNECTED("Conectado"),
+    RECONNECTING("Reconectando…"),
+    OFFLINE("Sin conexión"),
+}
+
 /**
  * Per-device remote state (home-control T2). Kept in the ViewModel so a tap
  * never resets the sheet and the list does not recompose.
@@ -92,22 +99,31 @@ data class XiaomiSheetState(
  * One command in flight per device, except volume up/down which the owner may
  * repeat; [inFlight] counts outstanding commands so a repeat cannot unlock the
  * other buttons early.
+ *
+ * C4 adds [link]: the first successful command shows "Conectado"; a command in
+ * flight over a live link shows "Reconectando…"; a failure shows "Sin conexión"
+ * until the next command succeeds.
  */
 data class HomeRemoteState(
     val inFlight: Int = 0,
     val status: String = "",
     val failed: Boolean = false,
+    val link: RemoteLink = RemoteLink.OFFLINE,
 ) {
     /** Null means the tap is debounced; otherwise the state with one more in flight. */
     fun start(action: LanAction): HomeRemoteState? {
         if (inFlight > 0 && !action.canRepeat()) return null
-        return copy(inFlight = inFlight + 1)
+        return copy(
+            inFlight = inFlight + 1,
+            link = if (link == RemoteLink.CONNECTED) RemoteLink.RECONNECTING else link,
+        )
     }
 
     fun finish(ok: Boolean, text: String): HomeRemoteState = copy(
         inFlight = (inFlight - 1).coerceAtLeast(0),
         status = text,
         failed = !ok,
+        link = if (ok) RemoteLink.CONNECTED else RemoteLink.OFFLINE,
     )
 }
 
@@ -686,7 +702,11 @@ class HomeViewModel(
             if (line == null) return@launch
             _sheet.update { current ->
                 if (current?.device?.device?.id == sheet.device.device.id) {
-                    current.copy(volumeText = line)
+                    // Reading the volume proves the TV is reachable (C4 pill).
+                    current.copy(
+                        volumeText = line,
+                        remote = current.remote.copy(link = RemoteLink.CONNECTED),
+                    )
                 } else {
                     current
                 }

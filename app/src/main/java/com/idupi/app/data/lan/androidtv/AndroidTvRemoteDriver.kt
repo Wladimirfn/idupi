@@ -69,6 +69,8 @@ class AndroidTvRemoteDriver(
         LanAction.Pause,
         LanAction.Menu,
         LanAction.Info,
+        LanAction.TvSearch,
+        LanAction.SendText(""),
         LanAction.Launch(""),
         LanAction.OpenUrl(""),
     )
@@ -119,6 +121,12 @@ class AndroidTvRemoteDriver(
                 LanAction.Play, LanAction.Pause ->
                     sendKey(device, TvKeys.PLAY_PAUSE, "Reproducir o pausar.")
                 LanAction.Menu -> sendKey(device, TvKeys.MENU, "Menú.")
+                LanAction.TvSearch -> sendKey(
+                    device,
+                    TvKeys.SEARCH,
+                    "Abriendo la búsqueda de la TV.",
+                )
+                is LanAction.SendText -> sendText(device, action.text)
                 is LanAction.Launch -> {
                     val link = TvRemoteApps.linkFor(action.query)
                         ?: return@withContext fail(
@@ -535,6 +543,19 @@ class AndroidTvRemoteDriver(
             session.write(TvRemoteCodec.encodeAppLink(link))
         }
 
+    /**
+     * Types [text] into the TV's focused field through the IME feature (C4).
+     * The counters are 0 until the TV reports a field status; the TV accepts a
+     * batch edit with a fresh counter at the start of a session.
+     */
+    private suspend fun sendText(device: LanDevice, text: String): LanDriverResult {
+        val clean = text.take(MAX_TEXT_CHARS)
+        if (clean.isBlank()) return fail("Escribe algo para enviarlo a la TV.")
+        return sendCommand(device, "Texto enviado a la TV.") { session ->
+            session.write(TvRemoteCodec.encodeImeText(clean))
+        }
+    }
+
     private suspend fun sendCommand(
         device: LanDevice,
         text: String,
@@ -740,6 +761,7 @@ class AndroidTvRemoteDriver(
         private const val VOLUME_INITIAL_WAIT_MS = 1_500L
         private const val VOLUME_STEPS_WAIT_MS = 800L
         private const val VOLUME_POLL_MS = 25L
+        private const val MAX_TEXT_CHARS = 200
         private val PASSWORD = charArrayOf('i', 'd', 'u', 'p', 'i')
 
         private val TRUST_ANY = arrayOf<TrustManager>(

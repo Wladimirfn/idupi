@@ -42,6 +42,7 @@ class RokuEcpDriver : LanDriver {
         LanAction.Play,
         LanAction.Pause,
         LanAction.Info,
+        LanAction.TvSearch,
         LanAction.Launch(""),
     )
 

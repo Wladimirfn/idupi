@@ -82,6 +82,8 @@ class LgWebOsDriver(
         LanAction.Pause,
         LanAction.Menu,
         LanAction.Info,
+        LanAction.TvSearch,
+        LanAction.SendText(""),
         LanAction.Launch(""),
         LanAction.OpenUrl(""),
         LanAction.Input(""),
@@ -242,6 +244,7 @@ class LgWebOsDriver(
                         name = "Cambiando a «${action.name}».",
                     )
                     LanAction.Info -> info(session, device)
+                    is LanAction.SendText -> sendText(session, action.text)
                     else -> {
                         val button = LgProtocol.buttonFor(action)
                             ?: return@withContext fail("Esa tecla no está disponible en esta TV.")
@@ -529,6 +532,40 @@ class LgWebOsDriver(
         }
     }
 
+    /**
+     * Phone-keyboard typing (C4). webOS only accepts text once the TV's
+     * on-screen keyboard is open and IDUPI registered as its remote keyboard;
+     * `insertText` then types the value at the cursor of that field.
+     */
+    private suspend fun sendText(session: Session, text: String): LanDriverResult {
+        val clean = text.take(MAX_TEXT_CHARS)
+        if (clean.isBlank()) return fail("Escribe algo para enviarlo a la TV.")
+        val registered = request(
+            session,
+            "req_ime_register",
+            LgProtocol.IME_URI,
+            LgProtocol.imeRegisterPayload(),
+        )
+        val payload = registered?.get("payload") as? JsonObject
+        if (LgCarePayloads.returnValue(payload) == false) {
+            val error = LgCarePayloads.errorText(payload)
+            return fail(
+                if (error.isNullOrBlank()) {
+                    "Abre el teclado en la TV y vuelve a intentar: webOS solo recibe " +
+                        "texto mientras su teclado está en pantalla."
+                } else {
+                    "La TV no aceptó el teclado: $error"
+                }
+            )
+        }
+        return requestOk(
+            session,
+            "ssap://com.webos.service.ime/insertText",
+            LgProtocol.imeInsertTextPayload(clean),
+            name = "Texto enviado a la TV.",
+        )
+    }
+
     // --- SSAP transport ---------------------------------------------------
 
     private data class OpenResult(val session: Session?, val error: String?)
@@ -739,6 +776,7 @@ class LgWebOsDriver(
     private companion object {
         const val TAG = "IdupiLan"
         const val VOLUME_STEP_MS = 120L
+        const val MAX_TEXT_CHARS = 200
         const val WSS_PORT = 3001
         const val WS_PORT = 3000
         const val NOT_LOCAL = "La dirección de la TV no es de la red local."

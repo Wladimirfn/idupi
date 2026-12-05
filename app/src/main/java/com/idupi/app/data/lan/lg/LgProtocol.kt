@@ -36,6 +36,9 @@ object LgProtocol {
     const val REQUEST_TIMEOUT_MS = 5_000L
     const val PAIR_TIMEOUT_MS = 60_000L
 
+    /** webOS IME channel (C4); the TV must have its on-screen keyboard open. */
+    const val IME_URI = "ssap://com.webos.service.ime/registerRemoteKeyboard"
+
     /** What one message received after `register` means for the handshake. */
     enum class RegisterVerdict { REGISTERED, WAITING, REFUSED }
 
@@ -132,6 +135,29 @@ object LgProtocol {
 
     fun inputPayload(inputId: String): JsonObject = buildJsonObject { put("inputId", inputId) }
 
+    /**
+     * The webOS IME session (C4). `registerRemoteKeyboard` takes no payload;
+     * the TV accepts text for the field whose on-screen keyboard is open.
+     */
+    fun imeRegisterPayload(): JsonObject = JsonObject(emptyMap())
+
+    /**
+     * `insertText` types [text] at the cursor of the focused field;
+     * `replace: 0` appends instead of replacing (same shape webOS clients use).
+     */
+    fun imeInsertTextPayload(text: String): JsonObject =
+        buildJsonObject {
+            put("text", text)
+            put("replace", 0)
+        }
+
+    /** `deleteCharacters` removes [count] characters before the cursor. */
+    fun imeDeletePayload(count: Int): JsonObject =
+        buildJsonObject { put("count", count.coerceIn(1, 100)) }
+
+    /** `sendEnterKey` confirms the current field (search boxes, forms). */
+    fun imeEnterPayload(): JsonObject = buildJsonObject { put("type", "enter") }
+
     fun setVolumePayload(value: Int): JsonObject = buildJsonObject { put("volume", value) }
 
     fun setMutePayload(muted: Boolean): JsonObject = buildJsonObject { put("mute", muted) }
@@ -169,6 +195,8 @@ object LgProtocol {
         LanAction.Pause -> "PAUSE"
         LanAction.Menu -> "MENU"
         LanAction.Info -> "INFO"
+        // webOS names its search key SEARCH; it opens the launcher's search.
+        LanAction.TvSearch -> "SEARCH"
         else -> null
     }
 

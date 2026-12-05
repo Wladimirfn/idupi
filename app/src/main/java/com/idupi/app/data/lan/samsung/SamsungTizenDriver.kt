@@ -58,6 +58,7 @@ class SamsungTizenDriver(
         LanAction.Play,
         LanAction.Pause,
         LanAction.Info,
+        LanAction.TvSearch,
         LanAction.Launch(""),
     )
 
@@ -224,6 +225,7 @@ class SamsungTizenDriver(
         LanAction.MuteOn, LanAction.MuteOff -> "Silencio alternado."
         LanAction.Home -> "Inicio."
         LanAction.Back -> "Atrás."
+        LanAction.TvSearch -> "Abriendo la búsqueda de la TV."
         is LanAction.Launch -> "Abriendo «${action.query}»."
         else -> "Tecla enviada."
     }

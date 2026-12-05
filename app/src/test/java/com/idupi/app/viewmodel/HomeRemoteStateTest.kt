@@ -57,4 +57,30 @@ class HomeRemoteStateTest {
         state = state.finish(ok = true, text = "Subiendo.")
         assertEquals(0, state.inFlight)
     }
+
+    @Test
+    fun `the link pill starts offline and turns connected after a success`() {
+        assertEquals(RemoteLink.OFFLINE, HomeRemoteState().link)
+        var state = HomeRemoteState().start(LanAction.Home)!!
+        assertEquals(RemoteLink.OFFLINE, state.link)
+        state = state.finish(ok = true, text = "Inicio.")
+        assertEquals(RemoteLink.CONNECTED, state.link)
+        // A new command over a live link shows reconnecting.
+        state = state.start(LanAction.Back)!!
+        assertEquals(RemoteLink.RECONNECTING, state.link)
+        state = state.finish(ok = true, text = "Atrás.")
+        assertEquals(RemoteLink.CONNECTED, state.link)
+    }
+
+    @Test
+    fun `a failure turns the pill offline until the next success`() {
+        var state = HomeRemoteState().start(LanAction.Home)!!.finish(ok = true, text = "Inicio.")
+        state = state.start(LanAction.PowerOff)!!.finish(ok = false, text = "La TV no respondió.")
+        assertEquals(RemoteLink.OFFLINE, state.link)
+        assertEquals("Sin conexión", RemoteLink.OFFLINE.label)
+        state = state.start(LanAction.Home)!!.finish(ok = true, text = "Inicio.")
+        assertEquals(RemoteLink.CONNECTED, state.link)
+        assertEquals("Conectado", RemoteLink.CONNECTED.label)
+        assertEquals("Reconectando…", RemoteLink.RECONNECTING.label)
+    }
 }
