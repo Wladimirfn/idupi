@@ -16,6 +16,8 @@ var (
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	shell32  = syscall.NewLazyDLL("shell32.dll")
+	dwmapi   = syscall.NewLazyDLL("dwmapi.dll")
+	ntdll    = syscall.NewLazyDLL("ntdll.dll")
 
 	procRegisterClassExW    = user32.NewProc("RegisterClassExW")
 	procCreateWindowExW     = user32.NewProc("CreateWindowExW")
@@ -85,6 +87,10 @@ var (
 	procRtlMoveMemory     = kernel32.NewProc("RtlMoveMemory")
 
 	procShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
+
+	procDwmSetWindowAttribute        = dwmapi.NewProc("DwmSetWindowAttribute")
+	procDwmExtendFrameIntoClientArea = dwmapi.NewProc("DwmExtendFrameIntoClientArea")
+	procRtlGetVersion                = ntdll.NewProc("RtlGetVersion")
 )
 
 // Window messages and styles.
@@ -106,14 +112,19 @@ const (
 	wmSetIcon       = 0x0080
 	wmDropFiles     = 0x0233
 	wmContextMenu   = 0x007B
+	wmNCLButtonDown = 0x00A1
 	wmApp           = 0x8000 // jchv Dispatch uses WM_APP; our own messages start above it
 	msgRedraw       = wmApp + 10
 	trayCallbackMsg = wmApp + 11
+
+	htCaption = 2
 
 	iconSmall = 0
 	iconBig   = 1
 
 	wsPopup           = 0x80000000
+	wsThickFrame      = 0x00040000
+	wsCaption         = 0x00C00000
 	wsOverlappedWndow = 0x00CF0000
 	wsVisible         = 0x10000000
 
@@ -136,6 +147,7 @@ const (
 
 	gwlpWndProc int32 = -4
 	gwlExStyle  int32 = -20
+	gwlStyle    int32 = -16
 
 	cwUseDefault = 0x80000000
 	idcArrow     = 32512
@@ -194,6 +206,17 @@ const (
 	mbIconInfo  = 0x00000040
 
 	sizeMinimized = 1
+
+	// DWM window attributes used for the glass panel, best-effort: older
+	// Windows builds simply reject them and the panel stays a dark frameless
+	// window.
+	dwmwaUseImmersiveDarkMode    = 20
+	dwmwaUseImmersiveDarkModeOld = 19
+	dwmwaWindowCornerPreference  = 33
+	dwmwaSystemBackdropType      = 38
+
+	dwmcpRound            = 2 // DWMWCP_ROUND
+	dwmsbtTransientWindow = 3 // DWMSBT_TRANSIENTWINDOW (acrylic)
 )
 
 type point32 struct{ X, Y int32 }
