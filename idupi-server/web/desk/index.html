@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>IDUPI Desk</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%236366F1' d='M16 2C11 9 6 14 6 20a10 10 0 0 0 20 0c0-6-5-11-10-18z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <section id="token-view" class="token-view" hidden>
+    <form id="token-form" class="token-card" autocomplete="off">
+      <span class="drop large" aria-hidden="true"></span>
+      <h1>IDUPI Desk</h1>
+      <p>Pega el token de acceso de la PC.</p>
+      <input id="token-input" type="password" placeholder="Token"
+             autocomplete="off" autocapitalize="off" spellcheck="false"
+             aria-label="Token de acceso">
+      <button type="submit">Usar token</button>
+      <p id="token-error" class="token-error" role="alert" hidden></p>
+    </form>
+  </section>
+
+  <main id="app-view" class="app" hidden>
+    <header class="topbar">
+      <div class="identity">
+        <span class="drop" aria-hidden="true"></span>
+        <div>
+          <h1>IDUPI Desk</h1>
+          <p>Tu asistente en la PC</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="connection" class="connection" data-state="connecting">Conectando</span>
+        <label class="trust">
+          <input id="trust-toggle" type="checkbox">
+          <span>Modo confianza</span>
+        </label>
+        <span id="trust-until" class="trust-until"></span>
+        <button id="logout" class="ghost" type="button">Salir</button>
+      </div>
+    </header>
+
+    <section class="panels">
+      <aside class="panel notifications-panel">
+        <h2>Notificaciones</h2>
+        <p id="notifications-empty" class="empty">No hay notificaciones importantes abiertas.</p>
+        <div id="notifications" class="feed"></div>
+      </aside>
+      <aside class="panel projects-panel">
+        <h2>Proyectos</h2>
+        <p id="projects-empty" class="empty">Todavía no hay proyectos registrados.</p>
+        <div id="projects" class="chips"></div>
+        <p class="hint">Elige un proyecto para el pedido o abre su terminal.</p>
+      </aside>
+    </section>
+
+    <section class="chat">
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <div id="approvals" class="approvals"></div>
+      <form id="composer" class="composer" autocomplete="off">
+        <div id="selection" class="selection" hidden>
+          <span>Proyecto: <strong id="selection-name"></strong></span>
+          <button id="selection-clear" type="button" class="ghost small">Quitar</button>
+        </div>
+        <div id="attachments" class="attachments"></div>
+        <div class="composer-row">
+          <textarea id="input" rows="1" placeholder="Pídele algo a tu PC…"
+                    aria-label="Mensaje"></textarea>
+          <button id="send" type="submit">Enviar</button>
+        </div>
+        <p class="hint">Enter envía; Shift+Enter hace un salto de línea. Puedes arrastrar archivos o pegar texto.</p>
+      </form>
+      <div id="dropzone" class="dropzone" hidden><span>Suelta los archivos para adjuntarlos</span></div>
+    </section>
+  </main>
+
+  <span id="notice" class="notice" role="status" hidden></span>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -12,6 +12,7 @@ Everything except the loopback-only browser terminal page requires the bearer to
 | Document | Contents |
 |----------|----------|
 | [`phone.md`](phone.md) | Phone agent contract for PC agents: status snapshot, command queue, `idupi-phone` CLI, screen dump format, calendar and health |
+| [`desk.md`](desk.md) | IDUPI Desk (G4a): `/desk` panel, desk agent profile, approval flow and `idupi-desk` CLI |
 | [`xiaomi-cloud.md`](xiaomi-cloud.md) | PC-assisted Xiaomi account link (T9): the signed RC4/QR port (MIT notice), the `/api/v1/xiaomi/link` contract, memory-only tokens |
 | [`sensors.md`](sensors.md) | Elevated sensor helper: install, uninstall, pinned hashes, version bumps |
 | [`../../README.md`](../../README.md) | Product overview, quick start, app screens, build |
