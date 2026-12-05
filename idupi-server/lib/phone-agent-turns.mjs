@@ -37,6 +37,11 @@ export const MAX_TURN_ERROR_CHARS = 300;
 export const MAX_TURN_AGENT_CHARS = 60;
 export const MAX_CONVERSATION_ID_CHARS = 64;
 
+// R10h: how often lastActivityAt may move while the agent streams. The agent
+// can emit many chunks per second (thinking deltas included); the phone only
+// needs a coarse "still alive" signal, so writes stay at one per second.
+export const ACTIVITY_THROTTLE_MS = 1000;
+
 const TURNS_FILE = "phone-agent-turns.json";
 const MAX_STEP_KIND_CHARS = 40;
 const RESTART_ERROR = "El servidor se reinició antes de terminar el pedido.";
@@ -221,6 +226,12 @@ export function createPhoneAgentTurnStore({
                 : null,
             createdAt,
             updatedAt: toIso(raw.updatedAt, createdAt),
+            // R10h: records written by older builds have no liveness fields;
+            // they start from createdAt with nothing observed yet.
+            lastActivityAt: toIso(raw.lastActivityAt, createdAt),
+            activity: Number.isFinite(raw.activity) && raw.activity >= 0
+                ? Math.floor(raw.activity)
+                : 0,
             agent: clip(raw.agent, MAX_TURN_AGENT_CHARS).trim(),
             conversationId: normalizeConversationId(raw.conversationId),
         };
@@ -273,6 +284,8 @@ export function createPhoneAgentTurnStore({
             error: null,
             createdAt: stamp,
             updatedAt: stamp,
+            lastActivityAt: stamp,
+            activity: 0,
             agent: clip(agent, MAX_TURN_AGENT_CHARS).trim(),
             conversationId: normalizeConversationId(conversationId),
         };
@@ -368,6 +381,40 @@ export function createPhoneAgentTurnStore({
         return cloneTurn(turn);
     }
 
+    /**
+     * R10h: records one sign of life from the agent child (any stdout or
+     * stderr bytes, thinking deltas included).
+     *
+     * `activity` counts every event. `lastActivityAt` is throttled to at most
+     * one write per second so a chatty stream does not rewrite the file on
+     * every chunk. `updatedAt` keeps its meaning (the turn itself changed) and
+     * is never touched here. A missing or terminal turn answers null: a late
+     * chunk after the answer can never reopen a finished record.
+     */
+    function touchActivity(id) {
+        const turn = find(id);
+        if (!turn) return null;
+        if (turn.status !== "queued" && turn.status !== "running") return null;
+
+        turn.activity = (Number.isFinite(turn.activity) ? turn.activity : 0) + 1;
+        const stamp = nowIso();
+        const previous = Date.parse(turn.lastActivityAt ?? "");
+        const current = Date.parse(stamp);
+        const elapsed = Number.isFinite(previous) && Number.isFinite(current)
+            ? current - previous
+            : ACTIVITY_THROTTLE_MS;
+        if (elapsed < ACTIVITY_THROTTLE_MS) return cloneTurn(turn);
+
+        turn.lastActivityAt = stamp;
+        try {
+            persist();
+        } catch {
+            // A failed liveness write must never fail the running turn.
+        }
+        notify();
+        return cloneTurn(turn);
+    }
+
     function cancel(id) {
         const turn = find(id);
         if (!turn) return null;
@@ -404,6 +451,7 @@ export function createPhoneAgentTurnStore({
         findActive,
         update,
         addStep,
+        touchActivity,
         cancel,
         subscribe,
     };

@@ -586,7 +586,7 @@ Source: [`lib/phone-agent-turns.mjs`](../lib/phone-agent-turns.mjs) (store),
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| POST | `/api/v1/phone/agent/turns` | `{text}`; `202 {turn}`; `400` on invalid text; `503 AGENT_UNAVAILABLE` when the configured agent cannot run phone turns |
+| POST | `/api/v1/phone/agent/turns` | `{text, conversationId?, compactedSummary?, memoryContext?, systemInstruction?}`; `202 {turn}`; `400` on invalid text; `503 AGENT_UNAVAILABLE` when the configured agent cannot run phone turns |
 | GET | `/api/v1/phone/agent/turns/{id}?wait=0..30` | `200 {turn}`; answers immediately when the turn is terminal, otherwise waits until the status, the steps or the answer change, or `wait` seconds pass; `404` unknown |
 | POST | `/api/v1/phone/agent/turns/{id}/cancel` | Cancels a queued or running turn: `200 {turn}` with `status: "cancelled"`, `404` unknown, `409 TURN_NOT_ACTIVE` when it already finished (done/failed) or was already cancelled |
 | GET | `/api/v1/phone/agent/turns?limit=1..20` | Newest first |
@@ -606,11 +606,25 @@ A turn looks like:
   "error": null,
   "createdAt": "2026-11-26T12:00:00.000Z",
   "updatedAt": "2026-11-26T12:00:02.000Z",
+  "lastActivityAt": "2026-11-26T12:00:02.500Z",
+  "activity": 14,
   "agent": "claude"
 }
 ```
 
 - `status` is `queued`, `running`, `done`, `failed` or `cancelled`.
+- R10h liveness: `lastActivityAt` is the last moment the agent child emitted
+  any stdout or stderr bytes (thinking and partial frames included), throttled
+  to at most one update per second; `activity` counts those events. `updatedAt`
+  keeps its meaning (the turn itself changed). A phone that is waiting uses
+  these two fields to tell a working agent from a silent one: the Claude CLI
+  runs with `--include-partial-messages` so a long reasoning phase keeps the
+  stream alive. A stalled turn is cancelled by the caller; it is not a server
+  deadline.
+- `systemInstruction` (optional, at most 1200 characters) is the trusted
+  per-turn contract a caller such as the car assistant sends with the request.
+  It is rendered inside `<turn_instructions>` and is memory-only: it never
+  appears in the turn record or in the log.
 - Caps: `text` 1..2000 characters, trimmed before it reaches a prompt; stored
   `answer` at most 1200 characters (the prompt asks for 600); at most 40 steps
   of 200 characters each. A failed turn carries a short `error`; a cancelled one
