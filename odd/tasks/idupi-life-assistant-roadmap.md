@@ -76,7 +76,8 @@ Hogar devices, and grow health, finance, agent and project features.
   health/diet advice.
 - [ ] F1 Agent task: build a presentation from WhatsApp images with a named base
   template and deliver it through Entregas.
-- [ ] F2 Ask the idu-pi project to integrate its delivery mode into IDUPI.
+- [x] F2 Ask the idu-pi project to integrate its delivery mode into IDUPI
+  (issue Wladimirfn/IDU-PI#676).
 - [ ] G1 Projects: open a terminal at the selected project's path with the
   preferred agent (detected list, re-detect).
 - [ ] G2 Bubble: "quiero avanzar en un proyecto" lists projects and agents and
@@ -208,6 +209,11 @@ feat/iducar-projection; no push without the owner's request.
 - 2026-12-05 dispatched F1 presentations (work-1,
   IDU-20261205190148-work-1-wuf2) and H1 routines (work-2,
   IDU-20261205191044-work-2-t0t0); G4b Go bubble still running (work-3).
+- 2026-12-05 F2: integration request filed in the idu-pi repo as
+  https://github.com/Wladimirfn/IDU-PI/issues/676 (deliver approved
+  artifacts to IDUPI Entregas via `POST /api/v1/deliveries`; no private data
+  in the public issue). Done on the IDUPI side; implementation belongs to
+  idu-pi.
 
 ## Next step
 
