@@ -189,6 +189,25 @@ feat/iducar-projection; no push without the owner's request.
   IDU-20261205182739-work-1-eey0), G4b Go bubble (work-3,
   IDU-20261205182839-work-3-tsp6), G3 "Continuar en PC" (work-2,
   IDU-20261205183535-work-2-modw).
+- 2026-12-05 G3 (work-2): ac2f2b5, a2a724d — `POST /api/v1/pty/:id/open-on-pc`
+  (wt.exe or cmd fallback, server-side argv, agent env scrubbed) + "Continuar
+  en PC" button. Orchestrator hardening: window title limited to safe
+  characters (cmd verbatim args); a self-inflicted test escape bug was merged
+  by a chained command and fixed in 0e0e9aa (server 1284 pass, 0 fail).
+- 2026-12-05 G4a (work-1): 1c09614, b57e090, def5963, be3dac1 — desk agent
+  profile (`--permission-mode dontAsk --permission-prompts none`; pre-approved
+  Read/Glob/Grep, idupi-phone, idupi-desk; Edit/Write/Web blocked; other
+  commands via `idupi-desk run` with a panel approval or 2 h "Modo
+  confianza"), SSE with important notifications, attachments, loopback-only
+  /desk page. Orchestrator wired the G1 agent table and G3 PC window into
+  the desk project opener (07f7052). Server 1359 tests, 1358 pass, 1 skipped.
+- 2026-12-05 G2 (work-2): 191bd58, 1d3649c — bubble project intent + pick list
+  (project → agent → target). Orchestrator fix 907038a: generic phrasings
+  ("sigamos con X", "trabajar en X") open the project flow only when X
+  matches a known project (fetched once), otherwise they go to the agent.
+- 2026-12-05 dispatched F1 presentations (work-1,
+  IDU-20261205190148-work-1-wuf2) and H1 routines (work-2,
+  IDU-20261205191044-work-2-t0t0); G4b Go bubble still running (work-3).
 
 ## Next step
 
