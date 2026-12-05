@@ -621,13 +621,93 @@ object CommandParser {
                     else -> invalid(id, type, "acción inválida")
                 }
             }
+            "media" -> {
+                // Presentations F1: list reads the phone's images and pull
+                // uploads the chosen ids. Mirrors phone-store.mjs.
+                unknownArg(args, setOf("action", "app", "since", "limit", "ids"))
+                    ?.let { return invalid(id, type, it) }
+                val action = args.string("action")?.takeIf { it.isNotBlank() }
+                    ?: return invalid(id, type, "falta la acción")
+                when (action) {
+                    "list" -> {
+                        val app = args.string("app")?.takeIf { it.isNotBlank() } ?: "all"
+                        if (app !in MEDIA_APPS) return invalid(id, type, "app inválida")
+                        val since = if (args["since"] == null) {
+                            null
+                        } else {
+                            args.int("since") ?: return invalid(id, type, "since inválido")
+                        }
+                        if (since != null && since !in 1..MAX_MEDIA_SINCE_MINUTES) {
+                            return invalid(id, type, "since inválido")
+                        }
+                        val limit = if (args["limit"] == null) {
+                            DEFAULT_MEDIA_LIMIT
+                        } else {
+                            args.int("limit") ?: return invalid(id, type, "limit inválido")
+                        }
+                        if (limit !in 1..MAX_MEDIA_LIMIT) {
+                            return invalid(id, type, "limit inválido")
+                        }
+                        if (args["ids"] != null) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Media(
+                                id = id,
+                                expiresAt = expiresAt,
+                                action = "list",
+                                app = app,
+                                sinceMinutes = since,
+                                limit = limit,
+                            )
+                        )
+                    }
+                    "pull" -> {
+                        if (args["app"] != null || args["since"] != null ||
+                            args["limit"] != null
+                        ) {
+                            return invalid(id, type, "argumento no permitido")
+                        }
+                        val rawIds = args["ids"] as? JsonArray
+                            ?: return invalid(id, type, "ids inválidos")
+                        if (rawIds.size !in 1..MAX_MEDIA_PULL_IDS) {
+                            return invalid(
+                                id,
+                                type,
+                                "ids debe tener entre 1 y $MAX_MEDIA_PULL_IDS",
+                            )
+                        }
+                        val ids = mutableListOf<String>()
+                        for (element in rawIds) {
+                            val primitive = element as? JsonPrimitive
+                                ?: return invalid(id, type, "ids inválidos")
+                            if (!primitive.isString) {
+                                return invalid(id, type, "ids inválidos")
+                            }
+                            val value = primitive.content
+                            if (!MEDIA_ID_PATTERN.matches(value)) {
+                                return invalid(id, type, "ids inválidos")
+                            }
+                            if (!ids.contains(value)) ids += value
+                        }
+                        CommandParseResult.Valid(
+                            PhoneCommand.Media(
+                                id = id,
+                                expiresAt = expiresAt,
+                                action = "pull",
+                                ids = ids,
+                            )
+                        )
+                    }
+                    else -> invalid(id, type, "acción inválida")
+                }
+            }
             "wait" -> {
                 unknownArg(args, setOf("ms"))?.let { return invalid(id, type, it) }
                 val millis = args.int("ms")?.takeIf { it in 0..MAX_WAIT_MS }
                     ?: return invalid(id, type, "ms inválido")
                 CommandParseResult.Valid(PhoneCommand.Wait(id, expiresAt, millis))
-            }
-            null -> invalid(id, type, "falta el tipo de comando")
+            }            null -> invalid(id, type, "falta el tipo de comando")
             else -> invalid(id, type, "tipo desconocido")
         }
     }
@@ -1035,6 +1115,12 @@ object CommandParser {
     private const val MAX_DEVICE_LABEL_CHARS = 40
     private const val MAX_ADB_HOST_CHARS = 200
     private const val MAX_ADB_CMD_CHARS = 2_000
+    private val MEDIA_APPS = setOf("whatsapp", "camera", "all")
+    private val MEDIA_ID_PATTERN = Regex("^\\d{1,20}$")
+    private const val MAX_MEDIA_PULL_IDS = 30
+    private const val DEFAULT_MEDIA_LIMIT = 30
+    private const val MAX_MEDIA_LIMIT = 60
+    private const val MAX_MEDIA_SINCE_MINUTES = 60 * 24 * 30
     private val PIN_PATTERN = Regex("^[0-9A-Fa-f]{4,8}$")
     private val ADB_CODE_PATTERN = Regex("^[0-9]{6}$")
     private val CARE_KEY_PATTERN = Regex("^[A-Za-z0-9._-]{1,80}$")

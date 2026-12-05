@@ -68,6 +68,7 @@ import com.idupi.app.data.phone.guardian.lineText
 import com.idupi.app.data.phone.guardian.GuardianSuggestion
 import com.idupi.app.data.phone.isUsageAccessGranted
 import com.idupi.app.data.phone.usageAccessSettingsIntent
+import com.idupi.app.data.phone.media.MediaPermissions
 import com.idupi.app.domain.model.PhoneApproval
 import com.idupi.app.ui.screens.settings.assistantRoleSummary
 import com.idupi.app.ui.theme.AppShapes
@@ -114,6 +115,7 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel, onOpenHome: () -> 
     var phoneStateGranted by remember { mutableStateOf(hasReadPhoneState(context)) }
     var microphoneGranted by remember { mutableStateOf(MicPermission.isGranted(context)) }
     var contactsGranted by remember { mutableStateOf(hasReadContacts(context)) }
+    var photosGranted by remember { mutableStateOf(MediaPermissions.hasRead(context)) }
     var assistantRoleHeld by remember { mutableStateOf(isAssistantRoleHeld(context)) }
 
     // Every grant below happens in the system settings or a system dialog:
@@ -127,6 +129,7 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel, onOpenHome: () -> 
                 phoneStateGranted = hasReadPhoneState(context)
                 microphoneGranted = MicPermission.isGranted(context)
                 contactsGranted = hasReadContacts(context)
+                photosGranted = MediaPermissions.hasRead(context)
                 assistantRoleHeld = isAssistantRoleHeld(context)
             }
         }
@@ -161,6 +164,12 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel, onOpenHome: () -> 
     val contactsPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> contactsGranted = granted }
+
+    // presentations F1: optional photo access for `media list|pull`; Android 13+
+    // asks for READ_MEDIA_IMAGES, older releases for READ_EXTERNAL_STORAGE.
+    val photosPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> photosGranted = granted }
 
 
     val openAccessibilitySettings = {
@@ -222,6 +231,11 @@ fun PhoneAgentSection(viewModel: PhoneAgentSettingsViewModel, onOpenHome: () -> 
         ContactsSourceCard(
             granted = contactsGranted,
             onRequest = { contactsPermission.launch(Manifest.permission.READ_CONTACTS) },
+        )
+
+        PhotosSourceCard(
+            granted = photosGranted,
+            onRequest = { photosPermission.launch(MediaPermissions.permission) },
         )
 
         DigitalAssistantCard(
@@ -429,6 +443,53 @@ private fun ContactsSourceCard(granted: Boolean, onRequest: () -> Unit) {
                     )
                 ) {
                     Text("Permitir acceso a contactos", style = AppTypography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * presentations F1: photo access is optional. With it IDUPI can list and pull
+ * the images that arrive by WhatsApp (or the camera roll) so the PC can build
+ * a presentation; without it the command only returns the fixed hint.
+ */
+@Composable
+private fun PhotosSourceCard(granted: Boolean, onRequest: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        ) {
+            Text("Fotos para presentaciones", style = AppTypography.bodyLarge, color = TextPrimary)
+            Text(
+                text = "IDUPI puede leer las imágenes que te llegaron por WhatsApp y las de la " +
+                    "cámara para armar una presentación en la PC. Es opcional.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary
+            )
+            if (granted) {
+                Text(
+                    text = "Acceso concedido",
+                    style = AppTypography.bodySmall,
+                    color = StatusConnected
+                )
+            } else {
+                Button(
+                    onClick = onRequest,
+                    shape = AppShapes.button,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryIndigo,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Permitir acceso a fotos", style = AppTypography.bodySmall)
                 }
             }
         }

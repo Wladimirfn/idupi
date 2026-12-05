@@ -301,6 +301,16 @@ interface IduPiClient {
     )
 
     /**
+     * Uploads one pulled image (presentations F1) under the command id that
+     * requested it; returns the local path on the PC the agent can read.
+     */
+    suspend fun uploadPhoneMedia(
+        requestId: String,
+        name: String,
+        bytes: ByteArray
+    ): String
+
+    /**
      * Pending phone approvals (phone-approvals T2). The server parks every risky
      * command here until the owner decides on this phone.
      */

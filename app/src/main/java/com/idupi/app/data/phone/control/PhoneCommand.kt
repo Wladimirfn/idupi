@@ -189,14 +189,30 @@ sealed interface PhoneCommand {
      * Bluetooth, DND, alarms, timers, and safe URLs in ONE step instead of
      * tapping through Quick Settings or Settings UI.
      */
-    data class SystemControl(
-        override val id: String,
+    data class SystemControl(        override val id: String,
         override val expiresAt: String?,
         val action: SystemAction,
         val value: String? = null,
         val stream: String? = null,
         val label: String? = null,
         val approval: CommandApproval? = null,
+    ) : PhoneCommand
+
+    /**
+     * Phone images for presentations (presentations F1). [action] is `list`
+     * (recent images from the WhatsApp folders or the camera roll) or `pull`
+     * (upload the chosen MediaStore ids to the PC). [app] is
+     * `whatsapp|camera|all`; [sinceMinutes] bounds the age and [limit] the
+     * count. Ids are the decimal strings the list returned.
+     */
+    data class Media(
+        override val id: String,
+        override val expiresAt: String?,
+        val action: String,
+        val app: String = "all",
+        val sinceMinutes: Int? = null,
+        val limit: Int = 30,
+        val ids: List<String> = emptyList(),
     ) : PhoneCommand
 
     data class Wait(

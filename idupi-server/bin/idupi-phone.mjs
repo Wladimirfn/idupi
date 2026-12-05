@@ -61,6 +61,10 @@ import {
     MIN_SYSTEM_TIMER_SECONDS,
     MAX_SYSTEM_TIMER_SECONDS,
     MESSAGE_APPS,
+    MEDIA_FILTERS,
+    MAX_MEDIA_LIST_LIMIT,
+    MAX_MEDIA_PULL_IDS,
+    MAX_MEDIA_SINCE_MINUTES,
     isProtectedShellPackage,
     isValidPackageName,
 } from "../lib/phone-store.mjs";
@@ -108,6 +112,9 @@ Uso:
                                         Envía un mensaje a un contacto (la app:
                                         whatsapp|telegram|messenger|instagram|sms)
   idupi-phone contacts <query>          Busca contactos y chats por nombre
+  idupi-phone media list [--app whatsapp|camera|all] [--since <30m|2h|minutos>] [--limit N]
+                                        Lista las imágenes recientes del teléfono
+  idupi-phone media pull <ids...>       Sube esas imágenes a la PC y devuelve sus rutas
   idupi-phone shell info <storage|memory|battery|packages|processes>
                                         Lee el estado del dispositivo con la shell del teléfono
   idupi-phone shell scan                Analiza apps, caché, uso y candidatas a limpiar
@@ -350,6 +357,7 @@ export function parseArgs(argv = []) {
     if (head === "open-alert") return parseOpenAlertArgs(rest);
     if (head === "message") return parseMessageArgs(rest);
     if (head === "contacts") return parseContactsArgs(rest);
+    if (head === "media") return parseMediaArgs(rest);
 
     if (head === "wait") {
         if (rest.length !== 1 || !/^\d+$/.test(rest[0])) {
@@ -928,6 +936,96 @@ function parseContactsArgs(rest) {
     return { command: "contacts", query };
 }
 
+const MEDIA_USAGE =
+    "Uso: idupi-phone media list [" +
+    "--app " + MEDIA_FILTERS.join("|") + "] [--since <30m|2h|minutos>] [--limit N] | " +
+    "idupi-phone media pull <ids...>";
+
+/** `--since`: plain minutes, or `30m` / `2h`. Returns minutes or null. */
+function mediaSinceMinutes(raw) {
+    const match = /^(\d+)(m|h)?$/.exec(String(raw ?? "").trim().toLowerCase());
+    if (!match) return null;
+    const value = Number(match[1]);
+    const minutes = match[2] === "h" ? value * 60 : value;
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_MEDIA_SINCE_MINUTES) {
+        return null;
+    }
+    return minutes;
+}
+
+/**
+ * `media list|pull` (presentations F1): list reads the images the phone has
+ * (WhatsApp folders and/or camera roll), newest first; pull uploads the chosen
+ * ids to the PC and prints the local paths. A pull takes 1..30 ids.
+ */
+function parseMediaArgs(rest) {
+    const args = Array.isArray(rest) ? rest : [];
+    const [action, ...tail] = args;
+    if (action === "pull") {
+        if (tail.length < 1 || tail.length > MAX_MEDIA_PULL_IDS) {
+            return { command: "help", error: MEDIA_USAGE };
+        }
+        const ids = [];
+        for (const token of tail) {
+            if (!/^\d{1,20}$/.test(token)) {
+                return { command: "help", error: MEDIA_USAGE };
+            }
+            if (!ids.includes(token)) ids.push(token);
+        }
+        return { command: "media", action: "pull", ids };
+    }
+    if (action !== undefined && action !== "list") {
+        return { command: "help", error: MEDIA_USAGE };
+    }
+
+    let app = "all";
+    let since = undefined;
+    let limit;
+    for (let index = 0; index < tail.length; index += 1) {
+        const token = tail[index];
+        if (token === "--app") {
+            const value = tail[index + 1];
+            if (typeof value !== "string" || !MEDIA_FILTERS.includes(value)) {
+                return { command: "help", error: MEDIA_USAGE };
+            }
+            app = value;
+            index += 1;
+            continue;
+        }
+        if (token === "--since") {
+            const minutes = mediaSinceMinutes(tail[index + 1]);
+            if (minutes === null) {
+                return { command: "help", error: MEDIA_USAGE };
+            }
+            since = minutes;
+            index += 1;
+            continue;
+        }
+        if (token === "--limit") {
+            const value = tail[index + 1];
+            if (!/^\d+$/.test(String(value ?? ""))) {
+                return { command: "help", error: MEDIA_USAGE };
+            }
+            const parsedLimit = Number(value);
+            if (
+                !Number.isInteger(parsedLimit) || parsedLimit < 1 ||
+                parsedLimit > MAX_MEDIA_LIST_LIMIT
+            ) {
+                return { command: "help", error: MEDIA_USAGE };
+            }
+            limit = parsedLimit;
+            index += 1;
+            continue;
+        }
+        return { command: "help", error: MEDIA_USAGE };
+    }
+
+    const parsed = { command: "media", action: "list", app };
+    if (since !== undefined) parsed.since = since;
+    if (limit !== undefined) parsed.limit = limit;
+    return parsed;
+}
+
 const CALENDAR_USAGE =
     "Uso: idupi-phone calendar [agenda] [--days N] [--json] | " +
     "idupi-phone calendar free [--days N] [--min M] | " +
@@ -1457,6 +1555,55 @@ export function formatDeviceList(text) {
         }
     }
     return rows.join("\n");
+}
+
+/**
+ * `media list` result: one line per image with the id the pull needs, the
+ * size and when it was taken. Names come from the filesystem (the phone has no
+ * chat names there). Newest first, as the phone sends them.
+ */
+export function formatMediaList(payload) {
+    const images = payload && Array.isArray(payload.images) ? payload.images : [];
+    if (images.length === 0) return "No hay imágenes con ese filtro.";
+    const lines = [`Imágenes (${images.length}):`];
+    for (const image of images) {
+        if (!image || typeof image !== "object") continue;
+        const id = String(image.id ?? "?");
+        const name = typeof image.name === "string" ? image.name : "?";
+        const size = formatBytes(image.size);
+        const taken = typeof image.takenAt === "string" ? image.takenAt : "?";
+        lines.push(`  ${id.padEnd(14)}  ${size.padStart(9)}  ${taken}  ${name}`);
+    }
+    return lines.join("\n");
+}
+
+/**
+ * `media pull` result: the local paths the PC agent can read, then the ids
+ * that failed with their short reason. Never invents a path for a failed id.
+ */
+export function formatMediaPull(payload) {
+    const uploaded = payload && Array.isArray(payload.uploaded) ? payload.uploaded : [];
+    const failed = payload && Array.isArray(payload.failed) ? payload.failed : [];
+    const total = uploaded.length + failed.length;
+    const lines = [`Imágenes en la PC: ${uploaded.length} de ${total}.`];
+    for (const entry of uploaded) {
+        if (!entry || typeof entry !== "object") continue;
+        if (typeof entry.path === "string" && entry.path.length > 0) {
+            lines.push(entry.path);
+        }
+    }
+    if (failed.length > 0) {
+        lines.push("No se pudieron subir:");
+        for (const entry of failed) {
+            if (!entry || typeof entry !== "object") continue;
+            const id = String(entry.id ?? "?");
+            const error = typeof entry.error === "string" && entry.error
+                ? entry.error
+                : "error";
+            lines.push(`  ${id} — ${error}`);
+        }
+    }
+    return lines.join("\n");
 }
 
 /** Recent-command log from GET /api/v1/phone/commands. */
@@ -2665,6 +2812,14 @@ export function actionFor(parsed) {
             };
         case "contacts":
             return { type: "contacts", args: { query: parsed.query } };
+        case "media": {
+            const args = { action: parsed.action };
+            if (parsed.app) args.app = parsed.app;
+            if (parsed.since !== undefined) args.since = parsed.since;
+            if (parsed.limit !== undefined) args.limit = parsed.limit;
+            if (Array.isArray(parsed.ids)) args.ids = parsed.ids;
+            return { type: "media", args };
+        }
         case "wait":
             return { type: "wait", args: { ms: parsed.ms } };
         case "screen":
@@ -2771,6 +2926,17 @@ async function main() {
             writeOut(formatDeviceList(text) + "\n");
             return;
         }
+    }
+
+    if (parsed.command === "media") {
+        const result = finished.result && typeof finished.result === "object"
+            ? finished.result
+            : null;
+        if (!result) fail("El teléfono no devolvió la lista de imágenes.");
+        writeOut(
+            (parsed.action === "pull" ? formatMediaPull(result) : formatMediaList(result)) + "\n",
+        );
+        return;
     }
 
     writeOut(formatCommandResult(finished) + "\n");
