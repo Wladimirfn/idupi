@@ -135,6 +135,16 @@ feat/iducar-projection; no push without the owner's request.
   IDUCar, WCAG AA text clamp, live repaint). Orchestrator check: 3089 tests,
   0 failures in the worktree; merged as b67cfc0. Boxes stay open until the
   owner sees them on 2.42.
+- 2026-12-05 B1-B5 (work-1, run IDU-20261205144712-work-1-ptyd): root cause
+  of "everything reaches the shade" was InboxShadePolicy requiring an active
+  bubble before cancelling. Commits 7428359, 871b521, 94a925f, cc88ef6,
+  d73c9d6 (+ docs 325b253, 5be53e7; detail in
+  odd/tasks/idupi-notification-filtering.md). Orchestrator check: 3111 tests,
+  0 failures; server inbox tests 110 pass; no content in new logs; no voseo in
+  UI copy. Merged cleanly. Server restart needed for the VIP classifier
+  context (do it with the 2.42 delivery after checking /api/v1/pty).
+- 2026-12-05 C (work-2): first run hit the 100-turn cap after C1 (ed7d2e0)
+  and C2 (9450f50); resumed as IDU-20261205151500-work-2-j5xp for C3/C4.
 
 ## Next step
 
