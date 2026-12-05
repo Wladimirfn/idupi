@@ -6,7 +6,9 @@ import com.idupi.app.data.lan.LanAction
 import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanDriver
 import com.idupi.app.data.lan.LanDriverResult
+import com.idupi.app.data.lan.LanPowerOn
 import com.idupi.app.data.lan.LanSecretStore
+import com.idupi.app.data.lan.PowerOnPlan
 import java.io.ByteArrayOutputStream
 import java.net.SocketTimeoutException
 import java.security.KeyStore
@@ -40,7 +42,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * PING/KEY/POWER/VOLUME/APP_LINK only, 60 s idle session, and a pinned server
  * key that forces re-pairing when the TV's certificate changes.
  */
-class AndroidTvRemoteDriver(context: Context) : LanDriver {
+class AndroidTvRemoteDriver(
+    context: Context,
+    private val powerOn: LanPowerOn = LanPowerOn(context),
+) : LanDriver {
 
     override val id: String = DRIVER_ID
 
@@ -97,11 +102,7 @@ class AndroidTvRemoteDriver(context: Context) : LanDriver {
         withContext(Dispatchers.IO) {
             when (action) {
                 LanAction.PowerOff -> sendKey(device, TvKeys.POWER, "Apagando «${device.name}».")
-                LanAction.PowerOn -> sendKey(
-                    device,
-                    TvKeys.POWER,
-                    "Enviando encendido. Solo funciona si la TV está alcanzable.",
-                )
+                LanAction.PowerOn -> turnOn(device)
                 is LanAction.VolumeUp -> volumeSteps(device, up = true, action.steps)
                 is LanAction.VolumeDown -> volumeSteps(device, up = false, action.steps)
                 is LanAction.VolumeSet -> volumeSet(device, action.value)
@@ -141,6 +142,26 @@ class AndroidTvRemoteDriver(context: Context) : LanDriver {
                 else -> fail("Esa acción no está disponible en Android TV.")
             }
         }
+
+    /**
+     * Turns the TV on (C2). When the remote session is reachable, a POWER key
+     * wakes it; when it is off and only Wake-on-LAN can reach it, send the
+     * magic packet and poll for the session. The key path is tried only if the
+     * MAC is unknown, because WoL is reliable on a fully-off set.
+     */
+    private suspend fun turnOn(device: LanDevice): LanDriverResult {
+        val mac = device.mac
+        if (mac.isNullOrBlank()) {
+            return sendKey(device, TvKeys.POWER, "Enviando encendido. Solo funciona si la TV está alcanzable.")
+        }
+        return powerOn.powerOn(
+            name = device.name,
+            mac = mac,
+            ip = device.ip,
+            ports = PowerOnPlan.probePorts(device),
+            hint = PowerOnPlan.hint(id),
+        )
+    }
 
     // --- pairing ----------------------------------------------------------
 

@@ -8,12 +8,13 @@ import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanDriver
 import com.idupi.app.data.lan.LanDriverResult
 import com.idupi.app.data.lan.LanKind
+import com.idupi.app.data.lan.LanPowerOn
+import com.idupi.app.data.lan.PowerOnPlan
 import com.idupi.app.data.lan.care.LgCarePayloads
 import com.idupi.app.data.lan.care.LgCareWrite
 import com.idupi.app.data.lan.care.LgUpdateInfo
 import java.io.IOException
 import java.net.URI
-import com.idupi.app.data.lan.WakeOnLan
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
@@ -56,6 +57,7 @@ import okhttp3.WebSocketListener
 class LgWebOsDriver(
     context: Context,
     private val credentials: LgCredentialsStore = LgCredentialsStore(context),
+    private val powerOn: LanPowerOn = LanPowerOn(context),
 ) : LanDriver {
 
     override val id: String = LgProtocol.DRIVER_ID
@@ -160,7 +162,16 @@ class LgWebOsDriver(
     override suspend fun execute(device: LanDevice, action: LanAction): LanDriverResult {
         if (!LanAddresses.isPrivateIpv4(device.ip)) return fail(NOT_LOCAL)
         if (action == LanAction.PowerOn) {
-            return withContext(Dispatchers.IO) { wakeOnLan(device) }
+            return withContext(Dispatchers.IO) {
+                val mac = credentials.get(device.id)?.mac ?: device.mac
+                powerOn.powerOn(
+                    name = device.name,
+                    mac = mac,
+                    ip = device.ip,
+                    ports = PowerOnPlan.probePorts(device),
+                    hint = PowerOnPlan.hint(id),
+                )
+            }
         }
         val stored = credentials.get(device.id)
         val clientKey = stored?.clientKey ?: return fail("Vincula la TV primero.")
@@ -307,17 +318,6 @@ class LgWebOsDriver(
             LanDriverResult(true, "Tecla enviada.")
         } finally {
             socket.close(1000, null)
-        }
-    }
-
-    private fun wakeOnLan(device: LanDevice): LanDriverResult {
-        val mac = credentials.get(device.id)?.mac ?: device.mac
-            ?: return fail("No tengo la MAC de esta TV. Enciéndela y vuelve a buscarla.")
-        if (LgProtocol.magicPacket(mac) == null) return fail("La MAC guardada no es válida.")
-        return if (WakeOnLan.send(mac)) {
-            LanDriverResult(true, "Encendiendo «${device.name}».")
-        } else {
-            fail("No pude enviar el encendido. Revisa que el teléfono esté en la misma Wi-Fi.")
         }
     }
 
