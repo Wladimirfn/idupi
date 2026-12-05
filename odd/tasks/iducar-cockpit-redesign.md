@@ -709,6 +709,25 @@ works at a glance while driving.
   summary (model, odometer, last trip, next service, open maintenance
   alerts) reaches the phone and PC agent prompts so the agent can answer
   questions about the car.
+  - Implemented on feat/iducar-r10cd-agent-sound (worktree r10cd-agent-sound),
+    device verification pending:
+    - `VehicleAgentContextPolicy` (pure, tested) builds a neutral-Spanish
+      summary from the garage: car name plus make/model/year, odometer, last
+      trip (km, duration, end date/time), next service from the existing
+      `IduCarHomeStatus.nextServiceChip`, and up to three short open-alert
+      titles. The plate, addresses, destinations and contacts are never read;
+      the output is capped at 600 characters and missing fields are omitted.
+    - `VehicleAgentContextProvider` reads the current garage state (the
+      garage repository now starts loading in `IduPiApp.onCreate`, so the
+      first prompt already has the car).
+    - `PromptMemoryContext` gained `vehicleContext` and `agentContextText`,
+      which places the vehicle block first and then the personal memories.
+      `PhoneMemoryRepository.buildPromptContext` injects it, so the PC bubble
+      turn, the on-device bubble fallback, the car PC turn and the car
+      on-device fallback all carry it. The R9e intent router stays stateless
+      and does not receive it. Nothing is logged.
+    - Checks: 2,993 tests (336 suites, 0 failures, 0 errors, 0 skipped),
+      assembleRelease green. Device verification pending.
 - [ ] R10d water-drop notification sound: one original, pleasant,
   procedurally generated water-like sound (IDUPI's style is the
   transparency and purity of water) for IDUPI notifications and IDUCar

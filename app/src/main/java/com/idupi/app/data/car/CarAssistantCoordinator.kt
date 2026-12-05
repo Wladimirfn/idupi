@@ -734,7 +734,7 @@ object CarAssistantCoordinator {
                 text = prompt,
                 conversationId = memCtx?.conversationId,
                 compactedSummary = memCtx?.compactedSummary?.ifBlank { null },
-                memoryContext = memCtx?.relevantMemoriesText?.ifBlank { null },
+                memoryContext = memCtx?.agentContextText?.ifBlank { null },
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -887,7 +887,7 @@ object CarAssistantCoordinator {
             recentAlertsContext = alertsContext,
             conversationHistory = memCtx?.recentTurns?.map { it.user to it.assistant }.orEmpty(),
             compactedSummary = memCtx?.compactedSummary?.ifBlank { null },
-            memoryContext = memCtx?.relevantMemoriesText?.ifBlank { null },
+            memoryContext = memCtx?.agentContextText?.ifBlank { null },
             allowDeviceActions = false,
             extraSystemInstruction = extraSystemInstruction,
         ) ?: return null

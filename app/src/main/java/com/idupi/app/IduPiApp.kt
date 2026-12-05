@@ -11,6 +11,7 @@ import com.idupi.app.data.inbox.InboxLocalNoticesProvider
 import com.idupi.app.data.notification.DeliveryWatcher
 import com.idupi.app.data.phone.control.AccessibilityKick
 import com.idupi.app.data.settings.SettingsProvider
+import com.idupi.app.data.vehicle.VehicleGarageProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +45,10 @@ class IduPiApp : Application() {
                 if (state != null) InboxAlertHost.showSaved(state, silenced)
             }
         }
+        // R10c: start the garage read at process start so the first agent
+        // prompt already has the vehicle summary (the repository loads on its
+        // own IO scope; this only constructs it early).
+        VehicleGarageProvider.get(this)
         // phone-shell T7b: after an app start the accessibility service may be
         // enabled in Settings but not bound. The request waits a short grace so
         // the system can bind it first, then the kick only runs if it did not.
