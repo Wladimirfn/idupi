@@ -18,6 +18,7 @@ import com.idupi.app.data.vehicle.VehicleGarageProvider
 import com.idupi.app.data.vehicle.VehicleGarageRepository
 import com.idupi.app.data.vehicle.VehicleGarageState
 import com.idupi.app.data.vehicle.VehicleProfile
+import com.idupi.app.data.vehicle.VehicleSpecSheet
 import com.idupi.app.data.vehicle.bridge.BridgeCallResult
 import com.idupi.app.data.vehicle.obd.ObdBondedDevice
 import com.idupi.app.data.vehicle.bridge.IduCarBridgeClient
@@ -106,6 +107,11 @@ class VehicleViewModel(
 
     fun updateOdometer(vehicleId: String, newKm: Int) {
         viewModelScope.launch { repository.updateOdometer(vehicleId, newKm) }
+    }
+
+    /** R10e: stores or clears the active vehicle's technical spec sheet. */
+    fun setSpecSheet(vehicleId: String, sheet: VehicleSpecSheet?) {
+        viewModelScope.launch { repository.setSpecSheet(vehicleId, sheet) }
     }
 
     fun selectVehicle(vehicleId: String) {

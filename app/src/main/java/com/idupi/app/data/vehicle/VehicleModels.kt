@@ -31,6 +31,8 @@ data class VehicleProfile(
     /** Optional car Bluetooth device name used to detect driving sessions. */
     val bluetoothName: String = "",
     val createdAtMillis: Long = 0L,
+    /** R10e: technical spec sheet; null until the owner loads or types one. */
+    val specs: VehicleSpecSheet? = null,
 ) {
     val displayTitle: String
         get() = name.ifBlank {

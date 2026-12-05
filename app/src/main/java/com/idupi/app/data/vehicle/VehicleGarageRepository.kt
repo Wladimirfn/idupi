@@ -117,6 +117,19 @@ class VehicleGarageRepository(context: Context) {
     }
 
     /**
+     * R10e: replaces the vehicle's technical spec sheet. Values are trimmed,
+     * blank rows are dropped, and a null or empty sheet clears it so the card
+     * returns to its empty state.
+     */
+    suspend fun setSpecSheet(vehicleId: String, sheet: VehicleSpecSheet?) = mutate { current ->
+        val clean = sheet?.normalized()?.takeUnless { it.isEmpty }
+        val list = current.vehicles.map {
+            if (it.id == vehicleId) it.copy(specs = clean) else it
+        }
+        current.copy(vehicles = list) to Unit
+    }
+
+    /**
      * R10b: credits whole kilometres of the running drive to the active
      * vehicle. Called from GPS fixes; it writes only when a kilometre is
      * crossed, and a repeated call for the same distance adds nothing.
