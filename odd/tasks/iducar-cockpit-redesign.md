@@ -1114,3 +1114,16 @@ Review the R4 design worker result on the DHU (day and night, wide and compact),
   - Checks: server 1,261 tests (1,260 pass, 1 skipped, 0 failures, 0 errors);
     Android 3,071 tests (345 suites, 0 failures, 0 errors, 0 skipped);
     `:app:assembleRelease` green.
+- 2026-12-05: R10f (877dd39, df7118b, a7798a4), R10g (e9f6564, efa96a5,
+  5c06faf) and R10h (6054c39, 39e2e31, 18b70af, d8b47bd) merged as 843c0b3;
+  release 2.41/142 (4be89bd).
+  - R10g evidence: the 2.40 drive log showed "resumen del estado de mi auto"
+    routed to the alerts summary (`decision=COMMAND via=fallback`) because the
+    deterministic parser mapped any "resumen" to alerts, and the PC router hit
+    its 4 s budget in 5 of 9 prompts.
+  - Checks: 3,071 app tests (0 failures, 0 errors), assembleRelease green;
+    idupi-server 1,261 tests (1,260 pass, 1 skipped, 0 fail). Gradle and
+    Kotlin daemons stopped after the build. APK pushed to
+    /sdcard/Download/IDUPI-2.41.apk. Pending: owner restarts idupi-server
+    with start-server.ps1 (liveness fields and partial streaming need the new
+    server), KingInstaller install, car/DHU verification.
