@@ -756,6 +756,17 @@ works at a glance while driving.
       it is released with the cockpit host.
     - Checks: 2,993 tests (336 suites, 0 failures, 0 errors, 0 skipped),
       assembleRelease green. Device verification pending.
+- [ ] R10e vehicle spec sheet (A10 from 2026-12-03, never built): every
+  vehicle in IDUPI → Vehículo gets a "Ficha técnica" (dimensions, engine,
+  transmission, chassis, capacities) the owner can load from a built-in
+  catalog or edit by hand. The owner's car is the Suzuki Celerio 5MT GL; the
+  catalog ships the three Chilean Celerio versions (5MT GL, 5MT GLX,
+  5AMT GLX) from the owner's pasted sheet. The sheet reaches the agent
+  context and the IDUCar Vehículo detail. Branch feat/iducar-r10e-spec-sheet.
+- [ ] R10f online vehicle data (owner, 2026-12-05): the app or the agent
+  fetches model spec sheet, maintenance plan, permiso de circulación value
+  and car valuation automatically. Research sources first (official SII
+  tasación fiscal vs unofficial plate lookups); pending owner decision.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
