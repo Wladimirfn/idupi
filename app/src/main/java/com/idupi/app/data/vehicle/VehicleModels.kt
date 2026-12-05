@@ -45,6 +45,30 @@ data class VehicleProfile(
         ).joinToString(" · ")
 }
 
+/**
+ * R10b: the drive session whose distance is being credited to the odometer.
+ * Only the last persisted cumulative distance is kept: the next checkpoint
+ * adds the difference, so a crash loses at most one kilometre and a repeated
+ * checkpoint never counts twice.
+ */
+@Serializable
+data class DriveSessionProgress(
+    val sessionId: String,
+    val vehicleId: String,
+    val lastCumulativeKm: Double = 0.0,
+)
+
+/** R10b: summary of the last drive committed to the active vehicle. */
+@Serializable
+data class DriveTripSummary(
+    /** The projection session id; it makes the commit idempotent. */
+    val sessionId: String,
+    val vehicleId: String,
+    val distanceKm: Double,
+    val durationMillis: Long,
+    val endedAtMillis: Long,
+)
+
 /** One maintenance or service event attached to a [VehicleProfile]. */
 @Serializable
 data class MaintenanceRecord(
@@ -175,6 +199,12 @@ data class VehicleGarageState(
     val activeVehicleId: String? = null,
     val records: List<MaintenanceRecord> = emptyList(),
     val iduCarConfig: IduCarConfig = IduCarConfig(),
+    /** R10b: drive currently being credited; null between drives. */
+    val driveSession: DriveSessionProgress? = null,
+    /** R10b: sub-kilometre remainder carried into the next drive. */
+    val odometerRemainderKm: Double = 0.0,
+    /** R10b: last committed drive, shown by the cockpit and the Vehículo tab. */
+    val lastTrip: DriveTripSummary? = null,
 ) {
     val activeVehicle: VehicleProfile?
         get() = vehicles.firstOrNull { it.id == activeVehicleId } ?: vehicles.firstOrNull()

@@ -111,362 +111,306 @@ internal fun IduCarConfigCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(AppSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(AppSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
         ) {
             Text("Configuración de IDUCar", style = AppTypography.titleMedium, color = TextPrimary)
+            Text(
+                "Todo empieza cerrado; abre solo el grupo que quieras cambiar.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary,
+            )
 
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Accesos rápidos en el dock (${config.quickApps.size}/${VehicleMaintenancePolicy.MAX_QUICK_APPS})",
-                            style = AppTypography.bodyLarge,
-                            color = TextPrimary,
-                        )
-                        Text(
-                            "Apps disponibles con 1 toque mientras conduces (ej. Waze, Maps, Spotify).",
-                            style = AppTypography.bodySmall,
-                            color = TextSecondary,
-                        )
-                    }
-                    TextButton(onClick = onPickApps) {
-                        Icon(Icons.Default.Apps, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Elegir", color = PrimaryIndigo)
-                    }
-                }
-                if (config.quickApps.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        config.quickApps.forEach { app ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(AppShapes.pill)
-                                    .background(PrimaryIndigo.copy(alpha = 0.14f))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            ) {
-                                Text(app.label, style = AppTypography.labelSmall, color = PrimaryIndigo)
-                            }
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = SlateBorder)
-
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
-                Text(
-                    "Cuenta para apps web (YouTube, Google)",
-                    style = AppTypography.bodyLarge,
-                    color = TextPrimary,
-                )
-                Text(
-                    if (webAccountConnected) {
-                        "Conectada. El auto usa la misma sesión, sin volver a pedirla."
-                    } else {
-                        "Sin conectar. Inicia sesión una vez en el teléfono y el auto la comparte."
-                    },
-                    style = AppTypography.bodySmall,
-                    color = if (webAccountConnected) PrimaryIndigo else TextSecondary,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
-                    OutlinedButton(onClick = onConnectWebAccount, shape = AppShapes.button) {
-                        Text("Conectar cuenta", style = AppTypography.bodySmall)
-                    }
-                    TextButton(onClick = onSignOutWebAccount, enabled = webAccountConnected) {
-                        Text("Cerrar sesión", style = AppTypography.bodySmall, color = TextSecondary)
-                    }
-                }
-            }
-
-            HorizontalDivider(color = SlateBorder)
-
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
-                Text(
-                    "Google Places (destinos)",
-                    style = AppTypography.bodyLarge,
-                    color = TextPrimary,
-                )
-                Text(
-                    if (placesKeyConfigured) {
-                        "Clave guardada. Busca destinos en Google antes de OpenStreetMap."
-                    } else {
-                        "Opcional. Sin clave, los destinos se buscan en OpenStreetMap."
-                    },
-                    style = AppTypography.bodySmall,
-                    color = if (placesKeyConfigured) PrimaryIndigo else TextSecondary,
-                )
-                var placesKey by remember { mutableStateOf("") }
-                OutlinedTextField(
-                    value = placesKey,
-                    onValueChange = { placesKey = it },
-                    label = { Text("Clave de Google Places (opcional)") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
-                    OutlinedButton(
-                        onClick = {
-                            onSavePlacesKey(placesKey)
-                            placesKey = ""
-                        },
-                        enabled = placesKey.isNotBlank(),
-                        shape = AppShapes.button,
-                    ) {
-                        Text("Guardar clave", style = AppTypography.bodySmall)
-                    }
-                    if (placesKeyConfigured) {
-                        TextButton(onClick = onClearPlacesKey) {
-                            Text("Quitar", style = AppTypography.bodySmall, color = TextSecondary)
-                        }
-                    }
-                }
-                Text(
-                    "Se guarda cifrada con la llave del teléfono y nunca se muestra completa. " +
-                        "IDUCar la usa hasta 4.500 veces al mes y luego vuelve a OpenStreetMap.",
-                    style = AppTypography.bodySmall,
-                    color = TextSecondary,
-                )
-            }
-
-            HorizontalDivider(color = SlateBorder)
-
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
-                Text(
-                    "Adaptador OBD2 (ELM327)",
-                    style = AppTypography.bodyLarge,
-                    color = TextPrimary,
-                )
-                Text(
-                    obdStateText(obdState),
-                    style = AppTypography.bodySmall,
-                    color = if (obdState is ObdState.On) PrimaryIndigo else TextSecondary,
-                )
-                Text(
-                    "Enciende el auto y empareja el adaptador en Ajustes de Bluetooth (PIN 1234 o 0000).",
-                    style = AppTypography.bodySmall,
-                    color = TextSecondary,
-                )
-                if (!obdBluetoothPermissionGranted) {
-                    OutlinedButton(
-                        onClick = onRequestBluetoothPermission,
-                        shape = AppShapes.button,
-                    ) {
-                        Text("Conceder permiso de Bluetooth", style = AppTypography.bodySmall)
-                    }
-                } else {
-                    if (obdBondedDevices.isEmpty()) {
-                        Text(
-                            "Sin dispositivos emparejados.",
-                            style = AppTypography.bodySmall,
-                            color = TextSecondary,
-                        )
-                    } else {
-                        obdBondedDevices.forEach { device ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(AppShapes.button)
-                                    .clickable { onSelectObdDevice(device.address) }
-                                    .padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
-                            ) {
-                                RadioButton(
-                                    selected = device.address == obdDeviceAddress,
-                                    onClick = { onSelectObdDevice(device.address) },
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        device.name,
-                                        style = AppTypography.bodyLarge,
-                                        color = TextPrimary,
-                                    )
-                                    Text(
-                                        device.address,
-                                        style = AppTypography.bodySmall,
-                                        color = TextSecondary,
-                                    )
-                                }
-                            }
-                        }
-                    }
+            // 1) Screen and 3D model.
+            CollapsibleSettingSection(title = "Pantalla y modelo 3D") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "Usar adaptador OBD2",
+                                "Accesos rápidos en el dock (${config.quickApps.size}/${VehicleMaintenancePolicy.MAX_QUICK_APPS})",
                                 style = AppTypography.bodyLarge,
                                 color = TextPrimary,
                             )
                             Text(
-                                "Solo se conecta mientras IDUCar está abierto.",
+                                "Apps disponibles con 1 toque mientras conduces (ej. Waze, Maps, Spotify).",
                                 style = AppTypography.bodySmall,
                                 color = TextSecondary,
                             )
                         }
-                        Switch(
-                            checked = obdEnabled,
-                            onCheckedChange = onToggleObd,
-                            enabled = obdDeviceAddress != null,
-                        )
+                        TextButton(onClick = onPickApps) {
+                            Icon(Icons.Default.Apps, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Elegir", color = PrimaryIndigo)
+                        }
+                    }
+                    if (config.quickApps.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            config.quickApps.forEach { app ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(AppShapes.pill)
+                                        .background(PrimaryIndigo.copy(alpha = 0.14f))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(app.label, style = AppTypography.labelSmall, color = PrimaryIndigo)
+                                }
+                            }
+                        }
                     }
                 }
-            }
 
-            HorizontalDivider(color = SlateBorder)
+                HorizontalDivider(color = SlateBorder)
 
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
-                Text(
-                    "Modelo 3D de mi auto",
-                    style = AppTypography.bodyLarge,
-                    color = TextPrimary,
-                )
-                Text(
-                    if (carModelPresent) {
-                        "Importado · " + String.format(
-                            Locale.getDefault(),
-                            "%.1f MB",
-                            carModelSizeBytes / (1024.0 * 1024.0),
-                        )
-                    } else {
-                        "Sin modelo importado."
-                    },
-                    style = AppTypography.bodySmall,
-                    color = if (carModelPresent) PrimaryIndigo else TextSecondary,
-                )
-                Text(
-                    "Se guarda solo en este teléfono y no se sube.",
-                    style = AppTypography.bodySmall,
-                    color = TextSecondary,
-                )
-                if (carModelPresent && carModelPath != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(170.dp),
-                    ) {
-                        IduCarModelView(
-                            modelPath = carModelPath,
-                            modelVersion = carModelVersion,
-                            projectedCarDisplay = false,
-                            nightMode = false,
-                            speedKmh = 0f,
-                            health = IduCarCarHealth(),
-                            palette = cockpitPalette(nightMode = false).copy(surface = SlateCard),
-                            modifier = Modifier.fillMaxSize(),
-                            paint = carPaint,
-                            loadingText = "Cargando modelo…",
-                            failedText = "No se pudo mostrar el modelo",
-                        )
-                        val credit = listOfNotNull(
-                            carModelAuthor.takeIf { it.isNotBlank() },
-                            carModelLicense.takeIf { it.isNotBlank() },
-                        ).joinToString(" · ")
-                        if (credit.isNotBlank()) {
-                            Text(
-                                "Modelo: $credit",
-                                style = AppTypography.bodySmall,
-                                color = TextSecondary,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(6.dp)
-                                    .background(SlateCard.copy(alpha = 0.85f))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp),
-                            )
-                        }
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(170.dp)
-                            .background(SlateCard),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            "Importa el modelo 3D de tu auto en Vehículo → Configuración de IDUCar",
-                            style = AppTypography.bodySmall,
-                            color = TextSecondary,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 24.dp),
-                        )
-                    }
-                }
-                if (carModelPresent) {
-                    CarPaintPicker(selected = carPaint, onSelect = onCarPaintChange)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
-                    OutlinedButton(
-                        onClick = onImportCarModel,
-                        enabled = !carModelBusy,
-                        shape = AppShapes.button,
-                    ) {
-                        Text(
-                            if (carModelBusy) "Importando…" else "Importar modelo (.glb)",
-                            style = AppTypography.bodySmall,
-                        )
-                    }
-                    if (carModelPresent) {
-                        TextButton(onClick = onRemoveCarModel) {
-                            Text(
-                                "Quitar modelo",
-                                style = AppTypography.bodySmall,
-                                color = TextSecondary,
-                            )
-                        }
-                    }
-                }
-                if (carModelFeedback != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
                     Text(
-                        carModelFeedback,
+                        "Modelo 3D de mi auto",
+                        style = AppTypography.bodyLarge,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        if (carModelPresent) {
+                            "Importado · " + String.format(
+                                Locale.getDefault(),
+                                "%.1f MB",
+                                carModelSizeBytes / (1024.0 * 1024.0),
+                            )
+                        } else {
+                            "Sin modelo importado."
+                        },
                         style = AppTypography.bodySmall,
-                        color = PrimaryIndigo,
+                        color = if (carModelPresent) PrimaryIndigo else TextSecondary,
+                    )
+                    Text(
+                        "Se guarda solo en este teléfono y no se sube.",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                    if (carModelPresent && carModelPath != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(170.dp),
+                        ) {
+                            IduCarModelView(
+                                modelPath = carModelPath,
+                                modelVersion = carModelVersion,
+                                projectedCarDisplay = false,
+                                nightMode = false,
+                                speedKmh = 0f,
+                                health = IduCarCarHealth(),
+                                palette = cockpitPalette(nightMode = false).copy(surface = SlateCard),
+                                modifier = Modifier.fillMaxSize(),
+                                paint = carPaint,
+                                loadingText = "Cargando modelo…",
+                                failedText = "No se pudo mostrar el modelo",
+                            )
+                            val credit = listOfNotNull(
+                                carModelAuthor.takeIf { it.isNotBlank() },
+                                carModelLicense.takeIf { it.isNotBlank() },
+                            ).joinToString(" · ")
+                            if (credit.isNotBlank()) {
+                                Text(
+                                    "Modelo: $credit",
+                                    style = AppTypography.bodySmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(6.dp)
+                                        .background(SlateCard.copy(alpha = 0.85f))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(170.dp)
+                                .background(SlateCard),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "Importa el modelo 3D de tu auto en Vehículo → Configuración de IDUCar",
+                                style = AppTypography.bodySmall,
+                                color = TextSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 24.dp),
+                            )
+                        }
+                    }
+                    if (carModelPresent) {
+                        CarPaintPicker(selected = carPaint, onSelect = onCarPaintChange)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                        OutlinedButton(
+                            onClick = onImportCarModel,
+                            enabled = !carModelBusy,
+                            shape = AppShapes.button,
+                        ) {
+                            Text(
+                                if (carModelBusy) "Importando…" else "Importar modelo (.glb)",
+                                style = AppTypography.bodySmall,
+                            )
+                        }
+                        if (carModelPresent) {
+                            TextButton(onClick = onRemoveCarModel) {
+                                Text(
+                                    "Quitar modelo",
+                                    style = AppTypography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                        }
+                    }
+                    if (carModelFeedback != null) {
+                        Text(
+                            carModelFeedback,
+                            style = AppTypography.bodySmall,
+                            color = PrimaryIndigo,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = carModelAuthor,
+                        onValueChange = { onCarModelCreditChange(it, carModelLicense) },
+                        label = { Text("Autor") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = carModelLicense,
+                        onValueChange = { onCarModelCreditChange(carModelAuthor, it) },
+                        label = { Text("Licencia") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                OutlinedTextField(
-                    value = carModelAuthor,
-                    onValueChange = { onCarModelCreditChange(it, carModelLicense) },
-                    label = { Text("Autor") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+            }
+
+            HorizontalDivider(color = SlateBorder)
+
+            // 2) Voice and wheel controls.
+            CollapsibleSettingSection(title = "Voz y controles") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                    Text("Botón de voz del volante", style = AppTypography.bodyLarge, color = TextPrimary)
+                    val keyDesc = config.steeringVoiceKeyLabel?.let {
+                        "Aprendido: $it (código ${config.steeringVoiceKeyCode})"
+                    } ?: "Estándar (Voz / Asistente / Auricular)"
+                    Text(keyDesc, style = AppTypography.bodySmall, color = TextSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                        OutlinedButton(onClick = onLearnSteeringKey, shape = AppShapes.button) {
+                            Icon(Icons.Default.KeyboardVoice, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Aprender botón en IDUCar", style = AppTypography.bodySmall)
+                        }
+                        if (config.steeringVoiceKeyCode != null) {
+                            TextButton(onClick = onClearSteeringKey) {
+                                Text("Restablecer", style = AppTypography.bodySmall, color = TextSecondary)
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = SlateBorder)
+
+                ConfigToggleRow(
+                    title = "Aviso automático al conectar Bluetooth del auto",
+                    subtitle = "Muestra acceso directo a IDUCar al detectar el Bluetooth de tu vehículo.",
+                    checked = config.autoNotifyOnCarBluetooth,
+                    onCheckedChange = onToggleAutoBluetooth,
                 )
-                OutlinedTextField(
-                    value = carModelLicense,
-                    onValueChange = { onCarModelCreditChange(carModelAuthor, it) },
-                    label = { Text("Licencia") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                ConfigToggleRow(
+                    title = "Leer alertas urgentes en voz alta",
+                    subtitle = "Narra automáticamente mensajes de alta prioridad mientras IDUCar está abierto.",
+                    checked = config.speakHighAlertsAutomatically,
+                    onCheckedChange = onToggleSpeakHigh,
+                )
+                ConfigToggleRow(
+                    title = "Doble toque de Siguiente/Play en el volante",
+                    subtitle = "Alternativa rápida para activar el micrófono de IDUPI sin tocar la pantalla.",
+                    checked = config.enableSteeringDoubleTap,
+                    onCheckedChange = onToggleDoubleTap,
                 )
             }
 
             HorizontalDivider(color = SlateBorder)
 
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
-                Text("Botón de voz del volante", style = AppTypography.bodyLarge, color = TextPrimary)
-                val keyDesc = config.steeringVoiceKeyLabel?.let {
-                    "Aprendido: $it (código ${config.steeringVoiceKeyCode})"
-                } ?: "Estándar (Voz / Asistente / Auricular)"
-                Text(keyDesc, style = AppTypography.bodySmall, color = TextSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
-                    OutlinedButton(onClick = onLearnSteeringKey, shape = AppShapes.button) {
-                        Icon(Icons.Default.KeyboardVoice, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Aprender botón en IDUCar", style = AppTypography.bodySmall)
+            // 3) Navigation and Google Places.
+            CollapsibleSettingSection(title = "Navegación y Google Places") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                    Text(
+                        "Google Places (destinos)",
+                        style = AppTypography.bodyLarge,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        if (placesKeyConfigured) {
+                            "Clave guardada. Busca destinos en Google antes de OpenStreetMap."
+                        } else {
+                            "Opcional. Sin clave, los destinos se buscan en OpenStreetMap."
+                        },
+                        style = AppTypography.bodySmall,
+                        color = if (placesKeyConfigured) PrimaryIndigo else TextSecondary,
+                    )
+                    var placesKey by remember { mutableStateOf("") }
+                    OutlinedTextField(
+                        value = placesKey,
+                        onValueChange = { placesKey = it },
+                        label = { Text("Clave de Google Places (opcional)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                        OutlinedButton(
+                            onClick = {
+                                onSavePlacesKey(placesKey)
+                                placesKey = ""
+                            },
+                            enabled = placesKey.isNotBlank(),
+                            shape = AppShapes.button,
+                        ) {
+                            Text("Guardar clave", style = AppTypography.bodySmall)
+                        }
+                        if (placesKeyConfigured) {
+                            TextButton(onClick = onClearPlacesKey) {
+                                Text("Quitar", style = AppTypography.bodySmall, color = TextSecondary)
+                            }
+                        }
                     }
-                    if (config.steeringVoiceKeyCode != null) {
-                        TextButton(onClick = onClearSteeringKey) {
-                            Text("Restablecer", style = AppTypography.bodySmall, color = TextSecondary)
+                    Text(
+                        "Se guarda cifrada con la llave del teléfono y nunca se muestra completa. " +
+                            "IDUCar la usa hasta 4.500 veces al mes y luego vuelve a OpenStreetMap.",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                }
+
+                HorizontalDivider(color = SlateBorder)
+
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                    Text(
+                        "Velocidad por GPS (respaldo cuando el auto no entrega velocidad)",
+                        style = AppTypography.bodyLarge,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        if (gpsSpeedPermissionGranted) {
+                            "Permiso concedido. Solo se usa mientras IDUCar está abierto."
+                        } else {
+                            "Sin permiso. IDUCar usa la velocidad del auto cuando está disponible."
+                        },
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                    if (!gpsSpeedPermissionGranted) {
+                        OutlinedButton(onClick = onRequestGpsSpeedPermission, shape = AppShapes.button) {
+                            Text("Conceder permiso de ubicación", style = AppTypography.bodySmall)
                         }
                     }
                 }
@@ -474,48 +418,124 @@ internal fun IduCarConfigCard(
 
             HorizontalDivider(color = SlateBorder)
 
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
-                Text(
-                    "Velocidad por GPS (respaldo cuando el auto no entrega velocidad)",
-                    style = AppTypography.bodyLarge,
-                    color = TextPrimary,
-                )
-                Text(
-                    if (gpsSpeedPermissionGranted) {
-                        "Permiso concedido. Solo se usa mientras IDUCar está abierto."
-                    } else {
-                        "Sin permiso. IDUCar usa la velocidad del auto cuando está disponible."
-                    },
-                    style = AppTypography.bodySmall,
-                    color = TextSecondary,
-                )
-                if (!gpsSpeedPermissionGranted) {
-                    OutlinedButton(onClick = onRequestGpsSpeedPermission, shape = AppShapes.button) {
-                        Text("Conceder permiso de ubicación", style = AppTypography.bodySmall)
+            // 4) Web account.
+            CollapsibleSettingSection(title = "Cuenta web") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                    Text(
+                        "Cuenta para apps web (YouTube, Google)",
+                        style = AppTypography.bodyLarge,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        if (webAccountConnected) {
+                            "Conectada. El auto usa la misma sesión, sin volver a pedirla."
+                        } else {
+                            "Sin conectar. Inicia sesión una vez en el teléfono y el auto la comparte."
+                        },
+                        style = AppTypography.bodySmall,
+                        color = if (webAccountConnected) PrimaryIndigo else TextSecondary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                        OutlinedButton(onClick = onConnectWebAccount, shape = AppShapes.button) {
+                            Text("Conectar cuenta", style = AppTypography.bodySmall)
+                        }
+                        TextButton(onClick = onSignOutWebAccount, enabled = webAccountConnected) {
+                            Text("Cerrar sesión", style = AppTypography.bodySmall, color = TextSecondary)
+                        }
                     }
                 }
             }
 
             HorizontalDivider(color = SlateBorder)
 
-            ConfigToggleRow(
-                title = "Aviso automático al conectar Bluetooth del auto",
-                subtitle = "Muestra acceso directo a IDUCar al detectar el Bluetooth de tu vehículo.",
-                checked = config.autoNotifyOnCarBluetooth,
-                onCheckedChange = onToggleAutoBluetooth,
-            )
-            ConfigToggleRow(
-                title = "Leer alertas urgentes en voz alta",
-                subtitle = "Narra automáticamente mensajes de alta prioridad mientras IDUCar está abierto.",
-                checked = config.speakHighAlertsAutomatically,
-                onCheckedChange = onToggleSpeakHigh,
-            )
-            ConfigToggleRow(
-                title = "Doble toque de Siguiente/Play en el volante",
-                subtitle = "Alternativa rápida para activar el micrófono de IDUPI sin tocar la pantalla.",
-                checked = config.enableSteeringDoubleTap,
-                onCheckedChange = onToggleDoubleTap,
-            )
+            // 5) OBD2 adapter.
+            CollapsibleSettingSection(title = "Sensores y adaptador OBD2") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                    Text(
+                        "Adaptador OBD2 (ELM327)",
+                        style = AppTypography.bodyLarge,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        obdStateText(obdState),
+                        style = AppTypography.bodySmall,
+                        color = if (obdState is ObdState.On) PrimaryIndigo else TextSecondary,
+                    )
+                    Text(
+                        "Enciende el auto y empareja el adaptador en Ajustes de Bluetooth (PIN 1234 o 0000).",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                    if (!obdBluetoothPermissionGranted) {
+                        OutlinedButton(
+                            onClick = onRequestBluetoothPermission,
+                            shape = AppShapes.button,
+                        ) {
+                            Text("Conceder permiso de Bluetooth", style = AppTypography.bodySmall)
+                        }
+                    } else {
+                        if (obdBondedDevices.isEmpty()) {
+                            Text(
+                                "Sin dispositivos emparejados.",
+                                style = AppTypography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        } else {
+                            obdBondedDevices.forEach { device ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(AppShapes.button)
+                                        .clickable { onSelectObdDevice(device.address) }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                                ) {
+                                    RadioButton(
+                                        selected = device.address == obdDeviceAddress,
+                                        onClick = { onSelectObdDevice(device.address) },
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            device.name,
+                                            style = AppTypography.bodyLarge,
+                                            color = TextPrimary,
+                                        )
+                                        Text(
+                                            device.address,
+                                            style = AppTypography.bodySmall,
+                                            color = TextSecondary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Usar adaptador OBD2",
+                                    style = AppTypography.bodyLarge,
+                                    color = TextPrimary,
+                                )
+                                Text(
+                                    "Solo se conecta mientras IDUCar está abierto.",
+                                    style = AppTypography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = obdEnabled,
+                                onCheckedChange = onToggleObd,
+                                enabled = obdDeviceAddress != null,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
