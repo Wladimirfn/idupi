@@ -48,6 +48,7 @@ enum class Screen(val title: String) {
     ALERTS("Alertas"),
     AGENDA("Agenda"),
     HEALTH("Salud"),
+    FINANCE("Finanzas"),
     PROJECTS("Proyectos"),
     TERMINALS("Terminales"),
     CONSOLE("Procesos"),
@@ -79,6 +80,8 @@ fun AppNavigation() {
     val healthSettingsViewModel: HealthSettingsViewModel = viewModel()
     val xiaomiAccountViewModel: XiaomiAccountViewModel = viewModel()
     val healthSaludViewModel: HealthSaludViewModel = viewModel()
+    val financeViewModel: FinanceViewModel = viewModel()
+    val financeSettingsViewModel: FinanceSettingsViewModel = viewModel()
     val calendarViewModel: CalendarViewModel = viewModel()
     val projectsViewModel: ProjectsViewModel = viewModel()
     val terminalsViewModel: TerminalsViewModel = viewModel()
@@ -301,6 +304,7 @@ fun AppNavigation() {
                                         Screen.HOME to IdupiIcons.Home,
                                         Screen.AGENDA to IdupiIcons.Agenda,
                                         Screen.HEALTH to IdupiIcons.Health,
+                                        Screen.FINANCE to IdupiIcons.Finance,
                                     ),
                                     "Sistema" to listOf(
                                         Screen.SETTINGS to IdupiIcons.Settings,
@@ -427,6 +431,10 @@ fun AppNavigation() {
                                 viewModel = healthSaludViewModel,
                                 onMenuClick = { scope.launch { drawerState.open() } }
                             )
+                            Screen.FINANCE -> FinanceScreen(
+                                viewModel = financeViewModel,
+                                onMenuClick = { scope.launch { drawerState.open() } }
+                            )
                             Screen.PROJECTS -> ProjectsScreen(
                                 viewModel = projectsViewModel,
                                 onMenuClick = { scope.launch { drawerState.open() } }
@@ -455,6 +463,7 @@ fun AppNavigation() {
                                 phoneShellViewModel = phoneShellViewModel,
                                 calendarViewModel = calendarSettingsViewModel,
                                 healthViewModel = healthSettingsViewModel,
+                                financeViewModel = financeSettingsViewModel,
                                 xiaomiViewModel = xiaomiAccountViewModel,
                                 onMenuClick = { scope.launch { drawerState.open() } },
                                 onNavigateToConnection = { navigateTo(Screen.CONNECTION) },

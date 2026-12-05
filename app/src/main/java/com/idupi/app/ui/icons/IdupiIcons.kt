@@ -167,6 +167,18 @@ object IdupiIcons {
         }
     }
 
+    /** Finance: rounded ledger wallet with a sealed card seam and balance dot. */
+    val Finance: ImageVector by lazy {
+        icon("IdupiFinance") {
+            stroke {
+                roundedRect(3.5f, 6.2f, 17f, 12.6f, 3f)
+                moveTo(3.7f, 10.4f); horizontalLineTo(20.3f)
+                moveTo(7.2f, 14.9f); horizontalLineTo(11.4f)
+            }
+            dot(16.4f, 14.9f, 1.2f)
+        }
+    }
+
     /** Remote Desktop: desktop viewport bridged cleanly to a pocket control node. */
     val Remote: ImageVector by lazy {
         icon("IdupiRemote") {
@@ -322,6 +334,7 @@ object IdupiIcons {
             Alerts,
             Agenda,
             Health,
+            Finance,
             Remote,
             Settings,
             Connection,
