@@ -1200,7 +1200,8 @@ class AlertsViewModel(
         _unreadCount.value = _items.value.count {
             it.state == InboxItemState.OPEN &&
                 it.importance == InboxImportance.HIGH &&
-                !it.promotion
+                !it.promotion &&
+                !isHidden(it, _rules.value)
         }
         val keys = InboxConversationGroups.group(_items.value)
             .mapTo(mutableSetOf()) { it.conversationKey }

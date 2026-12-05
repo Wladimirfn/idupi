@@ -154,11 +154,14 @@ private fun ruleMenuFor(
         appVip = viewModel.isAppVip(item.app, item.packageName),
         conversationVip = viewModel.isConversationVip(conversationKey),
         typeVip = viewModel.isTypeVip(type),
-        onSilenceApp = { viewModel.setAppSilenced(item.app, true) },
+        onSilenceApp = { viewModel.setAppSilenced(item.app, !viewModel.isAppSilenced(item.app, item.packageName)) },
         onSilenceConversation = {
-            viewModel.setConversationSilenced(conversationKey, true)
+            viewModel.setConversationSilenced(
+                conversationKey,
+                conversationKey !in rules.silencedConversations,
+            )
         },
-        onSilenceType = { viewModel.setTypeSilenced(type, true) },
+        onSilenceType = { viewModel.setTypeSilenced(type, !viewModel.isTypeSilenced(type)) },
         onVipApp = { viewModel.setAppVip(item.app, !viewModel.isAppVip(item.app, item.packageName)) },
         onVipConversation = {
             viewModel.setConversationVip(conversationKey, !viewModel.isConversationVip(conversationKey))
