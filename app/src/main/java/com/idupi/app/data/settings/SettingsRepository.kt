@@ -2,6 +2,7 @@ package com.idupi.app.data.settings
 
 import com.idupi.app.data.calendar.CalendarViewMode
 import com.idupi.app.domain.model.BubbleAlertLevel
+import com.idupi.app.domain.model.FinanceSettings
 import com.idupi.app.domain.model.InboxSettings
 import com.idupi.app.domain.model.ThemeColors
 import com.idupi.app.domain.model.ThemeMode
@@ -27,6 +28,12 @@ interface SettingsRepository {
 
     /** Observed Alertas capture/reminder/auto-reply configuration. */
     val inboxSettings: Flow<InboxSettings>
+
+    /**
+     * Observed finance-ledger choices (finance ledger S6). Missing values mean
+     * OFF: reading bank notifications is sensitive, so the owner opts in.
+     */
+    val financeSettings: Flow<FinanceSettings>
 
     /**
      * Observed "send the phone status to the PC" switch (phone-agent T2).
@@ -113,6 +120,12 @@ interface SettingsRepository {
     /** B5: VIP notification types that always alert. */
     suspend fun setInboxVipTypes(types: Set<String>)
 
+    /** "Finanzas desde notificaciones": default OFF. */
+    suspend fun setFinanceFromNotificationsEnabled(enabled: Boolean)
+
+    /** Per-finance-app switch, keyed by `FinanceApp.id`; enabled removes it. */
+    suspend fun setFinanceAppEnabled(appId: String, enabled: Boolean)
+
     /** B1: "Ocultar de la barra lo que IDUPI filtra"; missing means ON. */
     suspend fun setInboxHideFilteredFromShade(enabled: Boolean)
 
@@ -162,6 +175,7 @@ interface SettingsRepository {
 class InMemorySettingsRepository(
     initial: ThemeSettings = ThemeSettings(),
     initialInbox: InboxSettings = InboxSettings(),
+    initialFinance: FinanceSettings = FinanceSettings(),
     initialPhoneStatusEnabled: Boolean = true,
     initialPhoneControlEnabled: Boolean = false,
     initialPhoneBubbleEnabled: Boolean = false,
@@ -173,6 +187,7 @@ class InMemorySettingsRepository(
 
     private val _themeSettings = MutableStateFlow(initial)
     private val _inboxSettings = MutableStateFlow(initialInbox)
+    private val _financeSettings = MutableStateFlow(initialFinance)
     private val _phoneStatusEnabled = MutableStateFlow(initialPhoneStatusEnabled)
     private val _phoneControlEnabled = MutableStateFlow(initialPhoneControlEnabled)
     private val _phoneBubbleEnabled = MutableStateFlow(initialPhoneBubbleEnabled)
@@ -184,6 +199,8 @@ class InMemorySettingsRepository(
     override val themeSettings: Flow<ThemeSettings> = _themeSettings.asStateFlow()
 
     override val inboxSettings: Flow<InboxSettings> = _inboxSettings.asStateFlow()
+
+    override val financeSettings: Flow<FinanceSettings> = _financeSettings.asStateFlow()
 
     override val phoneStatusEnabled: Flow<Boolean> = _phoneStatusEnabled.asStateFlow()
 
@@ -272,6 +289,20 @@ class InMemorySettingsRepository(
 
     override suspend fun setInboxVipTypes(types: Set<String>) {
         _inboxSettings.update { it.copy(vipTypes = types.toSet()) }
+    }
+
+    override suspend fun setFinanceFromNotificationsEnabled(enabled: Boolean) {
+        _financeSettings.update { it.copy(enabled = enabled) }
+    }
+
+    override suspend fun setFinanceAppEnabled(appId: String, enabled: Boolean) {
+        _financeSettings.update {
+            if (enabled) {
+                it.copy(disabledApps = it.disabledApps - appId)
+            } else {
+                it.copy(disabledApps = it.disabledApps + appId)
+            }
+        }
     }
 
     override suspend fun setInboxHideFilteredFromShade(enabled: Boolean) {

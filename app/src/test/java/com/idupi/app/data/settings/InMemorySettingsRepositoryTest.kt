@@ -1,6 +1,7 @@
 package com.idupi.app.data.settings
 
 import com.idupi.app.domain.model.BubbleAlertLevel
+import com.idupi.app.domain.model.FinanceSettings
 import com.idupi.app.domain.model.InboxSettings
 import com.idupi.app.domain.model.ThemeColors
 import com.idupi.app.domain.model.ThemeMode
@@ -178,5 +179,22 @@ class InMemorySettingsRepositoryTest {
         assertEquals(setOf("whatsapp|Ana"), settings.vipConversations)
         assertEquals(setOf("social_group"), settings.vipTypes)
         assertEquals(emptySet<String>(), settings.silencedConversations)
+    }
+
+    @Test
+    fun `finance capture is off by default and toggles per app`() = runTest {
+        val repo = InMemorySettingsRepository()
+
+        assertEquals(FinanceSettings(), repo.financeSettings.first())
+
+        repo.setFinanceFromNotificationsEnabled(true)
+        repo.setFinanceAppEnabled("banco_falabella", enabled = false)
+
+        val settings = repo.financeSettings.first()
+        assertEquals(true, settings.enabled)
+        assertEquals(setOf("banco_falabella"), settings.disabledApps)
+
+        repo.setFinanceAppEnabled("banco_falabella", enabled = true)
+        assertEquals(emptySet<String>(), repo.financeSettings.first().disabledApps)
     }
 }

@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.idupi.app.data.calendar.CalendarViewMode
 import com.idupi.app.domain.model.BubbleAlertLevel
+import com.idupi.app.domain.model.FinanceSettings
 import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxImportance
 import com.idupi.app.domain.model.InboxSettings
@@ -92,6 +93,17 @@ class DataStoreSettingsRepository(
             )
         }
 
+    // Finance ledger (finance ledger S6): missing means OFF, because reading
+    // bank notifications reveals salary and spending. No key means every
+    // allowlisted app is on while the master switch is on.
+    override val financeSettings: Flow<FinanceSettings> =
+        dataStore.data.map { prefs ->
+            FinanceSettings(
+                enabled = prefs[FINANCE_FROM_NOTIFICATIONS_ENABLED_KEY] ?: false,
+                disabledApps = (prefs[FINANCE_DISABLED_APPS_KEY] ?: emptySet()).toSet(),
+            )
+        }
+
     override suspend fun setThemeMode(mode: ThemeMode) {
         dataStore.edit { prefs -> prefs[THEME_MODE_KEY] = mode.name }
     }
@@ -167,6 +179,18 @@ class DataStoreSettingsRepository(
 
     override suspend fun setInboxVipTypes(types: Set<String>) {
         dataStore.edit { prefs -> prefs[INBOX_VIP_TYPES_KEY] = types }
+    }
+
+    override suspend fun setFinanceFromNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[FINANCE_FROM_NOTIFICATIONS_ENABLED_KEY] = enabled }
+    }
+
+    override suspend fun setFinanceAppEnabled(appId: String, enabled: Boolean) {
+        dataStore.edit { prefs ->
+            val disabled = (prefs[FINANCE_DISABLED_APPS_KEY] ?: emptySet()).toMutableSet()
+            if (enabled) disabled.remove(appId) else disabled.add(appId)
+            prefs[FINANCE_DISABLED_APPS_KEY] = disabled
+        }
     }
 
     override suspend fun setInboxHideFilteredFromShade(enabled: Boolean) {
@@ -346,6 +370,14 @@ class DataStoreSettingsRepository(
         /** B5: VIP notification types. */
         val INBOX_VIP_TYPES_KEY: Preferences.Key<Set<String>> =
             stringSetPreferencesKey("inbox_vip_types")
+
+        /** Finance ledger (S6): read bank notifications into the ledger; default OFF. */
+        val FINANCE_FROM_NOTIFICATIONS_ENABLED_KEY: Preferences.Key<Boolean> =
+            booleanPreferencesKey("finance_from_notifications_enabled")
+
+        /** Finance ledger (S6): FinanceApp ids the owner switched off individually. */
+        val FINANCE_DISABLED_APPS_KEY: Preferences.Key<Set<String>> =
+            stringSetPreferencesKey("finance_disabled_apps")
 
         /**
          * B1: keep filtered captures out of the shade. Missing means ON, the
