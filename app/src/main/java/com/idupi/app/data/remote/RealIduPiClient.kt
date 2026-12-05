@@ -348,14 +348,35 @@ class RealIduPiClient : IduPiClient {
 
     // --- Interactive PTY terminals ---
 
-    override suspend fun createPty(cols: Int, rows: Int, cwd: String?): PtyInfo =
+    override suspend fun createPty(
+        cols: Int,
+        rows: Int,
+        cwd: String?,
+        agentId: String?
+    ): PtyInfo =
         send(HttpMethod.Post, "/api/v1/pty") {
             contentType(ContentType.Application.Json)
-            setBody(CreatePtyPayload(cols = cols, rows = rows, cwd = cwd))
+            setBody(
+                CreatePtyPayload(
+                    cols = cols,
+                    rows = rows,
+                    cwd = cwd,
+                    agentId = agentId,
+                )
+            )
         }.body()
 
     override suspend fun listPtys(): List<PtyInfo> =
         send(HttpMethod.Get, "/api/v1/pty").body<PtyListResponse>().terminals
+
+    override suspend fun getAgents(redetect: Boolean): List<AgentInfo> {
+        val response: AgentListResponse = if (redetect) {
+            send(HttpMethod.Post, "/api/v1/agents/redetect").body()
+        } else {
+            send(HttpMethod.Get, "/api/v1/agents").body()
+        }
+        return response.agents
+    }
 
     /**
      * Raw VT bytes over the existing chunked-response pattern. Same shape as
@@ -1379,13 +1400,26 @@ internal data class ClientConnectionSnapshot(
 
 // --- Interactive PTY wire payloads ---
 
-/** POST /api/v1/pty body. A null cwd makes the server use its default. */
+/**
+ * POST /api/v1/pty body. A null cwd makes the server use its default; a null
+ * agentId means the plain shell. When agentId is set the server picks the
+ * launch command from its own table (G1).
+ */
 @Serializable
-private data class CreatePtyPayload(val cols: Int, val rows: Int, val cwd: String? = null)
+private data class CreatePtyPayload(
+    val cols: Int,
+    val rows: Int,
+    val cwd: String? = null,
+    val agentId: String? = null
+)
 
 /** GET /api/v1/pty response: `{ "terminals": [info...] }`. */
 @Serializable
 private data class PtyListResponse(val terminals: List<PtyInfo> = emptyList())
+
+/** GET /api/v1/agents response: `{ "agents": [info...] }` (G1). */
+@Serializable
+private data class AgentListResponse(val agents: List<AgentInfo> = emptyList())
 
 /** GET /api/v1/deliveries response: `{ "deliveries": [info...] }`, newest first. */
 @Serializable

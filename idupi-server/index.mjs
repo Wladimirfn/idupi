@@ -56,6 +56,10 @@ import { createPtyRoutes } from "./lib/pty-routes.mjs";
 // list: process tree + PEB cwd through the helper + git, sampled lazily and
 // never fatal to the route.
 import { createPtyContext } from "./lib/pty-context.mjs";
+// CLI agent discovery for "open a project terminal with the preferred agent"
+// (G1): PATH probe of the known CLIs, cached, behind the same token.
+import { createAgentRegistry } from "./lib/agents.mjs";
+import { createAgentRoutes } from "./lib/agent-routes.mjs";
 // PC -> phone APK deliveries (T1): register() snapshots each APK into
 // idupi-server/deliveries/, so a rebuild cannot change bytes mid-download.
 import { createDeliveryRegistry } from "./lib/delivery-registry.mjs";
@@ -1332,7 +1336,18 @@ const ptyManager = new PtyManager();
 const ptyContext = createPtyContext({
     log: (...args) => console.log(...args),
 });
-const handlePtyRoute = createPtyRoutes(ptyManager, { context: ptyContext });
+// G1: detected CLIs on the PC (cached PATH probe) and the create-time guard
+// that turns an agentId into a server-side launch argv.
+const agentRegistry = createAgentRegistry({ log: console });
+const handleAgentRoute = createAgentRoutes(agentRegistry);
+const handlePtyRoute = createPtyRoutes(ptyManager, {
+    context: ptyContext,
+    // The known project paths gate an explicit cwd; the registry stays the
+    // source of truth for what may be opened from the phone.
+    projects: () => registeredProjects,
+    // agentId -> server-side launch argv; the command never comes from the app.
+    resolveAgent: (agentId) => agentRegistry.commandFor(agentId),
+});
 
 // PC -> phone file deliveries: the snapshot store lives next to this file and
 // travels with the server checkout. The registry loads its index synchronously
@@ -3589,6 +3604,8 @@ const handleRequest = async (req, res) => {
     // Remote screen routes live in lib/screen-routes.mjs; it answers true when
     // the path is theirs. Still behind requireAuth like everything below.
     if (await handleScreenRoute(req, res, pathname)) return;
+    // Detected CLI agents for the project terminal picker (lib/agent-routes.mjs).
+    if (await handleAgentRoute(req, res, pathname)) return;
     // Interactive PTY terminals live in lib/pty-routes.mjs; it answers true
     // when the path is theirs. Still behind requireAuth like everything below.
     if (await handlePtyRoute(req, res, pathname)) return;

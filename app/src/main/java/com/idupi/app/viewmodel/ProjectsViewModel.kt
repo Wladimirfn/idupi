@@ -4,17 +4,24 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idupi.app.data.IduPiClientProvider
+import com.idupi.app.data.settings.SettingsProvider
+import com.idupi.app.data.settings.SettingsRepository
+import com.idupi.app.domain.model.AgentInfo
 import com.idupi.app.domain.model.FileNode
 import com.idupi.app.domain.model.Project
+import com.idupi.app.domain.model.TerminalAgentPicker
+import com.idupi.app.domain.model.TerminalAgentPreferences
 import com.idupi.app.domain.repository.IduPiClientSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class ProjectsViewModel(
-    private val clientSource: IduPiClientSource = IduPiClientProvider
+    private val clientSource: IduPiClientSource = IduPiClientProvider,
+    private val settingsRepository: SettingsRepository = SettingsProvider.repository,
 ) : ViewModel() {
 
     private val client get() = clientSource.client
@@ -48,6 +55,7 @@ class ProjectsViewModel(
     init {
         refreshProjects()
         loadProjectFiles("idupi")
+        loadAgentPreferences()
     }
 
     private val _addProjectError = MutableStateFlow<String?>(null)
@@ -247,6 +255,141 @@ class ProjectsViewModel(
         _selectedFileName.value = null
     }
 
+    // --- Open a project terminal with a preferred agent (G1) ---
+
+    /** Detected CLI agents on the PC, newest detection first. */
+    private val _agents = MutableStateFlow<List<AgentInfo>>(emptyList())
+    val agents: StateFlow<List<AgentInfo>> = _agents.asStateFlow()
+
+    /** True while the agent list is being read (initial load or redetect). */
+    private val _isDetectingAgents = MutableStateFlow(false)
+    val isDetectingAgents: StateFlow<Boolean> = _isDetectingAgents.asStateFlow()
+
+    /** Remembered default + per-project agent overrides. */
+    private val _agentPreferences = MutableStateFlow(TerminalAgentPreferences())
+    val agentPreferences: StateFlow<TerminalAgentPreferences> = _agentPreferences.asStateFlow()
+
+    /** Project whose "Abrir terminal" picker is open; null when closed. */
+    private val _terminalPickerProject = MutableStateFlow<Project?>(null)
+    val terminalPickerProject: StateFlow<Project?> = _terminalPickerProject.asStateFlow()
+
+    /** True while the chosen terminal is being created on the PC. */
+    private val _isOpeningTerminal = MutableStateFlow(false)
+    val isOpeningTerminal: StateFlow<Boolean> = _isOpeningTerminal.asStateFlow()
+
+    /** id of a terminal the picker just created; the screen navigates to it. */
+    private val _openTerminalId = MutableStateFlow<String?>(null)
+    val openTerminalId: StateFlow<String?> = _openTerminalId.asStateFlow()
+
+    /**
+     * Preselected agent for a project: its own remembered agent, else the
+     * global default, else the first detected one. Null when the PC reports no
+     * available agent.
+     */
+    fun preferredAgentFor(projectId: String): String? =
+        TerminalAgentPicker.resolve(_agentPreferences.value, projectId, _agents.value)
+
+    /** Opens the picker and refreshes the detected agents once. */
+    fun openTerminalPicker(project: Project) {
+        _terminalPickerProject.value = project
+        if (_agents.value.isEmpty()) detectAgents()
+    }
+
+    fun closeTerminalPicker() {
+        _terminalPickerProject.value = null
+    }
+
+    /** Reads the detected agents; [redetect] forces the PC to probe again. */
+    fun detectAgents(redetect: Boolean = false) {
+        if (_isDetectingAgents.value) return
+        viewModelScope.launch {
+            _isDetectingAgents.value = true
+            try {
+                _agents.value = client.getAgents(redetect = redetect)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to detect agents", e)
+                _errorMessage.value = "No se pudieron detectar los agentes: ${e.localizedMessage}"
+            } finally {
+                _isDetectingAgents.value = false
+            }
+        }
+    }
+
+    /**
+     * Remembers [agentId] for [project] as both its per-project preference and
+     * the global default, so the next open preselects the same agent.
+     */
+    fun selectAgentForProject(project: Project, agentId: String) {
+        val next = _agentPreferences.value
+            .withProject(project.id, agentId)
+            .withDefault(agentId)
+        _agentPreferences.value = next
+        viewModelScope.launch {
+            try {
+                settingsRepository.setTerminalAgentPreferences(next)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to persist agent preference", e)
+            }
+        }
+    }
+
+    /**
+     * Creates a PTY in [project]'s path with [agentId] and publishes its id for
+     * the screen to navigate to. The server validates the path and resolves the
+     * command; an unknown agent surfaces as an error instead of a terminal.
+     */
+    fun openTerminal(project: Project, agentId: String) {
+        if (_isOpeningTerminal.value) return
+        viewModelScope.launch {
+            _isOpeningTerminal.value = true
+            try {
+                selectAgentForProject(project, agentId)
+                val created = client.createPty(
+                    cols = TERMINAL_COLS,
+                    rows = TERMINAL_ROWS,
+                    cwd = project.path,
+                    agentId = agentId,
+                )
+                if (created.id.isBlank()) {
+                    _errorMessage.value =
+                        created.error ?: "El servidor no devolvió una terminal válida."
+                    return@launch
+                }
+                _terminalPickerProject.value = null
+                _openTerminalId.value = created.id
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to open project terminal", e)
+                _errorMessage.value = "No se pudo abrir la terminal: ${e.localizedMessage}"
+            } finally {
+                _isOpeningTerminal.value = false
+            }
+        }
+    }
+
+    /** The screen calls this once it has navigated to [openTerminalId]. */
+    fun consumeOpenTerminalId() {
+        _openTerminalId.value = null
+    }
+
+    /** Loads the remembered agent preferences from storage (once, on init). */
+    private fun loadAgentPreferences() {
+        viewModelScope.launch {
+            try {
+                _agentPreferences.value = settingsRepository.terminalAgentPreferences.first()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to load agent preferences", e)
+            }
+        }
+    }
+
     private fun getMockCodeContent(fileName: String, path: String): String {
         return when (fileName) {
             "index.ts" -> """
@@ -350,5 +493,9 @@ console.log("Viewing mock content for active file $fileName.");
 
     companion object {
         private const val TAG = "ProjectsViewModel"
+
+        /** Initial PTY size; the terminal screen resizes to its fitted viewport. */
+        private const val TERMINAL_COLS = 100
+        private const val TERMINAL_ROWS = 30
     }
 }

@@ -46,8 +46,19 @@ interface IduPiClient {
     // output first, then goes live, and ENDS when the shell exits or when the
     // client falls far enough behind that the server drops it -- reconnect is
     // the recovery path for that case, not an error.
-    suspend fun createPty(cols: Int, rows: Int, cwd: String? = null): PtyInfo
+    suspend fun createPty(
+        cols: Int,
+        rows: Int,
+        cwd: String? = null,
+        agentId: String? = null
+    ): PtyInfo
     suspend fun listPtys(): List<PtyInfo>
+
+    /**
+     * CLI agents the PC detected on its PATH (G1). [redetect] probes again
+     * instead of answering the cached list.
+     */
+    suspend fun getAgents(redetect: Boolean = false): List<AgentInfo>
     fun ptyStream(id: String): Flow<ByteArray>
     suspend fun ptyInput(id: String, data: String)
     suspend fun ptyResize(id: String, cols: Int, rows: Int)
