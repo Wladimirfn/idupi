@@ -97,6 +97,45 @@ internal object CarPcFallbackPolicy {
     }
 }
 
+/**
+ * R10g: which stage produced the assistant's final reply, for the
+ * content-free turn log. The tokens are fixed words, never owner text.
+ */
+internal enum class CarAssistantTurnSource(val token: String) {
+    DETERMINISTIC("deterministic"),
+    LOCAL_INFO("local-info"),
+    DIRECT("direct"),
+    PC("pc"),
+    LOCAL("local"),
+}
+
+/** R10g: how one assistant turn ended, for the content-free turn log. */
+internal enum class CarAssistantTurnOutcome(val token: String) {
+    ANSWER("answer"),
+    TIMEOUT("timeout"),
+    UNREACHABLE("unreachable"),
+    FAILED("failed"),
+    DISABLED("disabled"),
+    EMPTY("empty"),
+}
+
+/**
+ * R10g: one content-free line per assistant turn, so a drive log can tell a
+ * PC timeout from an on-device answer or an empty reply. Only the fixed
+ * source/outcome tokens, the answer's character count and the elapsed time are
+ * logged; the driver's words, the answer and any destination never are.
+ */
+internal object CarAssistantTurnLog {
+
+    fun line(
+        source: CarAssistantTurnSource,
+        outcome: CarAssistantTurnOutcome,
+        chars: Int,
+        elapsedMs: Long,
+    ): String = "car assistant: source=${source.token} outcome=${outcome.token} " +
+        "chars=${chars.coerceAtLeast(0)} elapsedMs=${elapsedMs.coerceAtLeast(0L)}"
+}
+
 /** R7f: how one PC turn poll ended, from the phone's point of view. */
 internal enum class CarPcPollEnd {
     /** A final answer arrived. */
@@ -299,7 +338,7 @@ object CarAssistantCoordinator {
     /**
      * R9e: one short, PC-first router turn for the intent router.
      *
-     * The PC agent answers first with the caller's short [budgetMs] (4 s from
+     * The PC agent answers first with the caller's short [budgetMs] (6.5 s from
      * the cockpit, never the assistant's 90 s turn). The on-device model runs
      * only when the owner enabled local AI and only after the PC is
      * unreachable or failed, matching [handlePrompt]'s fallback rule. The
@@ -488,8 +527,27 @@ object CarAssistantCoordinator {
         fromRemoteBridge: Boolean = false,
         allowRouteDirective: Boolean = false,
     ): String {
+        val startedAt = SystemClock.elapsedRealtime()
+        var turnSource = CarAssistantTurnSource.DETERMINISTIC
+        var turnOutcome = CarAssistantTurnOutcome.ANSWER
+        fun logTurn(chars: Int) {
+            Log.i(
+                TAG,
+                CarAssistantTurnLog.line(
+                    source = turnSource,
+                    outcome = turnOutcome,
+                    chars = chars,
+                    elapsedMs = SystemClock.elapsedRealtime() - startedAt,
+                ),
+            )
+        }
+
         val prompt = rawPrompt.trim()
-        if (prompt.isEmpty()) return "No entendí la consulta. Inténtalo de nuevo."
+        if (prompt.isEmpty()) {
+            turnOutcome = CarAssistantTurnOutcome.EMPTY
+            logTurn(0)
+            return "No entendí la consulta. Inténtalo de nuevo."
+        }
         _lastPrompt.value = prompt
 
         val appContext = context.applicationContext
@@ -500,7 +558,10 @@ object CarAssistantCoordinator {
         val memoryCmd = PhoneMemoryPolicy.matchMemoryCommand(prompt)
         if (memoryCmd != null) {
             if (fromRemoteBridge && (memoryCmd is MemoryCommand.ForgetAll || memoryCmd is MemoryCommand.Forget)) {
-                return "Por seguridad, borrar recuerdos solo está permitido directamente desde tu teléfono."
+                val refusal =
+                    "Por seguridad, borrar recuerdos solo está permitido directamente desde tu teléfono."
+                logTurn(refusal.length)
+                return refusal
             }
             val reply = executeMemoryCommand(memoryCmd, repo)
             val clean = CarAudioPolicy.cleanForCarTts(reply)
@@ -508,6 +569,8 @@ object CarAssistantCoordinator {
             if (memoryCmd !is MemoryCommand.NewChat) {
                 runCatching { repo?.recordTurn(prompt, clean, source = "android-auto") }
             }
+            if (clean.isBlank()) turnOutcome = CarAssistantTurnOutcome.EMPTY
+            logTurn(clean.length)
             return clean
         }
 
@@ -529,8 +592,12 @@ object CarAssistantCoordinator {
                     null
                 }
                 when {
-                    localInfo != null -> localInfo
+                    localInfo != null -> {
+                        turnSource = CarAssistantTurnSource.LOCAL_INFO
+                        localInfo
+                    }
                     direct != null && executor != null -> {
+                        turnSource = CarAssistantTurnSource.DIRECT
                         val outcome = executor.executeOwnerLocalCommand(direct.command)
                         OfflinePhoneActionPolicy.formatCommandOutcome(direct.command, outcome)
                     }
@@ -540,16 +607,41 @@ object CarAssistantCoordinator {
                         // a slow PC gets the timeout line.
                         val pcOutcome = askPcAgentIfReachable(appContext, prompt)
                         when (val next = CarPcFallbackPolicy.nextAction(pcOutcome)) {
-                            is CarPcNextAction.Speak -> next.text
-                            CarPcNextAction.AskOnDevice -> askOnDeviceAi(
-                                prompt = prompt,
-                                enabled = onDeviceEnabled,
-                                extraSystemInstruction = if (allowRouteDirective) {
-                                    IduCarNavRouteHandoff.SYSTEM_INSTRUCTION
+                            is CarPcNextAction.Speak -> {
+                                turnSource = CarAssistantTurnSource.PC
+                                turnOutcome = if (pcOutcome is CarPcTurnOutcome.TimedOut) {
+                                    CarAssistantTurnOutcome.TIMEOUT
                                 } else {
-                                    null
-                                },
-                            ) ?: if (onDeviceEnabled) LOCAL_AI_UNAVAILABLE_REPLY else LOCAL_AI_DISABLED_REPLY
+                                    CarAssistantTurnOutcome.ANSWER
+                                }
+                                next.text
+                            }
+                            CarPcNextAction.AskOnDevice -> {
+                                turnSource = CarAssistantTurnSource.LOCAL
+                                val local = askOnDeviceAi(
+                                    prompt = prompt,
+                                    enabled = onDeviceEnabled,
+                                    extraSystemInstruction = if (allowRouteDirective) {
+                                        IduCarNavRouteHandoff.SYSTEM_INSTRUCTION
+                                    } else {
+                                        null
+                                    },
+                                )
+                                if (local == null) {
+                                    turnOutcome = if (onDeviceEnabled) {
+                                        CarAssistantTurnOutcome.UNREACHABLE
+                                    } else {
+                                        CarAssistantTurnOutcome.DISABLED
+                                    }
+                                    if (onDeviceEnabled) {
+                                        LOCAL_AI_UNAVAILABLE_REPLY
+                                    } else {
+                                        LOCAL_AI_DISABLED_REPLY
+                                    }
+                                } else {
+                                    local
+                                }
+                            }
                         }
                     }
                 }
@@ -558,12 +650,15 @@ object CarAssistantCoordinator {
             throw cancelled
         } catch (error: Throwable) {
             Log.w(TAG, "car assistant turn failed: ${error.javaClass.simpleName}")
+            turnOutcome = CarAssistantTurnOutcome.FAILED
             "No se pudo completar la consulta en este momento."
         }
 
         val cleanAnswer = CarAudioPolicy.cleanForCarTts(answer)
+        if (cleanAnswer.isBlank()) turnOutcome = CarAssistantTurnOutcome.EMPTY
         _lastAnswer.value = cleanAnswer
         runCatching { repo?.recordTurn(prompt, cleanAnswer, source = "android-auto") }
+        logTurn(cleanAnswer.length)
         return cleanAnswer
     }
 

@@ -170,6 +170,8 @@ class IduCarDriveLogRecorder(private val context: Context) {
             "IduCarTypePrompt",
             "IduCarVoice",
             "IduCarWebAccount",
+            // R10g: the shared assistant turn outcome line.
+            "IdupiCarAssistant",
         )
     }
 }
