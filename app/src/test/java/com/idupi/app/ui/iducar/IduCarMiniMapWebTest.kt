@@ -124,6 +124,40 @@ class IduCarMiniMapWebTest {
     }
 
     @Test
+    fun `zoom js targets the loaded map and clamps to the tile range`() {
+        assertEquals(
+            "if(window.idupiMap){window.idupiMap.setZoom(17);}",
+            IduCarMiniMapWeb.zoomJs(17),
+        )
+        assertEquals(
+            "if(window.idupiMap){window.idupiMap.setZoom(${IduCarMiniMapPolicy.MAX_ZOOM});}",
+            IduCarMiniMapWeb.zoomJs(99),
+        )
+        assertEquals(
+            "if(window.idupiMap){window.idupiMap.setZoom(0);}",
+            IduCarMiniMapWeb.zoomJs(-3),
+        )
+    }
+
+    @Test
+    fun `resize js asks leaflet to measure the focus container`() {
+        assertEquals(
+            "if(window.idupiMap){window.idupiMap.invalidateSize();}",
+            IduCarMiniMapWeb.invalidateSizeJs(),
+        )
+    }
+
+    @Test
+    fun `the page exposes zoom and resize without animation`() {
+        val html = IduCarMiniMapWeb.buildHtml(nightMode = false, point = null)
+        assertTrue(html.contains("function setZoom("))
+        assertTrue(html.contains("function invalidateSize("))
+        assertTrue(html.contains("invalidateSize({ animate: false })"))
+        assertTrue(html.contains("setZoom: setZoom"))
+        assertTrue(html.contains("invalidateSize: invalidateSize"))
+    }
+
+    @Test
     fun `coordinates use a dot even with a comma locale`() {
         val original = Locale.getDefault()
         try {

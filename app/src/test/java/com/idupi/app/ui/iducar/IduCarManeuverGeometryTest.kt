@@ -63,6 +63,58 @@ class IduCarManeuverGeometryTest {
     }
 
     @Test
+    fun `left and right turns draw a long horizontal final leg`() {
+        val left = drawing(IduCarManeuver.LEFT)
+        val right = drawing(IduCarManeuver.RIGHT)
+        val leftTip = requireNotNull(left.arrowhead).tip
+        val rightTip = requireNotNull(right.arrowhead).tip
+        val leftReach = abs(leftTip.x - 0.5f)
+        val rightReach = abs(rightTip.x - 0.5f)
+
+        // The final leg plus head must span at least 0.45 of the box, so the
+        // turn reads like "->" even at the media-pill size.
+        assertTrue("left final leg is too short: $leftReach", leftReach >= 0.45f)
+        assertTrue("right final leg is too short: $rightReach", rightReach >= 0.45f)
+        assertEquals(leftReach, rightReach, 1e-3f)
+        // The vertical stem joins the long leg at the centre line.
+        assertTrue(
+            "left stem must stay on the centre line",
+            left.lines.single().points.any { abs(it.x - 0.5f) < 1e-3f && it.y < 0.7f },
+        )
+        assertTrue(
+            "right stem must stay on the centre line",
+            right.lines.single().points.any { abs(it.x - 0.5f) < 1e-3f && it.y < 0.7f },
+        )
+    }
+
+    @Test
+    fun `every turn variant keeps a long final leg inside the box`() {
+        listOf(
+            IduCarManeuver.SLIGHT_LEFT,
+            IduCarManeuver.LEFT,
+            IduCarManeuver.SHARP_LEFT,
+            IduCarManeuver.SLIGHT_RIGHT,
+            IduCarManeuver.RIGHT,
+            IduCarManeuver.SHARP_RIGHT,
+        ).forEach { maneuver ->
+            val head = requireNotNull(drawing(maneuver).arrowhead)
+            val reach = abs(head.tip.x - 0.5f)
+            assertTrue("$maneuver barely leaves the centre: $reach", reach > 0.15f)
+            assertEquals(
+                1f,
+                head.direction.x * head.direction.x + head.direction.y * head.direction.y,
+                1e-3f,
+            )
+        }
+        assertTrue(IduCarManeuverGeometry.TURN_LEG in 0.44f..0.50f)
+        assertEquals(
+            IduCarManeuverGeometry.TURN_LEG,
+            abs(requireNotNull(drawing(IduCarManeuver.LEFT).arrowhead).tip.x - 0.5f),
+            1e-3f,
+        )
+    }
+
+    @Test
     fun `slight normal and sharp turns read as three different angles`() {
         val slight = requireNotNull(drawing(IduCarManeuver.SLIGHT_LEFT).arrowhead)
         val normal = requireNotNull(drawing(IduCarManeuver.LEFT).arrowhead)
@@ -144,5 +196,6 @@ class IduCarManeuverGeometryTest {
         assertTrue(
             IduCarManeuverGeometry.HEAD_HALF_WIDTH < IduCarManeuverGeometry.HEAD_LENGTH,
         )
+        assertTrue(IduCarManeuverGeometry.TURN_LEG > IduCarManeuverGeometry.HEAD_LENGTH)
     }
 }

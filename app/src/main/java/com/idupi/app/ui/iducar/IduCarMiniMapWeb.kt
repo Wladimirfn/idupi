@@ -111,6 +111,19 @@ internal object IduCarMiniMapWeb {
     fun nightJs(nightMode: Boolean): String =
         "if(window.idupiMap){window.idupiMap.setNight($nightMode);}"
 
+    /** R9f: moves the page to a fixed zoom without any animation. */
+    fun zoomJs(zoom: Int): String {
+        val target = zoom.coerceIn(0, IduCarMiniMapPolicy.MAX_ZOOM)
+        return "if(window.idupiMap){window.idupiMap.setZoom($target);}"
+    }
+
+    /**
+     * R9f: the focus mode resizes the WebView under Leaflet; ask it to measure
+     * the new container once the animation settles.
+     */
+    fun invalidateSizeJs(): String =
+        "if(window.idupiMap){window.idupiMap.invalidateSize();}"
+
     /**
      * Draws the GTA-style route: an outline under a thick accent line plus the
      * destination marker. Empty for no points; the page handles the fit.
@@ -324,11 +337,24 @@ body.night, body.night #map, body.night .leaflet-container { background:__DARK_B
     }
   }
 
+  function setZoom(value) {
+    var target = Number(value);
+    if (!isFinite(target)) { return; }
+    zoom = Math.max(0, Math.min(maxZoom, Math.round(target)));
+    map.setView(map.getCenter(), zoom, { animate: false });
+  }
+
+  function invalidateSize() {
+    map.invalidateSize({ animate: false });
+  }
+
   setInteractive(false);
   window.idupiMap = {
     setPosition: setPosition,
     setInteractive: setInteractive,
     setNight: setNight,
+    setZoom: setZoom,
+    invalidateSize: invalidateSize,
     setRoute: setRoute,
     clearRoute: clearRoute
   };

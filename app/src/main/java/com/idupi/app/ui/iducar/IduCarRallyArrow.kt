@@ -105,6 +105,13 @@ internal object IduCarManeuverGeometry {
 
     const val HEAD_ROUNDING = 0.35f
 
+    /**
+     * R9f: length of the final leg from the elbow to the head tip. Long enough
+     * that a left/right turn reads like "->" at a glance, with the head tip
+     * still inside the normalized box.
+     */
+    const val TURN_LEG = 0.46f
+
     fun drawing(maneuver: IduCarManeuver, roundaboutExit: Int?): IduCarManeuverDrawing =
         when (maneuver) {
             IduCarManeuver.STRAIGHT -> straight()
@@ -180,7 +187,8 @@ internal object IduCarManeuverGeometry {
      * Slight turns curve out of the stem; normal turns make a square elbow so
      * the head reads horizontally; sharp turns hook back down. The angle is
      * the turn's rotation from "straight up", so 42/90/140 draw three clearly
-     * different shapes.
+     * different shapes. R9f keeps one long final leg for every variant, so the
+     * turn direction is obvious even in the small media-pill arrow.
      */
     private fun turn(isLeft: Boolean, degrees: Float): IduCarManeuverDrawing {
         val sign = if (isLeft) -1f else 1f
@@ -188,7 +196,7 @@ internal object IduCarManeuverGeometry {
         val direction = point(sign * sin(radians), -cos(radians))
         val bottom = point(0.5f, 0.96f)
         val pivot = point(0.5f, if (degrees <= 60f) 0.58f else 0.56f)
-        val tip = offset(pivot, direction, 0.34f)
+        val tip = offset(pivot, direction, TURN_LEG)
         val base = offset(tip, direction, -HEAD_LENGTH)
 
         val stem = if (degrees <= 60f) {
@@ -196,12 +204,10 @@ internal object IduCarManeuverGeometry {
             // head along its own direction.
             quadratic(bottom, control = pivot, end = base)
         } else {
-            // Vertical stem, rounded elbow, then the head's direction (square
-            // for a normal turn, hooking back down for a sharp one).
-            val cornerEnd = offset(pivot, direction, 0.10f)
-            listOf(bottom) +
-                quadratic(point(0.5f, 0.72f), pivot, cornerEnd, steps = 10) +
-                listOf(base)
+            // Vertical stem and a rounded elbow at the pivot, then one long
+            // final leg along the head's direction (square for a normal turn,
+            // hooking back down for a sharp one).
+            listOf(bottom, pivot, base)
         }
 
         return IduCarManeuverDrawing(

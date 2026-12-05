@@ -39,15 +39,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -56,6 +59,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.idupi.app.data.vehicle.IduCarSignal
 import com.idupi.app.data.vehicle.IduCarSignalBus
+import com.idupi.app.data.vehicle.nav.IduCarActiveRoute
 import com.idupi.app.data.vehicle.nav.IduCarRouteSession
 import kotlinx.coroutines.delay
 
@@ -65,10 +69,13 @@ import kotlinx.coroutines.delay
  * JavaScript into the already loaded page, and keeps the map view-only while
  * the car moves.
  *
- * R9d: any tap on the map pile opens the navigation app, exactly like
- * "Abrir mapa". A transparent layer takes every gesture, so the WebView never
- * sees a pan, parked or moving; the permission and hint cards stay above it
- * and keep their own taps.
+ * R9f: a tap on the map toggles the home's focus mode instead of opening the
+ * navigation app. Repeated taps inside [IduCarMapFocusPolicy.TAP_DEBOUNCE_MS]
+ * are ignored (one physical tap fired twice in the drive log). The explicit
+ * "Abrir mapa" chip keeps opening Waze. The map also zooms in by itself after
+ * the car really starts moving, and returns to the overview when the route
+ * ends or the car stays parked; both decisions live in the pure
+ * [IduCarMapZoomPolicy].
  *
  * Lifecycle: the WebView is destroyed on dispose (projected display going
  * away), and location updates are removed at the same time.
@@ -82,11 +89,15 @@ internal fun IduCarMiniMap(
     drivingState: IduCarDrivingState,
     onRequestLocationPermission: () -> Unit,
     onOpenNavigation: () -> Unit,
+    focused: Boolean = false,
+    onMapTap: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    // R9d: the whole map is one tap target; no ripple across the map tile.
+    // R9f: the whole map is one tap target; no ripple across the map tile.
     val mapTapInteraction = remember { MutableInteractionSource() }
+    var lastMapTapElapsedMs by remember { mutableLongStateOf(NO_MAP_TAP) }
+    val currentOnMapTap by rememberUpdatedState(onMapTap)
 
     var fineGranted by remember { mutableStateOf(hasPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)) }
     var coarseGranted by remember { mutableStateOf(hasPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)) }
@@ -125,24 +136,46 @@ internal fun IduCarMiniMap(
     val speedKmh = snapshot.fresh(IduCarSignal.SPEED_KMH, nowMillis)?.value
     val moving = IduCarMiniMapPolicy.isMoving(speedKmh, drivingState)
     val interactive = !moving
+    // R9f: the own route decides one auto-zoom exit; the policy owns the
+    // hysteresis between the overview and the street zoom.
+    val activeRoute by IduCarRouteSession.active.collectAsState()
+    val routeActive = activeRoute != null
+    var zoomState by remember { mutableStateOf(IduCarMapZoomState()) }
+    LaunchedEffect(nowMillis, speedKmh, routeActive) {
+        zoomState = IduCarMapZoomPolicy.step(
+            state = zoomState,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            speedKmh = speedKmh,
+            routeActive = routeActive,
+        )
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         if (access != IduCarMiniMapAccess.MISSING) {
             MapSurface(
                 nightMode = nightMode,
                 interactive = interactive,
+                activeRoute = activeRoute,
+                streetsZoomed = zoomState.streetsZoomed,
             )
-            // R9d: any tap on the map pile opens the navigation app, exactly
-            // like "Abrir mapa". The WebView never keeps a parked pan: the
-            // transparent layer takes every gesture, and the cards and chips
-            // below stay above it so their own taps still work.
+            // R9f: any tap on the map toggles the home focus mode. The WebView
+            // never keeps a parked pan: the transparent layer takes every
+            // gesture, and the cards and chips below stay above it. A repeated
+            // tap inside 600 ms is ignored: one physical tap fired twice.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clickable(
                         interactionSource = mapTapInteraction,
                         indication = null,
-                        onClick = onOpenNavigation,
+                        onClick = {
+                            val now = SystemClock.elapsedRealtime()
+                            val last = lastMapTapElapsedMs.takeIf { it != NO_MAP_TAP }
+                            if (IduCarMapFocusPolicy.shouldHandleTap(last, now)) {
+                                lastMapTapElapsedMs = now
+                                currentOnMapTap()
+                            }
+                        },
                     ),
             )
         }
@@ -165,25 +198,50 @@ internal fun IduCarMiniMap(
         }
 
         if (access != IduCarMiniMapAccess.MISSING) {
-            if (moving) {
-                // View-only safety net: the hint repeats what the tap does.
-                MapChip(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(6.dp),
-                    text = "Toca para abrir el mapa",
-                    palette = palette,
-                )
-            } else {
-                MapChip(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp)
-                        .clickable(onClick = onOpenNavigation),
-                    text = "Abrir mapa",
-                    palette = palette,
-                    highlighted = true,
-                )
+            when {
+                focused -> {
+                    // The speed chip takes the bottom-end corner while the map
+                    // is focused, so the explicit navigation control moves up.
+                    MapChip(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .then(
+                                if (moving) {
+                                    Modifier
+                                } else {
+                                    Modifier.clickable(onClick = onOpenNavigation)
+                                },
+                            ),
+                        text = if (moving) "Toca para volver" else "Abrir mapa",
+                        palette = palette,
+                        highlighted = !moving,
+                    )
+                }
+
+                moving -> {
+                    // View-only safety net: the tap changes the view, it never
+                    // opens the navigation app while driving.
+                    MapChip(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(6.dp),
+                        text = "Toca para ampliar el mapa",
+                        palette = palette,
+                    )
+                }
+
+                else -> {
+                    MapChip(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                            .clickable(onClick = onOpenNavigation),
+                        text = "Abrir mapa",
+                        palette = palette,
+                        highlighted = true,
+                    )
+                }
             }
         }
     }
@@ -193,6 +251,8 @@ internal fun IduCarMiniMap(
 private fun MapSurface(
     nightMode: Boolean,
     interactive: Boolean,
+    activeRoute: IduCarActiveRoute?,
+    streetsZoomed: Boolean,
 ) {
     val context = LocalContext.current
     var pageReady by remember { mutableStateOf(false) }
@@ -201,8 +261,9 @@ private fun MapSurface(
     var positionedOnce by remember { mutableStateOf(false) }
     // R8: last position actually pushed into the page, for the throttle.
     var lastPush by remember { mutableStateOf<IduCarPositionPush?>(null) }
+    // R9f: Leaflet must re-measure after the focus animation resizes the view.
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
     // R7c: the own route from "llévame a X", drawn GTA style once it arrives.
-    val activeRoute by IduCarRouteSession.active.collectAsState()
 
     // Open the page on the freshest fix the phone already has, so the map never
     // flashes the built-in default city before GPS answers.
@@ -328,6 +389,49 @@ private fun MapSurface(
             IduCarMiniMapWeb.clearRouteJs()
         }
         runCatching { webView.evaluateJavascript(script, null) }
+        // A new route fits its own overview; when the car is already moving,
+        // the street zoom must win again over that fit.
+        if (streetsZoomed) {
+            runCatching {
+                webView.evaluateJavascript(
+                    IduCarMiniMapWeb.zoomJs(IduCarMapZoomPolicy.STREETS_ZOOM),
+                    null,
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(webView, pageReady, streetsZoomed, activeRoute) {
+        if (!pageReady) return@LaunchedEffect
+        // No route uses the resting overview. A live route keeps its overview
+        // fit until the car moves; once the route ends, the overview returns.
+        if (streetsZoomed) {
+            runCatching {
+                webView.evaluateJavascript(
+                    IduCarMiniMapWeb.zoomJs(IduCarMapZoomPolicy.STREETS_ZOOM),
+                    null,
+                )
+            }
+        } else if (activeRoute == null) {
+            runCatching {
+                webView.evaluateJavascript(
+                    IduCarMiniMapWeb.zoomJs(IduCarMapZoomPolicy.NORMAL_ZOOM),
+                    null,
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(webView, pageReady, containerSize) {
+        if (!pageReady || containerSize.width == 0 || containerSize.height == 0) {
+            return@LaunchedEffect
+        }
+        // The focus mode resizes the container under Leaflet. Wait for the
+        // 250 ms animation plus a small margin, then re-measure once.
+        delay(IduCarMiniMapPolicy.RESIZE_SETTLE_MS)
+        runCatching {
+            webView.evaluateJavascript(IduCarMiniMapWeb.invalidateSizeJs(), null)
+        }
     }
 
     LaunchedEffect(webView, pageReady, point, headingDeg, interactive) {
@@ -373,7 +477,11 @@ private fun MapSurface(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { containerSize = it },
+    ) {
         AndroidView(
             factory = { webView },
             modifier = Modifier.fillMaxSize(),
@@ -566,3 +674,6 @@ private data class IduCarPositionPush(
 )
 
 private const val TAG = "IduCarMiniMap"
+
+/** R9f: no map tap has happened yet in this composition. */
+private const val NO_MAP_TAP = Long.MIN_VALUE

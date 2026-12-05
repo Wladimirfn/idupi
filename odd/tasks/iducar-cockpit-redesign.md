@@ -561,6 +561,45 @@ works at a glance while driving.
     streets; on arrival (or when the route ends) it returns to the normal
     zoom. The focus map keeps showing the destination and route like the
     small one.
+  - Implemented on feat/iducar-r9f-map-focus (worktree r9f-map-focus),
+    pending DHU (800x400) and phone (533x320) check:
+    - Arrows: `IduCarManeuverGeometry.TURN_LEG` is 0.46 of the box; a
+      left/right final leg now reaches from the centre line to within 0.04
+      of the edge, so the horizontal extent is 0.46 (was 0.34). Normal and
+      sharp turns keep a vertical stem and a rounded elbow at the pivot;
+      slight turns keep the curved shaft and now meet the head with the same
+      long leg. The filled rounded head and the shared stroke are unchanged;
+      all normalized points stay inside [0,1]. The media-pill arrow is 36 dp
+      compact and 42 dp wide (was 30/34). Tests assert the >= 0.45 horizontal
+      extent for LEFT/RIGHT, the long leg for all six turn variants, and the
+      box containment.
+    - `IduCarMapFocusPolicy` (pure, tested): the focused map fills the home
+      (700x308 dp at 800x400, 453x246 dp at 533x320); the orb anchors bottom
+      start and the speed chip bottom end, 180/136 x 52 dp at 0.6 alpha; the
+      map tap toggles and a repeat inside 600 ms is ignored (the drive log
+      showed one tap firing twice).
+    - Home layout: one stable map call site now sits above the stage and the
+      right column. It animates offset and size over 250 ms from the map pile
+      to the full home, so the Leaflet WebView is never recreated and keeps
+      the destination pin and the R7c route. The car stays composed and
+      fades behind the map (no Filament delete/replace; no pause hook exists).
+      The resting dock fades out; a floating orb appears bottom start and
+      expands the full voice dock over the map on its first tap. The speed
+      pile shrinks into the translucent chip. The MapPanel placeholder keeps
+      the normal pile geometry.
+    - Mini map: the full-surface tap now calls the focus toggle instead of
+      `onOpenNavigation`; the explicit "Abrir mapa" chip still opens Waze
+      (top end while focused, bottom end while parked). While moving the chip
+      is a view-only hint. Leaflet gets one `invalidateSize` after the focus
+      animation settles (350 ms).
+    - Auto zoom: `IduCarMapZoomPolicy` (pure, tested) keeps a resting overview
+      of 15 and zooms to 17 only after > 8 km/h for 2 s. It exits after 8 s at
+      <= 3 km/h or when the own route ends; 3-8 km/h keeps the current zoom
+      (hysteresis) and unknown speed freezes the decision. `setZoom`/`setRoute`
+      do not animate; the map keeps its route after a new fit when already
+      zoomed. Leaflet page exposes `setZoom` and `invalidateSize`.
+    - Checks: 2,932 tests (329 suites, 0 failures, 0 errors, 0 skipped),
+      assembleRelease green. Device verification pending.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
