@@ -21,6 +21,9 @@ import com.idupi.app.data.inbox.InboxClosePolicy
 import com.idupi.app.data.inbox.InboxConversationClosures
 import com.idupi.app.data.inbox.InboxConversationNormalizer
 import com.idupi.app.data.inbox.InboxNotificationStack
+import com.idupi.app.data.inbox.InboxNotificationType
+import com.idupi.app.data.inbox.InboxRulePolicy
+import com.idupi.app.data.inbox.InboxRuleSet
 import com.idupi.app.data.inbox.InboxReadyReply
 import com.idupi.app.data.inbox.ReadySuggestionPolicy
 import com.idupi.app.data.inbox.ReplyActionRegistry
@@ -157,6 +160,10 @@ class AlertsViewModel(
     private val _silencedConversations = MutableStateFlow<Set<String>>(emptySet())
     val silencedConversations: StateFlow<Set<String>> = _silencedConversations.asStateFlow()
 
+    /** Full silence/VIP rule snapshot (B3/B5), from the persisted settings. */
+    private val _rules = MutableStateFlow(InboxRuleSet.EMPTY)
+    val rules: StateFlow<InboxRuleSet> = _rules.asStateFlow()
+
     /** Linked PC projects the Interactuar sheet offers; empty until loaded. */
     private val _projects = MutableStateFlow<List<Project>>(emptyList())
     val projects: StateFlow<List<Project>> = _projects.asStateFlow()
@@ -184,7 +191,7 @@ class AlertsViewModel(
 
     /** `visibleItems` grouped per conversation, newest chat first. */
     val visibleGroups: List<InboxConversationGroup>
-        get() = InboxConversationGroups.group(visibleItems)
+        get() = InboxConversationGroups.group(visibleItems) { isHidden(it, _rules.value) }
 
     init {
         localNotices?.let { store ->
@@ -205,6 +212,7 @@ class AlertsViewModel(
             try {
                 settingsRepository.inboxSettings.collect { settings ->
                     _silencedConversations.value = settings.silencedConversations
+                    _rules.value = InboxRuleSet.of(settings)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -437,6 +445,27 @@ class AlertsViewModel(
     fun isSilenced(conversationKey: String): Boolean =
         conversationKey in _silencedConversations.value
 
+    /** B3: the conversation, app or type is silenced (used by the card menus). */
+    fun isAppSilenced(app: String, packageName: String = ""): Boolean =
+        InboxRulePolicy.normalizeApp(app) in _rules.value.silencedApps ||
+            (packageName.isNotBlank() &&
+                InboxRulePolicy.normalizeApp(packageName) in _rules.value.silencedApps)
+
+    fun isTypeSilenced(type: String): Boolean =
+        InboxNotificationType.normalize(type) in _rules.value.silencedTypes
+
+    fun isConversationVip(conversationKey: String): Boolean =
+        InboxConversationNormalizer.normalizeCompositeKey(conversationKey) in
+            _rules.value.vipConversations
+
+    fun isAppVip(app: String, packageName: String = ""): Boolean =
+        InboxRulePolicy.normalizeApp(app) in _rules.value.vipApps ||
+            (packageName.isNotBlank() &&
+                InboxRulePolicy.normalizeApp(packageName) in _rules.value.vipApps)
+
+    fun isTypeVip(type: String): Boolean =
+        InboxNotificationType.normalize(type) in _rules.value.vipTypes
+
     /** Persists "silence but read" for one chat; the collector updates the UI. */
     fun setConversationSilenced(conversationKey: String, silenced: Boolean) {
         if (conversationKey.isBlank()) return
@@ -446,6 +475,12 @@ class AlertsViewModel(
                 settingsRepository.setInboxSilencedConversations(
                     if (silenced) current + conversationKey else current - conversationKey
                 )
+                if (silenced) {
+                    val settings = settingsRepository.inboxSettings.first()
+                    settingsRepository.setInboxVipConversations(
+                        settings.vipConversations - conversationKey
+                    )
+                }
                 // Silencing is "read but never pop": remove a row that was
                 // already offered to the bubble, not just future captures.
                 if (silenced) InboxAlertHost.removeConversation(conversationKey)
@@ -457,6 +492,105 @@ class AlertsViewModel(
             }
         }
     }
+
+    /** B3: silence one app (preset id or package name). */
+    fun setAppSilenced(app: String, silenced: Boolean) {
+        if (app.isBlank()) return
+        viewModelScope.launch {
+            try {
+                val current = settingsRepository.inboxSettings.first()
+                settingsRepository.setInboxSilencedApps(toggle(current.silencedApps, app, silenced))
+                if (silenced) {
+                    settingsRepository.setInboxVipApps(current.vipApps - app)
+                    InboxAlertHost.detachApp(app)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "could not update silenced apps", e)
+                _errorMessage.value = "No se pudo cambiar el silencio de la app"
+            }
+        }
+    }
+
+    /** B3: silence one notification type across every app. */
+    fun setTypeSilenced(type: String, silenced: Boolean) {
+        val normalized = InboxNotificationType.normalize(type)
+        viewModelScope.launch {
+            try {
+                val current = settingsRepository.inboxSettings.first()
+                settingsRepository.setInboxSilencedTypes(toggle(current.silencedTypes, normalized, silenced))
+                if (silenced) {
+                    settingsRepository.setInboxVipTypes(current.vipTypes - normalized)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "could not update silenced types", e)
+                _errorMessage.value = "No se pudo cambiar el silencio del tipo"
+            }
+        }
+    }
+
+    /** B5: mark one app as important. */
+    fun setAppVip(app: String, vip: Boolean) {
+        if (app.isBlank()) return
+        viewModelScope.launch {
+            try {
+                val current = settingsRepository.inboxSettings.first()
+                settingsRepository.setInboxVipApps(toggle(current.vipApps, app, vip))
+                if (vip) settingsRepository.setInboxSilencedApps(current.silencedApps - app)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "could not update VIP apps", e)
+                _errorMessage.value = "No se pudo cambiar la app importante"
+            }
+        }
+    }
+
+    /** B5: mark one conversation as important. */
+    fun setConversationVip(conversationKey: String, vip: Boolean) {
+        if (conversationKey.isBlank()) return
+        viewModelScope.launch {
+            try {
+                val current = settingsRepository.inboxSettings.first()
+                settingsRepository.setInboxVipConversations(
+                    toggle(current.vipConversations, conversationKey, vip)
+                )
+                if (vip) {
+                    settingsRepository.setInboxSilencedConversations(
+                        current.silencedConversations - conversationKey
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "could not update VIP conversations", e)
+                _errorMessage.value = "No se pudo cambiar la conversación importante"
+            }
+        }
+    }
+
+    /** B5: mark one notification type as important. */
+    fun setTypeVip(type: String, vip: Boolean) {
+        val normalized = InboxNotificationType.normalize(type)
+        viewModelScope.launch {
+            try {
+                val current = settingsRepository.inboxSettings.first()
+                settingsRepository.setInboxVipTypes(toggle(current.vipTypes, normalized, vip))
+                if (vip) settingsRepository.setInboxSilencedTypes(current.silencedTypes - normalized)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "could not update VIP types", e)
+                _errorMessage.value = "No se pudo cambiar el tipo importante"
+            }
+        }
+    }
+
+    private fun toggle(values: Set<String>, key: String, enabled: Boolean): Set<String> =
+        if (enabled) values + key else values - key
 
     fun markHandled(item: InboxItem) {
         changeState(item, InboxItemState.HANDLED, "No se pudo marcar la alerta como atendida")
@@ -1108,5 +1242,27 @@ class AlertsViewModel(
                         InboxFilter.PENDING -> true
                     }
             }
+
+        /**
+         * B2/B3: an item hidden by a silence rule (app, conversation or type)
+         * leaves the pending groups and joins the "Resúmenes" card. Promotions
+         * are handled by their own group before this predicate runs.
+         */
+        fun isHidden(item: InboxItem, rules: InboxRuleSet): Boolean {
+            val type = InboxRulePolicy.typeOf(
+                item.app,
+                item.packageName,
+                item.conversation,
+                item.isGroup,
+                item.promotion,
+            )
+            return InboxRulePolicy.isSilenced(
+                rules,
+                item.app,
+                item.packageName,
+                item.conversation,
+                type,
+            )
+        }
     }
 }
