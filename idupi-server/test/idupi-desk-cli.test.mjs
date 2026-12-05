@@ -68,7 +68,7 @@ test("the live turn id travels only through the env header", () => {
 });
 
 test("the usage lists every command", () => {
-    for (const command of ["open-terminal", "open", "copy", "run"]) {
+    for (const command of ["open-terminal", "open", "copy", "run", "present"]) {
         assert.ok(USAGE.includes(`idupi-desk ${command}`), command);
     }
 });
@@ -85,5 +85,78 @@ test("direct invocation prints usage and exits without a server", async () => {
             assert.match(String(err.stderr), /Uso: idupi-desk open/);
             return true;
         },
+    );
+});
+
+test("present takes a template, a title, optional subtitle and one or more images", () => {
+    assert.deepEqual(
+        parseDeskArgs([
+            "present",
+            "--template", "idupi",
+            "--title", "Mis fotos",
+            "--images", "C:\idupi\media\a.jpg", "C:\idupi\media\b.jpg",
+        ]),
+        {
+            command: "present",
+            template: "idupi",
+            title: "Mis fotos",
+            images: ["C:\idupi\media\a.jpg", "C:\idupi\media\b.jpg"],
+            notes: false,
+        },
+    );
+    assert.deepEqual(
+        parseDeskArgs([
+            "present",
+            "--title", "Resumen",
+            "--template", "Corporativa 2026",
+            "--subtitle", "Diciembre",
+            "--notes",
+            "--images", "C:\idupi\media\a.jpg",
+        ]),
+        {
+            command: "present",
+            template: "Corporativa 2026",
+            title: "Resumen",
+            subtitle: "Diciembre",
+            images: ["C:\idupi\media\a.jpg"],
+            notes: true,
+        },
+    );
+
+    for (const argv of [
+        ["present"],
+        ["present", "--template", "idupi", "--title", "T"],
+        ["present", "--template", "idupi", "--images", "C:\a.jpg"],
+        ["present", "--title", "T", "--images", "C:\a.jpg"],
+        ["present", "--template", "idupi", "--title", "T", "--images"],
+        ["present", "--template", "idupi", "--title", "T", "--nope"],
+    ]) {
+        assert.equal(parseDeskArgs(argv).command, "error", JSON.stringify(argv));
+        assert.ok(parseDeskArgs(argv).error, JSON.stringify(argv));
+    }
+
+    // Repeating --images appends: the agent may build the list in two calls.
+    assert.deepEqual(
+        parseDeskArgs([
+            "present", "--template", "idupi", "--title", "T",
+            "--images", "a", "--images", "b",
+        ]).images,
+        ["a", "b"],
+    );
+});
+
+test("present refuses oversized titles and too many images before calling the server", () => {
+    assert.equal(
+        parseDeskArgs([
+            "present", "--template", "idupi", "--title", "x".repeat(121),
+            "--images", "C:\a.jpg",
+        ]).command,
+        "error",
+    );
+    const images = Array.from({ length: 41 }, (_, index) => `C:\i${index}.jpg`);
+    assert.equal(
+        parseDeskArgs(["present", "--template", "idupi", "--title", "T", "--images", ...images])
+            .command,
+        "error",
     );
 });

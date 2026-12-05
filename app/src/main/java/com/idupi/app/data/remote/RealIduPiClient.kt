@@ -1199,6 +1199,36 @@ class RealIduPiClient : IduPiClient {
         }
     }
 
+    /**
+     * Uploads one pulled image (presentations F1). The command id groups the
+     * files on the PC; the response carries the local path the agent reads.
+     */
+    override suspend fun uploadPhoneMedia(
+        requestId: String,
+        name: String,
+        bytes: ByteArray,
+    ): String {
+        val response = send(HttpMethod.Post, "/api/v1/phone/media/upload") {
+            parameter("request", requestId)
+            parameter("name", name)
+            contentType(ContentType.Application.OctetStream)
+            setBody(bytes)
+            timeout {
+                requestTimeoutMillis = 60_000
+                socketTimeoutMillis = 60_000
+            }
+        }
+        val path = runCatching {
+            response.body<JsonObject>()["media"]
+                ?.jsonObject?.get("path")
+                ?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+        if (path.isNullOrBlank()) {
+            throw IllegalStateException("media upload without a local path")
+        }
+        return path
+    }
+
     // --- Phone approvals (phone-approvals T2) ---
 
     override suspend fun getPhoneApprovals(state: String, limit: Int): PhoneApprovalsResponse =

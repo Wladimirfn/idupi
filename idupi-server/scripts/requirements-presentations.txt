@@ -1,0 +1,4 @@
+# Presentations F1: python-pptx is used to open the owner's .pptx template and
+# keep its layouts/theme. Install with:
+#   python -m pip install --user -r scripts/requirements-presentations.txt
+python-pptx>=1.0

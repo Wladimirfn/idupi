@@ -67,6 +67,10 @@ import { createAgentRoutes } from "./lib/agent-routes.mjs";
 // idupi-server/deliveries/, so a rebuild cannot change bytes mid-download.
 import { createDeliveryRegistry } from "./lib/delivery-registry.mjs";
 import { createDeliveryRoutes } from "./lib/delivery-routes.mjs";
+import { createPhoneMediaStore } from "./lib/phone-media-store.mjs";
+import { createPhoneMediaRoutes } from "./lib/phone-media-routes.mjs";
+import { createPresentationBuilder } from "./lib/presentation-builder.mjs";
+import { createPresentationRoutes } from "./lib/presentation-routes.mjs";
 // Live PC metrics for the dashboard (app-redesign, T3): CPU/RAM from os, GPU
 // from nvidia-smi, and optional CPU temperature/power from LibreHardwareMonitor.
 import { createSystemMetrics } from "./lib/system-metrics.mjs";
@@ -1372,6 +1376,14 @@ const deliveryRegistry = createDeliveryRegistry({
 });
 const handleDeliveryRoute = createDeliveryRoutes(deliveryRegistry);
 
+// Phone media pull (presentations F1): the phone uploads each image it pulls
+// into data/media/<command id>, and the PC agent reads those local paths from
+// the command result. Names are sanitized and both size and count are capped.
+const phoneMediaStore = createPhoneMediaStore({
+    dataDir: fileURLToPath(new URL("./data", import.meta.url)),
+});
+const handlePhoneMediaRoute = createPhoneMediaRoutes(phoneMediaStore);
+
 // Dashboard metrics: one sampler for the whole process, so its ~1.5 s cache
 // and the previous CPU delta sample are shared by every poller instead of
 // spawning nvidia-smi once per request.
@@ -1582,6 +1594,20 @@ const handleDeskRoute = createDeskRoutes({
     workspaceRoot: DESK_WORKSPACE_ROOT,
     openProjectTerminal: deskProjectTerminal,
     openExternal: deskOpenExternal,
+    now: () => new Date(),
+});
+
+// Presentations F1: `idupi-desk present` builds a .pptx from pulled images
+// inside the desk workspace and hands it to the delivery registry, so it
+// arrives on the phone through Entregas. The templates folder is data (ignored
+// by git); the neutral "idupi" template is generated there on first use.
+const presentationBuilder = createPresentationBuilder({
+    templatesDir: fileURLToPath(new URL("./data/presentation-templates", import.meta.url)),
+});
+const handlePresentationRoute = createPresentationRoutes({
+    builder: presentationBuilder,
+    registry: deliveryRegistry,
+    workspaceRoot: DESK_WORKSPACE_ROOT,
     now: () => new Date(),
 });
 
@@ -3681,6 +3707,9 @@ const handleRequest = async (req, res) => {
 
     // IDUPI Desk: turns, SSE, approvals, attachments and PC actions
     // (lib/desk-routes.mjs), behind the same token as everything below.
+    // Presentations are mounted first so /desk/presentations never reaches the
+    // desk turn matcher.
+    if (await handlePresentationRoute(req, res, pathname)) return;
     if (await handleDeskRoute(req, res, pathname)) return;
 
     // Remote screen routes live in lib/screen-routes.mjs; it answers true when
@@ -3693,6 +3722,8 @@ const handleRequest = async (req, res) => {
     if (await handlePtyRoute(req, res, pathname)) return;
     // File deliveries live in lib/delivery-routes.mjs; behind the same token.
     if (await handleDeliveryRoute(req, res, pathname)) return;
+    // Phone media uploads live in lib/phone-media-routes.mjs; behind the same token.
+    if (await handlePhoneMediaRoute(req, res, pathname)) return;
     // Dashboard metrics live in lib/system-metrics-routes.mjs; behind the same token.
     if (await handleSystemMetricsRoute(req, res, pathname)) return;
     // PC process list and end-process live in lib/os-processes-routes.mjs.

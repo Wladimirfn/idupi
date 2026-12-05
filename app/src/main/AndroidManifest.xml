@@ -22,6 +22,14 @@
          signal.networkType (4G/5G) only when this runtime permission is granted;
          Ajustes requests it. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- Presentations F1: `media list|pull` reads the WhatsApp image folders
+         and the camera roll through MediaStore. Android 13+ uses the scoped
+         media permission; older releases keep the storage one. Ajustes asks
+         for it; without it the command answers the fixed relay message. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <!-- LAN devices (lan-devices T1): NsdManager mDNS discovery, the SSDP
          multicast lock and the UPnP/LG sockets. NEARBY_WIFI_DEVICES is the

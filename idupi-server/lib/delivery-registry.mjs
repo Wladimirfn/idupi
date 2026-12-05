@@ -427,7 +427,9 @@ export function createDeliveryRegistry({
         entries.push(entry);
         evictBeyondLimit();
         persist();
-        log?.info?.(`[delivery] registrada ${entry.id} (${entry.name}, ${entry.size} bytes)`);
+        // Ids and sizes only: a delivery name may be the owner's content (a
+        // presentation title, for example), so it never reaches a log line.
+        log?.info?.(`[delivery] registrada ${entry.id} (${entry.size} bytes)`);
         return { ...entry };
     }
 

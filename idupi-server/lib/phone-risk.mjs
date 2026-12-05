@@ -233,10 +233,11 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
         return { gated: false, reason: "free" };
     }
 
-    if (type === "settings" || type === "open-alert" || type === "contacts") {
-        // phone-dashboard T7 / alert-actions T1 / agent-direct-actions T4: a
-        // fixed settings screen, opening an alert and looking up a contact
-        // (read-only) are navigation. Nothing is sent or changed by them.
+    if (type === "settings" || type === "open-alert" || type === "contacts" || type === "media") {
+        // phone-dashboard T7 / alert-actions T1 / agent-direct-actions T4:
+        // a fixed settings screen, opening an alert, looking up a contact and
+        // listing/pulling images (presentations F1) are read-only. Nothing is
+        // sent or changed by them.
         return { gated: false, reason: "free" };
     }
 

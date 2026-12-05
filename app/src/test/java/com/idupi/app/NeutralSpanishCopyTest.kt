@@ -113,6 +113,10 @@ class NeutralSpanishCopyTest {
         // R9d: the reply dialog accepts "dale" as the driver's answer to the
         // offer; it is recognized speech, never shown or spoken.
         "IduCarReplyDialog.kt" to setOf("dale"),
+        // Presentations F1: the fixed relay line "Dale a IDUPI permiso de
+        // fotos" is "da" + "le" (tú imperative with an indirect object), not
+        // voseo; the word list cannot tell them apart.
+        "MediaPermissions.kt" to setOf("dale"),
     )
 
     private fun violationsInKotlinStrings(file: File): List<String> {

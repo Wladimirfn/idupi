@@ -38,6 +38,7 @@ Source: [`lib/phone-routes.mjs`](../lib/phone-routes.mjs), store in
 | POST | `/api/v1/phone/commands` | PC → server: `{ type, args }`; answers `201 { command }` |
 | GET | `/api/v1/phone/commands/{id}?wait=30` | PC long-poll: waits until `done`/`failed`/`expired` or `wait` seconds (0..30, `0` answers now) |
 | GET | `/api/v1/phone/commands?limit=20` | Recent commands, newest first (`limit` 1..100) |
+| POST | `/api/v1/phone/media/upload?request=<phc-id>&name=<file>` | Phone → server: raw image body (max 20 MiB, max 40 per request); stores it in `data/media/<phc-id>/` and answers `201 { media: { name, size, path } }` |
 
 `online` means the phone sent a status or polled for a command in the last
 2 minutes; `lastSeenAt` is that moment. Only one phone poller is expected: a
@@ -66,6 +67,7 @@ command queue is memory-only; a server restart never replays a stale command.
 | `shell` | `{action}` plus that action's exact keys (see [Shell](#shell-phone-shell-t4)) | Run one typed command with the phone's shell identity |
 | `guardian` | `{action}` where action is `list`, `add` (`{package, level}`), `remove` (`{package}`) or `run`; level is `none`, `background`, `strict` or `stop` | Manage the guardian watch list (see [Guardian](#guardian-phone-guardian-t3)) |
 | `devices` | `{action}` where action is `list`, `scan`, `get` (`{id, sensor?}`), `pair` (`{id}`), `pin` (`{id, pin}`), `do` (`{id, do: {action, value?}}`), `set` (`{id, room?, nickname?}`), `care` (`{id, op}`), `explain`/`apply`/`revert` (`{id, key}`), `adb-pair` (`{id, port, code, host?}`), `adb-connect` (`{id, port?}`) or `adb-shell` (`{id, cmd}`) | Discover, pair, label, read and control TVs, players, speakers and Xiaomi devices on the phone's Wi-Fi (see [LAN devices](#lan-devices-lan-devices-t4)) |
+| `media` | `{action: "list", app?}` with app `whatsapp`, `camera` or `all` (default `all`), plus optional `since` (minutes, 1..43200) and `limit` (1..60, default 30); or `{action: "pull", ids: ["<MediaStore id>", …]}` (1..30) | List the phone's WhatsApp images / camera roll, newest first, or upload the chosen ids to the PC. Result: `{count, images:[{id,name,size,takenAt}]}` or `{uploaded:[{id,path,size}], failed:[{id,error}]}` (see [Presentations](../docs/presentations.md)) |
 | `wait` | `{ms}` (0..10000) | Pause inside the phone executor |
 | `status` | `{}` | Ask the phone to report `POST /phone/status` now |
 

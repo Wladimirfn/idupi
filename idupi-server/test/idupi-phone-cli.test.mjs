@@ -29,6 +29,8 @@ import {
     formatHealthRefresh,
     formatHealthSources,
     formatHealthSummary,
+    formatMediaList,
+    formatMediaPull,
     formatPhoneStatus,
     formatProposalCreated,
     formatXiaomiLink,
@@ -1949,4 +1951,80 @@ test("parseArgs handles the direct system device-control surface", () => {
         assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
         assert.ok(parseArgs(argv).error, JSON.stringify(argv));
     }
+});
+
+test("media parses the list filters and pull ids", () => {
+    assert.deepEqual(parseArgs(["media"]), {
+        command: "media",
+        action: "list",
+        app: "all",
+    });
+    assert.deepEqual(
+        parseArgs(["media", "list", "--app", "whatsapp", "--since", "240", "--limit", "12"]),
+        { command: "media", action: "list", app: "whatsapp", since: 240, limit: 12 },
+    );
+    assert.deepEqual(parseArgs(["media", "list", "--since", "2h"]), {
+        command: "media",
+        action: "list",
+        app: "all",
+        since: 120,
+    });
+    assert.deepEqual(parseArgs(["media", "list", "--since", "30m"]), {
+        command: "media",
+        action: "list",
+        app: "all",
+        since: 30,
+    });
+    assert.deepEqual(parseArgs(["media", "pull", "12", "13", "12"]), {
+        command: "media",
+        action: "pull",
+        ids: ["12", "13"],
+    });
+    assert.deepEqual(actionFor(parseArgs(["media", "list", "--app", "camera"])), {
+        type: "media",
+        args: { action: "list", app: "camera" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["media", "pull", "7"])), {
+        type: "media",
+        args: { action: "pull", ids: ["7"] },
+    });
+
+    for (const argv of [
+        ["media", "list", "--app", "gallery"],
+        ["media", "list", "--since", "0"],
+        ["media", "list", "--since", "abc"],
+        ["media", "list", "--limit", "61"],
+        ["media", "pull"],
+        ["media", "pull", "abc"],
+        ["media", "pull", "-1"],
+        ["media", "unknown"],
+    ]) {
+        assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
+        assert.ok(parseArgs(argv).error, JSON.stringify(argv));
+    }
+});
+
+test("media formatting prints ids, sizes and dates, and the local pull paths", () => {
+    const list = formatMediaList({
+        images: [
+            { id: "12", name: "IMG-1.jpg", size: 2048, takenAt: "2026-12-04T10:00:00Z" },
+            { id: "9", name: "IMG-2.jpg", size: 10, takenAt: "2026-12-03T09:00:00Z" },
+        ],
+    });
+    assert.match(list, /Imágenes \(2\)/);
+    assert.match(list, /12/);
+    assert.match(list, /IMG-1\.jpg/);
+    assert.match(list, /2\.0 KB/);
+    assert.equal(formatMediaList({ images: [] }), "No hay imágenes con ese filtro.");
+
+    const pull = formatMediaPull({
+        uploaded: [
+            { id: "12", path: "C:\idupi\media\phc-0123456789ab\a.jpg", size: 2048 },
+        ],
+        failed: [{ id: "9", error: "no encontrada" }],
+    });
+    assert.match(pull, /Imágenes en la PC: 1 de 2/);
+    assert.match(pull, /a\.jpg/);
+    assert.match(pull, /9 — no encontrada/);
+    assert.equal(formatMediaPull({ uploaded: [], failed: [] }), "Imágenes en la PC: 0 de 0.");
 });

@@ -1005,6 +1005,21 @@ class FakeIduPiClient : IduPiClient {
         postedPhoneCommandResults += PostedPhoneCommandResult(commandId, ok, result, error)
     }
 
+    val uploadedPhoneMedia = mutableListOf<UploadedPhoneMedia>()
+
+    /** Fake PC path per upload; the real route returns the staged file path. */
+    var phoneMediaPathToReturn: String = "C:/idupi/data/media/phc-000000000000/photo.jpg"
+
+    override suspend fun uploadPhoneMedia(
+        requestId: String,
+        name: String,
+        bytes: ByteArray,
+    ): String {
+        maybeFail()
+        uploadedPhoneMedia += UploadedPhoneMedia(requestId, name, bytes.size)
+        return phoneMediaPathToReturn
+    }
+
     // --- Phone approvals (phone-approvals T2) ---
 
     var approvalsToReturn: PhoneApprovalsResponse = PhoneApprovalsResponse()
@@ -1226,6 +1241,13 @@ data class PostedPhoneCommandResult(
     val ok: Boolean,
     val result: JsonElement?,
     val error: String?,
+)
+
+/** One recorded media upload (presentations F1). */
+data class UploadedPhoneMedia(
+    val requestId: String,
+    val name: String,
+    val byteCount: Int,
 )
 
 /** One recorded proposal decision (phone-calendar T3). */

@@ -39,6 +39,9 @@ import com.idupi.app.data.phone.guardian.GuardianSource
 import com.idupi.app.data.phone.guardian.GuardianStore
 import com.idupi.app.data.phone.guardian.commandText
 import com.idupi.app.data.phone.guardian.guardianListText
+import com.idupi.app.data.phone.media.AndroidPhoneMedia
+import com.idupi.app.data.phone.media.MediaPermissions
+import com.idupi.app.data.phone.media.PhoneMediaFilter
 import com.idupi.app.data.lan.LanAction
 import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanDriverResult
@@ -70,6 +73,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.coroutines.resume
@@ -95,6 +99,9 @@ class PhoneCommandExecutor(
     private val xiaomi: XiaomiDeviceCommands by lazy { XiaomiPhoneBridge.create(service) }
     private val systemControllerLazy = lazy { PhoneSystemController(service, shellBridge) }
     private val systemController: PhoneSystemController get() = systemControllerLazy.value
+    private val phoneMedia: AndroidPhoneMedia by lazy {
+        AndroidPhoneMedia(service.applicationContext)
+    }
 
     fun destroy() {
         if (systemControllerLazy.isInitialized()) {
@@ -121,6 +128,7 @@ class PhoneCommandExecutor(
             is PhoneCommand.SystemControl -> systemControl(command)
             is PhoneCommand.Guardian -> guardian(command)
             is PhoneCommand.Devices -> devices(command)
+            is PhoneCommand.Media -> media(command)
             is PhoneCommand.Wait -> {
                 delay(command.millis.toLong())
                 CommandOutcome.success()
@@ -1105,6 +1113,113 @@ class PhoneCommandExecutor(
                     report.ramBeforeMb?.let { put("ramBeforeMb", it) }
                     report.ramAfterMb?.let { put("ramAfterMb", it) }
                 })
+            }
+            else -> CommandOutcome.failure("acción inválida")
+        }
+    }
+
+    // --- Phone images for presentations (presentations F1) -----------------
+
+    /**
+     * `media list` reads the phone's images and `media pull` uploads the chosen
+     * ids to the PC. Both are reads on the phone, so no approval card; the
+     * result carries only ids, counts and local PC paths.
+     */
+    private suspend fun media(command: PhoneCommand.Media): CommandOutcome {
+        if (!MediaPermissions.hasRead(service)) {
+            return CommandOutcome.failure(MediaPermissions.MISSING_MESSAGE)
+        }
+        return when (command.action) {
+            "list" -> {
+                val filter = PhoneMediaFilter(
+                    app = command.app,
+                    sinceMinutes = command.sinceMinutes,
+                    limit = command.limit,
+                )
+                when (val result = phoneMedia.list(filter)) {
+                    is AndroidPhoneMedia.ListResult.MissingPermission ->
+                        CommandOutcome.failure(MediaPermissions.MISSING_MESSAGE)
+                    is AndroidPhoneMedia.ListResult.Images -> CommandOutcome.success(
+                        buildJsonObject {
+                            put("count", result.images.size)
+                            put("app", command.app)
+                            put(
+                                "images",
+                                buildJsonArray {
+                                    for (image in result.images) {
+                                        add(
+                                            buildJsonObject {
+                                                put("id", image.id)
+                                                put("name", image.name)
+                                                put("size", image.size)
+                                                put("takenAt", image.takenAt)
+                                            }
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    )
+                }
+            }
+            "pull" -> {
+                val uploadedEntries = mutableListOf<kotlinx.serialization.json.JsonElement>()
+                val failedEntries = mutableListOf<kotlinx.serialization.json.JsonElement>()
+                for (id in command.ids) {
+                    val file = try {
+                        phoneMedia.read(id)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: IllegalStateException) {
+                        failedEntries += buildJsonObject {
+                            put("id", id)
+                            put("error", "demasiado grande")
+                        }
+                        continue
+                    } catch (_: Exception) {
+                        failedEntries += buildJsonObject {
+                            put("id", id)
+                            put("error", "no se pudo leer")
+                        }
+                        continue
+                    }
+                    if (file == null) {
+                        failedEntries += buildJsonObject {
+                            put("id", id)
+                            put("error", "no encontrada")
+                        }
+                        continue
+                    }
+                    val path = try {
+                        IduPiClientProvider.client.uploadPhoneMedia(
+                            command.id,
+                            file.name,
+                            file.bytes,
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (path == null) {
+                        failedEntries += buildJsonObject {
+                            put("id", id)
+                            put("error", "no se pudo subir")
+                        }
+                    } else {
+                        uploadedEntries += buildJsonObject {
+                            put("id", id)
+                            put("path", path)
+                            put("size", file.bytes.size)
+                        }
+                    }
+                }
+                CommandOutcome.success(
+                    buildJsonObject {
+                        put("uploaded", buildJsonArray { uploadedEntries.forEach { add(it) } })
+                        put("failed", buildJsonArray { failedEntries.forEach { add(it) } })
+                    }
+                )
             }
             else -> CommandOutcome.failure("acción inválida")
         }

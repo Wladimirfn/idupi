@@ -66,6 +66,7 @@ export const COMMAND_TYPES = [
     "contacts",
     "guardian",
     "devices",
+    "media",
     "wait",
     "status",
 ];
@@ -270,6 +271,18 @@ export const DEVICE_PORT_MIN = 1;
 export const DEVICE_PORT_MAX = 65535;
 export const MAX_DEVICE_HOST_CHARS = 255;
 export const MAX_DEVICE_CMD_CHARS = 2000;
+
+// Presentations F1: `media` lists images from the WhatsApp media folders or the
+// camera roll, and `pull` uploads the chosen ids to the PC. Ids are MediaStore
+// ids (decimal strings); the app resolves them inside the same filter.
+export const MEDIA_ACTIONS = ["list", "pull"];
+export const MEDIA_FILTERS = ["whatsapp", "camera", "all"];
+export const MEDIA_ID_PATTERN = /^\d{1,20}$/;
+export const MAX_MEDIA_PULL_IDS = 30;
+export const DEFAULT_MEDIA_LIST_LIMIT = 30;
+export const MAX_MEDIA_LIST_LIMIT = 60;
+// `--since` is minutes: one month is plenty for "las que me llegaron hoy".
+export const MAX_MEDIA_SINCE_MINUTES = 60 * 24 * 30;
 // Refused on both sides even though they are valid package ids: stopping,
 // background-limiting or disabling them breaks the phone, IDUPI itself or the
 // channel the command travels through.
@@ -1211,6 +1224,72 @@ export function normalizeCommandArgs(type, rawArgs) {
                 default:
                     throw typedError("INVALID_COMMAND", "unknown devices action");
             }
+        }
+        case "media": {
+            // Presentations F1: listing reads the phone's images and pulling
+            // uploads the chosen ones. Neither changes the phone, so the risk
+            // classifier keeps them free; the ids are MediaStore ids.
+            if (!MEDIA_ACTIONS.includes(args.action)) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    "action must be one of: " + MEDIA_ACTIONS.join(", "),
+                );
+            }
+            if (args.action === "list") {
+                rejectUnknownArgs(args, ["action", "app", "since", "limit"]);
+                const app = args.app === undefined ? "all" : args.app;
+                if (!MEDIA_FILTERS.includes(app)) {
+                    throw typedError(
+                        "INVALID_COMMAND",
+                        "app must be one of: " + MEDIA_FILTERS.join(", "),
+                    );
+                }
+                const normalized = { action: "list", app };
+                if (args.since !== undefined) {
+                    if (
+                        !Number.isInteger(args.since) || args.since < 1 ||
+                        args.since > MAX_MEDIA_SINCE_MINUTES
+                    ) {
+                        throw typedError(
+                            "INVALID_COMMAND",
+                            `since must be an integer between 1 and ${MAX_MEDIA_SINCE_MINUTES} minutes`,
+                        );
+                    }
+                    normalized.since = args.since;
+                }
+                const limit = args.limit === undefined
+                    ? DEFAULT_MEDIA_LIST_LIMIT
+                    : args.limit;
+                if (
+                    !Number.isInteger(limit) || limit < 1 ||
+                    limit > MAX_MEDIA_LIST_LIMIT
+                ) {
+                    throw typedError(
+                        "INVALID_COMMAND",
+                        `limit must be an integer between 1 and ${MAX_MEDIA_LIST_LIMIT}`,
+                    );
+                }
+                normalized.limit = limit;
+                return normalized;
+            }
+            rejectUnknownArgs(args, ["action", "ids"]);
+            if (
+                !Array.isArray(args.ids) || args.ids.length < 1 ||
+                args.ids.length > MAX_MEDIA_PULL_IDS
+            ) {
+                throw typedError(
+                    "INVALID_COMMAND",
+                    `ids must be an array of 1 to ${MAX_MEDIA_PULL_IDS} image ids`,
+                );
+            }
+            const ids = [];
+            for (const id of args.ids) {
+                if (typeof id !== "string" || !MEDIA_ID_PATTERN.test(id)) {
+                    throw typedError("INVALID_COMMAND", "each id must be a MediaStore id");
+                }
+                if (!ids.includes(id)) ids.push(id);
+            }
+            return { action: "pull", ids };
         }
         case "wait":
             rejectUnknownArgs(args, ["ms"]);
