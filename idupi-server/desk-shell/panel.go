@@ -23,14 +23,16 @@ import (
 type panel struct {
 	app *app
 
-	mu       sync.Mutex
-	webview  webview2.WebView
-	hwnd     uintptr
-	prevProc uintptr
-	visible  bool
-	desired  string // "", "desk", "offline", "unauthorized"
-	running  bool
-	failure  string
+	mu        sync.Mutex
+	webview   webview2.WebView
+	hwnd      uintptr
+	prevProc  uintptr
+	childHWND uintptr // WebView2 controller child, subclassed for edge hit-tests
+	childProc uintptr // its previous window procedure
+	visible   bool
+	desired   string // "", "desk", "offline", "unauthorized"
+	running   bool
+	failure   string
 
 	build  uint32
 	chrome panelChromePlan
@@ -81,6 +83,22 @@ func (p *panel) run() {
 	runtime.LockOSThread()
 	defer p.markReady()
 
+	// The glass plan is decided before the runtime or the controller exists:
+	// WebView2 reads WEBVIEW2_DEFAULT_BACKGROUND_COLOR once, when it creates the
+	// controller. Setting it before any WebView2 call guarantees the transparent
+	// (or opaque on Windows 10) host background is in effect from the start.
+	p.build = windowsBuildNumber()
+	p.chrome = planPanelChrome(p.build)
+	backgroundKind := "oscuro"
+	if p.chrome.Background == webviewBackgroundTransparent {
+		backgroundKind = "transparente"
+	}
+	if err := os.Setenv(webviewBackgroundEnv, p.chrome.Background); err != nil {
+		p.app.logf("panel: fondo webview sin configurar (%v)", errKind(err))
+	} else {
+		p.app.logf("panel: fondo webview %s", backgroundKind)
+	}
+
 	// Documented WebView2 runtime check: the loader reports the installed
 	// Evergreen runtime version, and an empty version means it is absent. This
 	// runs before creating a window so the failure is a readable message, not a
@@ -95,23 +113,6 @@ func (p *panel) run() {
 		return
 	}
 	p.app.logf("webview2: runtime %s", version)
-
-	// The glass plan is decided before the controller exists: WebView2 reads
-	// WEBVIEW2_DEFAULT_BACKGROUND_COLOR only once, at creation. Where DWM can
-	// extend the frame the page gets a transparent host so its rounded glass
-	// container shows the backdrop; on Windows 10 the panel keeps an opaque
-	// dark background and simply looks like a frameless dark window.
-	p.build = windowsBuildNumber()
-	p.chrome = planPanelChrome(p.build)
-	backgroundKind := "oscuro"
-	if p.chrome.Background == webviewBackgroundTransparent {
-		backgroundKind = "transparente"
-	}
-	if err := os.Setenv(webviewBackgroundEnv, p.chrome.Background); err != nil {
-		p.app.logf("panel: fondo webview sin configurar (%v)", errKind(err))
-	} else {
-		p.app.logf("panel: fondo webview %s", backgroundKind)
-	}
 
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		DataPath:  p.app.webviewDataDir(),
@@ -174,11 +175,21 @@ func (p *panel) run() {
 // no taskbar/Alt-Tab entry), its icon, a minimum size, the persisted geometry,
 // the glass attributes and the close-hide subclass.
 func (p *panel) installChrome(hwnd uintptr) {
+	// The library creates the window visible; hide it before restyling so the
+	// old caption frame never flashes over the glass.
+	showWindow(hwnd, swHide)
+
+	// Subclass before touching the style: every restyle below sends
+	// WM_NCCALCSIZE and WM_NCHITTEST, and we want our handlers to answer them.
+	prev, _, _ := procSetWindowLongPtrW.Call(hwnd, winLongIndex(gwlpWndProc), syscall.NewCallback(panelWndProc))
+	p.prevProc = prev
+
 	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, winLongIndex(gwlExStyle))
 	procSetWindowLongPtrW.Call(hwnd, winLongIndex(gwlExStyle), exStyle|wsExToolWindow)
 	// Drop the caption and menu by replacing the whole style: WS_POPUP +
-	// WS_THICKFRAME is frameless, keeps the window resizable and leaves DWM a
-	// frame to attach the rounded corners and the acrylic backdrop to.
+	// WS_THICKFRAME is frameless and keeps the resizing semantics. Its visible
+	// non-client band is removed in WM_NCCALCSIZE, so DWM's rounded corners and
+	// acrylic backdrop are the only chrome left.
 	procSetWindowLongPtrW.Call(hwnd, winLongIndex(gwlStyle), framelessPanelStyle())
 	procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(utf16Ptr("IDUPI Desk"))))
 
@@ -191,9 +202,6 @@ func (p *panel) installChrome(hwnd uintptr) {
 		procSendMessageW.Call(hwnd, wmSetIcon, iconBig, icon)
 		procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, icon)
 	}
-
-	prev, _, _ := procSetWindowLongPtrW.Call(hwnd, winLongIndex(gwlpWndProc), syscall.NewCallback(panelWndProc))
-	p.prevProc = prev
 
 	r := p.app.stateSnapshot().Panel
 	work := workAreaFor(point32{X: r.X + r.W/2, Y: r.Y + r.H/2})
@@ -208,11 +216,15 @@ func (p *panel) installChrome(hwnd uintptr) {
 	out := applyPanelChrome(hwnd, p.build, p.chrome)
 	p.app.logf("panel: cristal oscuro=%t esquinas=%t fondo=%t marco=%t",
 		out.Dark, out.Corners, out.Backdrop, out.Frame)
-	if out.Frame || out.Backdrop {
-		// Force a frame/NC recalc so the extended frame and backdrop repaint
-		// even though the window was created visible a moment ago.
-		setWindowPos(hwnd, 0, r, swpNoZOrder|swpNoActivate|swpFrameChanged|swpNoMove|swpNoSize)
-	}
+	// Force a frame/NC recalc so WM_NCCALCSIZE applies the empty non-client
+	// area and the extended frame/backdrop repaint even though the window was
+	// created visible a moment ago.
+	setWindowPos(hwnd, 0, r, swpNoZOrder|swpNoActivate|swpFrameChanged|swpNoMove|swpNoSize)
+
+	// The WebView2 child covers the whole client area now that the frame is
+	// gone. Subclass it so the outer resize band can step aside (HTTRANSPARENT)
+	// and let this window's WM_NCHITTEST start the resize.
+	p.installChildHitTest(hwnd)
 }
 
 // beginDrag starts the native window move for a drag message from the page's
@@ -235,6 +247,17 @@ func panelWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return defWindowProc(hwnd, msg, wp, lp)
 	}
 	switch msg {
+	case wmNCCalcSize:
+		// wParam TRUE asks for the client area; returning 0 makes it the whole
+		// window, removing the top band and the resize border strip. wParam
+		// FALSE keeps the default calculation.
+		if panelRemovesNonClient(wp) {
+			return 0
+		}
+	case wmNCHitTest:
+		if code, ok := p.hitTestAt(hwnd, lp); ok {
+			return code
+		}
 	case wmClose:
 		// The close button hides the panel instead of destroying the WebView,
 		// so reopening is instant. On quit the flag lets the real close through.
@@ -259,6 +282,60 @@ func panelWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	}
 	r, _, _ := procCallWindowProcW.Call(p.prevProc, hwnd, msg, wp, lp)
 	return r
+}
+
+// hitTestAt converts a WM_NCHITTEST screen point to client coordinates and
+// classifies it against the DPI-scaled resize band.
+func (p *panel) hitTestAt(hwnd, lp uintptr) (uintptr, bool) {
+	if hwnd == 0 {
+		return 0, false
+	}
+	pt := screenToClient(hwnd, pointFromLParam(lp))
+	r := clientRectOf(hwnd)
+	width, height := r.Right-r.Left, r.Bottom-r.Top
+	if width <= 0 || height <= 0 {
+		return 0, false
+	}
+	edge := panelResizeEdge(getDpiForWindow(hwnd))
+	return panelHitTest(pt.X, pt.Y, width, height, edge), true
+}
+
+// installChildHitTest subclasses the WebView2 controller child window. Because
+// the child is sized to the full client area, it receives WM_NCHITTEST for the
+// resize band first; panelChildWndProc reports HTTRANSPARENT there so the parent
+// window's handler can start the resize. Everything else reaches the child
+// untouched.
+func (p *panel) installChildHitTest(hwnd uintptr) {
+	child, _, _ := procGetWindow.Call(hwnd, uintptr(gwChild))
+	if child == 0 {
+		p.app.logf("panel: ventana hija de WebView2 no encontrada")
+		return
+	}
+	prev, _, _ := procSetWindowLongPtrW.Call(child, winLongIndex(gwlpWndProc), syscall.NewCallback(panelChildWndProc))
+	p.childHWND = child
+	p.childProc = prev
+	if prev == 0 {
+		p.app.logf("panel: no se pudo enganchar el hit-test de la ventana hija")
+	}
+}
+
+func panelChildWndProc(hwnd, msg, wp, lp uintptr) uintptr {
+	p := activePanel
+	if p == nil {
+		return defWindowProc(hwnd, msg, wp, lp)
+	}
+	if msg == wmNCHitTest && p.childProc != 0 {
+		if code, ok := p.hitTestAt(p.hwnd, lp); ok && code != htClient {
+			// Let the system continue the hit-test with the window below this
+			// one (the panel) so its WM_NCHITTEST can return the resize code.
+			return htTransparent
+		}
+	}
+	if p.childProc != 0 {
+		r, _, _ := procCallWindowProcW.Call(p.childProc, hwnd, msg, wp, lp)
+		return r
+	}
+	return defWindowProc(hwnd, msg, wp, lp)
 }
 
 // show reveals the panel and makes sure it is showing the right document.
@@ -398,6 +475,11 @@ func (p *panel) onServerStatus(prev, s serverState) {
 func panelInitScript(token string) string {
 	quoted := strconv.Quote(token)
 	return `(function () {
+  var markInShell = function () {
+    try { document.documentElement.classList.add("in-shell"); } catch (e) {}
+  };
+  markInShell();
+  try { document.addEventListener("DOMContentLoaded", markInShell); } catch (e) {}
   try {
     var sendPanel = function (kind) {
       try {
