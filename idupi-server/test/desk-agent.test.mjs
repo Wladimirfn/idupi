@@ -200,6 +200,9 @@ test("desk prompt carries the project, attachments and approval contract", () =>
     assert.match(prompt, /approve/i);
     assert.match(prompt, /Read, Glob and Grep/i);
     assert.match(prompt, /never retry it blindly/i);
+    assert.match(prompt, /BLOCKED_TYPE/);
+    assert.match(prompt, /NEEDS_APPROVAL/);
+    assert.match(prompt, /idupi-desk run/);
     assert.match(prompt, /neutral Latin American Spanish/);
     assert.match(prompt, /<owner_request>\nabre mi proyecto y mira el logo\n<\/owner_request>/);
 });

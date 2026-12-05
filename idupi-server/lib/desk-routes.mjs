@@ -877,7 +877,12 @@ export function createDeskRoutes({
             cwd,
         });
         if (!target.ok) {
-            sendError(res, 400, target.reason, "INVALID_TARGET");
+            // BLOCKED_TYPE / NEEDS_APPROVAL are policy refusals: the agent must
+            // use `idupi-desk run`, which asks the owner.
+            const status = target.code === "BLOCKED_TYPE" || target.code === "NEEDS_APPROVAL"
+                ? 403
+                : 400;
+            sendError(res, status, target.reason, target.code || "INVALID_TARGET");
             return;
         }
         try {

@@ -9,7 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -535,6 +535,30 @@ test("open-terminal, open and copy call their injected implementations", async (
     const copy = await postJson(h.base, "/api/v1/desk/actions/copy", { text: "hola" });
     assert.equal(copy.status, 200);
     assert.deepEqual(copied, ["hola"]);
+});
+
+test("open refuses executables and non-local URLs with a query (H1/H2)", async (t) => {
+    const opened = [];
+    const h = await startHarness(t, {
+        openExternal: async (target) => opened.push(target),
+    });
+    await mkdir(h.workspaceRoot, { recursive: true });
+    await writeFile(join(h.workspaceRoot, "malo.exe"), "x");
+
+    const blocked = await postJson(h.base, "/api/v1/desk/actions/open", { target: "malo.exe" });
+    assert.equal(blocked.status, 403);
+    const blockedBody = await blocked.json();
+    assert.equal(blockedBody.code, "BLOCKED_TYPE");
+    assert.match(blockedBody.error, /idupi-desk run/);
+
+    const needsApproval = await postJson(h.base, "/api/v1/desk/actions/open", {
+        target: "https://example.com/search?q=token",
+    });
+    assert.equal(needsApproval.status, 403);
+    assert.equal((await needsApproval.json()).code, "NEEDS_APPROVAL");
+
+    // Nothing reached the default-app opener.
+    assert.deepEqual(opened, []);
 });
 
 test("open-terminal maps an unknown project to 404", async (t) => {

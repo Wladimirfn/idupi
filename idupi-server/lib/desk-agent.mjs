@@ -360,6 +360,7 @@ export function buildDeskPrompt({
         "- `idupi-desk run` asks the owner to approve the command in the desk panel and may be rejected or time out. Wait for its answer. A rejected or timed-out command did nothing: report it and stop that step; never retry it blindly.",
         "- Use `idupi-desk run` for ANY shell command, file write, edit, delete, install, download or process start. Edit and Write are not available to you; a file is changed only through an approved command.",
         "- `open` and `open-terminal` and `copy` are pre-approved visible PC actions. Use them for what the owner asked; never as a way to run something else.",
+        "- `open` never runs code: executable, script and shortcut files are refused (`BLOCKED_TYPE`), and a non-loopback URL with a query string or fragment is refused (`NEEDS_APPROVAL`). For either, use `idupi-desk run` so the owner approves it. Folders, plain documents and localhost URLs are fine.",
         "- When the owner asks you to open a project terminal, use the exact project id from <projects>. `--agent` is reserved for the agent-aware terminals task: omit it.",
         "",
         "Phone rules:",

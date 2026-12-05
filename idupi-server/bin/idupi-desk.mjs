@@ -337,6 +337,15 @@ async function runOpen(parsed) {
     const res = await postAction("/api/v1/desk/actions/open", { target: parsed.target });
     if (!res) return;
     if (res.status !== 200) {
+        const code = res.json?.code;
+        if (code === "BLOCKED_TYPE") {
+            fail("No abro ejecutables, scripts ni accesos directos desde open. Usa `idupi-desk run` (pide aprobación del dueño).");
+            return;
+        }
+        if (code === "NEEDS_APPROVAL") {
+            fail("Esa URL necesita aprobación: usa `idupi-desk run` (pide aprobación del dueño).");
+            return;
+        }
         fail("No pude abrir eso en la PC.");
         return;
     }
