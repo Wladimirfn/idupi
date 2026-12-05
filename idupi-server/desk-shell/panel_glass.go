@@ -76,9 +76,63 @@ func darkModeAttribute(build uint32) uintptr {
 
 // framelessPanelStyle is a popup with a sizing frame: no caption, no menu, no
 // visible border, still resizable. DWM hangs the rounded corners and the
-// backdrop on that frame.
+// backdrop on that frame. The frame's non-client area is removed separately in
+// WM_NCCALCSIZE; only its resize semantics survive, restored by WM_NCHITTEST.
 func framelessPanelStyle() uintptr {
 	return wsPopup | wsThickFrame
+}
+
+// panelEdgeLogical is the width of the invisible resize band, in 96-DPI
+// logical pixels. It is scaled to the window's DPI at hit-test time.
+const panelEdgeLogical int32 = 6
+
+func panelResizeEdge(dpi uint32) int32 {
+	return scaleFor(dpi, panelEdgeLogical)
+}
+
+// panelRemovesNonClient reports whether WM_NCCALCSIZE must drop the entire
+// non-client area. wParam TRUE means the system is asking for the new client
+// area; returning 0 leaves it equal to the window, removing the strip and
+// border band. wParam FALSE keeps the default calculation.
+func panelRemovesNonClient(wp uintptr) bool {
+	return wp != 0
+}
+
+// panelHitTest classifies a client-local point against the resize band. It
+// returns one of the HT* resize codes inside the band and htClient elsewhere so
+// the page keeps receiving normal mouse input (its drag region still goes
+// through the existing drag message).
+func panelHitTest(x, y, width, height, edge int32) uintptr {
+	if width <= 0 || height <= 0 || edge <= 0 {
+		return htClient
+	}
+	if x < 0 || y < 0 || x >= width || y >= height {
+		return htClient
+	}
+	left := x < edge
+	right := x >= width-edge
+	top := y < edge
+	bottom := y >= height-edge
+	switch {
+	case top && left:
+		return htTopLeft
+	case top && right:
+		return htTopRight
+	case bottom && left:
+		return htBottomLeft
+	case bottom && right:
+		return htBottomRight
+	case left:
+		return htLeft
+	case right:
+		return htRight
+	case top:
+		return htTop
+	case bottom:
+		return htBottom
+	default:
+		return htClient
+	}
 }
 
 // panelMessage is the only vocabulary the page may send over the host-message
@@ -155,9 +209,13 @@ func applyPanelChrome(hwnd uintptr, build uint32, plan panelChromePlan) panelChr
 	if hwnd == 0 {
 		return out
 	}
-	if plan.ExtendFrame {
-		out.Frame = dwmExtendFrame(hwnd)
-	}
+	// The DWM backdrop only shows where the window itself paints nothing
+	// opaque. Clearing the class brush keeps every DWM-managed pixel as glass.
+	clearClassBackground(hwnd)
+	// Dark mode must be in place BEFORE the backdrop is requested. If DWM is
+	// still in its light variant when the acrylic is composed it renders the
+	// greyish frame the owner saw; there is no separate "dark acrylic" enum,
+	// the immersive dark-mode attribute is the dark variant.
 	if plan.DarkMode {
 		attr := darkModeAttribute(build)
 		out.Dark = dwmSetWindowInt(hwnd, attr, 1)
@@ -165,10 +223,15 @@ func applyPanelChrome(hwnd uintptr, build uint32, plan panelChromePlan) panelChr
 			out.Dark = dwmSetWindowInt(hwnd, dwmwaUseImmersiveDarkModeOld, 1)
 		}
 	}
+	if plan.ExtendFrame {
+		out.Frame = dwmExtendFrame(hwnd)
+	}
 	if plan.Rounded {
 		out.Corners = dwmSetWindowInt(hwnd, dwmwaWindowCornerPreference, dwmcpRound)
 	}
 	if plan.Backdrop {
+		// DWMSBT_TRANSIENTWINDOW is the acrylic backdrop; composed after dark
+		// mode it is the dark acrylic.
 		out.Backdrop = dwmSetWindowInt(hwnd, dwmwaSystemBackdropType, dwmsbtTransientWindow)
 	}
 	return out

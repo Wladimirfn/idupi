@@ -68,6 +68,10 @@ var (
 	procGetForegroundWindow = user32.NewProc("GetForegroundWindow")
 	procPostQuitMessage     = user32.NewProc("PostQuitMessage")
 	procGetWindowLongPtrAlt = user32.NewProc("GetWindowLongW")
+	procScreenToClient      = user32.NewProc("ScreenToClient")
+	procGetClientRect       = user32.NewProc("GetClientRect")
+	procGetWindow           = user32.NewProc("GetWindow")
+	procSetClassLongPtrW    = user32.NewProc("SetClassLongPtrW")
 
 	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC           = gdi32.NewProc("DeleteDC")
@@ -112,12 +116,27 @@ const (
 	wmSetIcon       = 0x0080
 	wmDropFiles     = 0x0233
 	wmContextMenu   = 0x007B
+	wmNCCalcSize    = 0x0083
+	wmNCHitTest     = 0x0084
 	wmNCLButtonDown = 0x00A1
 	wmApp           = 0x8000 // jchv Dispatch uses WM_APP; our own messages start above it
 	msgRedraw       = wmApp + 10
 	trayCallbackMsg = wmApp + 11
 
-	htCaption = 2
+	// Hit-test results returned from WM_NCHITTEST. htTransparent makes the
+	// WebView2 child window step aside for the 6 px resize band so the panel
+	// window underneath can answer with one of the resize codes.
+	htCaption     = 2
+	htClient      = 1
+	htTransparent = ^uintptr(0)
+	htLeft        = 10
+	htRight       = 11
+	htTop         = 12
+	htTopLeft     = 13
+	htTopRight    = 14
+	htBottom      = 15
+	htBottomLeft  = 16
+	htBottomRight = 17
 
 	iconSmall = 0
 	iconBig   = 1
@@ -145,9 +164,11 @@ const (
 	swpFrameChanged = 0x0020
 	swpShowWindow   = 0x0040
 
-	gwlpWndProc int32 = -4
-	gwlExStyle  int32 = -20
-	gwlStyle    int32 = -16
+	gwlpWndProc       int32 = -4
+	gwlExStyle        int32 = -20
+	gwlStyle          int32 = -16
+	gwChild           int32 = 5
+	gclpHbrBackground int32 = -10
 
 	cwUseDefault = 0x80000000
 	idcArrow     = 32512
@@ -390,6 +411,38 @@ func windowRectOf(hwnd uintptr) rect {
 		return rect{}
 	}
 	return rectFromWin(r)
+}
+
+// clientRectOf returns the window's client rectangle. After the panel drops its
+// non-client area this equals the whole window.
+func clientRectOf(hwnd uintptr) winRect {
+	var r winRect
+	if ret, _, _ := procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ret == 0 {
+		return winRect{}
+	}
+	return r
+}
+
+func screenToClient(hwnd uintptr, pt point32) point32 {
+	procScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
+	return pt
+}
+
+// pointFromLParam unpacks the signed 16-bit screen coordinates packed into the
+// lParam of WM_NCHITTEST and friends.
+func pointFromLParam(lp uintptr) point32 {
+	return point32{X: int32(int16(loword(lp))), Y: int32(int16(hiword(lp)))}
+}
+
+// clearClassBackground gives the window class a null background brush so no
+// opaque class paint covers the DWM backdrop. The WebView2 class already
+// registers one; this keeps that guarantee if the binding ever changes. It is a
+// no-op on 32-bit builds, which export SetClassLongW instead.
+func clearClassBackground(hwnd uintptr) {
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		return
+	}
+	procSetClassLongPtrW.Call(hwnd, winLongIndex(gclpHbrBackground), 0)
 }
 
 func setWindowPos(hwnd uintptr, insertAfter uintptr, r rect, flags uint32) {

@@ -109,6 +109,85 @@ func TestDarkModeAttribute(t *testing.T) {
 	}
 }
 
+func TestPanelRemovesNonClient(t *testing.T) {
+	if panelRemovesNonClient(0) {
+		t.Error("wParam FALSE must keep the default non-client calculation")
+	}
+	if !panelRemovesNonClient(1) {
+		t.Error("wParam TRUE must drop the non-client area")
+	}
+}
+
+func TestPanelResizeEdgeScalesWithDPI(t *testing.T) {
+	tests := []struct {
+		dpi  uint32
+		want int32
+	}{
+		{96, 6},
+		{120, 8},
+		{144, 9},
+		{192, 12},
+	}
+	for _, tt := range tests {
+		if got := panelResizeEdge(tt.dpi); got != tt.want {
+			t.Errorf("panelResizeEdge(%d) = %d, want %d", tt.dpi, got, tt.want)
+		}
+	}
+}
+
+func TestPanelHitTestZones(t *testing.T) {
+	const width, height, edge = 400, 600, 6
+	tests := []struct {
+		name string
+		x, y int32
+		want uintptr
+	}{
+		{"top-left corner", 0, 0, htTopLeft},
+		{"top edge", 200, 2, htTop},
+		{"top-right corner", 399, 5, htTopRight},
+		{"left edge", 2, 300, htLeft},
+		{"right edge", 398, 300, htRight},
+		{"bottom-left corner", 1, 599, htBottomLeft},
+		{"bottom edge", 200, 595, htBottom},
+		{"bottom-right corner", 399, 598, htBottomRight},
+		{"just inside left", 6, 300, htClient},
+		{"just inside top", 200, 6, htClient},
+		{"center", 200, 300, htClient},
+		{"just before right band", 393, 300, htClient},
+		{"just before bottom band", 200, 593, htClient},
+		{"outside client", -1, 300, htClient},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := panelHitTest(tt.x, tt.y, width, height, edge); got != tt.want {
+				t.Errorf("panelHitTest(%d, %d) = %d, want %d", tt.x, tt.y, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPanelHitTestDegenerate(t *testing.T) {
+	if got := panelHitTest(0, 0, 0, 0, 6); got != htClient {
+		t.Errorf("zero-size panel = %d, want htClient", got)
+	}
+	if got := panelHitTest(0, 0, 400, 600, 0); got != htClient {
+		t.Errorf("zero edge = %d, want htClient", got)
+	}
+}
+
+func TestPanelInitScriptMarksGlassShell(t *testing.T) {
+	script := panelInitScript("token")
+	if !strings.Contains(script, "classList.add(\"in-shell\")") {
+		t.Fatal("init script must add the in-shell class")
+	}
+	if !strings.Contains(script, "addEventListener(\"DOMContentLoaded\", markInShell)") {
+		t.Fatal("init script must re-apply the in-shell class on DOMContentLoaded")
+	}
+	if strings.Index(script, "in-shell") > strings.Index(script, "__IDUPI_DESK_TOKEN__") {
+		t.Fatal("in-shell must be applied before the token/fetch plumbing")
+	}
+}
+
 func TestFramelessPanelStyle(t *testing.T) {
 	style := framelessPanelStyle()
 	if style&wsPopup == 0 {
