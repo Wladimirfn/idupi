@@ -148,6 +148,52 @@ class IduCarMiniMapWebTest {
     }
 
     @Test
+    fun `recenter js centres the car at a clamped zoom`() {
+        assertEquals(
+            "if(window.idupiMap){window.idupiMap.recenter(-33.448900,-70.669300,17);}",
+            IduCarMiniMapWeb.recenterJs(
+                point = IduCarMiniMapPoint(-33.4489, -70.6693),
+                zoom = 17,
+            ),
+        )
+        assertEquals(
+            "if(window.idupiMap){window.idupiMap.recenter(-33.448900,-70.669300,${IduCarMiniMapPolicy.MAX_ZOOM});}",
+            IduCarMiniMapWeb.recenterJs(
+                point = IduCarMiniMapPoint(-33.4489, -70.6693),
+                zoom = 99,
+            ),
+        )
+        assertEquals(
+            "",
+            IduCarMiniMapWeb.recenterJs(
+                point = IduCarMiniMapPoint(Double.NaN, -70.6693),
+                zoom = 17,
+            ),
+        )
+    }
+
+    @Test
+    fun `the page exposes the focus bridge and the interaction events`() {
+        val html = IduCarMiniMapWeb.buildHtml(nightMode = false, point = null)
+        assertTrue(html.contains(IduCarMiniMapWeb.BRIDGE_NAME))
+        assertTrue(html.contains("map.on('click'"))
+        assertTrue(html.contains("map.on('dragend'"))
+        assertTrue(html.contains("map.on('zoomend'"))
+        assertTrue(html.contains("recenter: recenter"))
+        assertTrue(html.contains("notifyBridge('onTap')"))
+        assertTrue(html.contains("notifyBridge('onInteraction')"))
+        assertFalse(html.contains("__BRIDGE_NAME__"))
+    }
+
+    @Test
+    fun `following at the driving zoom keeps the car centred`() {
+        val html = IduCarMiniMapWeb.buildHtml(nightMode = false, point = null)
+        // R9g: a position push with recenter=true uses the app zoom (17 while
+        // moving), not the user's last pinch, so the car stays centred.
+        assertTrue(html.contains("map.setView(point, zoom, { animate: false });"))
+    }
+
+    @Test
     fun `the page exposes zoom and resize without animation`() {
         val html = IduCarMiniMapWeb.buildHtml(nightMode = false, point = null)
         assertTrue(html.contains("function setZoom("))

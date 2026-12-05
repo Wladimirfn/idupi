@@ -92,7 +92,7 @@ internal fun IduCarSettingsPanel(
                 }
             }
             Text(
-                text = "Auto sigue el modo noche del auto y el atardecer de tu última ubicación.",
+                text = "Auto es de noche si el auto lo indica o si ya anocheció en tu última ubicación.",
                 color = palette.textSecondary,
                 fontSize = 11.sp,
             )

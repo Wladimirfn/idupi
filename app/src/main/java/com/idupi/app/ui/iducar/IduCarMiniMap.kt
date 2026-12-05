@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.ViewGroup
+import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -29,7 +30,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -66,16 +72,22 @@ import kotlinx.coroutines.delay
 /**
  * R6 live mini map for the projected IDUCar home. Renders a Leaflet /
  * OpenStreetMap page in a WebView, follows the phone's GPS fixes by pushing
- * JavaScript into the already loaded page, and keeps the map view-only while
- * the car moves.
+ * JavaScript into the already loaded page, and keeps the small map view-only
+ * while the car moves.
  *
  * R9f: a tap on the map toggles the home's focus mode instead of opening the
  * navigation app. Repeated taps inside [IduCarMapFocusPolicy.TAP_DEBOUNCE_MS]
- * are ignored (one physical tap fired twice in the drive log). The explicit
- * "Abrir mapa" chip keeps opening Waze. The map also zooms in by itself after
- * the car really starts moving, and returns to the overview when the route
- * ends or the car stays parked; both decisions live in the pure
- * [IduCarMapZoomPolicy].
+ * are ignored (one physical tap fired twice in the drive log). The map also
+ * zooms in by itself after the car really starts moving, and returns to the
+ * overview when the route ends or the car stays parked; both decisions live in
+ * the pure [IduCarMapZoomPolicy].
+ *
+ * R9g: in focus mode the transparent tap layer is gone, so Leaflet receives
+ * drags and pinches even while moving. A plain Leaflet click (suppressed after
+ * a drag) leaves focus through a JavaScript bridge. A manual pan or zoom pauses
+ * follow and auto zoom ([IduCarMapFollowPolicy]); the round "Recentrar" control
+ * returns to the car at the driving zoom, and 20 s without a gesture recenters
+ * by itself while moving. The auto zoom now also centres the car.
  *
  * Lifecycle: the WebView is destroyed on dispose (projected display going
  * away), and location updates are removed at the same time.
@@ -88,7 +100,6 @@ internal fun IduCarMiniMap(
     nightMode: Boolean,
     drivingState: IduCarDrivingState,
     onRequestLocationPermission: () -> Unit,
-    onOpenNavigation: () -> Unit,
     focused: Boolean = false,
     onMapTap: () -> Unit = {},
 ) {
@@ -135,13 +146,37 @@ internal fun IduCarMiniMap(
     }
     val speedKmh = snapshot.fresh(IduCarSignal.SPEED_KMH, nowMillis)?.value
     val moving = IduCarMiniMapPolicy.isMoving(speedKmh, drivingState)
-    val interactive = !moving
     // R9f: the own route decides one auto-zoom exit; the policy owns the
     // hysteresis between the overview and the street zoom.
     val activeRoute by IduCarRouteSession.active.collectAsState()
     val routeActive = activeRoute != null
     var zoomState by remember { mutableStateOf(IduCarMapZoomState()) }
-    LaunchedEffect(nowMillis, speedKmh, routeActive) {
+    // R9g: follow pauses on a manual pan/zoom and resumes with the recenter
+    // control or after 20 s idle while moving.
+    var followState by remember { mutableStateOf(IduCarMapFollowPolicy.reset()) }
+    var recenterRequestId by remember { mutableLongStateOf(0L) }
+    var recenterZoom by remember { mutableStateOf(IduCarMapZoomPolicy.NORMAL_ZOOM) }
+
+    LaunchedEffect(focused) {
+        followState = IduCarMapFollowPolicy.reset()
+    }
+    LaunchedEffect(nowMillis, focused, moving) {
+        if (!focused || !moving) return@LaunchedEffect
+        val decision = IduCarMapFollowPolicy.step(
+            state = followState,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            moving = true,
+        )
+        if (decision.state != followState) followState = decision.state
+        if (decision.recenter) {
+            recenterZoom = IduCarMapZoomPolicy.STREETS_ZOOM
+            recenterRequestId += 1L
+        }
+    }
+    LaunchedEffect(nowMillis, speedKmh, routeActive, followState.following) {
+        // R9g: a manual pan/zoom pauses the auto zoom as well as position
+        // follow; the recenter control resumes both.
+        if (!followState.following) return@LaunchedEffect
         zoomState = IduCarMapZoomPolicy.step(
             state = zoomState,
             nowElapsedMs = SystemClock.elapsedRealtime(),
@@ -150,34 +185,51 @@ internal fun IduCarMiniMap(
         )
     }
 
+    val handleMapTap: () -> Unit = {
+        val now = SystemClock.elapsedRealtime()
+        val last = lastMapTapElapsedMs.takeIf { it != NO_MAP_TAP }
+        if (IduCarMapFocusPolicy.shouldHandleTap(last, now)) {
+            lastMapTapElapsedMs = now
+            currentOnMapTap()
+        }
+    }
+    val handleMapInteraction: () -> Unit = {
+        followState = IduCarMapFollowPolicy.onUserInteraction(
+            state = followState,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+        )
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         if (access != IduCarMiniMapAccess.MISSING) {
             MapSurface(
                 nightMode = nightMode,
-                interactive = interactive,
+                focused = focused,
+                moving = moving,
+                following = followState.following,
                 activeRoute = activeRoute,
                 streetsZoomed = zoomState.streetsZoomed,
+                recenterRequestId = recenterRequestId,
+                recenterZoom = recenterZoom,
+                onMapTap = handleMapTap,
+                onMapInteraction = handleMapInteraction,
             )
-            // R9f: any tap on the map toggles the home focus mode. The WebView
-            // never keeps a parked pan: the transparent layer takes every
-            // gesture, and the cards and chips below stay above it. A repeated
-            // tap inside 600 ms is ignored: one physical tap fired twice.
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = mapTapInteraction,
-                        indication = null,
-                        onClick = {
-                            val now = SystemClock.elapsedRealtime()
-                            val last = lastMapTapElapsedMs.takeIf { it != NO_MAP_TAP }
-                            if (IduCarMapFocusPolicy.shouldHandleTap(last, now)) {
-                                lastMapTapElapsedMs = now
-                                currentOnMapTap()
-                            }
-                        },
-                    ),
-            )
+            // R9f: outside focus, the transparent layer takes every gesture
+            // and a tap toggles the focus mode. In focus mode it is gone, so
+            // Leaflet receives drags and pinches; a plain click leaves focus
+            // through the JavaScript bridge. A repeated tap inside 600 ms is
+            // ignored: one physical tap fired twice.
+            if (!focused) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = mapTapInteraction,
+                            indication = null,
+                            onClick = handleMapTap,
+                        ),
+                )
+            }
         }
 
         when (access) {
@@ -198,50 +250,34 @@ internal fun IduCarMiniMap(
         }
 
         if (access != IduCarMiniMapAccess.MISSING) {
-            when {
-                focused -> {
-                    // The speed chip takes the bottom-end corner while the map
-                    // is focused, so the explicit navigation control moves up.
-                    MapChip(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .then(
-                                if (moving) {
-                                    Modifier
-                                } else {
-                                    Modifier.clickable(onClick = onOpenNavigation)
-                                },
-                            ),
-                        text = if (moving) "Toca para volver" else "Abrir mapa",
-                        palette = palette,
-                        highlighted = !moving,
-                    )
-                }
-
-                moving -> {
-                    // View-only safety net: the tap changes the view, it never
-                    // opens the navigation app while driving.
-                    MapChip(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(6.dp),
-                        text = "Toca para ampliar el mapa",
-                        palette = palette,
-                    )
-                }
-
-                else -> {
-                    MapChip(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(6.dp)
-                            .clickable(onClick = onOpenNavigation),
-                        text = "Abrir mapa",
-                        palette = palette,
-                        highlighted = true,
-                    )
-                }
+            if (focused && !followState.following) {
+                // The speed chip takes the bottom-end corner while focused,
+                // so the recenter control lives in the top-end corner.
+                RecenterButton(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp),
+                    palette = palette,
+                    onClick = {
+                        followState = IduCarMapFollowPolicy.recenter(followState)
+                        recenterZoom = if (moving) {
+                            IduCarMapZoomPolicy.STREETS_ZOOM
+                        } else {
+                            IduCarMapZoomPolicy.NORMAL_ZOOM
+                        }
+                        recenterRequestId += 1L
+                    },
+                )
+            } else if (!focused && moving) {
+                // View-only small map: the tap opens the focus view, never the
+                // navigation app while driving.
+                MapChip(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp),
+                    text = "Toca para ampliar el mapa",
+                    palette = palette,
+                )
             }
         }
     }
@@ -250,9 +286,15 @@ internal fun IduCarMiniMap(
 @Composable
 private fun MapSurface(
     nightMode: Boolean,
-    interactive: Boolean,
+    focused: Boolean,
+    moving: Boolean,
+    following: Boolean,
     activeRoute: IduCarActiveRoute?,
     streetsZoomed: Boolean,
+    recenterRequestId: Long,
+    recenterZoom: Int,
+    onMapTap: () -> Unit,
+    onMapInteraction: () -> Unit,
 ) {
     val context = LocalContext.current
     var pageReady by remember { mutableStateOf(false) }
@@ -263,13 +305,23 @@ private fun MapSurface(
     var lastPush by remember { mutableStateOf<IduCarPositionPush?>(null) }
     // R9f: Leaflet must re-measure after the focus animation resizes the view.
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    val latestPoint = rememberUpdatedState(point)
+    val latestTap = rememberUpdatedState(onMapTap)
+    val latestInteraction = rememberUpdatedState(onMapInteraction)
     // R7c: the own route from "llévame a X", drawn GTA style once it arrives.
 
     // Open the page on the freshest fix the phone already has, so the map never
     // flashes the built-in default city before GPS answers.
     val start = remember(context) { freshestLastKnown(context) }
     val webView = remember(context) {
-        createMapWebView(context, nightMode, start, onPageReady = { pageReady = true })
+        createMapWebView(
+            context = context,
+            nightMode = nightMode,
+            start = start,
+            onPageReady = { pageReady = true },
+            onMapTap = { latestTap.value() },
+            onMapInteraction = { latestInteraction.value() },
+        )
     }
     val released = remember(webView) { mutableStateOf(false) }
 
@@ -373,9 +425,10 @@ private fun MapSurface(
         runCatching { webView.evaluateJavascript(IduCarMiniMapWeb.nightJs(nightMode), null) }
     }
 
-    LaunchedEffect(webView, pageReady, interactive) {
+    LaunchedEffect(webView, pageReady, focused) {
         if (!pageReady) return@LaunchedEffect
-        runCatching { webView.evaluateJavascript(IduCarMiniMapWeb.interactionJs(interactive), null) }
+        // R9g: only the focused map lets touches reach Leaflet.
+        runCatching { webView.evaluateJavascript(IduCarMiniMapWeb.interactionJs(focused), null) }
     }
 
     LaunchedEffect(webView, pageReady, activeRoute) {
@@ -390,14 +443,15 @@ private fun MapSurface(
         }
         runCatching { webView.evaluateJavascript(script, null) }
         // A new route fits its own overview; when the car is already moving,
-        // the street zoom must win again over that fit.
+        // the street zoom must win again over that fit, centred on the car.
         if (streetsZoomed) {
-            runCatching {
-                webView.evaluateJavascript(
-                    IduCarMiniMapWeb.zoomJs(IduCarMapZoomPolicy.STREETS_ZOOM),
-                    null,
-                )
+            val current = latestPoint.value
+            val zoomScript = if (current != null) {
+                IduCarMiniMapWeb.recenterJs(current, IduCarMapZoomPolicy.STREETS_ZOOM)
+            } else {
+                IduCarMiniMapWeb.zoomJs(IduCarMapZoomPolicy.STREETS_ZOOM)
             }
+            runCatching { webView.evaluateJavascript(zoomScript, null) }
         }
     }
 
@@ -405,20 +459,37 @@ private fun MapSurface(
         if (!pageReady) return@LaunchedEffect
         // No route uses the resting overview. A live route keeps its overview
         // fit until the car moves; once the route ends, the overview returns.
-        if (streetsZoomed) {
-            runCatching {
-                webView.evaluateJavascript(
-                    IduCarMiniMapWeb.zoomJs(IduCarMapZoomPolicy.STREETS_ZOOM),
-                    null,
-                )
+        // R9g: both zoom changes centre the car, so "come close to me" brings
+        // the car to the middle of the map.
+        val current = latestPoint.value
+        val script = when {
+            streetsZoomed -> if (current != null) {
+                IduCarMiniMapWeb.recenterJs(current, IduCarMapZoomPolicy.STREETS_ZOOM)
+            } else {
+                IduCarMiniMapWeb.zoomJs(IduCarMapZoomPolicy.STREETS_ZOOM)
             }
-        } else if (activeRoute == null) {
-            runCatching {
-                webView.evaluateJavascript(
-                    IduCarMiniMapWeb.zoomJs(IduCarMapZoomPolicy.NORMAL_ZOOM),
-                    null,
-                )
+            activeRoute == null -> if (current != null) {
+                IduCarMiniMapWeb.recenterJs(current, IduCarMapZoomPolicy.NORMAL_ZOOM)
+            } else {
+                IduCarMiniMapWeb.zoomJs(IduCarMapZoomPolicy.NORMAL_ZOOM)
             }
+            else -> ""
+        }
+        if (script.isNotEmpty()) {
+            runCatching { webView.evaluateJavascript(script, null) }
+        }
+    }
+
+    LaunchedEffect(webView, pageReady, recenterRequestId) {
+        if (!pageReady || recenterRequestId == 0L) return@LaunchedEffect
+        // A manual recenter always overrides the owner's pan, at the zoom the
+        // caller chose (driving zoom while moving, overview otherwise).
+        val current = latestPoint.value ?: return@LaunchedEffect
+        runCatching {
+            webView.evaluateJavascript(
+                IduCarMiniMapWeb.recenterJs(current, recenterZoom),
+                null,
+            )
         }
     }
 
@@ -434,7 +505,7 @@ private fun MapSurface(
         }
     }
 
-    LaunchedEffect(webView, pageReady, point, headingDeg, interactive) {
+    LaunchedEffect(webView, pageReady, point, headingDeg, focused, following, moving) {
         if (!pageReady) return@LaunchedEffect
         val current = point ?: return@LaunchedEffect
         // R8: at most one JS push per second, and while parked only after a
@@ -456,23 +527,28 @@ private fun MapSurface(
                 lastPushElapsedMs = previous?.elapsedMs,
                 nowElapsedMs = nowMs,
                 distanceSinceLastPushM = distance,
-                moving = !interactive,
+                moving = moving,
             )
         ) {
             return@LaunchedEffect
         }
-        // While moving the map follows the car. While parked it recentres only
-        // on the first fix, so the owner can pan without being pulled back.
-        val recenter = !interactive || !positionedOnce
+        // R9g: the focused map follows only while the owner has not panned;
+        // outside focus the moving map follows and the parked one recentres on
+        // the first fix only.
+        val recenter = when {
+            focused -> following
+            moving -> true
+            else -> !positionedOnce
+        }
         val script = IduCarMiniMapWeb.positionJs(
             point = current,
             headingDeg = headingDeg,
-            interactive = interactive,
+            interactive = focused,
             recenter = recenter,
         )
         if (script.isNotEmpty()) {
             runCatching { webView.evaluateJavascript(script, null) }
-            positionedOnce = true
+            if (recenter) positionedOnce = true
             lastPush = IduCarPositionPush(nowMs, current)
         }
     }
@@ -592,6 +668,30 @@ private fun MapChip(
     }
 }
 
+@Composable
+private fun RecenterButton(
+    modifier: Modifier,
+    palette: CockpitPalette,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .size(IduCarMapFocusPolicy.RECENTER_BUTTON_SIZE_DP.dp)
+            .clip(CircleShape)
+            .background(palette.surface.copy(alpha = 0.88f))
+            .border(1.dp, palette.border, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Default.MyLocation,
+            contentDescription = "Recentrar",
+            tint = palette.accent,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
 private fun hasPermission(context: Context, permission: String): Boolean =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
@@ -609,15 +709,18 @@ private fun createMapWebView(
     nightMode: Boolean,
     start: IduCarMiniMapPoint?,
     onPageReady: () -> Unit,
-): WebView = WebView(context).apply {
-    layoutParams = ViewGroup.LayoutParams(
+    onMapTap: () -> Unit,
+    onMapInteraction: () -> Unit,
+): WebView {
+    val webView = WebView(context)
+    webView.layoutParams = ViewGroup.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
     )
-    setBackgroundColor(android.graphics.Color.TRANSPARENT)
-    isFocusable = false
-    isFocusableInTouchMode = false
-    settings.apply {
+    webView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+    webView.isFocusable = false
+    webView.isFocusableInTouchMode = false
+    webView.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = false
         allowFileAccess = false
@@ -627,7 +730,24 @@ private fun createMapWebView(
         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         safeBrowsingEnabled = true
     }
-    webViewClient = object : WebViewClient() {
+    // R9g: the page calls back on a plain tap (leave focus) and on a drag or
+    // pinch (pause follow). The callbacks are posted to the WebView's thread,
+    // which is the UI thread, so Compose state is only touched there.
+    webView.addJavascriptInterface(
+        object {
+            @JavascriptInterface
+            fun onTap() {
+                webView.post { onMapTap() }
+            }
+
+            @JavascriptInterface
+            fun onInteraction() {
+                webView.post { onMapInteraction() }
+            }
+        },
+        IduCarMiniMapWeb.BRIDGE_NAME,
+    )
+    webView.webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
             // The page has no navigation of its own; anything else is blocked.
             val target = request?.url?.toString().orEmpty()
@@ -639,19 +759,20 @@ private fun createMapWebView(
             onPageReady()
         }
     }
-    webChromeClient = object : android.webkit.WebChromeClient() {
+    webView.webChromeClient = object : android.webkit.WebChromeClient() {
         override fun onConsoleMessage(message: android.webkit.ConsoleMessage?): Boolean {
             if (message != null) Log.i(TAG, "page: ${message.message().take(200)}")
             return true
         }
     }
-    loadDataWithBaseURL(
+    webView.loadDataWithBaseURL(
         IduCarMiniMapWeb.BASE_URL,
         IduCarMiniMapWeb.buildHtml(nightMode, start),
         "text/html",
         "utf-8",
         null,
     )
+    return webView
 }
 
 private fun releaseWebView(webView: WebView, released: androidx.compose.runtime.MutableState<Boolean>) {

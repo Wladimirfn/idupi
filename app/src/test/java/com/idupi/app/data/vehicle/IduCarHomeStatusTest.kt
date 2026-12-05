@@ -161,6 +161,25 @@ class IduCarHomeStatusTest {
     }
 
     @Test
+    fun `the next service is unknown without a schedule`() {
+        assertNull(IduCarHomeStatus.nextServiceChip(vehicle, emptyList(), "2026-12-03"))
+    }
+
+    @Test
+    fun `the next service exposes the km left for the car data row`() {
+        val record = MaintenanceRecord(
+            id = "rec-4",
+            vehicleId = vehicle.id,
+            category = MaintenanceCategory.OIL_CHANGE,
+            title = "Cambio de aceite",
+            dateIso = "2026-10-01",
+            nextDueKm = 11_200,
+        )
+        val chip = IduCarHomeStatus.nextServiceChip(vehicle, listOf(record), "2026-12-03")!!
+        assertEquals("en 1.200 km", chip.value)
+    }
+
+    @Test
     fun `km chip keeps the formatted odometer`() {
         val chips = IduCarHomeStatus.chips(input())
         assertEquals("10.000 km", chips.first { it.id == "km" }.value)

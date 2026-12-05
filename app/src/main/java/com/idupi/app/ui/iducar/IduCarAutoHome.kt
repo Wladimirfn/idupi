@@ -1,5 +1,6 @@
 package com.idupi.app.ui.iducar
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.idupi.app.data.vehicle.IduCarCarHealth
@@ -126,6 +128,7 @@ internal fun IduCarAutoHome(
     placeOptions: List<IduCarPlaceOption> = emptyList(),
     onPlaceOptionSelected: (Int) -> Unit = {},
     onTypingRequested: () -> Unit = {},
+    trip: IduCarTripState? = null,
     onSelectTab: (CockpitTab) -> Unit,
     onOrbClick: () -> Unit,
     onOrbCancel: () -> Unit = onOrbClick,
@@ -181,8 +184,21 @@ internal fun IduCarAutoHome(
         health = health,
     )
     val speedChip = IduCarHomeStatus.speed(input)
-    val chips = IduCarHomeStatus.chips(input)
-    val odometerChip = chips.firstOrNull { it.id == "km" }
+    // R9g: the small right-hand rows reuse the existing odometer, the R9g trip
+    // accumulator and the existing maintenance policy. The maintenance
+    // reminders are sorted and parsed, so they are not recomputed every second.
+    val nextService = remember(vehicle, records, todayIso) {
+        vehicle?.let { IduCarHomeStatus.nextServiceChip(it, records, todayIso) }
+    }
+    val tripDurationMs = trip?.startElapsedMs?.let { start ->
+        (SystemClock.elapsedRealtime() - start).coerceAtLeast(0L)
+    }
+    val carData = IduCarCarDataPolicy.build(
+        odometerKm = vehicle?.odometerKm,
+        tripDistanceMeters = if (trip?.startElapsedMs != null) trip?.distanceMeters else null,
+        tripDurationMillis = tripDurationMs,
+        nextServiceText = nextService?.value,
+    )
     // R8b: the stage owns one drag detector for the parked car. The model view
     // publishes its renderer here, and the dock's top edge keeps the dock's own
     // swipe working.
@@ -353,7 +369,7 @@ internal fun IduCarAutoHome(
                     modifier = Modifier.height(piles.speedDp.dp).fillMaxWidth(),
                     palette = palette,
                     speedChip = speedChip,
-                    odometerChip = odometerChip,
+                    carData = carData,
                     compact = compact,
                 )
             }
@@ -388,7 +404,7 @@ internal fun IduCarAutoHome(
                         .height(focusLayout.speedHeightDp.dp),
                     palette = palette,
                     speedChip = speedChip,
-                    odometerChip = odometerChip,
+                    carData = carData,
                     compact = true,
                     focus = true,
                     translucent = true,
@@ -489,15 +505,17 @@ internal fun IduCarAutoHome(
  * edges sit on the voice dock's lines. The fonts are sized to fit that height
  * without clipping, so the speed stays the largest number on the home.
  *
- * R9f: the focus mode reuses it as a smaller, translucent chip with its own
- * fixed size from [IduCarMapFocusPolicy].
+ * R9g: the big km/h stays on the left and the spare room on the right stacks
+ * small, right-aligned rows (odometer, this drive's trip, next service). The
+ * focus mode reuses the same composable as a smaller, translucent chip with its
+ * own fixed size from [IduCarMapFocusPolicy] and only speed plus odometer.
  */
 @Composable
 private fun SpeedPanel(
     modifier: Modifier,
     palette: CockpitPalette,
     speedChip: IduCarHomeChip,
-    odometerChip: IduCarHomeChip?,
+    carData: IduCarCarData,
     compact: Boolean,
     focus: Boolean = false,
     translucent: Boolean = false,
@@ -515,39 +533,125 @@ private fun SpeedPanel(
             .padding(
                 horizontal = when {
                     focus -> 10.dp
-                    compact -> 12.dp
+                    compact -> 10.dp
                     else -> 16.dp
                 },
                 vertical = 2.dp,
             ),
         verticalArrangement = Arrangement.Center,
     ) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                text = speedChip.value,
-                color = palette.textPrimary,
-                fontSize = when {
-                    focus -> 26.sp
-                    compact -> 34.sp
-                    else -> 38.sp
-                },
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
+        if (focus) {
+            SpeedReadout(
+                palette = palette,
+                speedChip = speedChip,
+                fontSize = 26.sp,
+                unitFontSize = 9.sp,
+                unitBottomPadding = 2.dp,
             )
-            Spacer(modifier = Modifier.width(5.dp))
             Text(
-                text = "km/h",
+                text = carData.odometerText ?: "Kilometraje —",
                 color = palette.textSecondary,
-                fontSize = if (focus) 9.sp else 11.sp,
+                fontSize = 9.sp,
                 maxLines = 1,
-                modifier = Modifier.padding(bottom = 5.dp),
+                overflow = TextOverflow.Ellipsis,
             )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // R9g: the unit sits under the number instead of beside it, so
+                // the right-hand rows keep the width they need at 533x320.
+                Column(horizontalAlignment = Alignment.Start) {
+                    Text(
+                        text = speedChip.value,
+                        color = palette.textPrimary,
+                        fontSize = if (compact) 34.sp else 38.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "km/h",
+                        color = palette.textSecondary,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    carData.rows().forEach { row ->
+                        CarDataRow(row = row, palette = palette, compact = compact)
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun SpeedReadout(
+    palette: CockpitPalette,
+    speedChip: IduCarHomeChip,
+    fontSize: TextUnit,
+    unitFontSize: TextUnit,
+    unitBottomPadding: Dp,
+) {
+    Row(verticalAlignment = Alignment.Bottom) {
         Text(
-            text = odometerChip?.let { "${it.label} ${it.value}" } ?: "Kilometraje —",
-            color = palette.textSecondary,
-            fontSize = if (focus) 9.sp else 10.sp,
+            text = speedChip.value,
+            color = palette.textPrimary,
+            fontSize = fontSize,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
+        )
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(
+            text = "km/h",
+            color = palette.textSecondary,
+            fontSize = unitFontSize,
+            maxLines = 1,
+            modifier = Modifier.padding(bottom = unitBottomPadding),
+        )
+    }
+}
+
+/**
+ * R9g: one small car-data row. The label yields space first (ellipsis) and the
+ * value stays right-aligned, so the row never clips vertically inside the
+ * 64 dp pile at 533x320.
+ */
+@Composable
+private fun CarDataRow(
+    row: IduCarCarDataRow,
+    palette: CockpitPalette,
+    compact: Boolean,
+) {
+    val labelSize = if (compact) 7.sp else 9.sp
+    val valueSize = if (compact) 8.sp else 9.sp
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = row.label,
+            color = palette.textSecondary,
+            fontSize = labelSize,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = row.value,
+            color = palette.textPrimary,
+            fontSize = valueSize,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -899,7 +1003,15 @@ private fun AutoHomePreview(model: Boolean, nightMode: Boolean) {
         obdState = ObdState.On("ELM327 v1.5", "A6"),
         gpsSpeedPermissionGranted = true,
         vehicle = vehicle,
-        records = emptyList(),
+        records = listOf(
+            MaintenanceRecord(
+                id = "rec-preview",
+                vehicleId = vehicle.id,
+                title = "Cambio de aceite",
+                dateIso = "2026-10-01",
+                nextDueKm = 13_500,
+            ),
+        ),
         todayIso = "2026-12-03",
         alertsCount = 2,
         voiceState = CockpitVoiceState.IDLE,
@@ -907,6 +1019,10 @@ private fun AutoHomePreview(model: Boolean, nightMode: Boolean) {
         statusBanner = "Toca el orbe o el botón del volante",
         isRecording = false,
         replyTarget = null,
+        trip = IduCarTripState(
+            startElapsedMs = SystemClock.elapsedRealtime() - 24 * 60_000L,
+            distanceMeters = 12_340.0,
+        ),
         modelRenderer = if (model) fakeModel else null,
         onSelectTab = {},
         onOrbClick = {},

@@ -265,6 +265,7 @@ internal fun IduCarCockpitScreen(
     projectedCarDisplay: Boolean,
     drivingState: IduCarDrivingState,
     signalBus: IduCarSignalBus,
+    trip: IduCarTripState,
     gpsSpeedPermissionGranted: Boolean,
     obdState: ObdState?,
     nightMode: Boolean,
@@ -543,6 +544,7 @@ internal fun IduCarCockpitScreen(
                                         statusBanner = statusBanner,
                                         isRecording = isRecording,
                                         replyTarget = replyTarget,
+                                        trip = trip,
                                         modelPath = if (carModelPresent) carModelFile.absolutePath else null,
                                         modelVersion = carModelVersion,
                                         modelCredit = carModelCredit,
@@ -555,9 +557,6 @@ internal fun IduCarCockpitScreen(
                                                 nightMode = nightMode,
                                                 drivingState = drivingState,
                                                 onRequestLocationPermission = onRequestLocationPermission,
-                                                onOpenNavigation = {
-                                                    onOpenNativeNavigation(IduCarNativeNavTarget.WAZE)
-                                                },
                                                 focused = focused,
                                                 onMapTap = onMapTap,
                                             )

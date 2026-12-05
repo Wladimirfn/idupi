@@ -60,6 +60,11 @@ class IduCarMapFocusPolicyTest {
     }
 
     @Test
+    fun `the recenter button is a comfortable car touch target`() {
+        assertTrue(IduCarMapFocusPolicy.RECENTER_BUTTON_SIZE_DP >= 44)
+    }
+
+    @Test
     fun `a map tap toggles the focus mode`() {
         assertTrue(IduCarMapFocusPolicy.nextFocused(focused = false))
         assertFalse(IduCarMapFocusPolicy.nextFocused(focused = true))

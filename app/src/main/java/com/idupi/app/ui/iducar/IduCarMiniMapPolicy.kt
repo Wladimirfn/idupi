@@ -17,9 +17,9 @@ internal enum class IduCarMiniMapAccess {
 }
 
 /**
- * Pure rules for the R6 mini map: permission state, the driver-safety
- * interaction gate, and the heading math. Kept free of Android types so it can
- * be covered by plain JVM tests.
+ * Pure rules for the R6 mini map: permission state, the moving threshold, and
+ * the heading and distance math. Kept free of Android types so it can be
+ * covered by plain JVM tests.
  */
 internal object IduCarMiniMapPolicy {
 
@@ -63,17 +63,14 @@ internal object IduCarMiniMapPolicy {
 
     /**
      * Driver safety: a valid speed above [MOVING_THRESHOLD_KMH], or a car that
-     * already reports [IduCarDrivingState.Moving], makes the map view-only.
+     * already reports [IduCarDrivingState.Moving], makes the small map
+     * view-only. R9g: the focused map is always interactive by owner request.
      */
     fun isMoving(speedKmh: Float?, drivingState: IduCarDrivingState?): Boolean {
         val speed = speedKmh?.takeIf { it.isFinite() && it >= 0f }
         if (speed != null && speed > MOVING_THRESHOLD_KMH) return true
         return drivingState is IduCarDrivingState.Moving
     }
-
-    /** Gestures are allowed only while the car is parked (or unknown/stopped). */
-    fun isInteractive(speedKmh: Float?, drivingState: IduCarDrivingState?): Boolean =
-        !isMoving(speedKmh, drivingState)
 
     /** Initial compass bearing from one fix to the next, 0..360 degrees. */
     fun bearingBetween(

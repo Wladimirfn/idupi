@@ -36,6 +36,13 @@ internal object IduCarMiniMapWeb {
     /** Virtual origin keeps the page on an HTTPS origin for the tile requests. */
     const val BASE_URL = "https://idupi.local/minimap"
 
+    /**
+     * R9g JavaScript bridge name. A plain Leaflet click (no drag) leaves the
+     * focus mode; dragend/zoomend tell Android that the owner took the map
+     * over, so follow and auto zoom pause.
+     */
+    const val BRIDGE_NAME = "IduCarMapBridge"
+
     /** Fallback view before the first fix (Santiago, where the owner drives). */
     const val DEFAULT_LATITUDE = -33.4489
     const val DEFAULT_LONGITUDE = -70.6693
@@ -68,6 +75,7 @@ internal object IduCarMiniMapWeb {
             .replace("__LIGHT_ATTRIBUTION__", LIGHT_ATTRIBUTION)
             .replace("__LIGHT_BACKGROUND__", LIGHT_BACKGROUND)
             .replace("__DARK_BACKGROUND__", DARK_BACKGROUND)
+            .replace("__BRIDGE_NAME__", BRIDGE_NAME)
             .replace("__ROUTE_DAY_COLOR__", ROUTE_DAY_COLOR)
             .replace("__ROUTE_NIGHT_COLOR__", ROUTE_NIGHT_COLOR)
             .replace("__ROUTE_DAY_OUTLINE__", ROUTE_DAY_OUTLINE)
@@ -82,8 +90,10 @@ internal object IduCarMiniMapWeb {
 
     /**
      * JavaScript that moves the marker, optionally turns the heading arrow and
-     * recentres the map. [recenter] is false while the owner pans the map at a
-     * standstill, so a new fix does not yank the view back.
+     * recentres the map. [recenter] is false while the owner pans the focused
+     * map, so a new fix does not yank the view back. [interactive] is the
+     * gesture permission of the page: only the focused map lets touches reach
+     * Leaflet.
      */
     fun positionJs(
         point: IduCarMiniMapPoint,
@@ -115,6 +125,20 @@ internal object IduCarMiniMapWeb {
     fun zoomJs(zoom: Int): String {
         val target = zoom.coerceIn(0, IduCarMiniMapPolicy.MAX_ZOOM)
         return "if(window.idupiMap){window.idupiMap.setZoom($target);}"
+    }
+
+    /**
+     * R9g: centres the page on the car at [zoom] without animation. The recenter
+     * control and the auto recenter while moving use this; the auto zoom uses
+     * it too, so zooming in always brings the car to the middle of the map.
+     */
+    fun recenterJs(point: IduCarMiniMapPoint, zoom: Int): String {
+        if (!IduCarMiniMapPolicy.isValidFix(point.latitude, point.longitude)) return ""
+        val target = zoom.coerceIn(0, IduCarMiniMapPolicy.MAX_ZOOM)
+        return "if(window.idupiMap){window.idupiMap.recenter(" +
+            formatCoordinate(point.latitude) + "," +
+            formatCoordinate(point.longitude) + "," +
+            target + ");}"
     }
 
     /**
@@ -203,6 +227,9 @@ body.night, body.night #map, body.night .leaflet-container { background:__DARK_B
   var zoom = __ZOOM__;
   var maxZoom = __MAX_ZOOM__;
   var night = __NIGHT__;
+  // R9g: Leaflet fires move/zoom events for programmatic changes too. The
+  // flag keeps those from being reported as an owner interaction.
+  var applying = false;
   // R8: no continuous map animation on a car display. Leaflet's zoom, fade
   // and marker transitions would redraw the tile pane for every frame.
   var map = L.map('map', {
@@ -299,8 +326,13 @@ body.night, body.night #map, body.night .leaflet-container { background:__DARK_B
     }).addTo(map);
     // Fit once, when the route arrives. Keep that overview zoom for the trip
     // so following the car shows the big GTA line instead of jumping back in.
-    map.fitBounds(L.latLngBounds(latlngs), { padding: [22, 22], animate: false });
-    zoom = map.getZoom();
+    applying = true;
+    try {
+      map.fitBounds(L.latLngBounds(latlngs), { padding: [22, 22], animate: false });
+      zoom = map.getZoom();
+    } finally {
+      applying = false;
+    }
   }
 
   function setInteractive(value) {
@@ -317,7 +349,14 @@ body.night, body.night #map, body.night .leaflet-container { background:__DARK_B
     var point = [lat, lon];
     marker.setLatLng(point);
     if (recenter) {
-      map.setView(point, Math.max(map.getZoom(), zoom), { animate: false });
+      // R9g: follow uses the app's own zoom (the overview, the route fit or
+      // the driving zoom), so a position push keeps the car centred there.
+      applying = true;
+      try {
+        map.setView(point, zoom, { animate: false });
+      } finally {
+        applying = false;
+      }
     }
     if (heading !== null && isFinite(heading)) {
       var element = marker.getElement();
@@ -341,12 +380,52 @@ body.night, body.night #map, body.night .leaflet-container { background:__DARK_B
     var target = Number(value);
     if (!isFinite(target)) { return; }
     zoom = Math.max(0, Math.min(maxZoom, Math.round(target)));
-    map.setView(map.getCenter(), zoom, { animate: false });
+    applying = true;
+    try {
+      map.setView(map.getCenter(), zoom, { animate: false });
+    } finally {
+      applying = false;
+    }
+  }
+
+  // R9g: puts the car back in the middle at the requested zoom. Used by the
+  // recenter control and by the auto recenter while moving.
+  function recenter(lat, lon, targetZoom) {
+    if (!isFinite(lat) || !isFinite(lon)) { return; }
+    var target = Number(targetZoom);
+    zoom = isFinite(target)
+      ? Math.max(0, Math.min(maxZoom, Math.round(target)))
+      : map.getZoom();
+    applying = true;
+    try {
+      map.setView([lat, lon], zoom, { animate: false });
+    } finally {
+      applying = false;
+    }
   }
 
   function invalidateSize() {
     map.invalidateSize({ animate: false });
   }
+
+  // R9g: a plain click (Leaflet suppresses it after a drag) leaves focus
+  // mode. A drag or a pinch tells Android to pause follow and auto zoom.
+  function notifyBridge(method) {
+    try {
+      var bridge = window.__BRIDGE_NAME__;
+      if (bridge && typeof bridge[method] === 'function') { bridge[method](); }
+    } catch (e) {
+      console.warn('bridge ' + method + ' failed');
+    }
+  }
+  map.on('click', function () { notifyBridge('onTap'); });
+  map.on('dragend', function () {
+    if (!applying) { notifyBridge('onInteraction'); }
+  });
+  map.on('zoomend', function () {
+    zoom = map.getZoom();
+    if (!applying) { notifyBridge('onInteraction'); }
+  });
 
   setInteractive(false);
   window.idupiMap = {
@@ -354,6 +433,7 @@ body.night, body.night #map, body.night .leaflet-container { background:__DARK_B
     setInteractive: setInteractive,
     setNight: setNight,
     setZoom: setZoom,
+    recenter: recenter,
     invalidateSize: invalidateSize,
     setRoute: setRoute,
     clearRoute: clearRoute

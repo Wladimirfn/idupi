@@ -44,6 +44,9 @@ internal object IduCarMapFocusPolicy {
     /** The speed chip turns translucent over the tiles but stays readable. */
     const val SPEED_BACKGROUND_ALPHA = 0.6f
 
+    /** R9g: round recenter control; a comfortable target for a car display. */
+    const val RECENTER_BUTTON_SIZE_DP = 44
+
     /** Below this home width the projected layout uses the compact sizes. */
     const val COMPACT_HOME_WIDTH_DP = 600
 
