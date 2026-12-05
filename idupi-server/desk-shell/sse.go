@@ -121,6 +121,10 @@ func isNotificationName(name string) bool {
 	case "inbox", "inbox-item", "inbox_item":
 		return true
 	}
+	// "notification_removed" (G4a) means one fewer, never a new unread item.
+	if strings.Contains(name, "removed") || strings.Contains(name, "resolved") {
+		return false
+	}
 	return strings.Contains(name, "notification")
 }
 

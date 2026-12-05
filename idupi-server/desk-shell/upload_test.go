@@ -7,13 +7,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestUploadFilesSendsMultipartWithToken(t *testing.T) {
-	var gotAuth string
-	var gotFilename string
-	var gotBody string
+func TestUploadFilesSendsRawBodyWithNameAndToken(t *testing.T) {
+	var gotAuth, gotName, gotType, gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != deskAttachmentsPath {
 			t.Errorf("path = %q", r.URL.Path)
@@ -22,28 +21,17 @@ func TestUploadFilesSendsMultipartWithToken(t *testing.T) {
 		if r.ContentLength <= 0 || len(r.TransferEncoding) != 0 {
 			t.Errorf("expected a fixed Content-Length, got %d / %v", r.ContentLength, r.TransferEncoding)
 		}
-		if err := r.ParseMultipartForm(1 << 20); err != nil {
-			t.Errorf("ParseMultipartForm: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		file, header, err := r.FormFile("file")
-		if err != nil {
-			t.Errorf("FormFile(file): %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		defer file.Close()
-		gotFilename = header.Filename
-		data, _ := io.ReadAll(file)
+		gotName = r.URL.Query().Get("name")
+		gotType = r.Header.Get("Content-Type")
+		data, _ := io.ReadAll(r.Body)
 		gotBody = string(data)
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"id":"abc"}`))
+		_, _ = w.Write([]byte(`{"attachment":{"id":"abc"}}`))
 	}))
 	defer srv.Close()
 
 	dir := t.TempDir()
-	path := filepath.Join(dir, "note.txt")
+	path := filepath.Join(dir, "nota ñandú.txt")
 	if err := os.WriteFile(path, []byte("hola"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -55,8 +43,11 @@ func TestUploadFilesSendsMultipartWithToken(t *testing.T) {
 	if gotAuth != "Bearer tok" {
 		t.Errorf("Authorization = %q", gotAuth)
 	}
-	if gotFilename != "note.txt" || gotBody != "hola" {
-		t.Errorf("filename/body = %q/%q", gotFilename, gotBody)
+	if gotName != "nota ñandú.txt" || gotBody != "hola" {
+		t.Errorf("name/body = %q/%q", gotName, gotBody)
+	}
+	if !strings.HasPrefix(gotType, "text/plain") {
+		t.Errorf("Content-Type = %q", gotType)
 	}
 }
 

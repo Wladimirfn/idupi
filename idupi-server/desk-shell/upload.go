@@ -1,20 +1,21 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
-	"mime/multipart"
+	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
 // attachmentClient uploads files dropped on the bubble to the desk attachments
-// endpoint. One request per file, multipart field name "file", filename as the
-// file's base name; the server sanitises and caps the stored copy.
+// endpoint. One request per file, raw body, the base name in the `name` query
+// parameter; the server sanitises and caps the stored copy.
 type attachmentClient struct {
 	baseURL string
 	token   func() string
@@ -58,11 +59,10 @@ func (c *attachmentClient) uploadFiles(ctx context.Context, paths []string) uplo
 	return res
 }
 
-// uploadOne streams one file as multipart/form-data with an exact
-// Content-Length. The preamble and footer are produced by multipart.Writer (so
-// filename escaping matches the standard) and the file itself is streamed in
-// between, never buffered whole. A known length keeps the request acceptable to
-// simple server handlers that reject chunked bodies.
+// uploadOne streams one file as the raw request body, which is the desk
+// attachments contract (G4a): the original name travels URL-encoded in the
+// `name` query parameter and the type in Content-Type. The file is streamed,
+// never buffered whole, with an exact Content-Length.
 func (c *attachmentClient) uploadOne(ctx context.Context, path string) error {
 	file, err := os.Open(path)
 	if err != nil {
@@ -73,32 +73,18 @@ func (c *attachmentClient) uploadOne(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	size := info.Size()
 
-	var frame bytes.Buffer
-	mw := multipart.NewWriter(&frame)
-	if _, err := mw.CreateFormFile("file", filepath.Base(path)); err != nil {
-		return err
-	}
-	boundary := mw.Boundary()
-	if err := mw.Close(); err != nil {
-		return err
-	}
-	footerLen := len(boundary) + 8 // CRLF + "--" + boundary + "--" + CRLF
-	all := frame.Bytes()
-	if len(all) < footerLen {
-		return fmt.Errorf("attachments: marco multipart inválido")
-	}
-	preamble := all[:len(all)-footerLen]
-	footer := all[len(all)-footerLen:]
-	body := io.MultiReader(bytes.NewReader(preamble), file, bytes.NewReader(footer))
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+deskAttachmentsPath, body)
+	target := c.baseURL + deskAttachmentsPath + "?name=" + url.QueryEscape(filepath.Base(path))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, file)
 	if err != nil {
 		return err
 	}
-	req.ContentLength = int64(len(preamble)) + size + int64(len(footer))
-	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.ContentLength = info.Size()
+	contentType := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	req.Header.Set("Content-Type", contentType)
 	if token := c.token(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

@@ -58,6 +58,7 @@ func TestClassifyNotification(t *testing.T) {
 		{"authoritative unread", sseFrame{Event: "notification", Data: `{"unread":12}`}, true, 12, true},
 		{"unreadCount and string", sseFrame{Event: "x", Data: `{"kind":"desk-notification","unreadCount":"5"}`}, true, 5, true},
 		{"malformed data", sseFrame{Event: "notification", Data: `not json`}, true, 0, false},
+		{"removed notification is not new", sseFrame{Event: "notification_removed", Data: `{"id":"7"}`}, false, 0, false},
 		{"empty", sseFrame{}, false, 0, false},
 	}
 	for _, tc := range cases {
