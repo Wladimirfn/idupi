@@ -14,13 +14,15 @@ Branch: feat/idupi-b-notifications · Delivery: ask-on-risk · Tests: build-lock
 
 ## Tasks
 
-- T1 [S4,S5] Rule model, precedence and persistence (settings + DataStore) — inline
-- T2 [S6] Promotion detector with positives/negatives — inline
-- T3 [S1,S2] Shade decision policy + listener wiring + owner switch — inline
-- T4 [S3,S7] Alert/bubble filtering, VIP selection, Alertas/UI management, server VIP prompt context — inline
-- T5 [all] Build-lock test run + release check — inline
+- [x] T1 [S4,S5] Rule model, precedence and persistence (settings + DataStore) — inline — 7428359
+- [x] T2 [S6] Promotion detector with positives/negatives — inline — 7428359
+- [x] T3 [S1,S2] Shade decision policy + listener wiring + owner switch — inline — 871b521
+- [x] T4 [S3,S7] Alert/bubble filtering, VIP selection, Alertas/UI management, server VIP prompt context — inline — 871b521, 94a925f, cc88ef6
+- [x] T5 [all] Build-lock test run + release check — inline — bottom
 
 ## Log
 
 - L1: "Read ... common-rules.md and ... b-task.md, then implement task B (notification filtering) completely in the worktree ... Use ONLY the build-lock script for Gradle. Report commits, files, observed verification and decisions."
 - Decisions: promotion wins over VIP for alerting (a classified promotion never alerts, the owner's hard requirement); VIP protects from shade removal and from silence rules. Types offered: promotion, social group, other (the existing classifier exposes promotion + group flags).
+
+- L2: Build lock `:app:testDebugUnitTest :app:assembleRelease` green: 3111 tests, 0 failures, 0 errors; app/build/outputs/apk/release/app-release.apk produced. Server `node --test idupi-server/test/inbox-agent.test.mjs idupi-server/test/inbox-routes.test.mjs`: 110 pass, 0 fail.
