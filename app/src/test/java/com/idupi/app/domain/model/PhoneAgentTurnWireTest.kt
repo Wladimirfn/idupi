@@ -34,6 +34,8 @@ class PhoneAgentTurnWireTest {
               "error": null,
               "createdAt": "2026-11-26T12:00:00.000Z",
               "updatedAt": "2026-11-26T12:00:02.000Z",
+              "lastActivityAt": "2026-11-26T12:00:02.750Z",
+              "activity": 9,
               "agent": "claude"
             }
             """.trimIndent()
@@ -50,6 +52,8 @@ class PhoneAgentTurnWireTest {
         assertNull(turn.error)
         assertEquals("2026-11-26T12:00:00.000Z", turn.createdAt)
         assertEquals("2026-11-26T12:00:02.000Z", turn.updatedAt)
+        assertEquals("2026-11-26T12:00:02.750Z", turn.lastActivityAt)
+        assertEquals(9, turn.activity)
         assertEquals("claude", turn.agent)
     }
 
@@ -65,6 +69,8 @@ class PhoneAgentTurnWireTest {
         assertTrue(turn.steps.isEmpty())
         assertNull(turn.error)
         assertEquals("", turn.agent)
+        assertEquals("", turn.lastActivityAt)
+        assertEquals(0, turn.activity)
     }
 
     @Test

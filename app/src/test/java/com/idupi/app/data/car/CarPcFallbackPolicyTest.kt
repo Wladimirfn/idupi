@@ -30,14 +30,40 @@ class CarPcFallbackPolicyTest {
     }
 
     @Test
-    fun `a slow pc answers with the timeout line and never loads the local model`() {
+    fun `a stalled pc says it stopped answering and never loads the local model`() {
+        assertEquals(
+            CarPcNextAction.Speak("Tu PC dejó de responder. Inténtalo de nuevo."),
+            CarPcFallbackPolicy.nextAction(
+                CarPcTurnOutcome.TimedOut(CarPcTimeoutReason.STALLED),
+            ),
+        )
+        assertEquals(
+            "Tu PC dejó de responder. Inténtalo de nuevo.",
+            CarPcFallbackPolicy.STALL_REPLY,
+        )
+    }
+
+    @Test
+    fun `an explicit budget expiry keeps the original timeout line`() {
         assertEquals(
             CarPcNextAction.Speak("Tu PC no respondió a tiempo. Inténtalo de nuevo."),
-            CarPcFallbackPolicy.nextAction(CarPcTurnOutcome.TimedOut),
+            CarPcFallbackPolicy.nextAction(
+                CarPcTurnOutcome.TimedOut(CarPcTimeoutReason.BUDGET),
+            ),
         )
         assertEquals(
             "Tu PC no respondió a tiempo. Inténtalo de nuevo.",
             CarPcFallbackPolicy.TIMEOUT_REPLY,
+        )
+    }
+
+    @Test
+    fun `the absolute cap also speaks the timeout line`() {
+        assertEquals(
+            CarPcNextAction.Speak(CarPcFallbackPolicy.TIMEOUT_REPLY),
+            CarPcFallbackPolicy.nextAction(
+                CarPcTurnOutcome.TimedOut(CarPcTimeoutReason.CAPPED),
+            ),
         )
     }
 }

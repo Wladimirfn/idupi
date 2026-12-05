@@ -1211,6 +1211,7 @@ class RealIduPiClient : IduPiClient {
         conversationId: String?,
         compactedSummary: String?,
         memoryContext: String?,
+        systemInstruction: String?,
     ): PhoneAgentTurnStartResult =
         try {
             val turn = send(HttpMethod.Post, "/api/v1/phone/agent/turns") {
@@ -1221,6 +1222,7 @@ class RealIduPiClient : IduPiClient {
                         conversationId = conversationId?.takeIf { it.isNotBlank() },
                         compactedSummary = compactedSummary?.takeIf { it.isNotBlank() },
                         memoryContext = memoryContext?.takeIf { it.isNotBlank() },
+                        systemInstruction = systemInstruction?.takeIf { it.isNotBlank() },
                     ),
                 )
                 // Enqueueing a turn returns immediately when the PC is reachable;
@@ -1310,6 +1312,7 @@ private data class PhoneAgentTurnPayload(
     val conversationId: String? = null,
     val compactedSummary: String? = null,
     val memoryContext: String? = null,
+    val systemInstruction: String? = null,
 )
 
 /** The approval decision route wraps the updated approval. */

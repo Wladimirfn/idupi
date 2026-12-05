@@ -77,8 +77,8 @@ internal object CarMediaVoiceIntentParser {
 internal sealed interface CarVoiceCommandIntent {
 
     /**
-     * R9e: stable wire name shared by the deterministic parser and the AI
-     * intent router, so both paths use the same command vocabulary.
+     * R9e: stable wire name shared by the deterministic parser and the car
+     * action directive, so both paths use the same command vocabulary.
      */
     val wireName: String
 

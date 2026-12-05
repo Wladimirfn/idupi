@@ -21,9 +21,9 @@ internal enum class IduCarVoiceDecision {
 }
 
 /**
- * R9e: who took the decision. [AI] means the intent router understood the
- * prompt; [FALLBACK] means the deterministic policies decided because the
- * router returned nothing. Logged as one word, never mixed with the words.
+ * R9e: who took the decision. [AI] means the car agent's `ACCION:` directive
+ * executed the action; [FALLBACK] means the deterministic policies decided.
+ * Logged as one word, never mixed with the words.
  */
 internal enum class IduCarVoiceSource(val token: String) {
     AI("ai"),

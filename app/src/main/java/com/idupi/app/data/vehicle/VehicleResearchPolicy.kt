@@ -68,9 +68,9 @@ data class VehicleReportExtraction(
  *
  * The agent runs on the owner's PC because only it can browse; the phone
  * never scrapes a site and never solves the SII captcha. Prompts carry the
- * car's identity and spec facts but never the plate. Parsers follow
- * IduCarIntentRouter's rule: tolerate packaging (prose, code fences), then be
- * strict about meaning, caps and source schemes.
+ * car's identity and spec facts but never the plate. Parsers follow the car
+ * directive rule: tolerate packaging (prose, code fences), then be strict
+ * about meaning, caps and source schemes.
  */
 object VehicleResearchPolicy {
 
