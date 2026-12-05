@@ -2,7 +2,7 @@
 //
 // Same shape and the same security boundary as lib/terminal-web-routes.mjs:
 //
-//   - Served BEFORE requireAuth because the three files hold no secrets, but
+//   - Served BEFORE requireAuth because the static files hold no secrets, but
 //     only to loopback clients. A LAN or Tailscale client gets 403, so the page
 //     is never exposed off the machine.
 //   - The URL path is a MAP KEY, never joined into a filesystem path, so `..`,
@@ -59,6 +59,8 @@ export function createDeskWebRoutes({ webRoot, log = console } = {}) {
         ["/desk/", { path: join(webRoot, "index.html"), type: TEXT_HTML }],
         ["/desk/app.js", { path: join(webRoot, "app.js"), type: TEXT_JAVASCRIPT }],
         ["/desk/app.css", { path: join(webRoot, "app.css"), type: TEXT_CSS }],
+        ["/desk/icons.mjs", { path: join(webRoot, "icons.mjs"), type: TEXT_JAVASCRIPT }],
+        ["/desk/ui-state.mjs", { path: join(webRoot, "ui-state.mjs"), type: TEXT_JAVASCRIPT }],
     ]);
 
     return async function handleDeskWebRoute(req, res, pathname) {

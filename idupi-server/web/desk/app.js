@@ -1,5 +1,8 @@
+import { createIcon, installIcons } from "./icons.mjs";
+import { adjacentTab, normalizeTab, resumeSummary, sortNotifications, visualState } from "./ui-state.mjs";
+
 /*
- * IDUPI Desk panel (G4a).
+ * IDUPI Desk: a thin, streaming client with a liquid-glass shell.
  *
  * Thin client: the server owns the turns, approvals, attachments and phone
  * notifications. This page renders them and sends the owner's actions.
@@ -11,6 +14,13 @@
  */
 (function () {
   "use strict";
+
+  // The Go shell hosts this page in WebView2. In a plain browser the same page
+  // paints its own dark pool so it still reads as a panel, never as white.
+  var WEBVIEW = Boolean(
+    window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function"
+  );
+  document.documentElement.dataset.shell = WEBVIEW ? "webview" : "browser";
 
   var TOKEN_KEY = "idupi.desk.token";
   var RECONNECT_MIN_MS = 800;
@@ -49,7 +59,35 @@
   var computerEl = document.getElementById("computer");
   var computerLabel = document.getElementById("computer-label");
   var computerStop = document.getElementById("computer-stop");
+  var computerStopSettings = document.getElementById("computer-stop-settings");
   var computerKeep = document.getElementById("computer-keep");
+  var computerStatus = document.getElementById("computer-status");
+  var presenceTitle = document.getElementById("presence-title");
+  var settingsConnection = document.getElementById("settings-connection");
+  var noticesBadge = document.getElementById("notices-badge");
+  var approvalsBadge = document.getElementById("approvals-badge");
+  var noticesTab = document.getElementById("tab-notices");
+  var approvalsTab = document.getElementById("tab-approvals");
+  var approvalsEmpty = document.getElementById("approvals-empty");
+  var noticesCount = document.getElementById("notices-count");
+  var approvalsCount = document.getElementById("approvals-count");
+  var projectsCount = document.getElementById("projects-count");
+  var fileInput = document.getElementById("file-input");
+  var tabButtons = Array.from(document.querySelectorAll('[role="tab"]'));
+  var panelEls = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+  var TAB_KEY = "idupi.desk.tab";
+  var activeTab = "chat";
+  var connectionState = "unavailable";
+  var resumeCache = new Map();
+  var projectAgents = new Map();
+  var availableAgents = [
+    { id: "claude", label: "Claude" },
+    { id: "opencode", label: "OpenCode" },
+    { id: "codex", label: "Codex" },
+    { id: "qwen", label: "Qwen" },
+    { id: "pi", label: "Pi" }
+  ];
+  var agentsLoaded = false;
 
   // --- state --------------------------------------------------------------
 
@@ -96,8 +134,12 @@
   }
 
   function setConnection(state, text) {
+    connectionState = state;
     connectionEl.dataset.state = state;
-    connectionEl.textContent = text;
+    connectionEl.replaceChildren(el("span", "status-dot"), document.createTextNode(text));
+    settingsConnection.dataset.state = state;
+    settingsConnection.replaceChildren(el("span", "status-dot"), document.createTextNode(text));
+    updatePresence();
   }
 
   function timeLabel(iso) {
@@ -129,6 +171,108 @@
     return null;
   }
 
+  // --- accessible tabs and water state ------------------------------------
+
+  function storeTab() {
+    try { window.localStorage.setItem(TAB_KEY, activeTab); } catch { /* optional */ }
+  }
+
+  function selectTab(value, focus) {
+    activeTab = normalizeTab(value);
+    tabButtons.forEach(function (button) {
+      var active = button.dataset.tab === activeTab;
+      button.setAttribute("aria-selected", String(active));
+      button.tabIndex = active ? 0 : -1;
+      if (active && focus) button.focus();
+    });
+    panelEls.forEach(function (panel) {
+      panel.hidden = panel.id !== "panel-" + activeTab;
+    });
+    composer.hidden = activeTab !== "chat";
+    dropzone.hidden = true;
+    appView.dataset.currentTab = activeTab;
+    if (activeTab === "chat") {
+      // Keep content visible after returning from another tab.
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+    storeTab();
+  }
+
+  function badgeValue(button, badge, count) {
+    badge.hidden = count === 0;
+    badge.textContent = count > 0 ? String(count) : "";
+    var name = button.dataset.tab === "notices" ? "Avisos" : "Aprobaciones";
+    var noun = button.dataset.tab === "notices" ? "avisos" : "pendientes";
+    button.setAttribute("aria-label", count > 0 ? name + ", " + count + " " + noun : name);
+  }
+
+  function countText(count, singular, plural) {
+    if (count === 0) return "";
+    return count + " " + (count === 1 ? singular : plural);
+  }
+
+  function updatePresence() {
+    var state = visualState({
+      connected: Boolean(token) && connectionState === "live",
+      approvals: Array.from(approvals.values()),
+      notifications: Array.from(notifications.values()),
+      turns: Array.from(turns.values()),
+      computer: computer.active === true
+    });
+    appView.dataset.state = state.id;
+    presenceTitle.textContent = state.title;
+    badgeValue(noticesTab, noticesBadge, notifications.size);
+    badgeValue(approvalsTab, approvalsBadge, approvals.size);
+    noticesCount.textContent = notifications.size > 0
+      ? countText(notifications.size, "aviso", "avisos")
+      : "Al día";
+    approvalsCount.textContent = countText(approvals.size, "pendiente", "pendientes");
+    projectsCount.textContent = countText(projects.length, "registrado", "registrados");
+  }
+
+  function openChat(text) {
+    selectTab("chat");
+    if (text) inputEl.value = text;
+    autosize();
+    inputEl.focus();
+  }
+
+  tabButtons.forEach(function (button) {
+    button.addEventListener("click", function () { selectTab(button.dataset.tab); });
+    button.addEventListener("keydown", function (event) {
+      var destination = null;
+      if (event.key === "ArrowRight") destination = adjacentTab(activeTab, 1);
+      if (event.key === "ArrowLeft") destination = adjacentTab(activeTab, -1);
+      if (event.key === "Home") destination = "chat";
+      if (event.key === "End") destination = "settings";
+      if (destination) { event.preventDefault(); selectTab(destination, true); return; }
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        document.getElementById("panel-" + activeTab).focus();
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-prompt]").forEach(function (button) {
+    button.addEventListener("click", function () {
+      inputEl.value = button.dataset.prompt;
+      autosize();
+      inputEl.focus();
+    });
+  });
+
+  function hidePanel() {
+    if (WEBVIEW) {
+      window.chrome.webview.postMessage({ type: "hide" });
+      return;
+    }
+    // In a browser, hiding the entire UI would leave a blank page. Keep the
+    // panel open and explain only this shell-specific control's availability.
+    showNotice("La ventana se oculta desde el shell de IDUPI.");
+  }
+  document.getElementById("minimize").addEventListener("click", hidePanel);
+  document.getElementById("close-window").addEventListener("click", hidePanel);
+
   // --- token gate ---------------------------------------------------------
 
   function tokenFromHash() {
@@ -141,7 +285,7 @@
   function storedToken() {
     try {
       return (window.sessionStorage.getItem(TOKEN_KEY) || "").trim();
-    } catch (err) {
+    } catch {
       return "";
     }
   }
@@ -149,7 +293,7 @@
   function persistToken(value) {
     try {
       window.sessionStorage.setItem(TOKEN_KEY, value);
-    } catch (err) {
+    } catch {
       /* storage disabled: keep it in memory for this page only */
     }
   }
@@ -157,7 +301,7 @@
   function clearStoredToken() {
     try {
       window.sessionStorage.removeItem(TOKEN_KEY);
-    } catch (err) {
+    } catch {
       /* nothing persisted to remove */
     }
   }
@@ -178,6 +322,7 @@
     notifications.clear();
     turns.clear();
     streamText.clear();
+    setConnection("unavailable", "Sin conexión");
     showTokenForm(message);
   }
 
@@ -206,36 +351,104 @@
     try {
       var body = await res.json();
       return body && body.code ? body.code : "";
-    } catch (err) {
+    } catch {
       return "";
     }
   }
 
   // --- rendering: projects ------------------------------------------------
 
+  function agentFor(projectId) {
+    var chosen = projectAgents.get(projectId);
+    for (var i = 0; i < availableAgents.length; i += 1) {
+      if (availableAgents[i].id === chosen) return chosen;
+    }
+    return availableAgents.length > 0 ? availableAgents[0].id : "claude";
+  }
+
   function renderProjects() {
     clear(projectsEl);
     projectsEmpty.hidden = projects.length > 0;
+    updatePresence();
     projects.forEach(function (project) {
-      var chip = el("span", "project" + (project.id === selectedProjectId ? " selected" : ""));
-      var select = el("button", "project-select", project.name || project.id);
+      var chip = el("article", "project" + (project.id === selectedProjectId ? " selected" : ""));
+      var top = el("div", "project-top");
+      var symbol = el("span", "project-symbol", "");
+      symbol.appendChild(createIcon("folder"));
+      var info = el("div", "project-info");
+      var name = el("h3", "project-name", project.name || project.id);
+      if (project.isActive === true) name.appendChild(el("span", "project-active", "Activo"));
+      info.appendChild(name);
+      info.appendChild(el("p", "project-path", project.path || project.id));
+      var select = el("button", "project-select", project.id === selectedProjectId ? "En chat" : "Usar en chat");
       select.type = "button";
-      select.title = project.path || project.id;
+      select.setAttribute("aria-pressed", String(project.id === selectedProjectId));
+      select.setAttribute("aria-label", (project.id === selectedProjectId ? "Quitar del chat: " : "Usar en el chat: ") + (project.name || project.id));
       select.addEventListener("click", function () {
         selectedProjectId = selectedProjectId === project.id ? null : project.id;
         renderProjects();
         renderSelection();
       });
-      var terminal = el("button", "project-term", "Terminal");
+      top.appendChild(symbol);
+      top.appendChild(info);
+      top.appendChild(select);
+      chip.appendChild(top);
+
+      var cached = resumeCache.get(project.id);
+      if (cached && cached.summary) {
+        var resume = el("p", "project-resume" + (cached.available ? "" : " muted"), cached.summary);
+        chip.appendChild(resume);
+      }
+
+      var actions = el("div", "project-actions");
+      var agent = el("select", "agent-select");
+      agent.setAttribute("aria-label", "Agente para " + (project.name || project.id));
+      availableAgents.forEach(function (entry) {
+        var option = el("option", "", entry.label || entry.id);
+        option.value = entry.id;
+        agent.appendChild(option);
+      });
+      agent.value = agentFor(project.id);
+      agent.addEventListener("change", function () {
+        projectAgents.set(project.id, agent.value);
+      });
+      var continueButton = el("button", "text-button", "Continuar");
+      continueButton.type = "button";
+      continueButton.setAttribute("aria-label", "Continuar " + (project.name || project.id));
+      continueButton.addEventListener("click", function () {
+        void continueProject(project, agent.value, continueButton);
+      });
+      var terminal = el("button", "secondary-button", "Terminal");
       terminal.type = "button";
       terminal.title = "Abrir una terminal en este proyecto";
-      terminal.addEventListener("click", function () {
-        void openProjectTerminal(project);
-      });
-      chip.appendChild(select);
-      chip.appendChild(terminal);
+      terminal.setAttribute("aria-label", "Abrir terminal en " + (project.name || project.id));
+      terminal.addEventListener("click", function () { void openProjectTerminal(project, agent.value); });
+      actions.appendChild(agent);
+      actions.appendChild(continueButton);
+      actions.appendChild(terminal);
+      chip.appendChild(actions);
       projectsEl.appendChild(chip);
+      void loadResume(project);
     });
+  }
+
+  async function loadAgents() {
+    if (agentsLoaded) return;
+    agentsLoaded = true;
+    try {
+      var res = await api("/api/v1/agents");
+      if (!res.ok) return;
+      var body = await res.json();
+      var list = (Array.isArray(body.agents) ? body.agents : [])
+        .filter(function (entry) { return entry && typeof entry.id === "string" && entry.available !== false; })
+        .map(function (entry) { return { id: entry.id, label: entry.label || entry.id }; });
+      if (list.length > 0) {
+        availableAgents = list;
+        renderProjects();
+      }
+    } catch {
+      /* the static fallback list keeps the picker usable */
+    }
   }
 
   function renderSelection() {
@@ -248,12 +461,71 @@
     selectionEl.hidden = false;
   }
 
-  async function openProjectTerminal(project) {
+  async function loadResume(project) {
+    if (resumeCache.has(project.id)) return;
+    resumeCache.set(project.id, { loading: true, summary: "", available: false });
+    try {
+      var res = await api("/api/v1/projects/" + encodeURIComponent(project.id) + "/resume");
+      var brief = res.ok ? await res.json() : null;
+      resumeCache.set(project.id, {
+        summary: resumeSummary(brief),
+        available: brief !== null && brief.available === true
+      });
+    } catch {
+      resumeCache.set(project.id, { summary: "El resumen no está disponible ahora.", available: false });
+    }
+    renderProjects();
+  }
+
+  function recentConversation() {
+    var items = [];
+    sortedTurns().slice(-8).forEach(function (turn) {
+      if (turn.text) items.push({ role: "user", text: turn.text });
+      if (turn.answer) items.push({ role: "assistant", text: turn.answer });
+    });
+    return items.slice(-10);
+  }
+
+  async function continueProject(project, agentId, button) {
+    button.disabled = true;
+    button.textContent = "Abriendo…";
+    try {
+      var res = await api("/api/v1/projects/" + encodeURIComponent(project.id) + "/resume");
+      var brief = res.ok ? await res.json() : null;
+      var handoff = await api("/api/v1/projects/" + encodeURIComponent(project.id) + "/handoff", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          agentId: agentId || agentIdFor(project.id),
+          request: "Continúa el trabajo de este proyecto.",
+          target: "pc",
+          conversation: recentConversation()
+        })
+      });
+      if (brief && brief.available === true) {
+        resumeCache.set(project.id, { summary: resumeSummary(brief), available: true });
+      }
+      if (handoff.status === 200) {
+        showNotice("Terminal abierta en " + (project.name || project.id) + ".");
+      } else {
+        var result = await handoff.json().catch(function () { return {}; });
+        showNotice(result.message || "No se pudo continuar el proyecto.", "error");
+      }
+      renderProjects();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo continuar el proyecto.", "error");
+    } finally {
+      button.disabled = false;
+      button.textContent = "Continuar";
+    }
+  }
+
+  async function openProjectTerminal(project, agentId) {
     try {
       var res = await api("/api/v1/desk/actions/open-terminal", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId: project.id })
+        body: JSON.stringify({ projectId: project.id, agentId: agentId || undefined })
       });
       if (res.status !== 200) {
         showNotice("No se pudo abrir la terminal.", "error");
@@ -270,37 +542,42 @@
 
   function renderNotifications() {
     clear(notificationsEl);
-    var list = Array.from(notifications.values()).sort(function (a, b) {
-      return String(b.receivedAt || "").localeCompare(String(a.receivedAt || ""));
-    });
+    var list = sortNotifications(Array.from(notifications.values()));
     notificationsEmpty.hidden = list.length > 0;
+    updatePresence();
     list.forEach(function (item) {
       var card = el("article", "notification");
       var head = el("div", "notification-head");
       head.appendChild(el("span", "", item.appLabel || item.app || "Notificación"));
       head.appendChild(el("span", "", item.sender || item.conversation || ""));
       card.appendChild(head);
+      var meta = el("div", "notification-meta");
+      meta.appendChild(el("span", "", timeLabel(item.receivedAt)));
+      meta.appendChild(el("span", "", "Importante"));
+      card.appendChild(meta);
       card.appendChild(el("p", "", item.text || ""));
+      if (item.suggestedReply) {
+        card.appendChild(el("p", "suggested-reply", item.suggestedReply));
+      }
 
       var actions = el("div", "notification-actions");
-      var reply = el("button", "", "Responder");
+      var reply = el("button", "text-button", "Responder");
       reply.type = "button";
       reply.addEventListener("click", function () {
         void replyNotification(item, reply);
       });
-      var open = el("button", "", "Abrir en el teléfono");
+      var open = el("button", "text-button", "Abrir en el teléfono");
       open.type = "button";
       open.addEventListener("click", function () {
         void openNotification(item, open);
       });
-      var ask = el("button", "", "Pedir al agente");
+      var ask = el("button", "text-button", "Pedir al agente");
       ask.type = "button";
       ask.addEventListener("click", function () {
         var prefix = "Sobre la notificación de " + (item.appLabel || item.app || "la app") +
           (item.sender ? " de " + item.sender : "") + ":\n" + (item.text || "") + "\n\n";
-        inputEl.value = (inputEl.value ? inputEl.value + "\n" : "") + prefix;
-        inputEl.focus();
-        autosize();
+        inputEl.value = (inputEl.value.trim() ? inputEl.value.replace(/\s+$/, "") + "\n\n" : "") + prefix;
+        openChat("");
       });
       actions.appendChild(reply);
       actions.appendChild(open);
@@ -356,12 +633,17 @@
     computerLabel.textContent = computer.active === true
       ? "IDUPI está controlando la PC"
       : "Control del PC: inactivo";
+    computerEl.hidden = computer.active !== true;
+    computerStatus.textContent = computer.active === true ? "Activo" : "Inactivo";
+    computerStopSettings.disabled = computer.active !== true;
     computerKeep.checked = computer.keepScreenshots === true;
+    updatePresence();
   }
 
   function renderTrust() {
     trustToggle.checked = trust.enabled === true;
-    if (trust.enabled) trustForever.checked = trust.forever === true;
+    trustForever.checked = trust.enabled === true && trust.forever === true;
+    trustForever.disabled = trust.enabled !== true;
     trustLabel();
   }
 
@@ -420,7 +702,7 @@
       meta.appendChild(state);
       if (turn.createdAt) meta.appendChild(el("span", "", timeLabel(turn.createdAt)));
       if (turn.status === "running") {
-        var cancel = el("button", "ghost small", "Cancelar");
+        var cancel = el("button", "text-button", "Cancelar");
         cancel.type = "button";
         cancel.addEventListener("click", function () {
           void cancelTurn(turn.id);
@@ -471,6 +753,7 @@
     if (!previous) renderTurns();
     else updateTurnDom(turn);
     updateStall();
+    updatePresence();
   }
 
   // The 60 s liveness rule the phone uses: the panel says the agent went quiet
@@ -500,6 +783,8 @@
 
   function renderApprovals() {
     clear(approvalsEl);
+    approvalsEmpty.hidden = approvals.size > 0;
+    updatePresence();
     Array.from(approvals.values()).forEach(function (approval) {
       var card = el("article", "approval");
       // The server owns the card title: "Ejecutar comando", "IDUPI quiere usar
@@ -540,7 +825,10 @@
       if (res.status !== 200) {
         showNotice("No se pudo registrar la decisión.", "error");
         for (i = 0; i < buttons.length; i += 1) buttons[i].disabled = false;
+        return;
       }
+      approvals.delete(approval.id);
+      renderApprovals();
     } catch (err) {
       if (String(err.message) !== "unauthorized") showNotice("No se pudo registrar la decisión.", "error");
       for (i = 0; i < buttons.length; i += 1) buttons[i].disabled = false;
@@ -595,6 +883,7 @@
       stallBase.set(id, Date.parse(turn.lastActivityAt || turn.createdAt || "") || Date.now());
     });
     if (selectedProjectId && !selectedProject()) selectedProjectId = null;
+    resumeCache.clear();
     renderTrust();
     renderComputer();
     renderProjects();
@@ -603,6 +892,7 @@
     renderApprovals();
     renderAttachments();
     renderTurns();
+    void loadAgents();
   }
 
   function handleEvent(event, data) {
@@ -621,6 +911,7 @@
       if (current) {
         current.lastActivityAt = new Date().toISOString();
         updateTurnDom(current);
+        updatePresence();
       }
       return;
     }
@@ -656,7 +947,10 @@
       return;
     }
     if (event === "computer" && data) {
-      computer.active = data.active === true;
+      computer = Object.assign({}, computer, {
+        active: data.active === true,
+        keepScreenshots: typeof data.keepScreenshots === "boolean" ? data.keepScreenshots : computer.keepScreenshots
+      });
       renderComputer();
       return;
     }
@@ -680,7 +974,7 @@
     var parsed = null;
     try {
       parsed = JSON.parse(payload);
-    } catch (err) {
+    } catch {
       return;
     }
     handleEvent(event, parsed);
@@ -695,7 +989,7 @@
     if (streamAbort) {
       try {
         streamAbort.abort();
-      } catch (err) {
+      } catch {
         /* already aborted */
       }
       streamAbort = null;
@@ -704,6 +998,7 @@
 
   function startStream() {
     stopStream();
+    if (token) setConnection("connecting", "Conectando");
     var generation = streamGeneration;
     void runStream(generation);
   }
@@ -745,7 +1040,7 @@
         if (generation !== streamGeneration) {
           try {
             await reader.cancel();
-          } catch (err) {
+          } catch {
             /* the abort already closed it */
           }
           return;
@@ -759,7 +1054,7 @@
           if (block.trim().length > 0) parseBlocks(block);
         }
       }
-    } catch (err) {
+    } catch {
       /* aborted or the connection dropped: decided below */
     }
     if (generation !== streamGeneration) return;
@@ -875,18 +1170,25 @@
 
   async function stopComputer() {
     computerStop.disabled = true;
+    computerStopSettings.disabled = true;
     try {
       var res = await api("/api/v1/desk/computer/stop", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{}"
       });
-      if (res.status === 200) showNotice("Control de la PC detenido.");
-      else showNotice("No se pudo detener el control.", "error");
+      if (res.status === 200) {
+        computer = Object.assign({}, computer, { active: false });
+        renderComputer();
+        showNotice("Control de la PC detenido.");
+      } else {
+        showNotice("No se pudo detener el control.", "error");
+      }
     } catch (err) {
       if (String(err.message) !== "unauthorized") showNotice("No se pudo detener el control.", "error");
     }
     computerStop.disabled = false;
+    renderComputer();
   }
 
   async function toggleKeepScreenshots() {
@@ -979,11 +1281,13 @@
     dragDepth = 0;
     dropzone.hidden = true;
     if (event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files.length > 0) {
+      selectTab("chat");
       void attachFiles(event.dataTransfer.files);
       return;
     }
     var text = event.dataTransfer ? event.dataTransfer.getData("text/plain") : "";
     if (text) {
+      selectTab("chat");
       inputEl.value = (inputEl.value ? inputEl.value + "\n" : "") + text;
       inputEl.focus();
       autosize();
@@ -1025,6 +1329,10 @@
   });
 
   inputEl.addEventListener("input", autosize);
+  fileInput.addEventListener("change", function () {
+    void attachFiles(fileInput.files);
+    fileInput.value = "";
+  });
   inputEl.addEventListener("keydown", function (event) {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
@@ -1041,6 +1349,14 @@
   });
 
   computerStop.addEventListener("click", function () {
+    void stopComputer();
+  });
+
+  computerStopSettings.addEventListener("click", function () {
+    void stopComputer();
+  });
+
+  computerStopSettings.addEventListener("click", function () {
     void stopComputer();
   });
 
@@ -1062,6 +1378,10 @@
     if (token) startStream();
   });
 
+  window.addEventListener("offline", function () {
+    if (token) setConnection("unavailable", "Sin conexión");
+  });
+
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden && token) startStream();
   });
@@ -1080,10 +1400,16 @@
   function showApp() {
     tokenView.hidden = true;
     appView.hidden = false;
+    resumeCache.clear();
+    agentsLoaded = false;
+    if (connectionState !== "live") setConnection("connecting", "Conectando");
     startStream();
   }
 
   function boot() {
+    installIcons();
+    try { activeTab = normalizeTab(window.localStorage.getItem(TAB_KEY)); } catch { activeTab = "chat"; }
+    selectTab(activeTab);
     var fromHash = tokenFromHash();
     if (fromHash) {
       token = fromHash;
