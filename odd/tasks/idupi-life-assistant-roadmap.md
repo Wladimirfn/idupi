@@ -214,6 +214,15 @@ feat/iducar-projection; no push without the owner's request.
   artifacts to IDUPI Entregas via `POST /api/v1/deliveries`; no private data
   in the public issue). Done on the IDUPI side; implementation belongs to
   idu-pi.
+- 2026-12-05 G4b (work-3): 5fb9e33, 0ff45f9, 760c956 — Go module
+  idupi-server/desk-shell (no CGO, jchv/go-webview2, native layered bubble,
+  hotkey Ctrl+Alt+Space, tray, single instance, offline page, drag-and-drop
+  upload, unread badge) + opt-in `start-server.ps1 -Desk`. Orchestrator fix
+  3c824cb: uploads now use the G4a contract (raw body + `?name=`) and
+  `notification_removed` no longer increments the badge. go vet/test clean,
+  CGO_ENABLED=0 build ok; exe built locally (gitignored). Merged.
+- 2026-12-05 security audit of IDUPI Desk dispatched (audit-3,
+  IDU-20261205192112-audit-3-u1eb, read-only).
 
 ## Next step
 
