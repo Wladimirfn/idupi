@@ -145,6 +145,81 @@ test("present takes a template, a title, optional subtitle and one or more image
     );
 });
 
+test("screen parses screenshot, pointer, keyboard and app commands", () => {
+    assert.deepEqual(
+        parseDeskArgs(["screen", "screenshot"]),
+        { command: "screen", action: "screenshot", window: false },
+    );
+    assert.deepEqual(
+        parseDeskArgs(["screen", "screenshot", "--window"]),
+        { command: "screen", action: "screenshot", window: true },
+    );
+    assert.deepEqual(
+        parseDeskArgs(["screen", "click", "640", "360", "--right", "--double"]),
+        { command: "screen", action: "click", x: 640, y: 360, right: true, double: true },
+    );
+    assert.deepEqual(
+        parseDeskArgs(["screen", "move", "10", "20"]),
+        { command: "screen", action: "move", x: 10, y: 20 },
+    );
+    assert.deepEqual(
+        parseDeskArgs(["screen", "drag", "1", "2", "30", "40"]),
+        { command: "screen", action: "drag", x1: 1, y1: 2, x2: 30, y2: 40 },
+    );
+    assert.deepEqual(
+        parseDeskArgs(["screen", "type", "hola", "mundo"]),
+        { command: "screen", action: "type", text: "hola mundo" },
+    );
+    assert.deepEqual(
+        parseDeskArgs(["screen", "key", "ctrl+s"]),
+        { command: "screen", action: "key", combo: "ctrl+s" },
+    );
+    assert.deepEqual(
+        parseDeskArgs(["screen", "scroll", "-2", "3"]),
+        { command: "screen", action: "scroll", dx: -2, dy: 3 },
+    );
+    assert.deepEqual(
+        parseDeskArgs(["screen", "open-app", "Bloc", "de", "notas"]),
+        { command: "screen", action: "open-app", name: "Bloc de notas" },
+    );
+});
+
+test("screen batch takes up to twenty JSON steps and nothing malformed", () => {
+    const steps = [{ action: "click", x: 1, y: 2 }];
+    assert.deepEqual(
+        parseDeskArgs(["screen", "batch", JSON.stringify(steps)]),
+        { command: "screen", action: "batch", steps },
+    );
+    const twenty = Array.from({ length: 20 }, () => ({ action: "move", x: 1, y: 1 }));
+    assert.equal(parseDeskArgs(["screen", "batch", JSON.stringify(twenty)]).command, "screen");
+    const twentyOne = Array.from({ length: 21 }, () => ({ action: "move", x: 1, y: 1 }));
+    assert.equal(parseDeskArgs(["screen", "batch", JSON.stringify(twentyOne)]).command, "error");
+});
+
+test("screen refuses malformed coordinates, empty text and inline newlines", () => {
+    const bad = [
+        ["screen"],
+        ["screen", "screenshot", "--fake"],
+        ["screen", "click", "1"],
+        ["screen", "click", "-1", "2"],
+        ["screen", "click", "a", "2"],
+        ["screen", "move", "1"],
+        ["screen", "drag", "1", "2", "3"],
+        ["screen", "type"],
+        ["screen", "type", "a\nb"],
+        ["screen", "key"],
+        ["screen", "scroll", "0", "0"],
+        ["screen", "scroll", "100", "0"],
+        ["screen", "open-app"],
+        ["screen", "batch", "[{"],
+        ["screen", "batch", "{}"],
+        ["screen", "voltear"],
+    ];
+    for (const argv of bad) {
+        assert.equal(parseDeskArgs(argv).command, "error", JSON.stringify(argv));
+    }
+});
+
 test("present refuses oversized titles and too many images before calling the server", () => {
     assert.equal(
         parseDeskArgs([

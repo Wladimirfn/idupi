@@ -14,6 +14,8 @@
 //   idupi-desk run "<command>"
 //   idupi-desk present --template <name> --title <t> [--subtitle <s>]
 //                      --images <paths...> [--notes]
+//   idupi-desk screen <screenshot|click|move|drag|type|key|scroll|open-app|batch>
+//                      (see SCREEN_USAGE below; coordinates are screenshot px)
 //
 // `run` is the interesting one: the server parks the command in the desk panel
 // and answers only after the owner approves it (or immediately in Modo
@@ -40,9 +42,28 @@ import {
     MAX_PRESENTATION_SUBTITLE_CHARS,
     MAX_PRESENTATION_TITLE_CHARS,
 } from "../lib/presentation-builder.mjs";
+import {
+    MAX_APP_NAME_CHARS,
+    MAX_BATCH_STEPS,
+    MAX_TYPE_CHARS,
+} from "../lib/desk-computer.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const TOKEN_PATH = resolvePath(SCRIPT_DIR, "..", "..", ".idupi-token");
+
+export const SCREEN_USAGE = `Comandos de idupi-desk screen:
+  screenshot [--window]        Captura la pantalla (o solo la ventana activa) en un PNG
+  click <x> <y> [--right] [--double]
+  move <x> <y>
+  drag <x1> <y1> <x2> <y2>
+  type "<texto>"               Escribe texto en la ventana activa
+  key <combinación>            Una tecla o atajo: ctrl+s, alt+tab, enter
+  scroll <dx> <dy>             Rueda: dy positivo baja, dx positivo va a la derecha
+  open-app <nombre>            Abre una app del menú Inicio
+  batch <json>                 Hasta ${MAX_BATCH_STEPS} pasos: [{"action":"click","x":10,"y":20}]
+
+Las coordenadas son las de la última captura. La primera acción de un pedido
+pide permiso una vez ("IDUPI quiere usar tu PC") salvo en Modo confianza.`;
 
 export const USAGE = `idupi-desk — acciones de la PC para el escritorio IDUPI
 
@@ -56,10 +77,14 @@ Uso:
                      --images <rutas...> [--notes]
                                         Arma una presentación con esas imágenes y la entrega
                                         al teléfono por Entregas
+  idupi-desk screen <comando>           Controla la PC: captura, mouse, teclado y apps
+                                        (los comandos están abajo)
 
 El comando run solo funciona dentro de un pedido activo del escritorio.
 present usa una plantilla de idupi-server/data/presentation-templates
 (la plantilla neutra se llama "idupi").
+
+${SCREEN_USAGE}
 `;
 
 // 260 s: the approval may wait 120 s and the approved command may run 60 s,
@@ -134,8 +159,152 @@ export function parseDeskArgs(argv = []) {
     }
 
     if (head === "present") return parsePresentArgs(rest);
+    if (head === "screen") return parseScreenArgs(rest);
 
     return { command: "help", unknown: head };
+}
+
+
+function screenNumber(raw) {
+    if (typeof raw !== "string" || !/^-?\d+$/.test(raw)) return null;
+    const value = Number(raw);
+    return Number.isSafeInteger(value) && value >= 0 && value <= 100_000 ? value : null;
+}
+
+/**
+ * `screen <action> ...`: parsing only. The server validates again and owns
+ * every safety rule, so this stays a thin argv-to-JSON translation.
+ */
+function parseScreenArgs(rest) {
+    const [head, ...tail] = rest;
+    if (!head) return { command: "error", error: SCREEN_USAGE };
+    const action = head.toLowerCase();
+
+    if (action === "screenshot") {
+        let windowOnly = false;
+        for (const token of tail) {
+            if (token !== "--window") return { command: "error", error: SCREEN_USAGE };
+            windowOnly = true;
+        }
+        return { command: "screen", action, window: windowOnly };
+    }
+
+    if (action === "click") {
+        const numbers = [];
+        let right = false;
+        let double = false;
+        for (const token of tail) {
+            if (token === "--right") {
+                right = true;
+                continue;
+            }
+            if (token === "--double") {
+                double = true;
+                continue;
+            }
+            const value = screenNumber(token);
+            if (value === null) return { command: "error", error: SCREEN_USAGE };
+            numbers.push(value);
+        }
+        if (numbers.length !== 2) return { command: "error", error: SCREEN_USAGE };
+        return {
+            command: "screen",
+            action,
+            x: numbers[0],
+            y: numbers[1],
+            right,
+            double,
+        };
+    }
+
+    if (action === "move") {
+        const numbers = tail.map(screenNumber);
+        if (numbers.length !== 2 || numbers.some((value) => value === null)) {
+            return { command: "error", error: SCREEN_USAGE };
+        }
+        return { command: "screen", action, x: numbers[0], y: numbers[1] };
+    }
+
+    if (action === "scroll") {
+        // Scroll accepts signed deltas within the server's cap.
+        if (tail.length !== 2 || tail.some((raw) => !/^-?\d+$/.test(raw))) {
+            return { command: "error", error: SCREEN_USAGE };
+        }
+        const dx = Number(tail[0]);
+        const dy = Number(tail[1]);
+        if (!Number.isSafeInteger(dx) || !Number.isSafeInteger(dy) ||
+            Math.abs(dx) > 50 || Math.abs(dy) > 50 || (dx === 0 && dy === 0)) {
+            return { command: "error", error: SCREEN_USAGE };
+        }
+        return { command: "screen", action, dx, dy };
+    }
+
+    if (action === "drag") {
+        const numbers = tail.map(screenNumber);
+        if (numbers.length !== 4 || numbers.some((value) => value === null)) {
+            return { command: "error", error: SCREEN_USAGE };
+        }
+        return {
+            command: "screen",
+            action,
+            x1: numbers[0],
+            y1: numbers[1],
+            x2: numbers[2],
+            y2: numbers[3],
+        };
+    }
+
+    if (action === "type") {
+        const text = tail.join(" ");
+        if (text.trim().length === 0) return { command: "error", error: SCREEN_USAGE };
+        if (text.length > MAX_TYPE_CHARS) {
+            return { command: "error", error: "El texto es demasiado largo." };
+        }
+        if (/[\r\n]/.test(text)) {
+            return { command: "error", error: "type escribe una sola línea; usa key enter para enviar." };
+        }
+        return { command: "screen", action, text };
+    }
+
+    if (action === "key") {
+        const combo = tail.join(" ").trim();
+        if (combo.length === 0) return { command: "error", error: SCREEN_USAGE };
+        return { command: "screen", action, combo };
+    }
+
+    if (action === "open-app") {
+        const name = tail.join(" ").trim();
+        if (name.length === 0) return { command: "error", error: SCREEN_USAGE };
+        if (name.length > MAX_APP_NAME_CHARS) {
+            return { command: "error", error: "El nombre de la app es demasiado largo." };
+        }
+        return { command: "screen", action, name };
+    }
+
+    if (action === "batch") {
+        const raw = tail.join(" ");
+        if (raw.length === 0 || raw.length > 10_000) {
+            return { command: "error", error: SCREEN_USAGE };
+        }
+        let steps;
+        try {
+            steps = JSON.parse(raw);
+        } catch {
+            return { command: "error", error: "batch necesita un JSON válido." };
+        }
+        if (!Array.isArray(steps) || steps.length === 0 || steps.length > MAX_BATCH_STEPS) {
+            return {
+                command: "error",
+                error: `batch necesita entre 1 y ${MAX_BATCH_STEPS} pasos.`,
+            };
+        }
+        if (steps.some((step) => !step || typeof step !== "object" || Array.isArray(step))) {
+            return { command: "error", error: "Cada paso de batch debe ser un objeto." };
+        }
+        return { command: "screen", action, steps };
+    }
+
+    return { command: "error", error: SCREEN_USAGE };
 }
 
 const PRESENT_USAGE =
@@ -456,6 +625,132 @@ async function runPresent(parsed) {
     fail(`No pude armar la presentación (HTTP ${res.status})${detail}.`);
 }
 
+
+const SCREENSHOT_TIMEOUT_MS = 30_000;
+// Two cards can stack in one call: the per-turn grant and a risky-action
+// confirmation, each with a 120 s deadline. The Bash tool cap is 300 s.
+const COMPUTER_TIMEOUT_MS = 270_000;
+
+function screenFailure(res) {
+    const code = res.json?.code;
+    const decision = res.json?.decision;
+    switch (code) {
+        case "COMPUTER_DENIED":
+            if (decision === "timeout") {
+                fail("El permiso para usar la PC venció sin respuesta; no se hizo nada.");
+                return;
+            }
+            if (decision === "cancelled") {
+                fail("El pedido terminó antes del permiso; no se hizo nada.");
+                return;
+            }
+            fail("El dueño no autorizó usar la PC en este pedido; no se hizo nada.");
+            return;
+        case "RISK_DENIED":
+            if (decision === "timeout") {
+                fail("La acción riesgosa venció sin respuesta; no se hizo nada.");
+                return;
+            }
+            fail("La acción riesgosa no fue aprobada; no se hizo nada.");
+            return;
+        case "BLOCKED_TARGET":
+            fail("No puedo actuar sobre esa ventana (gestor de contraseñas, seguridad de Windows o banca). No hice nada.");
+            return;
+        case "STOPPED":
+            fail("El control de la PC está detenido para este pedido.");
+            return;
+        case "RATE_LIMIT":
+            fail("Demasiadas acciones seguidas; espera un momento.");
+            return;
+        case "APP_NOT_FOUND":
+            fail("No encontré esa app en el menú Inicio.");
+            return;
+        case "SCREEN_UNAVAILABLE":
+            fail("No pude ver la pantalla de la PC.");
+            return;
+        case "NO_SHOT":
+            fail("Primero toma una captura con `idupi-desk screen screenshot`.");
+            return;
+        default:
+            fail("No pude completar la acción en la PC.");
+    }
+}
+
+async function postComputer(action, body, timeoutMs) {
+    let res;
+    try {
+        res = await apiRequest(
+            "POST",
+            `/api/v1/desk/computer/${action}`,
+            body,
+            timeoutMs,
+            deskTurnHeader(process.env),
+        );
+    } catch {
+        fail(serverUnreachable());
+        return null;
+    }
+    if (res.status === 401) {
+        fail("El token de la PC no es válido.");
+        return null;
+    }
+    if (res.status === 409 && res.json?.code === "NO_ACTIVE_TURN") {
+        fail("Esta acción necesita un pedido activo del escritorio.");
+        return null;
+    }
+    return res;
+}
+
+function formatScale(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? String(Math.round(number * 100) / 100) : "1";
+}
+
+async function runScreen(parsed) {
+    if (parsed.action === "screenshot") {
+        const res = await postComputer("screenshot", { window: parsed.window === true }, SCREENSHOT_TIMEOUT_MS);
+        if (!res) return;
+        if (res.status !== 200) {
+            screenFailure(res);
+            return;
+        }
+        const body = res.json ?? {};
+        const width = Number(body.width) || 0;
+        const height = Number(body.height) || 0;
+        const screen = body.screen && Number(body.screen.width) > 0 ? body.screen : null;
+        const screenText = screen ? `; pantalla ${screen.width}×${screen.height}` : "";
+        writeOut(
+            `Captura guardada: ${body.path} (${width}×${height} px${screenText}; escala ${formatScale(body.scale)}).\n`,
+        );
+        return;
+    }
+
+    const body = parsed.action === "batch"
+        ? { steps: parsed.steps }
+        : { ...parsed };
+    delete body.command;
+    delete body.action;
+    const res = await postComputer(parsed.action, body, COMPUTER_TIMEOUT_MS);
+    if (!res) return;
+    if (res.status !== 200) {
+        screenFailure(res);
+        return;
+    }
+    const result = res.json ?? {};
+    // Arguments are never echoed: typed text and window titles stay out of the
+    // transcript the panel shows.
+    if (parsed.action === "batch") {
+        writeOut(`Listo: ${Number(result.performed) || 0} pasos.\n`);
+        return;
+    }
+    if (parsed.action === "open-app") {
+        const name = typeof result.app === "string" && result.app.length > 0 ? result.app : "la app";
+        writeOut(`Listo: abrí ${name}.\n`);
+        return;
+    }
+    writeOut("Listo.\n");
+}
+
 async function main() {
     const parsed = parseDeskArgs(process.argv.slice(2));
 
@@ -475,6 +770,7 @@ async function main() {
     if (parsed.command === "copy") return runCopy(parsed);
     if (parsed.command === "run") return runCommand(parsed);
     if (parsed.command === "present") return runPresent(parsed);
+    if (parsed.command === "screen") return runScreen(parsed);
 
     writeOut(USAGE);
 }
