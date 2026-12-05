@@ -83,8 +83,13 @@ Hogar devices, and grow health, finance, agent and project features.
   opens on phone, PC or both.
 - [ ] G3 Phone terminals: "Continuar en PC" next to "En vivo" opens the session
   on the PC screen.
-- [ ] G4 PC bubble behaviour (owner note: "la burbuja ahora igual está en la pc,
-  muestra lo del teléfono pero usa la pc") — clarify with the owner.
+- [ ] G4 IDUPI Desk (clarified 2026-12-05): a PC bubble assistant powered by
+  the PC agent — phone notifications arrive there, "haz esto en mi teléfono",
+  PC manipulation and shell (with approvals or a session "Modo confianza"),
+  "abre mi proyecto X con la terminal", drop texts/files/images to work on
+  them ("un dot en PC más vitaminado"). Decided architecture: server desk API
+  + web UI at /desk (G4a) and a small Go WebView2 floating bubble (G4b).
+  Spec: $CLAUDE_JOB_DIR/tmp/g4-task.md (copied into this repo when dispatched).
 - [ ] H1 Routines: learn the owner's routines, prepare things ahead and suggest
   actions (aperitivo, jugar, retomar un trabajo, alarmas ya programadas).
 
