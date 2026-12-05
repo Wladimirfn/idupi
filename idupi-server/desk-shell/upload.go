@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -57,46 +58,53 @@ func (c *attachmentClient) uploadFiles(ctx context.Context, paths []string) uplo
 	return res
 }
 
+// uploadOne streams one file as multipart/form-data with an exact
+// Content-Length. The preamble and footer are produced by multipart.Writer (so
+// filename escaping matches the standard) and the file itself is streamed in
+// between, never buffered whole. A known length keeps the request acceptable to
+// simple server handlers that reject chunked bodies.
 func (c *attachmentClient) uploadOne(ctx context.Context, path string) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-
-	pr, pw := io.Pipe()
-	mw := multipart.NewWriter(pw)
-	contentType := mw.FormDataContentType()
-	go func() {
-		part, err := mw.CreateFormFile("file", filepath.Base(path))
-		if err != nil {
-			pw.CloseWithError(err)
-			return
-		}
-		if _, err := io.Copy(part, file); err != nil {
-			pw.CloseWithError(err)
-			return
-		}
-		if err := mw.Close(); err != nil {
-			pw.CloseWithError(err)
-			return
-		}
-		pw.Close()
-	}()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+deskAttachmentsPath, pr)
+	info, err := file.Stat()
 	if err != nil {
-		pr.CloseWithError(err)
 		return err
 	}
-	req.Header.Set("Content-Type", contentType)
+	size := info.Size()
+
+	var frame bytes.Buffer
+	mw := multipart.NewWriter(&frame)
+	if _, err := mw.CreateFormFile("file", filepath.Base(path)); err != nil {
+		return err
+	}
+	boundary := mw.Boundary()
+	if err := mw.Close(); err != nil {
+		return err
+	}
+	footerLen := len(boundary) + 8 // CRLF + "--" + boundary + "--" + CRLF
+	all := frame.Bytes()
+	if len(all) < footerLen {
+		return fmt.Errorf("attachments: marco multipart inválido")
+	}
+	preamble := all[:len(all)-footerLen]
+	footer := all[len(all)-footerLen:]
+	body := io.MultiReader(bytes.NewReader(preamble), file, bytes.NewReader(footer))
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+deskAttachmentsPath, body)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = int64(len(preamble)) + size + int64(len(footer))
+	req.Header.Set("Content-Type", mw.FormDataContentType())
 	if token := c.token(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		pr.CloseWithError(err)
 		return err
 	}
 	defer resp.Body.Close()

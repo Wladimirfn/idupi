@@ -449,7 +449,11 @@ func (a *app) runSSE() {
 			return
 		}
 		if err != nil && !errors.Is(err, errSSEUnauthorized) {
-			a.logf("stream: se cortó (%v)", errKind(err))
+			// A dead endpoint would otherwise log every retry; keep the first
+			// failure of a streak and a periodic reminder.
+			if attempt == 0 || attempt%10 == 0 {
+				a.logf("stream: se cortó (%v)", errKind(err))
+			}
 		}
 		attempt++
 		select {

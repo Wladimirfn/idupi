@@ -19,6 +19,9 @@ func TestUploadFilesSendsMultipartWithToken(t *testing.T) {
 			t.Errorf("path = %q", r.URL.Path)
 		}
 		gotAuth = r.Header.Get("Authorization")
+		if r.ContentLength <= 0 || len(r.TransferEncoding) != 0 {
+			t.Errorf("expected a fixed Content-Length, got %d / %v", r.ContentLength, r.TransferEncoding)
+		}
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			t.Errorf("ParseMultipartForm: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
