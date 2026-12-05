@@ -12,6 +12,8 @@
 //   idupi-desk open <path|url>
 //   idupi-desk copy "<text>"
 //   idupi-desk run "<command>"
+//   idupi-desk present --template <name> --title <t> [--subtitle <s>]
+//                      --images <paths...> [--notes]
 //
 // `run` is the interesting one: the server parks the command in the desk panel
 // and answers only after the owner approves it (or immediately in Modo
@@ -33,6 +35,11 @@ import {
     MAX_DESK_COMMAND_CHARS,
     MAX_DESK_COPY_CHARS,
 } from "../lib/desk-actions.mjs";
+import {
+    MAX_PRESENTATION_IMAGES,
+    MAX_PRESENTATION_SUBTITLE_CHARS,
+    MAX_PRESENTATION_TITLE_CHARS,
+} from "../lib/presentation-builder.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const TOKEN_PATH = resolvePath(SCRIPT_DIR, "..", "..", ".idupi-token");
@@ -45,8 +52,14 @@ Uso:
   idupi-desk open <ruta|url>             Abre un archivo, carpeta o página con la app predeterminada
   idupi-desk copy "<texto>"              Copia el texto al portapapeles
   idupi-desk run "<comando>"             Ejecuta un comando (pide aprobación en el escritorio)
+  idupi-desk present --template <nombre> --title <título> [--subtitle <subtítulo>]
+                     --images <rutas...> [--notes]
+                                        Arma una presentación con esas imágenes y la entrega
+                                        al teléfono por Entregas
 
 El comando run solo funciona dentro de un pedido activo del escritorio.
+present usa una plantilla de idupi-server/data/presentation-templates
+(la plantilla neutra se llama "idupi").
 `;
 
 // 260 s: the approval may wait 120 s and the approved command may run 60 s,
@@ -54,6 +67,9 @@ El comando run solo funciona dentro de un pedido activo del escritorio.
 // this value (BASH_DEFAULT_TIMEOUT_MS) so the turn does not cut it earlier.
 const RUN_TIMEOUT_MS = 260_000;
 const ACTION_TIMEOUT_MS = 30_000;
+// Building a deck with python-pptx takes seconds; the phone delivery snapshot
+// copies it. 150 s leaves room without making a stuck build look alive forever.
+const PRESENT_TIMEOUT_MS = 150_000;
 
 /**
  * Parses argv (without node and the script path).
@@ -117,7 +133,83 @@ export function parseDeskArgs(argv = []) {
         return { command: "run", command };
     }
 
+    if (head === "present") return parsePresentArgs(rest);
+
     return { command: "help", unknown: head };
+}
+
+const PRESENT_USAGE =
+    "Uso: idupi-desk present --template <nombre> --title <título> " +
+    "[--subtitle <subtítulo>] --images <rutas...> [--notes]";
+
+/**
+ * `present --template <name> --title <t> [--subtitle <s>] --images <paths...>
+ * [--notes]`: one deck from already-pulled images. The template is looked up
+ * by name on the server; image paths must be absolute local files.
+ */
+function parsePresentArgs(rest) {
+    let template = null;
+    let title = null;
+    let subtitle = null;
+    let notes = false;
+    const images = [];
+
+    for (let index = 0; index < rest.length; index += 1) {
+        const token = rest[index];
+        if (token === "--notes") {
+            notes = true;
+            continue;
+        }
+        if (token === "--template" || token === "--title" || token === "--subtitle") {
+            const value = rest[index + 1];
+            if (typeof value !== "string" || value.trim().length === 0 || value.startsWith("--")) {
+                return { command: "error", error: PRESENT_USAGE };
+            }
+            if (token === "--template") template = value.trim();
+            if (token === "--title") title = value.trim();
+            if (token === "--subtitle") subtitle = value.trim();
+            index += 1;
+            continue;
+        }
+        if (token === "--images") {
+            let cursor = index + 1;
+            while (cursor < rest.length && !rest[cursor].startsWith("--")) {
+                if (rest[cursor].trim().length > 0) images.push(rest[cursor]);
+                cursor += 1;
+            }
+            if (images.length === 0) return { command: "error", error: PRESENT_USAGE };
+            index = cursor - 1;
+            continue;
+        }
+        return { command: "error", error: PRESENT_USAGE };
+    }
+
+    if (!template || !title || images.length === 0) {
+        return { command: "error", error: PRESENT_USAGE };
+    }
+    if (template.length > 80) {
+        return { command: "error", error: "El nombre de la plantilla es demasiado largo." };
+    }
+    if (title.length > MAX_PRESENTATION_TITLE_CHARS) {
+        return { command: "error", error: "El título es demasiado largo." };
+    }
+    if (subtitle !== null && subtitle.length > MAX_PRESENTATION_SUBTITLE_CHARS) {
+        return { command: "error", error: "El subtítulo es demasiado largo." };
+    }
+    if (images.length > MAX_PRESENTATION_IMAGES) {
+        return {
+            command: "error",
+            error: `Puedes usar hasta ${MAX_PRESENTATION_IMAGES} imágenes.`,
+        };
+    }
+    return {
+        command: "present",
+        template,
+        title,
+        ...(subtitle !== null ? { subtitle } : {}),
+        images,
+        notes,
+    };
 }
 
 /**
@@ -292,6 +384,60 @@ async function runCommand(parsed) {
     }
 }
 
+async function runPresent(parsed) {
+    const res = await postAction(
+        "/api/v1/desk/presentations",
+        {
+            template: parsed.template,
+            title: parsed.title,
+            ...(parsed.subtitle ? { subtitle: parsed.subtitle } : {}),
+            images: parsed.images,
+            notes: parsed.notes === true,
+        },
+        PRESENT_TIMEOUT_MS,
+    );
+    if (!res) return;
+    if (res.status === 401) {
+        fail("El token de la PC no es válido.");
+        return;
+    }
+    if (res.status === 201) {
+        const id = res.json?.delivery?.id;
+        const slides = Number.isInteger(res.json?.slides) ? res.json.slides : 0;
+        if (typeof id !== "string" || id.length === 0) {
+            fail("IDUPI no confirmó la entrega.");
+            return;
+        }
+        const count = slides === 1 ? "1 diapositiva" : `${slides} diapositivas`;
+        writeOut(`Presentación lista (${count}). Entrega: ${id}.\n`);
+        return;
+    }
+
+    const code = res.json?.code;
+    if (code === "UNKNOWN_TEMPLATE") {
+        const names = Array.isArray(res.json?.templates) ? res.json.templates : [];
+        const available = names.length > 0
+            ? ` Disponibles: ${names.join(", ")}.`
+            : " No hay plantillas guardadas todavía.";
+        fail(`No existe la plantilla "${parsed.template}".${available}`);
+        return;
+    }
+    if (code === "PYTHON_MISSING") {
+        fail("Falta Python con python-pptx en la PC para armar presentaciones.");
+        return;
+    }
+    if (code === "TOO_MANY_IMAGES") {
+        fail(`Puedes usar hasta ${MAX_PRESENTATION_IMAGES} imágenes.`);
+        return;
+    }
+    if (res.status === 413) {
+        fail("La presentación es demasiado grande para el servidor.");
+        return;
+    }
+    const detail = typeof res.json?.error === "string" ? `: ${res.json.error}` : "";
+    fail(`No pude armar la presentación (HTTP ${res.status})${detail}.`);
+}
+
 async function main() {
     const parsed = parseDeskArgs(process.argv.slice(2));
 
@@ -310,6 +456,7 @@ async function main() {
     if (parsed.command === "open") return runOpen(parsed);
     if (parsed.command === "copy") return runCopy(parsed);
     if (parsed.command === "run") return runCommand(parsed);
+    if (parsed.command === "present") return runPresent(parsed);
 
     writeOut(USAGE);
 }

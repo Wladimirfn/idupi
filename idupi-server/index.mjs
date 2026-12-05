@@ -69,6 +69,8 @@ import { createDeliveryRegistry } from "./lib/delivery-registry.mjs";
 import { createDeliveryRoutes } from "./lib/delivery-routes.mjs";
 import { createPhoneMediaStore } from "./lib/phone-media-store.mjs";
 import { createPhoneMediaRoutes } from "./lib/phone-media-routes.mjs";
+import { createPresentationBuilder } from "./lib/presentation-builder.mjs";
+import { createPresentationRoutes } from "./lib/presentation-routes.mjs";
 // Live PC metrics for the dashboard (app-redesign, T3): CPU/RAM from os, GPU
 // from nvidia-smi, and optional CPU temperature/power from LibreHardwareMonitor.
 import { createSystemMetrics } from "./lib/system-metrics.mjs";
@@ -1592,6 +1594,20 @@ const handleDeskRoute = createDeskRoutes({
     workspaceRoot: DESK_WORKSPACE_ROOT,
     openProjectTerminal: deskProjectTerminal,
     openExternal: deskOpenExternal,
+    now: () => new Date(),
+});
+
+// Presentations F1: `idupi-desk present` builds a .pptx from pulled images
+// inside the desk workspace and hands it to the delivery registry, so it
+// arrives on the phone through Entregas. The templates folder is data (ignored
+// by git); the neutral "idupi" template is generated there on first use.
+const presentationBuilder = createPresentationBuilder({
+    templatesDir: fileURLToPath(new URL("./data/presentation-templates", import.meta.url)),
+});
+const handlePresentationRoute = createPresentationRoutes({
+    builder: presentationBuilder,
+    registry: deliveryRegistry,
+    workspaceRoot: DESK_WORKSPACE_ROOT,
     now: () => new Date(),
 });
 
@@ -3691,6 +3707,9 @@ const handleRequest = async (req, res) => {
 
     // IDUPI Desk: turns, SSE, approvals, attachments and PC actions
     // (lib/desk-routes.mjs), behind the same token as everything below.
+    // Presentations are mounted first so /desk/presentations never reaches the
+    // desk turn matcher.
+    if (await handlePresentationRoute(req, res, pathname)) return;
     if (await handleDeskRoute(req, res, pathname)) return;
 
     // Remote screen routes live in lib/screen-routes.mjs; it answers true when

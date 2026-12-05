@@ -41,6 +41,7 @@ Source: [`lib/desk-routes.mjs`](../lib/desk-routes.mjs).
 | POST | `/api/v1/desk/actions/open` | `{ target }`, a path or http(s) URL |
 | POST | `/api/v1/desk/actions/copy` | `{ text }` |
 | POST | `/api/v1/desk/actions/run` | `{ command }`; needs `x-idupi-desk-turn`, parks an approval, then runs |
+| POST | `/api/v1/desk/presentations` | `{ template, title, subtitle?, images, notes? }`: builds a `.pptx` from pulled images and registers it as a delivery (see [Presentations](./presentations.md)) |
 | POST | `/api/v1/desk/notifications/{id}/reply` | `{}` uses the item's suggested reply; `{ text }` overrides |
 | POST | `/api/v1/desk/notifications/{id}/open` | asks the phone to open that alert |
 
