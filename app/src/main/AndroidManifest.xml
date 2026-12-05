@@ -421,6 +421,13 @@
             android:name="com.idupi.app.data.notification.DeliverySaveAndOpenReceiver"
             android:exported="false" />
 
+        <!-- Task H1: "No me sugieras esto" on a routine suggestion. The
+             PendingIntent is immutable and targets this component explicitly,
+             so it stays unexported. -->
+        <receiver
+            android:name="com.idupi.app.data.routines.RoutineSuggestionActionReceiver"
+            android:exported="false" />
+
         <!-- Phone shell (phone-shell T3/T3b). Short-lived foreground service:
              pair over Wireless debugging, then install/start the helper. It is
              started from Ajustes and stopped when done or after five minutes. -->

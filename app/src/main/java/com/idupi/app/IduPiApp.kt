@@ -12,6 +12,7 @@ import com.idupi.app.data.inbox.InboxLocalNoticesProvider
 import com.idupi.app.data.notification.DeliveryWatcher
 import com.idupi.app.data.notification.IduPiWaterDropSound
 import com.idupi.app.data.phone.control.AccessibilityKick
+import com.idupi.app.data.routines.RoutineSuggestionScheduler
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.vehicle.VehicleGarageProvider
 import kotlinx.coroutines.CancellationException
@@ -69,6 +70,10 @@ class IduPiApp : Application() {
         // Task D1: ensure the hourly health-nudge pass is scheduled while the
         // owner switch stays on (idempotent UPDATE of the unique periodic work).
         HealthNudgeScheduler.attach(this)
+
+        // Task H1: ensure the hourly routine-suggestion pass is scheduled while
+        // the owner switch ("Sugerencias de rutina") stays on.
+        RoutineSuggestionScheduler.attach(this)
 
         // Phase 3: observe Android Auto projection so voice assistant & alert
         // cards appear only while connected to the car and clean up on unplug.
