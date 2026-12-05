@@ -170,13 +170,6 @@ const PROMPT_PLAN = Object.freeze({
     cmdc: { mode: "argv", args: (prompt) => [prompt] },
 });
 
-export const TYPED_PROMPT_AGENTS = Object.freeze([]);
-
-/** Agent ids that receive the prompt on the command line, for the docs. */
-export function promptAgentsByFlag() {
-    return Object.keys(PROMPT_PLAN);
-}
-
 /** Plan for one agent id (argv or typed). */
 export function promptPlanFor(agentId) {
     return PROMPT_PLAN[String(agentId ?? "")] ?? { mode: "typed", args: null };
