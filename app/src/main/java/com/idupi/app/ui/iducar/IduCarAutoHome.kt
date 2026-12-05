@@ -400,7 +400,9 @@ internal fun IduCarAutoHome(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .padding(outerPadding),
+                        .padding(outerPadding)
+                        // Leave room for the translucent speed chip.
+                        .padding(end = focusLayout.speedWidthDp.dp + gap),
                     palette = palette,
                     voiceState = voiceState,
                     liveTranscript = liveTranscript,
@@ -412,13 +414,16 @@ internal fun IduCarAutoHome(
                     onTypingRequested = onTypingRequested,
                 )
             } else {
-                // Collapsed: only the mic orb floats on the corner nearest the
-                // old voice dock. Its first tap expands the pile.
-                Box(
+                // Collapsed: the mic orb and the keyboard button float on the
+                // corner nearest the old voice dock. The orb's first tap
+                // expands the pile; the keyboard opens the phone input.
+                Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(outerPadding)
                         .alpha(focusProgress),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     IduCarVoiceOrb(
                         palette = palette,
@@ -426,6 +431,25 @@ internal fun IduCarAutoHome(
                         isRecording = isRecording,
                         onClick = { agentExpanded = true },
                     )
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                palette.surface.copy(
+                                    alpha = IduCarMapFocusPolicy.SPEED_BACKGROUND_ALPHA,
+                                ),
+                            )
+                            .clickable(onClick = onTypingRequested),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Keyboard,
+                            contentDescription = "Escribir al asistente",
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
         }
