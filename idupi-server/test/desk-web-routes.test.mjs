@@ -84,6 +84,8 @@ test("serves the panel files from loopback with security headers", async (t) => 
         ["/desk/", "text/html; charset=utf-8", "<main id=\"app-view\""],
         ["/desk/app.js", "text/javascript; charset=utf-8", "/api/v1/desk/turns"],
         ["/desk/app.css", "text/css; charset=utf-8", "--primary"],
+        ["/desk/icons.mjs", "text/javascript; charset=utf-8", "createIcon"],
+        ["/desk/ui-state.mjs", "text/javascript; charset=utf-8", "visualState"],
     ];
     for (const [path, contentType, marker] of cases) {
         const res = await fetch(base + path);
@@ -99,6 +101,61 @@ test("serves the panel files from loopback with security headers", async (t) => 
     }
 });
 
+test("the module page only loads assets the route serves", async (t) => {
+    const base = await startServer(t);
+    const html = await (await fetch(base + "/desk/")).text();
+
+    assert.match(html, /<script type="module" src="app\.js"><\/script>/);
+    assert.ok(!/<script(?![^>]*\bsrc=)/i.test(html), "no inline script (CSP has no unsafe-inline for scripts)");
+    assert.ok(!/<style[\s>]/i.test(html), "no inline style element");
+
+    const assets = [...html.matchAll(/(?:src|href)="([^"]+)"/g)]
+        .map((match) => match[1])
+        .filter((asset) => !asset.startsWith("data:") && !asset.startsWith("http"));
+    assert.ok(assets.includes("app.css"), "stylesheet is declared");
+    assert.ok(assets.includes("app.js"), "module entry is declared");
+    for (const asset of assets) {
+        const res = await fetch(new URL(asset, base + "/desk/"));
+        assert.equal(res.status, 200, asset);
+    }
+
+    const appJs = await (await fetch(base + "/desk/app.js")).text();
+    const imports = [...appJs.matchAll(/\bfrom\s+"([^"]+)"/g)].map((match) => match[1]);
+    assert.ok(imports.length >= 2, "app.js imports its modules");
+    for (const specifier of imports) {
+        assert.ok(specifier.startsWith("./"), `${specifier} must stay local`);
+        const res = await fetch(new URL(specifier, base + "/desk/app.js"));
+        assert.equal(res.status, 200, specifier);
+    }
+});
+
+test("the ordered tab contract is present in the markup", async (t) => {
+    const base = await startServer(t);
+    const html = await (await fetch(base + "/desk/")).text();
+    const labels = ["Chat", "Avisos", "Aprobaciones", "Proyectos", "Ajustes"];
+    let cursor = -1;
+    for (const label of labels) {
+        const index = html.indexOf(`>${label}<`, cursor + 1);
+        assert.ok(index > cursor, `${label} must follow the previous tab`);
+        cursor = index;
+    }
+    assert.match(html, /role="tablist"/);
+    assert.match(html, /role="tabpanel"/);
+    assert.match(html, /aria-live="polite"/);
+    assert.match(html, /id="close-window"/);
+});
+
+test("the glass shell keeps html and body transparent for the native window", async (t) => {
+    const base = await startServer(t);
+    const css = await (await fetch(base + "/desk/app.css")).text();
+    assert.match(css, /html,\s*\n\s*body\s*\{[^}]*background:\s*transparent/);
+    assert.match(css, /backdrop-filter:\s*blur\(/);
+    assert.match(css, /border-radius:\s*22px/);
+    assert.match(css, /-webkit-app-region:\s*drag/);
+    assert.match(css, /prefers-reduced-motion/);
+    assert.match(css, /\.app\[data-state="unavailable"\]/);
+});
+
 test("HEAD returns headers and no body", async (t) => {
     const base = await startServer(t);
     const res = await fetch(base + "/desk/", { method: "HEAD" });
@@ -106,6 +163,58 @@ test("HEAD returns headers and no body", async (t) => {
     assert.equal(res.headers.get("content-type"), "text/html; charset=utf-8");
     assert.ok(Number(res.headers.get("content-length")) > 0);
     assert.equal(await res.text(), "");
+});
+
+test("every asset the panel references is served, and app.js imports resolve", async (t) => {
+    const base = await startServer(t);
+    const html = await (await fetch(base + "/desk/")).text();
+
+    const references = [...html.matchAll(/(?:src|href)="([^"]+)"/g)]
+        .map((match) => match[1])
+        .filter((href) => !href.startsWith("data:") && !href.startsWith("#"));
+    assert.ok(references.includes("app.css"), "the page links its stylesheet");
+    assert.ok(references.includes("app.js"), "the page loads its client module");
+    for (const reference of references) {
+        const res = await fetch(new URL(reference, base + "/desk/"));
+        assert.equal(res.status, 200, reference);
+    }
+
+    const appSource = await (await fetch(base + "/desk/app.js")).text();
+    const imports = [...appSource.matchAll(/from\s+"(\.[^"]+)"/g)].map((match) => match[1]);
+    assert.deepEqual(imports, ["./icons.mjs", "./ui-state.mjs"]);
+    for (const specifier of imports) {
+        const res = await fetch(new URL(specifier, base + "/desk/"));
+        assert.equal(res.status, 200, specifier);
+        assert.equal(res.headers.get("content-type"), "text/javascript; charset=utf-8", specifier);
+    }
+});
+
+test("the panel markup keeps the required ordered tabs and no inline code", async (t) => {
+    const base = await startServer(t);
+    const html = await (await fetch(base + "/desk/")).text();
+
+    const labels = ["Chat", "Avisos", "Aprobaciones", "Proyectos", "Ajustes"];
+    let cursor = -1;
+    for (const label of labels) {
+        const next = html.indexOf(`<span>${label}</span>`, cursor + 1);
+        assert.ok(next > cursor, `${label} must appear in order`);
+        cursor = next;
+    }
+    assert.equal((html.match(/role="tab"/g) || []).length, labels.length);
+    assert.match(html, /role="tablist"/);
+    assert.match(html, /<script type="module" src="app\.js"><\/script>/);
+    assert.doesNotMatch(html, /<style[\s>]/i);
+    assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
+});
+
+test("the stylesheet keeps the transparent shell, glass and reduced-motion fallback", async (t) => {
+    const base = await startServer(t);
+    const css = await (await fetch(base + "/desk/app.css")).text();
+    assert.match(css, /html,\s*body\s*\{[^}]*background:\s*transparent/s);
+    assert.match(css, /backdrop-filter:\s*blur\(2[0-9]px\)/);
+    assert.match(css, /border-radius:\s*22px/);
+    assert.match(css, /-webkit-app-region:\s*drag/);
+    assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
 
 test("/desk redirects to /desk/", async (t) => {
