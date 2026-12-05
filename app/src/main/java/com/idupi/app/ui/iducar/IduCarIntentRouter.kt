@@ -51,8 +51,13 @@ internal object IduCarIntentRouter {
      * Routing must feel instant while driving, so it gets its own short budget
      * instead of the assistant's 90 s turn. After this the deterministic path
      * decides without waiting for a network round trip.
+     *
+     * R10g: the owner's 2.40 drive log (2026-12-05 09:58-10:02) shows the PC
+     * router answering correctly in 3,938-4,025 ms and the old 4,000 ms budget
+     * cutting 5 of 9 prompts off. 6,500 ms clears that observed tail while the
+     * cockpit still falls back quickly when the PC is silent.
      */
-    const val BUDGET_MS = 4_000L
+    const val BUDGET_MS = 6_500L
 
     /** Extra line for the on-device model, which needs the output contract. */
     const val SYSTEM_INSTRUCTION =
@@ -102,8 +107,9 @@ internal object IduCarIntentRouter {
         appendLine("- route: el lugar completo, con calle y número si se dijo.")
         appendLine("- cancel_route: solo para cancelar o detener la navegación actual.")
         appendLine("- command: una acción del auto; name debe ser uno de los nombres listados.")
+        appendLine("- command vehicle_briefing: estado, resumen o diagnóstico del auto.")
         appendLine("- media: solo play, pause, next o previous sobre el reproductor.")
-        appendLine("- briefing: el resumen hablado de alertas.")
+        appendLine("- briefing: solo el resumen de alertas, notificaciones o mensajes; nunca el estado del auto.")
         appendLine("- assistant: cualquier pregunta general; el asistente normal la responde.")
         appendLine("Usa assistant cuando no sea ninguna de las anteriores.")
         appendLine()

@@ -49,6 +49,20 @@ class IduCarIntentRouterTest {
     }
 
     @Test
+    fun `prompt separates the vehicle briefing command from the alerts briefing`() {
+        val prompt = IduCarIntentRouter.buildPrompt("resumen del estado de mi auto")
+        assertTrue(
+            prompt.contains("- command vehicle_briefing: estado, resumen o diagnóstico del auto."),
+        )
+        assertTrue(
+            prompt.contains(
+                "- briefing: solo el resumen de alertas, notificaciones o mensajes; " +
+                    "nunca el estado del auto.",
+            ),
+        )
+    }
+
+    @Test
     fun `prompt carries the driver phrase verbatim and nothing cached`() {
         val prompt = IduCarIntentRouter.buildPrompt("  llévame a Presidente Ibáñez 2191, Puerto Montt  ")
         assertTrue(prompt.contains("Frase del conductor: «llévame a Presidente Ibáñez 2191, Puerto Montt»"))
@@ -291,7 +305,9 @@ class IduCarIntentRouterTest {
     }
 
     @Test
-    fun `router budget is the short dedicated four seconds`() {
-        assertEquals(4_000L, IduCarIntentRouter.BUDGET_MS)
+    fun `router budget clears the observed PC router tail`() {
+        // R10g: successful PC answers in the owner's 2.40 drive took
+        // 3,938-4,025 ms; the old 4 s budget cut most prompts off.
+        assertEquals(6_500L, IduCarIntentRouter.BUDGET_MS)
     }
 }

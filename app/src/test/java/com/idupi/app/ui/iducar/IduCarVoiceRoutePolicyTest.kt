@@ -93,6 +93,38 @@ class IduCarVoiceRoutePolicyTest {
     }
 
     @Test
+    fun `command decisions log the fixed wire name and nothing else`() {
+        assertEquals(
+            "decision=COMMAND name=vehicle_briefing via=ai elapsedMs=87",
+            IduCarVoiceRoutePolicy.logLine(
+                decision = IduCarVoiceDecision.COMMAND,
+                elapsedMs = 87L,
+                source = IduCarVoiceSource.AI,
+                commandName = "vehicle_briefing",
+            ),
+        )
+        assertEquals(
+            "decision=COMMAND name=read_alerts_summary via=fallback elapsedMs=3",
+            IduCarVoiceRoutePolicy.logLine(
+                decision = IduCarVoiceDecision.COMMAND,
+                elapsedMs = 3L,
+                source = IduCarVoiceSource.FALLBACK,
+                commandName = "  read_alerts_summary  ",
+            ),
+        )
+        // A name only belongs to a COMMAND line.
+        assertEquals(
+            "decision=MEDIA via=ai elapsedMs=1",
+            IduCarVoiceRoutePolicy.logLine(
+                decision = IduCarVoiceDecision.MEDIA,
+                elapsedMs = 1L,
+                source = IduCarVoiceSource.AI,
+                commandName = "vehicle_briefing",
+            ),
+        )
+    }
+
+    @Test
     fun `voice sources use the log tokens the owner asked for`() {
         assertEquals("ai", IduCarVoiceSource.AI.token)
         assertEquals("fallback", IduCarVoiceSource.FALLBACK.token)

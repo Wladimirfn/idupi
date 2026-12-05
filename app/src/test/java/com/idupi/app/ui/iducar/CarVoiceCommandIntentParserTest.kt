@@ -40,6 +40,18 @@ class CarVoiceCommandIntentParserTest {
             CarVoiceCommandIntent.ReadAlertsSummary,
             CarVoiceCommandIntentParser.parse("resumen"),
         )
+        assertEquals(
+            CarVoiceCommandIntent.ReadAlertsSummary,
+            CarVoiceCommandIntentParser.parse("resumen de alertas"),
+        )
+        assertEquals(
+            CarVoiceCommandIntent.ReadAlertsSummary,
+            CarVoiceCommandIntentParser.parse("léeme las notificaciones"),
+        )
+        assertEquals(
+            CarVoiceCommandIntent.ReadAlertsSummary,
+            CarVoiceCommandIntentParser.parse("lee los mensajes"),
+        )
     }
 
     @Test
@@ -59,6 +71,25 @@ class CarVoiceCommandIntentParserTest {
     }
 
     @Test
+    fun `vehicle noun plus status cue always beats alert wording`() {
+        listOf(
+            "dame un resumen del estado de mi auto",
+            "resumen de mi carro",
+            "¿cómo está el vehículo?",
+            "estado del Suzuki",
+            "haz un diagnóstico del auto",
+            "revisa la camioneta",
+            "salud del celerio",
+        ).forEach { phrase ->
+            assertEquals(
+                "expected vehicle briefing for: $phrase",
+                CarVoiceCommandIntent.VehicleBriefing,
+                CarVoiceCommandIntentParser.parse(phrase),
+            )
+        }
+    }
+
+    @Test
     fun `recording wins when several commands appear`() {
         assertEquals(
             CarVoiceCommandIntent.ToggleRecording,
@@ -69,6 +100,9 @@ class CarVoiceCommandIntentParserTest {
     @Test
     fun `unrelated speech goes to the general assistant`() {
         assertNull(CarVoiceCommandIntentParser.parse("pon música en YouTube"))
+        assertNull(CarVoiceCommandIntentParser.parse("llévame al mall"))
+        // R10g: a message verb is not a request to read the inbox aloud.
+        assertNull(CarVoiceCommandIntentParser.parse("manda un mensaje a mamá"))
         assertNull(CarVoiceCommandIntentParser.parse(""))
         assertNull(CarVoiceCommandIntentParser.parse("   "))
     }

@@ -98,8 +98,42 @@ internal sealed interface CarVoiceCommandIntent {
 /**
  * Pure Spanish parser for the one-mic voice dock. Unknown phrases return null
  * so the host can forward them to the general assistant as before.
+ *
+ * R10g: the owner asked for "un resumen del estado de mi auto" and the old
+ * parser routed it to the alerts summary because any phrase containing
+ * "resumen" matched. The cases below are ordered so a vehicle noun plus a
+ * status cue always wins over alert wording.
  */
 internal object CarVoiceCommandIntentParser {
+
+    /** Nouns that point at the car itself, never at its notifications. */
+    private val VEHICLE_NOUNS = setOf(
+        "auto", "carro", "coche", "vehiculo", "camioneta", "suzuki", "celerio",
+    )
+
+    /** Single-word cues that ask about the vehicle state. */
+    private val STATUS_CUES = setOf(
+        "estado", "resumen", "informe", "revisa", "revision", "diagnostico", "salud",
+    )
+
+    /** Multi-word cues; normalized text has no accents and single spaces. */
+    private val STATUS_PHRASES = listOf("como esta", "como va", "como anda")
+
+    /** Alert/notification nouns that always mean the alerts summary. */
+    private val ALERT_NOUNS = setOf(
+        "alerta", "alertas", "notificacion", "notificaciones",
+    )
+
+    /** Message nouns only mean the alerts summary next to a reading cue. */
+    private val MESSAGE_NOUNS = setOf("mensaje", "mensajes")
+
+    private val READ_CUES = setOf("lee", "leeme", "leer", "resumen")
+
+    /** Exact phrases kept from the previous policy. */
+    private val EXACT_BRIEFING_PHRASES = listOf(
+        "como esta mi auto", "estado del auto", "informe del auto",
+        "estado de mi auto", "informe de mi auto",
+    )
 
     fun parse(spoken: String): CarVoiceCommandIntent? {
         val normalized = normalize(spoken)
@@ -115,21 +149,22 @@ internal object CarVoiceCommandIntentParser {
             return CarVoiceCommandIntent.ToggleRecording
         }
 
-        if (containsAny(
-                normalized,
-                "como esta mi auto", "estado del auto", "informe del auto",
-                "estado de mi auto", "informe de mi auto",
-            )
-        ) {
+        if (EXACT_BRIEFING_PHRASES.any { normalized.contains(it) }) {
             return CarVoiceCommandIntent.VehicleBriefing
         }
 
-        if (containsAny(
-                normalized,
-                "resumen", "leeme las alertas", "lee las alertas", "leer las alertas",
-                "resumen de alertas",
-            )
-        ) {
+        val words = normalized.split(' ').toSet()
+        val mentionsVehicle = words.any { it in VEHICLE_NOUNS }
+        val mentionsStatus = words.any { it in STATUS_CUES } ||
+            STATUS_PHRASES.any { normalized.contains(it) }
+        if (mentionsVehicle && mentionsStatus) {
+            return CarVoiceCommandIntent.VehicleBriefing
+        }
+
+        val mentionsAlerts = words.any { it in ALERT_NOUNS }
+        val readsMessages = words.any { it in MESSAGE_NOUNS } &&
+            words.any { it in READ_CUES }
+        if (mentionsAlerts || readsMessages || normalized.contains("resumen")) {
             return CarVoiceCommandIntent.ReadAlertsSummary
         }
 

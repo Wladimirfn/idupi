@@ -1249,6 +1249,24 @@ internal class IduCarCockpitHost(
             return
         }
 
+        // R10g: strong deterministic commands run before the router, so a
+        // vehicle-status or alerts phrase is handled instantly instead of
+        // waiting for (and sometimes losing to) the model. The router then
+        // only sees ambiguous phrases. The fixed wire name reaches the
+        // decision log, never the driver's words.
+        val commandIntent = CarVoiceCommandIntentParser.parse(spoken)
+        if (commandIntent != null) {
+            cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
+            handleVoiceCommandIntent(commandIntent)
+            logVoiceDecision(
+                decision = IduCarVoiceDecision.COMMAND,
+                startedAt = startedAt,
+                source = IduCarVoiceSource.FALLBACK,
+                commandName = commandIntent.wireName,
+            )
+            return
+        }
+
         cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
         voice.setThinking()
         _statusBanner.value = ROUTER_THINKING_BANNER
@@ -1287,7 +1305,12 @@ internal class IduCarCockpitHost(
 
             is IduCarIntent.Command -> {
                 handleVoiceCommandIntent(intent.command)
-                logVoiceDecision(IduCarVoiceDecision.COMMAND, startedAt, IduCarVoiceSource.AI)
+                logVoiceDecision(
+                    decision = IduCarVoiceDecision.COMMAND,
+                    startedAt = startedAt,
+                    source = IduCarVoiceSource.AI,
+                    commandName = intent.command.wireName,
+                )
             }
 
             is IduCarIntent.Media -> {
@@ -1297,7 +1320,12 @@ internal class IduCarCockpitHost(
 
             IduCarIntent.Briefing -> {
                 runAlertsBriefing()
-                logVoiceDecision(IduCarVoiceDecision.COMMAND, startedAt, IduCarVoiceSource.AI)
+                logVoiceDecision(
+                    decision = IduCarVoiceDecision.COMMAND,
+                    startedAt = startedAt,
+                    source = IduCarVoiceSource.AI,
+                    commandName = CarVoiceCommandIntent.ReadAlertsSummary.wireName,
+                )
             }
 
             IduCarIntent.Assistant -> askAssistant(
@@ -1341,7 +1369,12 @@ internal class IduCarCockpitHost(
 
             IduCarVoiceDecision.COMMAND -> {
                 handleVoiceCommandIntent(commandIntent)
-                logVoiceDecision(decision, startedAt, IduCarVoiceSource.FALLBACK)
+                logVoiceDecision(
+                    decision = decision,
+                    startedAt = startedAt,
+                    source = IduCarVoiceSource.FALLBACK,
+                    commandName = commandIntent?.wireName,
+                )
             }
 
             IduCarVoiceDecision.MEDIA -> {
@@ -1434,6 +1467,7 @@ internal class IduCarCockpitHost(
         decision: IduCarVoiceDecision,
         startedAt: Long,
         source: IduCarVoiceSource,
+        commandName: String? = null,
     ) {
         Log.i(
             VOICE_LOG_TAG,
@@ -1441,6 +1475,7 @@ internal class IduCarCockpitHost(
                 decision = decision,
                 elapsedMs = SystemClock.elapsedRealtime() - startedAt,
                 source = source,
+                commandName = commandName,
             ),
         )
     }

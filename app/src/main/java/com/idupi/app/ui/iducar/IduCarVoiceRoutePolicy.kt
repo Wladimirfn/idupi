@@ -50,11 +50,25 @@ internal object IduCarVoiceRoutePolicy {
         else -> IduCarVoiceDecision.ASSISTANT
     }
 
-    /** Log body: the decision, its source and elapsed milliseconds, nothing else. */
+    /**
+     * Log body: the decision, its source and elapsed milliseconds, nothing
+     * else. R10g: a COMMAND also carries its fixed wire name
+     * (`name=vehicle_briefing`), never the driver's words, so the log tells
+     * which command ran. The name is ignored for other decisions, and callers
+     * only pass [CarVoiceCommandIntent.wireName] values.
+     */
     fun logLine(
         decision: IduCarVoiceDecision,
         elapsedMs: Long,
         source: IduCarVoiceSource,
-    ): String = "decision=${decision.name} via=${source.token} " +
-        "elapsedMs=${elapsedMs.coerceAtLeast(0L)}"
+        commandName: String? = null,
+    ): String = buildString {
+        append("decision=").append(decision.name)
+        val name = commandName?.trim()
+        if (decision == IduCarVoiceDecision.COMMAND && !name.isNullOrEmpty()) {
+            append(" name=").append(name)
+        }
+        append(" via=").append(source.token)
+        append(" elapsedMs=").append(elapsedMs.coerceAtLeast(0L))
+    }
 }
