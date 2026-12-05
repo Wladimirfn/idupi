@@ -23,6 +23,9 @@ import com.idupi.app.data.phone.offline.OfflineAssistantPolicy
 import com.idupi.app.data.phone.offline.OfflineVoiceRecorder
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.vehicle.nav.IduCarNavRouteHandoff
+import com.idupi.app.data.vehicle.VehicleResearchOutcome
+import com.idupi.app.data.vehicle.VehicleResearchPolicy
+import com.idupi.app.data.vehicle.VehicleResearchTurn
 import com.idupi.app.domain.model.InboxSettings
 import com.idupi.app.domain.model.PhoneAgentTurnStartResult
 import com.idupi.app.domain.model.PhoneAgentTurnStatus
@@ -352,6 +355,71 @@ object CarAssistantCoordinator {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    /**
+     * R10f: one vehicle research turn. Only the PC agent can browse the web,
+     * so there is no on-device fallback: without a reachable PC the owner gets
+     * [VehicleResearchOutcome.UNREACHABLE]. [budgetMs] goes straight to the
+     * poll, which is what a real web search needs (about two minutes).
+     *
+     * The prompt and the reply are never logged: only the outcome token is.
+     */
+    internal suspend fun askResearchTurn(
+        context: Context,
+        prompt: String,
+        budgetMs: Long = VehicleResearchPolicy.BUDGET_MS,
+    ): VehicleResearchTurn {
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isEmpty()) {
+            val invalid = VehicleResearchTurn(VehicleResearchOutcome.INVALID)
+            logResearchOutcome(invalid)
+            return invalid
+        }
+        val turn = try {
+            when (
+                val pc = askPcAgentIfReachable(
+                    context = context.applicationContext,
+                    prompt = cleanPrompt,
+                    budgetMs = budgetMs,
+                    useMemoryContext = false,
+                )
+            ) {
+                is CarPcTurnOutcome.Answer -> pc.text.trim()
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { VehicleResearchTurn(VehicleResearchOutcome.OK, it) }
+                    ?: VehicleResearchTurn(VehicleResearchOutcome.INVALID)
+
+                CarPcTurnOutcome.Unreachable ->
+                    VehicleResearchTurn(VehicleResearchOutcome.UNREACHABLE)
+
+                CarPcTurnOutcome.Failed ->
+                    VehicleResearchTurn(VehicleResearchOutcome.INVALID)
+
+                CarPcTurnOutcome.TimedOut ->
+                    VehicleResearchTurn(VehicleResearchOutcome.TIMEOUT)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            VehicleResearchTurn(VehicleResearchOutcome.UNREACHABLE)
+        }
+        logResearchOutcome(turn)
+        return turn
+    }
+
+    /**
+     * R10f: the research text alone, or null on unreachable, failed or
+     * timeout. Callers that must tell those apart use [askResearchTurn].
+     */
+    internal suspend fun askResearchText(
+        context: Context,
+        prompt: String,
+        budgetMs: Long = VehicleResearchPolicy.BUDGET_MS,
+    ): String? = askResearchTurn(context, prompt, budgetMs).text
+
+    private fun logResearchOutcome(turn: VehicleResearchTurn) {
+        Log.i(TAG, "vehicle research: ${turn.outcome.token}")
     }
 
     /**
