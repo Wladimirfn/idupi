@@ -184,6 +184,10 @@
         <package android:name="com.waze" />
         <package android:name="com.google.android.googlequicksearchbox" />
         <package android:name="com.google.android.apps.magazines" />
+        <!-- R10f documents: "Abrir Alerta Vehículo" checks whether the paid
+             report app is installed before launching it, and falls back to its
+             Play Store page. Android 11+ hides the package without this. -->
+        <package android:name="cl.dsu.alertavehiculo" />
     </queries>
 
     <!-- Phone status reporting (phone-agent T2): usage minutes per app and the

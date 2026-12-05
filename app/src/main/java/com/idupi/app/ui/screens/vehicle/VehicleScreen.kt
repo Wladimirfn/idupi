@@ -355,6 +355,20 @@ fun VehicleScreen(
                         onSetSheet = { sheet -> viewModel.setSpecSheet(activeVehicle.id, sheet) },
                     )
                 }
+                item(key = "documents") {
+                    VehicleDocumentsCard(
+                        vehicle = activeVehicle,
+                        onSetPermit = { permit -> viewModel.setPermit(activeVehicle.id, permit) },
+                        onSetMarketValue = { value ->
+                            viewModel.setMarketValue(activeVehicle.id, value)
+                        },
+                        onSetMaintenancePlan = { plan ->
+                            viewModel.setMaintenancePlan(activeVehicle.id, plan)
+                        },
+                        onSetSheet = { sheet -> viewModel.setSpecSheet(activeVehicle.id, sheet) },
+                        onUpdateOdometer = { km -> viewModel.updateOdometer(activeVehicle.id, km) },
+                    )
+                }
             }
 
             if (reminders.isNotEmpty()) {

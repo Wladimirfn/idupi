@@ -76,6 +76,8 @@ class VehicleAgentContextPolicyTest {
         assertFalse(text.contains("Último viaje:"))
         assertFalse(text.contains("Próximo servicio:"))
         assertFalse(text.contains("Alertas de mantención"))
+        assertFalse(text.contains("Permiso 20"))
+        assertFalse(text.contains("Valor comercial"))
     }
 
     @Test
@@ -245,6 +247,101 @@ class VehicleAgentContextPolicyTest {
                     specs = VehicleSpecSheet(
                         versionLabel = "S".repeat(120),
                         values = values,
+                    ),
+                ),
+            ),
+            activeVehicleId = "veh-1",
+            records = listOf(oilRecord(title = "T".repeat(400), nextDueKm = 25_000)),
+        )
+
+        val text = VehicleAgentContextPolicy.build(state, today, ZoneId.of("UTC"))
+
+        assertTrue("summary must be bounded", text.length <= VehicleAgentContextPolicy.MAX_CHARS)
+    }
+
+    @Test
+    fun `permit and market lines follow the spec line`() {
+        val car = vehicle().copy(
+            specs = celerioSheet(),
+            documents = VehicleDocuments(
+                permit = VehiclePermitInfo(
+                    year = 2026,
+                    tasacionFiscalClp = 3_487_600L,
+                    permisoClp = 34_876L,
+                    permisoComputed = true,
+                    updatedAtMillis = 1L,
+                ),
+                marketValue = VehicleMarketValue(
+                    minClp = 5_000_000L,
+                    maxClp = 6_200_000L,
+                    asOfIso = "2026-12-05",
+                    origin = VehicleDataOrigin.AGENT,
+                ),
+            ),
+        )
+        val state = VehicleGarageState(
+            vehicles = listOf(car),
+            activeVehicleId = "veh-1",
+        )
+
+        val text = VehicleAgentContextPolicy.build(state, today, ZoneId.of("UTC"))
+
+        assertTrue(
+            text,
+            text.contains("Permiso 2026: tasación fiscal \$3.487.600, permiso \$34.876."),
+        )
+        assertTrue(
+            text,
+            text.contains(
+                "Valor comercial referencial: \$5.000.000 – \$6.200.000 (2026-12-05).",
+            ),
+        )
+        assertTrue(text.indexOf("Ficha:") < text.indexOf("Permiso 2026:"))
+        assertTrue(
+            text.indexOf("Permiso 2026:") < text.indexOf("Valor comercial referencial:"),
+        )
+    }
+
+    @Test
+    fun `a single market bound and no date still render one value`() {
+        val state = VehicleGarageState(
+            vehicles = listOf(
+                vehicle().copy(
+                    documents = VehicleDocuments(
+                        marketValue = VehicleMarketValue(minClp = null, maxClp = 6_200_000L),
+                    ),
+                ),
+            ),
+            activeVehicleId = "veh-1",
+        )
+
+        val text = VehicleAgentContextPolicy.build(state, today, ZoneId.of("UTC"))
+
+        assertTrue(
+            text,
+            text.contains("Valor comercial referencial: \$6.200.000."),
+        )
+    }
+
+    @Test
+    fun `documents keep the summary within the character budget`() {
+        val values = VehicleSpecKey.entries.associateWith { "V".repeat(80) }
+        val state = VehicleGarageState(
+            vehicles = listOf(
+                vehicle().copy(
+                    specs = VehicleSpecSheet(versionLabel = "S".repeat(120), values = values),
+                    documents = VehicleDocuments(
+                        permit = VehiclePermitInfo(
+                            year = 2026,
+                            tasacionFiscalClp = 9_999_999_999L,
+                            permisoClp = 999_999_999L,
+                            permisoComputed = true,
+                        ),
+                        marketValue = VehicleMarketValue(
+                            minClp = 1_000_000L,
+                            maxClp = 99_999_999L,
+                            asOfIso = "2026-12-05",
+                        ),
                     ),
                 ),
             ),
