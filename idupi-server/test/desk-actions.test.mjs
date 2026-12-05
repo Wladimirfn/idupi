@@ -50,6 +50,9 @@ test("only loopback URLs may carry a query or fragment (H2)", async (t) => {
         "https://example.com/search?q=token",
         "https://example.com/page#secret",
         "https://example.com/page?a=1#b",
+        `https://example.com/${"ab12".repeat(16)}`,
+        `https://${"c0ffee".repeat(6)}.example.com/`,
+        `https://example.com/x/${"Zm9vYmFy_-".repeat(5)}`,
     ]) {
         const result = resolveOpenTarget({ target, cwd: dir });
         assert.equal(result.ok, false, target);

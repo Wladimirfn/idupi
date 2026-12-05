@@ -120,8 +120,20 @@ function resolveUrlTarget(text) {
             reason: "a non-local URL with a query string or fragment needs owner approval; use idupi-desk run",
         };
     }
+    // A secret can also ride in the path or a subdomain. The server token is
+    // 64 hex chars; any long hex or base64url run in a non-local URL needs the
+    // owner's approval.
+    if (SECRET_LIKE_RUN.test(`${url.hostname}${url.pathname}`)) {
+        return {
+            ok: false,
+            code: "NEEDS_APPROVAL",
+            reason: "a non-local URL carrying a long secret-like value needs owner approval; use idupi-desk run",
+        };
+    }
     return { ok: true, kind: "url", value: text };
 }
+
+const SECRET_LIKE_RUN = /[0-9a-f]{32,}|[A-Za-z0-9_-]{40,}/i;
 
 /**
  * Decides whether `target` is a URL or a contained local path.
