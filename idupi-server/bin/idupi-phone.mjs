@@ -209,6 +209,10 @@ const NO_RESPONSE =
     "El teléfono no respondió: ¿está activo el control desde la PC?";
 const EXPIRED = "El comando expiró sin ejecutarse: el teléfono no lo tomó a tiempo.";
 const DEADLINE_MS = 65_000;
+// Uploading pulled images takes longer than a tap: the CLI waits up to four
+// minutes for a media pull (the phone keeps uploading, the command is already
+// delivered so its queue TTL does not apply).
+const MEDIA_PULL_BUDGET_MS = 4 * 60 * 1000;
 const WAIT_BUDGET_SECONDS = 30;
 const HTTP_TIMEOUT_MS = 40_000;
 
@@ -2385,8 +2389,8 @@ async function enqueue(type, args) {
     return res.json.command;
 }
 
-async function waitForCommand(id) {
-    let deadline = Date.now() + DEADLINE_MS;
+async function waitForCommand(id, budgetMs = DEADLINE_MS) {
+    let deadline = Date.now() + budgetMs;
     for (;;) {
         const remaining = deadline - Date.now();
         if (remaining <= 0) return null;
@@ -2899,7 +2903,10 @@ async function main() {
     if (created.state === "awaiting_approval") {
         writeOut(formatApprovalWait(created) + "\n");
     }
-    const finished = requireFinished(await waitForCommand(created.id));
+    const waitBudget = parsed.command === "media" && parsed.action === "pull"
+        ? MEDIA_PULL_BUDGET_MS
+        : DEADLINE_MS;
+    const finished = requireFinished(await waitForCommand(created.id, waitBudget));
 
     if (parsed.command === "screen") {
         if (parsed.json) {
