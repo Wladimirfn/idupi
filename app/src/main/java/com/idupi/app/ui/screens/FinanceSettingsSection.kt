@@ -14,15 +14,19 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import com.idupi.app.data.finance.FinanceApp
 import com.idupi.app.data.finance.FinanceAppRegistry
+import com.idupi.app.data.inbox.AndroidInstalledApps
 import com.idupi.app.ui.theme.AppShapes
 import com.idupi.app.ui.theme.AppSpacing
 import com.idupi.app.ui.theme.AppTypography
@@ -44,8 +48,16 @@ import com.idupi.app.viewmodel.FinanceSettingsViewModel
 fun FinanceSettingsSection(viewModel: FinanceSettingsViewModel) {
     val settings by viewModel.financeSettings.collectAsState()
     val context = LocalContext.current
-    val installed = remember {
-        FinanceAppRegistry.apps.filter { app -> app.isInstalled(context) }
+    var installed by remember { mutableStateOf(FinanceAppRegistry.apps.filter { it.isInstalled(context) }) }
+
+    // The launcher inventory sees vendor variants the exact package list does
+    // not name (e.g. a bank's edition-specific id): resolve each installed
+    // package through the registry prefixes so its toggle appears too.
+    LaunchedEffect(Unit) {
+        val fromLauncher = runCatching { AndroidInstalledApps.load().all }
+            .getOrDefault(emptyList())
+            .mapNotNull { app -> FinanceAppRegistry.appFor(app.packageName) }
+        installed = (installed + fromLauncher).distinctBy { it.id }.sortedBy { it.label }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
