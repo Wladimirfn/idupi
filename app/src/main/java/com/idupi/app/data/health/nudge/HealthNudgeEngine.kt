@@ -65,6 +65,14 @@ class HealthNudgeEngine(
         )
         val decision = HealthNudgePolicy.decide(days, now, nowMs, state) ?: return null
 
+        // Nothing pings at night, whatever the kind: the worker runs hourly and
+        // the owner only sees it again after 08:00.
+        if (now.hour >= HealthNudgePolicy.QUIET_START_HOUR ||
+            now.hour < HealthNudgePolicy.QUIET_END_HOUR
+        ) {
+            return null
+        }
+
         store.save(HealthNudgePolicy.markAsked(state, decision, now, nowMs))
         notifier.show(decision)
         Log.i(TAG, "delivered kind=${decision.kind.token}")
