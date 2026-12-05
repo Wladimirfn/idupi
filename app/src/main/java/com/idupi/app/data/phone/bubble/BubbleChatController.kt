@@ -5,9 +5,18 @@ import com.idupi.app.data.phone.memory.ConversationTurn
 import com.idupi.app.data.phone.memory.MemoryCommand
 import com.idupi.app.data.phone.memory.PhoneMemoryPolicy
 import com.idupi.app.data.phone.memory.PhoneMemoryRepository
+import com.idupi.app.data.phone.project.ProjectIntent
+import com.idupi.app.data.phone.project.ProjectIntentParser
+import com.idupi.app.data.phone.project.ProjectOpenAction
+import com.idupi.app.data.phone.project.ProjectOpenDecision
+import com.idupi.app.data.phone.project.ProjectOpenFlow
+import com.idupi.app.data.phone.project.ProjectOpenState
+import com.idupi.app.data.phone.project.ProjectOpenStep
+import com.idupi.app.data.phone.project.ProjectTarget
 import com.idupi.app.domain.model.PhoneAgentTurn
 import com.idupi.app.domain.model.PhoneAgentTurnStartResult
 import com.idupi.app.domain.model.PhoneAgentTurnStatus
+import com.idupi.app.domain.model.TerminalAgentPreferences
 import com.idupi.app.domain.repository.IduPiClientSource
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -37,6 +46,19 @@ data class BubbleChatMessage(
 enum class BubbleChatPhase { IDLE, SENDING, RUNNING, DONE, FAILED }
 
 /**
+ * The pick list of the "quiero avanzar en un proyecto" flow (G2): one compact
+ * question with one-tap options, rendered by the bubble panel above the input.
+ */
+data class BubbleProjectPrompt(
+    val step: ProjectOpenStep,
+    val title: String,
+    val hint: String,
+    val options: List<String>,
+    val busy: Boolean = false,
+    val allowRedetect: Boolean = false,
+)
+
+/**
  * Everything the expanded panel renders. Messages accumulate for the life of
  * the bubble, so the owner can still read the previous answer after sending a
  * new request; [phase] describes only the active turn.
@@ -46,6 +68,8 @@ data class BubbleChatState(
     val phase: BubbleChatPhase = BubbleChatPhase.IDLE,
     val canRetry: Boolean = false,
     val lastRequest: String = "",
+    /** Active project pick list; null outside the G2 flow. */
+    val projectPrompt: BubbleProjectPrompt? = null,
 ) {
     val isBusy: Boolean
         get() = phase == BubbleChatPhase.SENDING || phase == BubbleChatPhase.RUNNING
@@ -79,6 +103,10 @@ class BubbleChatController(
     private val offlineResponder: (suspend (String) -> String?)? = null,
     private val localInstantResponder: (suspend (String) -> String?)? = null,
     private val memoryRepository: PhoneMemoryRepository? = null,
+    private val projectAgentPreferences: suspend () -> TerminalAgentPreferences = { TerminalAgentPreferences() },
+    private val projectTargetMemory: () -> ProjectTarget? = { null },
+    private val rememberProjectTarget: (ProjectTarget) -> Unit = {},
+    private val openPhoneTerminal: (String) -> Unit = {},
 ) {
 
     private val _state = MutableStateFlow(loadInitialState(memoryRepository))
@@ -86,8 +114,13 @@ class BubbleChatController(
 
     private var turnJob: Job? = null
     private var memoryResetJob: Job? = null
+    private var projectJob: Job? = null
     private val stateLock = Any()
     private val turnEpoch = AtomicLong(0L)
+
+    /** Guided project flow (G2); null outside it. Guarded by [stateLock]. */
+    @Volatile
+    private var projectFlow: ProjectOpenState? = null
 
     /** Last turn observed, so [resume] can follow it after [close]. */
     @Volatile
@@ -110,6 +143,24 @@ class BubbleChatController(
     fun send(text: String) {
         val request = text.trim()
         if (request.isEmpty() || _state.value.isBusy) return
+        // G2: while the project pick list is open, a typed or dictated answer
+        // advances it ("el segundo", a project name, "en el PC"). Anything the
+        // flow does not recognize is a fresh request and closes the list.
+        val active = projectFlow
+        if (active != null) {
+            if (active.busy) return
+            val decision = ProjectOpenFlow.answer(active, request)
+            if (decision != null) {
+                _state.update {
+                    it.copy(
+                        messages = it.messages + BubbleChatMessage(BubbleMessageRole.OWNER, request),
+                    )
+                }
+                applyProjectDecision(decision, turnEpoch.get())
+                return
+            }
+            clearProjectFlow()
+        }
         start(request)
     }
 
@@ -141,6 +192,9 @@ class BubbleChatController(
             unregisterTurn()
             turnJob?.cancel()
             turnJob = null
+            projectJob?.cancel()
+            projectJob = null
+            projectFlow = null
             lastTurn = null
             activeTurnId = null
             renderedSteps = 0
@@ -177,6 +231,7 @@ class BubbleChatController(
         val epoch = synchronized(stateLock) {
             val nextEpoch = turnEpoch.incrementAndGet()
             turnJob?.cancel()
+            projectJob?.cancel()
             // A new request supersedes the previous turn on the server too, so the
             // old id must stop authorizing anything here and resume() must not
             // reattach to an older server turn after an offline answer finishes.
@@ -186,6 +241,7 @@ class BubbleChatController(
             renderedSteps = 0
             answerRendered = false
             errorRendered = false
+            projectFlow = null
             nextEpoch
         }
         _state.update {
@@ -194,7 +250,20 @@ class BubbleChatController(
                 phase = BubbleChatPhase.SENDING,
                 canRetry = false,
                 lastRequest = text,
+                projectPrompt = null,
             )
+        }
+        // G2: deterministic intent before the agent. "Quiero avanzar en un
+        // proyecto" never reaches the PC agent; it opens the pick list.
+        val projectIntent = ProjectIntentParser.parse(text)
+        if (projectIntent is ProjectIntent.Open) {
+            turnJob = scope.launch {
+                memoryResetJob?.join()
+                yield()
+                if (turnEpoch.get() != epoch) return@launch
+                handleProjectIntent(projectIntent, epoch)
+            }
+            return
         }
         val repo = memoryRepository
         val memoryCommand = if (repo != null) PhoneMemoryPolicy.matchMemoryCommand(text) else null
@@ -630,6 +699,261 @@ class BubbleChatController(
         }
     }
 
+    // --- guided project flow (G2) ------------------------------------------
+
+    /** One-tap project choice from the pick list. */
+    fun chooseProject(index: Int) {
+        val flow = projectFlow ?: return
+        if (flow.busy) return
+        val epoch = turnEpoch.get()
+        projectJob?.cancel()
+        projectJob = scope.launch {
+            val preferences = readProjectPreferences()
+            val current = projectFlow ?: return@launch
+            applyProjectDecision(
+                ProjectOpenFlow.chooseProject(current, index, current.agents, preferences),
+                epoch,
+            )
+        }
+    }
+
+    /** One-tap agent choice from the pick list. */
+    fun chooseAgent(index: Int) {
+        val flow = projectFlow ?: return
+        if (flow.busy) return
+        applyProjectDecision(ProjectOpenFlow.chooseAgent(flow, index), turnEpoch.get())
+    }
+
+    /** One-tap target: 0 = Teléfono, 1 = PC, 2 = Ambos. */
+    fun chooseTarget(index: Int) {
+        val flow = projectFlow ?: return
+        if (flow.busy) return
+        val target = when (index) {
+            0 -> ProjectTarget.PHONE
+            1 -> ProjectTarget.PC
+            2 -> ProjectTarget.BOTH
+            else -> return
+        }
+        applyProjectDecision(ProjectOpenFlow.chooseTarget(flow, target), turnEpoch.get())
+    }
+
+    /** Cancels the pick list without sending anything to the agent. */
+    fun cancelProjectFlow() {
+        projectJob?.cancel()
+        projectJob = null
+        clearProjectFlow()
+    }
+
+    /** "Volver a detectar": probes the PC's agents again and rebuilds the step. */
+    fun redetectProjectAgents() {
+        val flow = projectFlow ?: return
+        if (flow.step != ProjectOpenStep.AGENT) return
+        projectJob?.cancel()
+        projectJob = scope.launch {
+            val agents = try {
+                clientSource.client.getAgents(redetect = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val preferences = readProjectPreferences()
+            val current = projectFlow ?: return@launch
+            applyProjectDecision(
+                ProjectOpenFlow.onAgentsLoaded(current, agents, preferences),
+                turnEpoch.get(),
+            )
+        }
+    }
+
+    private suspend fun readProjectPreferences(): TerminalAgentPreferences = try {
+        projectAgentPreferences()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        TerminalAgentPreferences()
+    }
+
+    /**
+     * Reads the projects and agents, then opens the guided flow. Project names
+     * stay in the UI only; nothing here is logged.
+     */
+    private suspend fun handleProjectIntent(intent: ProjectIntent.Open, epoch: Long) {
+        val projects = try {
+            clientSource.client.getProjects()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            showProjectFailure(MESSAGE_PROJECTS_UNREACHABLE, epoch)
+            return
+        }
+        if (turnEpoch.get() != epoch) return
+        if (projects.isEmpty()) {
+            showProjectFailure(MESSAGE_NO_PROJECTS, epoch)
+            return
+        }
+        val agents = try {
+            clientSource.client.getAgents(redetect = false)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val preferences = readProjectPreferences()
+        if (turnEpoch.get() != epoch) return
+        applyProjectDecision(
+            ProjectOpenFlow.start(
+                projects = projects,
+                agents = agents,
+                preferences = preferences,
+                query = intent.query,
+                agentQuery = intent.agent,
+                target = intent.target,
+                lastTarget = projectTargetMemory(),
+            ),
+            epoch,
+        )
+    }
+
+    private fun applyProjectDecision(decision: ProjectOpenDecision, epoch: Long) {
+        if (turnEpoch.get() != epoch) return
+        val next = decision.state
+        synchronized(stateLock) { projectFlow = next }
+        _state.update { state ->
+            state.copy(
+                projectPrompt = next?.toPrompt(),
+                phase = if (next == null) state.phase else BubbleChatPhase.IDLE,
+                canRetry = false,
+            )
+        }
+        for (action in decision.actions) {
+            when (action) {
+                is ProjectOpenAction.DetectAgents -> redetectProjectAgents()
+                is ProjectOpenAction.CreateTerminal -> executeProject(action, epoch)
+            }
+        }
+    }
+
+    private fun executeProject(action: ProjectOpenAction.CreateTerminal, epoch: Long) {
+        projectJob?.cancel()
+        projectJob = scope.launch {
+            val created = try {
+                clientSource.client.createPty(
+                    cols = PROJECT_TERMINAL_COLS,
+                    rows = PROJECT_TERMINAL_ROWS,
+                    cwd = action.project.path,
+                    agentId = action.agentId,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                showProjectFailure(MESSAGE_PC_UNREACHABLE, epoch)
+                return@launch
+            }
+            if (turnEpoch.get() != epoch) return@launch
+            if (created.id.isBlank()) {
+                showProjectFailure(MESSAGE_AGENT_UNAVAILABLE, epoch)
+                return@launch
+            }
+            val opensPhone = action.target == ProjectTarget.PHONE || action.target == ProjectTarget.BOTH
+            val opensPc = action.target == ProjectTarget.PC || action.target == ProjectTarget.BOTH
+            if (opensPhone) {
+                try {
+                    openPhoneTerminal(created.id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // The terminal exists; only opening the phone screen failed.
+                }
+            }
+            if (opensPc) {
+                val opened = try {
+                    clientSource.client.openPtyOnPc(created.id)
+                    true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                if (!opened) {
+                    showProjectFailure(MESSAGE_PC_WINDOW_FAILED, epoch)
+                    return@launch
+                }
+            }
+            rememberProjectTarget(action.target)
+            showProjectDone(action.project.name, action.agentId, action.target, epoch)
+        }
+    }
+
+    private fun showProjectDone(
+        projectName: String,
+        agentId: String,
+        target: ProjectTarget,
+        epoch: Long,
+    ) {
+        if (turnEpoch.get() != epoch) return
+        val agentLabel = projectFlow?.agents?.firstOrNull { it.id == agentId }?.label ?: agentId
+        val where = when (target) {
+            ProjectTarget.PHONE -> "en el teléfono"
+            ProjectTarget.PC -> "en el PC"
+            ProjectTarget.BOTH -> "en el PC y el teléfono"
+        }
+        val text = "«$projectName» con $agentLabel abierto $where."
+        synchronized(stateLock) { projectFlow = null }
+        _state.update {
+            it.copy(
+                messages = it.messages + BubbleChatMessage(BubbleMessageRole.ANSWER, text),
+                projectPrompt = null,
+                phase = BubbleChatPhase.DONE,
+                canRetry = false,
+            )
+        }
+    }
+
+    /**
+     * Shows a neutral failure and keeps the pick list usable: the agent step
+     * offers "Volver a detectar" (an uninstalled agent or an unreachable PC).
+     */
+    private fun showProjectFailure(message: String, epoch: Long) {
+        if (turnEpoch.get() != epoch) return
+        val next = projectFlow?.copy(
+            step = ProjectOpenStep.AGENT,
+            busy = false,
+            allowRedetect = true,
+            hint = message,
+        )
+        synchronized(stateLock) { projectFlow = next }
+        _state.update {
+            it.copy(
+                messages = it.messages + BubbleChatMessage(BubbleMessageRole.ERROR, message),
+                projectPrompt = next?.toPrompt(),
+                phase = BubbleChatPhase.IDLE,
+                canRetry = false,
+            )
+        }
+    }
+
+    private fun clearProjectFlow() {
+        synchronized(stateLock) { projectFlow = null }
+        _state.update { it.copy(projectPrompt = null) }
+    }
+
+    private fun ProjectOpenState.toPrompt(): BubbleProjectPrompt {
+        val options = when (step) {
+            ProjectOpenStep.PROJECT -> projects.map { it.name }
+            ProjectOpenStep.AGENT -> agents.map { it.label }
+            ProjectOpenStep.TARGET -> listOf("Teléfono", "PC", "Ambos")
+        }
+        return BubbleProjectPrompt(
+            step = step,
+            title = title,
+            hint = hint,
+            options = options,
+            busy = busy,
+            allowRedetect = allowRedetect,
+        )
+    }
+
     private fun fail(message: String, epoch: Long) {
         val applied = synchronized(stateLock) {
             if (turnEpoch.get() != epoch) return@synchronized false
@@ -684,6 +1008,22 @@ class BubbleChatController(
         const val MESSAGE_CANCELLED = "El pedido se canceló."
         const val MESSAGE_POLL_FAILED =
             "No se pudo seguir el pedido. Revisa la conexión con la PC."
+
+        // G2 — project flow. Neutral Spanish, no project/agent data in logs.
+        const val MESSAGE_PROJECTS_UNREACHABLE =
+            "No pude leer tus proyectos: la PC no responde."
+        const val MESSAGE_NO_PROJECTS =
+            "No hay proyectos en la PC. Agrega uno desde Proyectos."
+        const val MESSAGE_PC_UNREACHABLE =
+            "No pude abrir el proyecto: la PC no responde."
+        const val MESSAGE_AGENT_UNAVAILABLE =
+            "No pude abrir el proyecto con ese agente. Puede que no esté instalado."
+        const val MESSAGE_PC_WINDOW_FAILED =
+            "El proyecto quedó en el teléfono, pero no pude abrir la ventana en la PC."
+
+        /** PTY size for a project terminal opened from the bubble. */
+        private const val PROJECT_TERMINAL_COLS = 100
+        private const val PROJECT_TERMINAL_ROWS = 30
 
         /** The server's final step duplicates the answer; it is not shown. */
         private const val STEP_KIND_ANSWER = "answer"

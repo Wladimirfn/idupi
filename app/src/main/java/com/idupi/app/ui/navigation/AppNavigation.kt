@@ -104,6 +104,15 @@ fun AppNavigation() {
     // mean "create a new one" for callers that navigate directly.
     var ptyTerminalTargetId by remember { mutableStateOf<String?>(null) }
 
+    // G2: a project opened from the bubble carries its PTY id; set the target
+    // before the screen effect below routes to PTY_TERMINAL.
+    val requestedPtyId by AppNavigationIntents.pendingPtyId.collectAsState()
+    LaunchedEffect(requestedPtyId) {
+        val id = requestedPtyId ?: return@LaunchedEffect
+        AppNavigationIntents.clearPtyId()
+        ptyTerminalTargetId = id
+    }
+
     // Notification taps arrive before/after Compose starts; MainActivity parks
     // the requested screen here and this effect routes to it once.
     val requestedScreen by AppNavigationIntents.pending.collectAsState()
