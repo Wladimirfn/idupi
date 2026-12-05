@@ -51,7 +51,10 @@ export function sanitizeChildEnv(env = process.env) {
 /** Window title suffix: the project folder name, or a neutral fallback. */
 export function labelFor(cwd) {
     const trimmed = String(cwd ?? "").replace(/[\\/]+$/, "");
-    return basename(trimmed) || "terminal";
+    // The cmd.exe fallback runs with verbatim arguments, where `%`, `^`, `&`
+    // or `!` in a folder name could still be interpreted: keep a safe subset.
+    const safe = basename(trimmed).replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 60);
+    return safe || "terminal";
 }
 
 /**

@@ -298,3 +298,10 @@ test("POST open-on-pc on a dead terminal answers 409", async (t) => {
     assert.equal(res.status, 409);
     assert.equal(calls, 0);
 });
+
+test("labelFor drops characters cmd.exe could interpret", async () => {
+    const { labelFor } = await import("../lib/open-on-pc.mjs");
+    assert.equal(labelFor("C:\proj\a%PATH%&b^c!d"), "aPATHbcd");
+    assert.equal(labelFor("C:\proj\Mi Proyecto_ñ-1.2\\"), "Mi Proyecto_ñ-1.2");
+    assert.equal(labelFor("C:\proj\%%%"), "terminal");
+});
