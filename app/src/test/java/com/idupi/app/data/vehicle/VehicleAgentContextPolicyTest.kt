@@ -177,4 +177,83 @@ class VehicleAgentContextPolicyTest {
 
         assertFalse(text.contains("Último viaje:"))
     }
+
+    private fun celerioSheet(): VehicleSpecSheet =
+        requireNotNull(VehicleSpecCatalog.byId("suzuki-celerio-5mt-gl")).sheet
+
+    @Test
+    fun `spec sheet line follows the odometer and carries only present values`() {
+        val state = VehicleGarageState(
+            vehicles = listOf(vehicle().copy(specs = celerioSheet())),
+            activeVehicleId = "veh-1",
+        )
+
+        val text = VehicleAgentContextPolicy.build(state, today, ZoneId.of("UTC"))
+
+        val expected = "Ficha: Suzuki Celerio 5MT GL; " +
+            "motor K10C Dual Jet 998 cc, 3 cilindros; " +
+            "65 hp / 5.500 rpm; " +
+            "89 Nm / 3.500 rpm; " +
+            "Manual 5 velocidades, relación final 4,471; " +
+            "neumáticos 165/70 R14; " +
+            "estanque 32 L; " +
+            "peso 805 / 830 kg."
+        assertTrue(text, text.contains(expected))
+        assertTrue(text, text.indexOf("Odómetro:") < text.indexOf("Ficha:"))
+    }
+
+    @Test
+    fun `partial spec sheet renders only the values it has`() {
+        val state = VehicleGarageState(
+            vehicles = listOf(
+                vehicle().copy(
+                    specs = VehicleSpecSheet(
+                        values = mapOf(VehicleSpecKey.ENGINE_TYPE to "K10C Dual Jet"),
+                    ),
+                ),
+            ),
+            activeVehicleId = "veh-1",
+        )
+
+        val text = VehicleAgentContextPolicy.build(state, today, ZoneId.of("UTC"))
+
+        assertTrue(text, text.contains("Ficha: motor K10C Dual Jet."))
+        assertFalse(text.contains("cilindros"))
+        assertFalse(text.contains("neumáticos"))
+    }
+
+    @Test
+    fun `a blank spec sheet adds no line`() {
+        val state = VehicleGarageState(
+            vehicles = listOf(
+                vehicle().copy(specs = VehicleSpecSheet(versionLabel = "Suzuki Celerio 5MT GL")),
+            ),
+            activeVehicleId = "veh-1",
+        )
+
+        val text = VehicleAgentContextPolicy.build(state, today, ZoneId.of("UTC"))
+
+        assertFalse(text.contains("Ficha:"))
+    }
+
+    @Test
+    fun `a full spec sheet keeps the summary within the character budget`() {
+        val values = VehicleSpecKey.entries.associateWith { "V".repeat(80) }
+        val state = VehicleGarageState(
+            vehicles = listOf(
+                vehicle().copy(
+                    specs = VehicleSpecSheet(
+                        versionLabel = "S".repeat(120),
+                        values = values,
+                    ),
+                ),
+            ),
+            activeVehicleId = "veh-1",
+            records = listOf(oilRecord(title = "T".repeat(400), nextDueKm = 25_000)),
+        )
+
+        val text = VehicleAgentContextPolicy.build(state, today, ZoneId.of("UTC"))
+
+        assertTrue("summary must be bounded", text.length <= VehicleAgentContextPolicy.MAX_CHARS)
+    }
 }

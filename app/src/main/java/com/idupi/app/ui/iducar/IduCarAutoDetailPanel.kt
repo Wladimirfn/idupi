@@ -42,6 +42,7 @@ import com.idupi.app.data.vehicle.IduCarSignalSource
 import com.idupi.app.data.vehicle.MaintenanceRecord
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
 import com.idupi.app.data.vehicle.VehicleProfile
+import com.idupi.app.data.vehicle.VehicleSpecKey
 import com.idupi.app.data.vehicle.obd.ObdErrorKind
 import com.idupi.app.data.vehicle.obd.ObdState
 import java.text.SimpleDateFormat
@@ -231,6 +232,7 @@ internal fun IduCarVehicleDataSection(
             VehicleDataRow(label = "Último viaje", value = lastTripText, palette = palette)
             VehicleDataRow(label = "Próximo servicio", value = serviceText, palette = palette)
             VehicleDataRow(label = "Mantenciones", value = alertsText, palette = palette)
+            SpecSheetRows(vehicle = vehicle, palette = palette)
         }
     }
 }
@@ -260,6 +262,31 @@ private fun VehicleDataRow(
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1.6f),
         )
+    }
+}
+
+/** R10e: the spec figures the cockpit shows, only when a sheet is stored. */
+@Composable
+private fun SpecSheetRows(
+    vehicle: VehicleProfile,
+    palette: CockpitPalette,
+) {
+    val sheet = vehicle.specs
+    if (sheet == null || sheet.isEmpty) return
+    val engine = listOf(
+        sheet.value(VehicleSpecKey.ENGINE_TYPE),
+        sheet.value(VehicleSpecKey.DISPLACEMENT),
+    ).filter { it.isNotBlank() }.joinToString(" ")
+    if (engine.isNotBlank()) {
+        VehicleDataRow(label = "Motor", value = engine, palette = palette)
+    }
+    listOf(
+        "Potencia" to sheet.value(VehicleSpecKey.MAX_POWER),
+        "Transmisión" to sheet.value(VehicleSpecKey.TRANSMISSION_TYPE),
+        "Neumáticos" to sheet.value(VehicleSpecKey.TIRES),
+        "Estanque" to sheet.value(VehicleSpecKey.FUEL_TANK),
+    ).filter { it.second.isNotBlank() }.forEach { (label, value) ->
+        VehicleDataRow(label = label, value = value, palette = palette)
     }
 }
 

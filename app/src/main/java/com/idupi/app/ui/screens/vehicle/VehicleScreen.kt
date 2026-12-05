@@ -348,6 +348,15 @@ fun VehicleScreen(
                 )
             }
 
+            if (activeVehicle != null) {
+                item(key = "spec-sheet") {
+                    VehicleSpecSheetCard(
+                        vehicle = activeVehicle,
+                        onSetSheet = { sheet -> viewModel.setSpecSheet(activeVehicle.id, sheet) },
+                    )
+                }
+            }
+
             if (reminders.isNotEmpty()) {
                 item(key = "maintenance-alerts") {
                     MaintenanceRemindersBanner(reminders = reminders)
