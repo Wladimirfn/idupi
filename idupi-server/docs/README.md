@@ -49,10 +49,18 @@ Source: [`lib/pty-routes.mjs`](../lib/pty-routes.mjs), manager in
 | POST | `/api/v1/pty/{id}/input` | Bearer | Send input; body `{data}` (UTF-8 string) |
 | POST | `/api/v1/pty/{id}/resize` | Bearer | Resize the PTY; body `{cols, rows}` |
 | DELETE | `/api/v1/pty/{id}` | Bearer | Kill the terminal and its whole process tree; `404` when unknown |
+| POST | `/api/v1/pty/{id}/open-on-pc` | Bearer | Open a console window on the PC attached to this same PTY ("Continuar en PC"); answers `{ok, launcher}` |
 
 A PTY has one size; the last client to resize wins. Reconnecting to `stream`
 replays the ring before live bytes, so the phone, the browser page and
 `idupi-term` can share one terminal.
+
+`open-on-pc` runs `idupi-term attach <id>` in a new window — Windows Terminal
+(`wt -w new ...`) when it is available, otherwise `cmd /c start`. The argv and the
+working folder come from the server's terminal entry, never from the request
+body; the child's environment drops the agent harness variables and pins
+`TERM`. The phone's stream stays attached, so both stay live. Source:
+[`lib/open-on-pc.mjs`](../lib/open-on-pc.mjs).
 
 Each listed terminal also carries `context`: the live `cwd` (read from the PEB
 of the running agent, falling back to the shell and then the launch cwd), the

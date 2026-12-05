@@ -52,6 +52,9 @@ import { handleScreenRoute, shutdownScreen } from "./lib/screen-routes.mjs";
 // authenticated choke point as every other route.
 import { PtyManager } from "./lib/pty-manager.mjs";
 import { createPtyRoutes } from "./lib/pty-routes.mjs";
+// G3: "Continuar en PC" opens a console window on the PC attached to the same
+// live PTY, so the owner can sit down and keep working there.
+import { createOpenOnPcLauncher } from "./lib/open-on-pc.mjs";
 // Live PTY context (cwd, project, branch, running agent) for the terminal
 // list: process tree + PEB cwd through the helper + git, sampled lazily and
 // never fatal to the route.
@@ -1340,6 +1343,8 @@ const ptyContext = createPtyContext({
 // that turns an agentId into a server-side launch argv.
 const agentRegistry = createAgentRegistry({ log: console });
 const handleAgentRoute = createAgentRoutes(agentRegistry);
+// G3: opens a visible console window on the PC attached to the same live PTY.
+const openPtyOnPc = createOpenOnPcLauncher({ log: console });
 const handlePtyRoute = createPtyRoutes(ptyManager, {
     context: ptyContext,
     // The known project paths gate an explicit cwd; the registry stays the
@@ -1347,6 +1352,8 @@ const handlePtyRoute = createPtyRoutes(ptyManager, {
     projects: () => registeredProjects,
     // agentId -> server-side launch argv; the command never comes from the app.
     resolveAgent: (agentId) => agentRegistry.commandFor(agentId),
+    // "Continuar en PC": the window attaches to the manager's terminal entry.
+    openOnPc: (target) => openPtyOnPc(target),
 });
 
 // PC -> phone file deliveries: the snapshot store lives next to this file and
