@@ -1289,6 +1289,29 @@ i[data-icon] {
 }
 .token-error { color: #fca5a5 !important; font-size: 11px !important; }
 
+/* --- native shell: WebView2 over the window's own acrylic -----------------
+   The Go shell owns the only outer glass layer. Its class arrives at document
+   start; without it, the loopback browser keeps the inset glass shell above. */
+html.in-shell { background: transparent; }
+
+html.in-shell body {
+  padding: 0;
+  background: linear-gradient(180deg, rgba(99, 102, 241, 0.12), rgba(9, 13, 22, 0.035) 48%, rgba(9, 13, 22, 0.1));
+}
+
+html.in-shell .ambient { display: none; }
+
+html.in-shell .app {
+  max-width: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: linear-gradient(180deg, rgba(var(--state-accent), 0.08), rgba(9, 13, 22, 0.02) 48%, rgba(9, 13, 22, 0.08));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 /* --- responsive --------------------------------------------------------- */
 
 @media (min-width: 700px) {
