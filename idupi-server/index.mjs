@@ -1594,6 +1594,7 @@ const handleDeskRoute = createDeskRoutes({
     workspaceRoot: DESK_WORKSPACE_ROOT,
     openProjectTerminal: deskProjectTerminal,
     openExternal: deskOpenExternal,
+    trustFile: join(DESK_DATA_DIR, "desk-trust.json"),
     now: () => new Date(),
 });
 

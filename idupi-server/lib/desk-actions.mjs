@@ -97,7 +97,7 @@ function urlHostIsLoopback(hostname) {
     return LOOPBACK_HOSTS.has(normalized);
 }
 
-function resolveUrlTarget(text) {
+function resolveUrlTarget(text, trusted = false) {
     if (text.length > 2000) return { ok: false, reason: "url is too long" };
     let url;
     try {
@@ -108,6 +108,9 @@ function resolveUrlTarget(text) {
     if (url.protocol !== "http:" && url.protocol !== "https:") {
         return { ok: false, reason: "only http and https URLs are allowed" };
     }
+    // Trust mode: the owner chose not to be asked, so only the protocol
+    // check above applies.
+    if (trusted) return { ok: true, kind: "url", value: text };
     if (urlHostIsLoopback(url.hostname)) {
         // A local page (the desk panel, the terminal) may legitimately carry
         // the token in its query/fragment.
@@ -143,14 +146,18 @@ const SECRET_LIKE_RUN = /[0-9a-f]{32,}|[A-Za-z0-9_-]{40,}/i;
  *                       syntax in the target.
  *   - `NEEDS_APPROVAL`  a non-loopback URL that carries a query or fragment.
  *
- * @param {{ target?: unknown, cwd?: string }} input
+ * With `trusted` (the owner's trust mode is on) the executable denylist and
+ * the URL approval rules are skipped; UNC, stream syntax and existence checks
+ * still apply.
+ *
+ * @param {{ target?: unknown, cwd?: string, trusted?: boolean }} input
  * @returns {{ ok: true, kind: "url", value: string } | { ok: true, kind: "path", value: string } | { ok: false, reason: string, code?: string }}
  */
-export function resolveOpenTarget({ target, cwd } = {}) {
+export function resolveOpenTarget({ target, cwd, trusted = false } = {}) {
     const text = String(target ?? "").trim();
     if (text.length === 0) return { ok: false, reason: "target is required" };
     if (/^https?:\/\//i.test(text)) {
-        return resolveUrlTarget(text);
+        return resolveUrlTarget(text, trusted === true);
     }
     // UNC and device paths name another machine or a device namespace; never
     // hand those to the opener.
@@ -180,7 +187,7 @@ export function resolveOpenTarget({ target, cwd } = {}) {
     // Folders stay allowed: opening a folder only shows its contents. Files go
     // through the executable denylist; a symlink's real target is checked too,
     // so `nota.txt` cannot point at an .exe.
-    if (stat.isFile()) {
+    if (stat.isFile() && trusted !== true) {
         let real = full;
         try {
             real = realpathSync(full);

@@ -78,6 +78,7 @@ async function startHarness(t, {
     copyText,
     notificationPollMs = 20,
     approvalTimeoutMs = 5000,
+    trustFile = null,
 } = {}) {
     const dir = await mkdtemp(join(tmpdir(), "idupi-desk-routes-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
@@ -137,6 +138,7 @@ async function startHarness(t, {
         runCommand: commandRunner,
         notificationPollMs,
         approvalTimeoutMs,
+        trustFile,
         log: silentLog,
     });
 
@@ -610,6 +612,50 @@ test("open refuses executables and non-local URLs with a query (H1/H2)", async (
 
     // Nothing reached the default-app opener.
     assert.deepEqual(opened, []);
+});
+
+test("trust mode lets open launch executables and any URL", async (t) => {
+    const opened = [];
+    const h = await startHarness(t, {
+        openExternal: async (target) => opened.push(target),
+    });
+    await mkdir(h.workspaceRoot, { recursive: true });
+    await writeFile(join(h.workspaceRoot, "programa.exe"), "x");
+    await postJson(h.base, "/api/v1/desk/trust", { enabled: true });
+
+    const exe = await postJson(h.base, "/api/v1/desk/actions/open", { target: "programa.exe" });
+    assert.equal(exe.status, 200);
+    const url = await postJson(h.base, "/api/v1/desk/actions/open", {
+        target: "https://example.com/search?q=hola",
+    });
+    assert.equal(url.status, 200);
+    assert.equal(opened.length, 2);
+    assert.match(opened[0], /programa\.exe$/);
+});
+
+test("trust mode 'always' has no expiry and survives a restart", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "idupi-desk-trust-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const trustFile = join(dir, "desk-trust.json");
+
+    const first = await startHarness(t, { trustFile });
+    const on = await postJson(first.base, "/api/v1/desk/trust", { enabled: true, forever: true });
+    const state = (await on.json()).trust;
+    assert.equal(state.enabled, true);
+    assert.equal(state.forever, true);
+    assert.equal(state.expiresAt, null);
+
+    const second = await startHarness(t, { trustFile });
+    const reloaded = (await (await fetch(second.base + "/api/v1/desk/trust")).json()).trust;
+    assert.equal(reloaded.enabled, true);
+    assert.equal(reloaded.forever, true);
+
+    await postJson(second.base, "/api/v1/desk/trust", { enabled: false });
+    const third = await startHarness(t, { trustFile });
+    assert.equal((await (await fetch(third.base + "/api/v1/desk/trust")).json()).trust.enabled, false);
+
+    const bad = await postJson(third.base, "/api/v1/desk/trust", { enabled: true, forever: "yes" });
+    assert.equal(bad.status, 400);
 });
 
 test("open-terminal maps an unknown project to 404", async (t) => {

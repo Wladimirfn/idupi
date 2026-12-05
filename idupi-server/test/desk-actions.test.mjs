@@ -65,6 +65,19 @@ test("only loopback URLs may carry a query or fragment (H2)", async (t) => {
     );
 });
 
+test("trusted opens skip the executable denylist and URL approval rules", async (t) => {
+    const dir = await makeDir(t);
+    await writeFile(join(dir, "programa.exe"), "x");
+    const exe = resolveOpenTarget({ target: "programa.exe", cwd: dir, trusted: true });
+    assert.equal(exe.ok, true);
+    assert.equal(exe.kind, "path");
+    const url = resolveOpenTarget({ target: "https://example.com/?q=1", cwd: dir, trusted: true });
+    assert.equal(url.ok, true);
+    // Stream syntax and UNC stay refused even with trust.
+    assert.equal(resolveOpenTarget({ target: "nota.txt:oculto", cwd: dir, trusted: true }).ok, false);
+    assert.equal(resolveOpenTarget({ target: "//host/share", cwd: dir, trusted: true }).ok, false);
+});
+
 test("executable, script and shortcut files are refused with BLOCKED_TYPE (H1)", async (t) => {
     const dir = await makeDir(t);
     for (const name of ["malo.exe", "trampa.LNK", "script.ps1", "instalar.msi", "app.jar"]) {

@@ -35,7 +35,7 @@ Source: [`lib/desk-routes.mjs`](../lib/desk-routes.mjs).
 | POST | `/api/v1/desk/attachments?name=<file>` | raw body upload (≤ 50 MB), answers `201 { attachment }` |
 | GET | `/api/v1/desk/approvals` | pending command approvals |
 | POST | `/api/v1/desk/approvals/{id}` | `{ decision: "approve" \| "reject" }` |
-| GET/POST | `/api/v1/desk/trust` | read or set “Modo confianza” (`{ enabled: bool }`) |
+| GET/POST | `/api/v1/desk/trust` | read or set “Modo confianza” (`{ enabled: bool, forever?: bool }`) |
 | GET | `/api/v1/desk/projects` | registered project list for quick-open |
 | POST | `/api/v1/desk/actions/open-terminal` | `{ projectId, agentId? }` (called by `idupi-desk`) |
 | POST | `/api/v1/desk/actions/open` | `{ target }`, a path or http(s) URL; executable/script/shortcut files and non-loopback URLs with a query/fragment are refused |
@@ -85,8 +85,11 @@ interactive answer path. What **is** verified and used here:
   not an approval by itself.
 - `BASH_DEFAULT_TIMEOUT_MS` is raised to 300 s for the child so the CLI can
   wait for the owner without the agent's own Bash tool cutting it off.
-- **Modo confianza** skips the approval card for the rest of a 2 hour window
-  (memory only; a server restart clears it). It only affects `idupi-desk run`.
+- **Modo confianza** skips the approval card for `idupi-desk run` and lets
+  `idupi-desk open` launch executables, scripts, shortcuts and any http(s) URL.
+  It lasts 2 hours, or with **Siempre** (`forever: true`) until the owner turns
+  it off; "always" is kept in `data/desk-trust.json` across restarts. Token and
+  secret read denials and log redaction apply in every mode.
 
 A file is therefore changed by an approved `idupi-desk run` command (for
 example PowerShell), never by a silent `Write`. This is deliberate: the owner

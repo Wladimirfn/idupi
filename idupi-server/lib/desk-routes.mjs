@@ -17,7 +17,8 @@
 // travel to the owner's own panel and are never written to the server log. Log
 // lines carry only the opaque turn id and a fixed outcome word.
 
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 import {
     MAX_TURN_TEXT_CHARS,
@@ -255,6 +256,8 @@ export function createDeskRoutes({
     copyText = null,
     runCommand = null,
     now = () => new Date(),
+    // Optional JSON file that keeps "always" trust mode across restarts.
+    trustFile = null,
     maxJsonBytes = DEFAULT_MAX_JSON_BYTES,
     notificationPollMs = DEFAULT_NOTIFICATION_POLL_MS,
     approvalTimeoutMs,
@@ -332,28 +335,59 @@ export function createDeskRoutes({
 
     // --- trust mode ---------------------------------------------------------
 
-    /** @type {{ enabledAt: string | null, expiresAt: string | null }} */
-    let trust = { enabledAt: null, expiresAt: null };
+    /** @type {{ enabledAt: string | null, expiresAt: string | null, forever: boolean }} */
+    let trust = loadTrust();
 
-    function trustState() {
-        if (trust.expiresAt && Date.parse(trust.expiresAt) <= clockMs()) {
-            trust = { enabledAt: null, expiresAt: null };
+    function loadTrust() {
+        const off = { enabledAt: null, expiresAt: null, forever: false };
+        if (!trustFile) return off;
+        try {
+            const saved = JSON.parse(readFileSync(trustFile, "utf8"));
+            if (saved && saved.forever === true && typeof saved.enabledAt === "string") {
+                return { enabledAt: saved.enabledAt, expiresAt: null, forever: true };
+            }
+        } catch {
+            // Missing or unreadable: trust mode starts off.
         }
-        return trust.expiresAt
-            ? { enabled: true, enabledAt: trust.enabledAt, expiresAt: trust.expiresAt }
-            : { enabled: false, enabledAt: null, expiresAt: null };
+        return off;
     }
 
-    function setTrust(enabled) {
+    function saveTrust() {
+        if (!trustFile) return;
+        try {
+            mkdirSync(dirname(trustFile), { recursive: true });
+            writeFileSync(trustFile, JSON.stringify({ forever: trust.forever, enabledAt: trust.enabledAt }));
+        } catch {
+            // Persistence is best effort; the in-memory state still applies.
+        }
+    }
+
+    function trustState() {
+        if (!trust.forever && trust.expiresAt && Date.parse(trust.expiresAt) <= clockMs()) {
+            trust = { enabledAt: null, expiresAt: null, forever: false };
+        }
+        if (trust.forever) {
+            return { enabled: true, enabledAt: trust.enabledAt, expiresAt: null, forever: true };
+        }
+        return trust.expiresAt
+            ? { enabled: true, enabledAt: trust.enabledAt, expiresAt: trust.expiresAt, forever: false }
+            : { enabled: false, enabledAt: null, expiresAt: null, forever: false };
+    }
+
+    function setTrust(enabled, forever = false) {
         if (enabled) {
             const start = clockMs();
-            trust = {
-                enabledAt: clockIso(start),
-                expiresAt: clockIso(start + DESK_TRUST_DURATION_MS),
-            };
+            trust = forever
+                ? { enabledAt: clockIso(start), expiresAt: null, forever: true }
+                : {
+                    enabledAt: clockIso(start),
+                    expiresAt: clockIso(start + DESK_TRUST_DURATION_MS),
+                    forever: false,
+                };
         } else {
-            trust = { enabledAt: null, expiresAt: null };
+            trust = { enabledAt: null, expiresAt: null, forever: false };
         }
+        saveTrust();
         const state = trustState();
         publish("trust", { trust: state });
         return state;
@@ -876,6 +910,7 @@ export function createDeskRoutes({
         const target = resolveOpenTarget({
             target: body && typeof body.target === "string" ? body.target : body?.path,
             cwd,
+            trusted: trustState().enabled,
         });
         if (!target.ok) {
             // BLOCKED_TYPE / NEEDS_APPROVAL are policy refusals: the agent must
@@ -1277,7 +1312,11 @@ export function createDeskRoutes({
                 sendError(res, 400, "enabled must be a boolean", "INVALID_TRUST");
                 return true;
             }
-            sendJson(res, 200, { trust: setTrust(body.enabled) });
+            if (body.forever !== undefined && typeof body.forever !== "boolean") {
+                sendError(res, 400, "forever must be a boolean", "INVALID_TRUST");
+                return true;
+            }
+            sendJson(res, 200, { trust: setTrust(body.enabled, body.forever === true) });
             return true;
         }
 

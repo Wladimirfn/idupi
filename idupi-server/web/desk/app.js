@@ -29,6 +29,7 @@
   var connectionEl = document.getElementById("connection");
   var trustToggle = document.getElementById("trust-toggle");
   var trustUntil = document.getElementById("trust-until");
+  var trustForever = document.getElementById("trust-forever");
   var logoutButton = document.getElementById("logout");
   var notificationsEl = document.getElementById("notifications");
   var notificationsEmpty = document.getElementById("notifications-empty");
@@ -103,6 +104,10 @@
   function trustLabel() {
     if (!trust.enabled) {
       trustUntil.textContent = "";
+      return;
+    }
+    if (trust.forever) {
+      trustUntil.textContent = "hasta que lo apagues";
       return;
     }
     var date = new Date(trust.expiresAt || "");
@@ -343,6 +348,7 @@
 
   function renderTrust() {
     trustToggle.checked = trust.enabled === true;
+    if (trust.enabled) trustForever.checked = trust.forever === true;
     trustLabel();
   }
 
@@ -850,7 +856,7 @@
       var res = await api("/api/v1/desk/trust", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: wanted })
+        body: JSON.stringify({ enabled: wanted, forever: trustForever.checked })
       });
       if (res.status !== 200) {
         showNotice("No se pudo cambiar el modo confianza.", "error");
@@ -860,9 +866,11 @@
       var body = await res.json();
       trust = body.trust || { enabled: wanted, expiresAt: null };
       renderTrust();
-      showNotice(trust.enabled
-        ? "Modo confianza activo por 2 horas: los comandos se ejecutan sin pedir permiso."
-        : "Modo confianza desactivado.");
+      showNotice(!trust.enabled
+        ? "Modo confianza desactivado."
+        : trust.forever
+          ? "Modo confianza activo hasta que lo apagues: el agente ejecuta comandos y abre programas sin pedir permiso."
+          : "Modo confianza activo por 2 horas: el agente ejecuta comandos y abre programas sin pedir permiso.");
     } catch (err) {
       if (String(err.message) !== "unauthorized") showNotice("No se pudo cambiar el modo confianza.", "error");
       renderTrust();
@@ -961,6 +969,10 @@
     }
   });
 
+  trustForever.addEventListener("change", function () {
+    // Switching the duration while trust is on re-applies it.
+    if (trustToggle.checked) toggleTrust();
+  });
   trustToggle.addEventListener("change", function () {
     void toggleTrust();
   });
