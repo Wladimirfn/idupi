@@ -93,6 +93,16 @@ const MAX_RELATED_ITEMS = 5;
 const MAX_VIP_CONTEXT_ITEMS = 20;
 const MAX_VIP_CONTEXT_CHARS = 80;
 
+/** B5: bounded VIP names (classifier context only, never message text). */
+function sanitizeVipContext(value) {
+    if (!Array.isArray(value)) return [];
+    return value
+        .filter((entry) => typeof entry === "string")
+        .map((entry) => singleLine(entry, MAX_VIP_CONTEXT_CHARS))
+        .filter((entry) => entry.length > 0)
+        .slice(0, MAX_VIP_CONTEXT_ITEMS);
+}
+
 const BIDI_MARKS = /[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 const SPECIAL_SPACES = /[\u00A0\u2007\u202F]/g;
 const TRAILING_COUNT_PATTERN =
@@ -380,6 +390,9 @@ export function createInboxStore({
                 // decode as not-group / no pointer.
                 isGroup: candidate.isGroup === true,
                 supersededBy: singleLine(candidate.supersededBy, MAX_FIELD_CHARS) || null,
+                // B5: VIP names survive a restart so pending items keep their
+                // classifier context; older items decode as empty.
+                vipContext: sanitizeVipContext(candidate.vipContext),
                 event: sanitizeStoredEvent(candidate.event),
                 eventConflicts: sanitizeEventConflicts(candidate.eventConflicts),
                 error: candidate.error ? clip(candidate.error, MAX_ERROR_CHARS) : null,
@@ -481,13 +494,7 @@ export function createInboxStore({
         const digestOnly = input.digestOnly === true;
         // B5: bounded names of the owner's important people/apps, classifier
         // context only. Never message text; empty for older clients.
-        const vipContext = Array.isArray(input.vipContext)
-            ? input.vipContext
-                .filter((entry) => typeof entry === "string")
-                .map((entry) => singleLine(entry, MAX_VIP_CONTEXT_CHARS))
-                .filter((entry) => entry.length > 0)
-                .slice(0, MAX_VIP_CONTEXT_ITEMS)
-            : [];
+        const vipContext = sanitizeVipContext(input.vipContext);
         const normalizedConversation = normalizeConversationName(input.conversation) || String(input.conversation ?? "");
         const item = {
             id: `inb-${randomBytes(6).toString("hex")}`,
