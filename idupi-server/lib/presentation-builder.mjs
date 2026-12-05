@@ -53,7 +53,7 @@ function defaultRun(command, args, options) {
             if (error) {
                 const detail = String(stderr || "").trim();
                 rejectPromise(typedError(
-                    "BUILD_FAILED",
+                    error.code === "ENOENT" ? "ENOENT" : "BUILD_FAILED",
                     detail || error.message || "presentation build failed",
                 ));
                 return;
@@ -95,6 +95,13 @@ export function createPresentationBuilder({
                 throw typedError(
                     "PYTHON_MISSING",
                     "python was not found; install Python 3 with python-pptx",
+                );
+            }
+            const detail = String(err && err.message ? err.message : "");
+            if (/module named ['"]?pptx|python-pptx/i.test(detail)) {
+                throw typedError(
+                    "PYTHON_MISSING",
+                    "python-pptx is not installed; run: python -m pip install --user -r idupi-server/scripts/requirements-presentations.txt",
                 );
             }
             throw err;

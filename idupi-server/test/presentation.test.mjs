@@ -188,6 +188,33 @@ test("the builder refuses an unknown template and lists what exists", async (t) 
     );
 });
 
+test("a missing python-pptx is reported as the documented requirement", async (t) => {
+    const dir = await makeTempDir(t, "idupi-presentation-");
+    const image = join(dir, "foto.png");
+    await writeFile(image, PNG_1x1);
+    const builder = createPresentationBuilder({
+        templatesDir: join(dir, "templates"),
+        run: async () => {
+            throw new Error("error:No module named 'pptx'");
+        },
+        log: silentLog,
+    });
+
+    await assert.rejects(
+        () => builder.build({
+            template: "idupi",
+            title: "T",
+            images: [image],
+            outPath: join(dir, "x.pptx"),
+        }),
+        (err) => {
+            assert.equal(err.code, "PYTHON_MISSING");
+            assert.match(err.message, /pip install/);
+            return true;
+        },
+    );
+});
+
 // --- route and delivery ----------------------------------------------------
 
 test("POST /api/v1/desk/presentations builds the deck and registers the delivery", async (t) => {
