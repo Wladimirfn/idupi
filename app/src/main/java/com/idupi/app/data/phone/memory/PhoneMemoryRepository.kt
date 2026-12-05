@@ -23,6 +23,10 @@ class PhoneMemoryRepository(
     private val storageFile: File,
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString().replace("-", "").take(12) },
+    /** R10c: current vehicle summary; null/blank means the prompt gets none. */
+    private val vehicleContextProvider: () -> String? = {
+        com.idupi.app.data.vehicle.VehicleAgentContextProvider.currentOrNull()
+    },
 ) {
     private val lock = Any()
     private val json = Json {
@@ -193,6 +197,10 @@ class PhoneMemoryRepository(
             compactedSummary = current.conversation.compactedSummary,
             recentTurns = current.conversation.turns.takeLast(PhoneMemoryPolicy.KEEP_RECENT_TURNS),
             relevantMemoriesText = PhoneMemoryPolicy.formatMemoriesForPrompt(relevant),
+            vehicleContext = runCatching { vehicleContextProvider() }
+                .getOrNull()
+                ?.trim()
+                .orEmpty(),
         )
     }
 

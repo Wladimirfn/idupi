@@ -68,6 +68,11 @@ data class InboxSettings(
     val androidAutoAlertsEnabled: Boolean = true,
     /** Phase 3: show a quick "IDUPI Asistente" voice-reply card on Android Auto when connecting. */
     val androidAutoAssistantCardEnabled: Boolean = true,
+    /**
+     * R10d: audible notifications use IDUPI's water-drop sound. Missing value
+     * means ON; the silent channel twin is used while it is off.
+     */
+    val waterDropNotificationsEnabled: Boolean = true,
 ) {
 
     companion object {

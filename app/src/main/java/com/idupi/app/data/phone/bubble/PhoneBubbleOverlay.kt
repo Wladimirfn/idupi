@@ -4888,7 +4888,7 @@ class PhoneBubbleOverlay(
                         } else {
                             memCtx?.compactedSummary?.ifBlank { null }
                         },
-                        memoryContext = memCtx?.relevantMemoriesText?.ifBlank { null },
+                        memoryContext = memCtx?.agentContextText?.ifBlank { null },
                         allowDeviceActions = allowDeviceActions,
                     ) ?: return@BubbleChatController null
                     currentCoroutineContext().ensureActive()

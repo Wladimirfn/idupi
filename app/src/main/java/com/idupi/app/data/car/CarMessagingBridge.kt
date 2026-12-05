@@ -1,7 +1,6 @@
 package com.idupi.app.data.car
 
 import android.Manifest
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -15,6 +14,7 @@ import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.idupi.app.R
+import com.idupi.app.data.notification.IduPiWaterDropSound
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
@@ -55,18 +55,14 @@ object CarMessagingBridge {
     private val activeIds: MutableSet<Int> = Collections.newSetFromMap(ConcurrentHashMap())
 
     fun ensureChannel(context: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "IDUPI en Android Auto",
-            NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-            description = "Avisos y respuestas por voz de IDUPI mientras conduces con Android Auto."
-            setShowBadge(false)
-        }
-        manager.createNotificationChannel(channel)
+        IduPiWaterDropSound.ensureChannels(
+            context = context,
+            baseId = CHANNEL_ID,
+            name = "IDUPI en Android Auto",
+            importance = NotificationManager.IMPORTANCE_HIGH,
+            description = "Avisos y respuestas por voz de IDUPI mientras conduces con Android Auto.",
+            showBadge = false,
+        )
     }
 
     /**
@@ -213,7 +209,7 @@ object CarMessagingBridge {
             runCatching {
                 val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
                 nm.activeNotifications
-                    .filter { it.notification.channelId == CHANNEL_ID }
+                    .filter { IduPiWaterDropSound.isManagedChannel(CHANNEL_ID, it.notification.channelId) }
                     .forEach { nm.cancel(it.tag, it.id) }
             }
         }
@@ -231,7 +227,7 @@ object CarMessagingBridge {
         canReply: Boolean,
         style: NotificationCompat.MessagingStyle,
         alertUser: Boolean,
-    ) = NotificationCompat.Builder(context, CHANNEL_ID)
+    ) = NotificationCompat.Builder(context, IduPiWaterDropSound.channelId(CHANNEL_ID))
         .setSmallIcon(R.drawable.idupi_mark)
         .setStyle(style)
         .setCategory(NotificationCompat.CATEGORY_MESSAGE)

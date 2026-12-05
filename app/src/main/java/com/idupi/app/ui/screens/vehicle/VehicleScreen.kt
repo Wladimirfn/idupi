@@ -465,6 +465,7 @@ fun VehicleScreen(
                     },
                     onToggleSpeakHigh = viewModel::setSpeakHighAlerts,
                     onToggleDoubleTap = viewModel::setSteeringDoubleTap,
+                    onToggleWaterDropSound = viewModel::setWaterDropSound,
                     webAccountConnected = webAccountConnected,
                     onConnectWebAccount = {
                         webAccountLauncher.launch(

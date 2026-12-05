@@ -1,7 +1,6 @@
 package com.idupi.app.data.notification
 
 import android.Manifest
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -49,7 +48,10 @@ class DeliveryNotifications(private val context: Context) {
 
     fun show(delivery: DeliveryInfo) {
         if (!canPost()) return
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(
+            context,
+            IduPiWaterDropSound.channelId(CHANNEL_ID),
+        )
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("Llegó algo nuevo")
             .setContentText(delivery.name)
@@ -77,7 +79,10 @@ class DeliveryNotifications(private val context: Context) {
             chooser,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(
+            context,
+            IduPiWaterDropSound.channelId(CHANNEL_ID),
+        )
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("Listo: ${delivery.name}")
             .setContentText("Toca para abrir")
@@ -91,7 +96,10 @@ class DeliveryNotifications(private val context: Context) {
     /** The save from the notice failed; tapping still opens the list. */
     fun showSaveFailed(delivery: DeliveryInfo, message: String) {
         if (!canPost()) return
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(
+            context,
+            IduPiWaterDropSound.channelId(CHANNEL_ID),
+        )
             .setSmallIcon(android.R.drawable.stat_notify_error)
             .setContentTitle("No se pudo guardar")
             .setContentText(delivery.name)
@@ -145,14 +153,13 @@ class DeliveryNotifications(private val context: Context) {
     }
 
     private fun createChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            CHANNEL_NAME,
-            NotificationManager.IMPORTANCE_DEFAULT
-        ).apply {
-            description = "Archivos enviados desde la PC con idupi-push"
-        }
-        notificationManager.createNotificationChannel(channel)
+        IduPiWaterDropSound.ensureChannels(
+            context = context,
+            baseId = CHANNEL_ID,
+            name = CHANNEL_NAME,
+            importance = NotificationManager.IMPORTANCE_DEFAULT,
+            description = "Archivos enviados desde la PC con idupi-push",
+        )
     }
 
     companion object {

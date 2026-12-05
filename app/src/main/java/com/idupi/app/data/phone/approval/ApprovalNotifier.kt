@@ -1,6 +1,5 @@
 package com.idupi.app.data.phone.approval
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -9,6 +8,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.idupi.app.MainActivity
+import com.idupi.app.data.notification.IduPiWaterDropSound
 import com.idupi.app.domain.model.PhoneApproval
 import kotlinx.serialization.json.Json
 
@@ -31,7 +31,10 @@ class ApprovalNotifier(private val context: Context) {
         createChannel()
         val description = ApprovalNotificationText.describe(approval, appLabels)
         val payload = json.encodeToString(PhoneApproval.serializer(), approval)
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(
+            context,
+            IduPiWaterDropSound.channelId(CHANNEL_ID),
+        )
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
             .setContentTitle(ApprovalNotificationText.TITLE)
             .setContentText(description)
@@ -48,7 +51,10 @@ class ApprovalNotifier(private val context: Context) {
     /** The decision raced with expiry or another decision: no action left. */
     fun markNoLongerValid(approval: PhoneApproval) {
         createChannel()
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(
+            context,
+            IduPiWaterDropSound.channelId(CHANNEL_ID),
+        )
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
             .setContentTitle(ApprovalNotificationText.TITLE)
             .setContentText(NO_LONGER_VALID)
@@ -115,17 +121,12 @@ class ApprovalNotifier(private val context: Context) {
     }
 
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager =
-            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                CHANNEL_NAME,
-                NotificationManager.IMPORTANCE_HIGH,
-            ).apply {
-                description = "Acciones riesgosas que esperan tu aprobación"
-            }
+        IduPiWaterDropSound.ensureChannels(
+            context = context,
+            baseId = CHANNEL_ID,
+            name = CHANNEL_NAME,
+            importance = NotificationManager.IMPORTANCE_HIGH,
+            description = "Acciones riesgosas que esperan tu aprobación",
         )
     }
 

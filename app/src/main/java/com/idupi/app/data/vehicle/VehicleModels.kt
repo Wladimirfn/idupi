@@ -163,6 +163,8 @@ data class IduCarConfig(
     val steeringVoiceKeyLabel: String? = null,
     val autoNotifyOnCarBluetooth: Boolean = true,
     val speakHighAlertsAutomatically: Boolean = true,
+    /** R10d: play the water drop before IDUCar speaks an alert. Default ON. */
+    val waterDropSoundEnabled: Boolean = true,
     val enableSteeringDoubleTap: Boolean = true,
     val themeMode: IduCarThemeMode = IduCarThemeMode.AUTO,
     /** Owner-added web apps for the projected Apps hub. */

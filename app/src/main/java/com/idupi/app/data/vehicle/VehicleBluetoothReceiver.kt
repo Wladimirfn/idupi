@@ -1,7 +1,6 @@
 package com.idupi.app.data.vehicle
 
 import android.Manifest
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.bluetooth.BluetoothDevice
@@ -14,6 +13,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.idupi.app.R
+import com.idupi.app.data.notification.IduPiWaterDropSound
 import com.idupi.app.ui.iducar.IduCarActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,18 +67,13 @@ class VehicleBluetoothReceiver : BroadcastReceiver() {
         ) {
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            manager.getNotificationChannel(CHANNEL_ID) == null
-        ) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "IDUCar · Conexión de vehículo",
-                NotificationManager.IMPORTANCE_HIGH,
-            ).apply {
-                description = "Ofrece abrir IDUCar al conectar el Bluetooth de tu vehículo."
-            }
-            manager.createNotificationChannel(channel)
-        }
+        IduPiWaterDropSound.ensureChannels(
+            context = context,
+            baseId = CHANNEL_ID,
+            name = "IDUCar · Conexión de vehículo",
+            importance = NotificationManager.IMPORTANCE_HIGH,
+            description = "Ofrece abrir IDUCar al conectar el Bluetooth de tu vehículo.",
+        )
         val launchIntent = Intent(context, IduCarActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
@@ -88,7 +83,10 @@ class VehicleBluetoothReceiver : BroadcastReceiver() {
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(
+            context,
+            IduPiWaterDropSound.channelId(CHANNEL_ID),
+        )
             .setSmallIcon(R.drawable.idupi_mark)
             .setContentTitle("Conectado a ${vehicle.displayTitle}")
             .setContentText("Toca para abrir IDUCar en modo manejo.")

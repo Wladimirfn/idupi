@@ -1,6 +1,5 @@
 package com.idupi.app.data.notification
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -26,14 +25,13 @@ class SupervisorNotificationManager(private val context: Context) {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val importance = NotificationManager.IMPORTANCE_HIGH
-            val channel = NotificationChannel(CHANNEL_ID, CHANNEL_NAME, importance).apply {
-                description = "Alertas en tiempo real de la app IDUPI"
-                enableVibration(true)
-            }
-            notificationManager.createNotificationChannel(channel)
-        }
+        IduPiWaterDropSound.ensureChannels(
+            context = context,
+            baseId = CHANNEL_ID,
+            name = CHANNEL_NAME,
+            importance = NotificationManager.IMPORTANCE_HIGH,
+            description = "Alertas en tiempo real de la app IDUPI",
+        )
     }
 
     fun showNotification(alert: SupervisorAlert) {
@@ -56,7 +54,10 @@ class SupervisorNotificationManager(private val context: Context) {
             AlertSeverity.INFO -> NotificationCompat.PRIORITY_DEFAULT
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(
+            context,
+            IduPiWaterDropSound.channelId(CHANNEL_ID),
+        )
             .setSmallIcon(iconRes)
             .setContentTitle("🛡️ Idu-pi: ${alert.title}")
             .setContentText(alert.description)

@@ -271,6 +271,11 @@ class VehicleGarageRepository(context: Context) {
         config.copy(obdEnabled = enabled)
     }
 
+    /** R10d: the IDUCar water-drop sound switch; default ON. */
+    suspend fun setWaterDropSoundEnabled(enabled: Boolean) = updateIduCarConfig { config ->
+        config.copy(waterDropSoundEnabled = enabled)
+    }
+
     /** Normalizes the MAC casing; blank clears the selection. */
     suspend fun setObdDeviceAddress(address: String?) = updateIduCarConfig { config ->
         config.copy(

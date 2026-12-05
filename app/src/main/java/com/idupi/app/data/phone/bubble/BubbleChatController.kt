@@ -253,7 +253,7 @@ class BubbleChatController(
                     text = text,
                     conversationId = expectedConvId,
                     compactedSummary = memCtx?.compactedSummary?.ifBlank { null },
-                    memoryContext = memCtx?.relevantMemoriesText?.ifBlank { null },
+                    memoryContext = memCtx?.agentContextText?.ifBlank { null },
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled

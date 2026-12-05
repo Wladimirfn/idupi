@@ -172,6 +172,11 @@ class VehicleViewModel(
         }
     }
 
+    /** R10d: the IDUCar alert chime switch. */
+    fun setWaterDropSound(enabled: Boolean) {
+        viewModelScope.launch { repository.setWaterDropSoundEnabled(enabled) }
+    }
+
     fun setObdEnabled(enabled: Boolean) {
         viewModelScope.launch { repository.setObdEnabled(enabled) }
     }
