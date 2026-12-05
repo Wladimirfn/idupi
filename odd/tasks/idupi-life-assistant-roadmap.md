@@ -280,6 +280,20 @@ feat/iducar-projection; no push without the owner's request.
   - [ ] G5f personal memory used across agents: relationships and habits
     ("mi mujer" → the right contact), learned from usage and confirmed once,
     shared by the phone bubble and the PC desk.
+- 2026-12-05 G5e merged (594ee82..b854bc3; resume/handoff routes, idle
+  notifier; live check matched idupi). Known issue for the bug pass: the
+  resume summary picks an old session summary and skips odd/tasks.
+- 2026-12-05 G5a merged (b5331f0..5b6b79f; computer use, panic Ctrl+Alt+Esc,
+  blocklist, risk cards, trust bypass). Server 1480 tests, 0 fail (a hang was
+  two concurrent suites on screen-stream; run suites with --test-timeout).
+- 2026-12-05 be3e48a desk agent gets the Engram MCP (`engram mcp
+  --tools=agent --project idupi`, allowed `mcp__engram`); live turn answered
+  from memory. Server restarted; desk shell running.
+- 2026-12-05 G4c merge with G5a in progress (work-3); owner rejected the desk
+  panel look → DESK-UI redesign dispatched to design-2
+  (IDU-20261205215420-design-2-9ydj): glassmorphism, water header, tabs
+  Chat/Avisos/Aprobaciones/Proyectos/Ajustes, transparent page for a
+  frameless rounded native window (work-3 next).
 
 ## Next step
 
