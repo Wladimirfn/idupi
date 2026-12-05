@@ -13,6 +13,9 @@ enum class ProjectTarget { PHONE, PC, BOTH }
  * [query] is the project fragment exactly as spoken (still un-folded), or null
  * when the owner asked for a project without naming one. [target] and [agent]
  * are optional refinements the owner may say in the same sentence.
+ * [explicit] is true when the sentence clearly asks for a project (it says
+ * "proyecto", names an agent or a target); a bare "sigamos con X" is not
+ * explicit and only opens a project when X matches a known project.
  */
 sealed interface ProjectIntent {
 
@@ -20,6 +23,7 @@ sealed interface ProjectIntent {
         val query: String? = null,
         val target: ProjectTarget? = null,
         val agent: String? = null,
+        val explicit: Boolean = true,
     ) : ProjectIntent
 
     data object None : ProjectIntent
@@ -80,6 +84,20 @@ object ProjectIntentParser {
         Regex("""^(?:quiero\s+)?avanzar\s+(?:en|con)\s+(.+)$"""),
     )
 
+    /** The first triggers carry the word "proyecto"; the rest are generic. */
+    private const val EXPLICIT_TRIGGER_COUNT = 7
+
+    /**
+     * Whether the bubble should open the project flow for [intent]. A generic
+     * phrasing ("sigamos con la receta", "trabajar en el informe") goes to the
+     * agent unless its fragment matches one of [knownProjects].
+     */
+    fun shouldOpen(intent: ProjectIntent.Open, knownProjects: List<Project>): Boolean {
+        if (intent.explicit) return true
+        val query = intent.query ?: return false
+        return ProjectNameMatcher.match(query, knownProjects) !is ProjectMatch.None
+    }
+
     /** True when [text] is one of the project-opening phrasings at all. */
     fun matches(raw: String): Boolean = parse(raw) is ProjectIntent.Open
 
@@ -99,12 +117,14 @@ object ProjectIntentParser {
         cleaned = normalizeSpaces(cleaned)
         if (cleaned.isEmpty()) return ProjectIntent.None
 
-        val trigger = TRIGGERS.firstNotNullOfOrNull { regex -> regex.matchEntire(cleaned) }
-            ?: return ProjectIntent.None
+        val index = TRIGGERS.indexOfFirst { regex -> regex.matchEntire(cleaned) != null }
+        if (index < 0) return ProjectIntent.None
+        val trigger = TRIGGERS[index].matchEntire(cleaned) ?: return ProjectIntent.None
         val project = trigger.groupValues.getOrNull(1).orEmpty().trim()
         val query = project.takeIf { it.isNotEmpty() && it !in GENERIC_WORDS }
+        val explicit = index < EXPLICIT_TRIGGER_COUNT || target != null || agent != null
 
-        return ProjectIntent.Open(query = query, target = target, agent = agent)
+        return ProjectIntent.Open(query = query, target = target, agent = agent, explicit = explicit)
     }
 
     /**

@@ -83,6 +83,18 @@ class BubbleProjectFlowTest {
     }
 
     @Test
+    fun `a generic phrasing that names no project goes to the agent`() = runTest {
+        val controller = controller()
+
+        controller.send("sigamos con la receta")
+        advanceUntilIdle()
+
+        assertNull(controller.state.value.projectPrompt)
+        assertEquals(listOf("sigamos con la receta"), fake.startedPhoneTurns)
+        assertNull(fake.lastCreatedPtyCwd)
+    }
+
+    @Test
     fun `tapping project agent and PC opens the terminal on the PC`() = runTest {
         val openedOnPhone = mutableListOf<String>()
         val remembered = mutableListOf<ProjectTarget>()

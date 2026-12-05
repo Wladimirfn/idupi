@@ -41,7 +41,7 @@ class ProjectIntentParserTest {
     @Test
     fun `extracts the project after sigamos con`() {
         assertEquals(
-            ProjectIntent.Open(query = "idupi", target = null, agent = null),
+            ProjectIntent.Open(query = "idupi", target = null, agent = null, explicit = false),
             ProjectIntentParser.parse("sigamos con idupi"),
         )
     }
@@ -147,5 +147,38 @@ class ProjectIntentParserTest {
             "a",
             (ProjectNameMatcher.match(null, listOf(projects.first())) as ProjectMatch.One).project.id,
         )
+    }
+
+    @Test
+    fun `generic phrasings only open a project when the name matches`() {
+        val projects = listOf(
+            Project("idupi", "IDUPI", "C:/idupi", isActive = true),
+            Project("optico", "Óptico", "C:/optico", isActive = false),
+        )
+        val receta = ProjectIntentParser.parse("sigamos con la receta") as ProjectIntent.Open
+        assertEquals(false, receta.explicit)
+        assertEquals(false, ProjectIntentParser.shouldOpen(receta, projects))
+        assertEquals(false, ProjectIntentParser.shouldOpen(receta, emptyList()))
+
+        val informe = ProjectIntentParser.parse("trabajar en el informe de ventas") as ProjectIntent.Open
+        assertEquals(false, ProjectIntentParser.shouldOpen(informe, projects))
+
+        val idupi = ProjectIntentParser.parse("sigamos con idupi") as ProjectIntent.Open
+        assertEquals(true, ProjectIntentParser.shouldOpen(idupi, projects))
+        assertEquals(false, ProjectIntentParser.shouldOpen(idupi, emptyList()))
+    }
+
+    @Test
+    fun `proyecto, an agent or a target make the phrasing explicit`() {
+        val explicitPhrases = listOf(
+            "abre el proyecto receta",
+            "quiero avanzar en un proyecto",
+            "trabajar en optico con claude",
+            "sigamos con optico en el pc",
+        )
+        for (phrase in explicitPhrases) {
+            val intent = ProjectIntentParser.parse(phrase) as ProjectIntent.Open
+            assertTrue(phrase, ProjectIntentParser.shouldOpen(intent, emptyList()))
+        }
     }
 }

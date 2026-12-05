@@ -255,16 +255,29 @@ class BubbleChatController(
         }
         // G2: deterministic intent before the agent. "Quiero avanzar en un
         // proyecto" never reaches the PC agent; it opens the pick list.
+        // A generic phrasing ("sigamos con X") only opens a project when X is
+        // one of the owner's projects; otherwise it goes to the agent below.
         val projectIntent = ProjectIntentParser.parse(text)
         if (projectIntent is ProjectIntent.Open) {
             turnJob = scope.launch {
                 memoryResetJob?.join()
                 yield()
                 if (turnEpoch.get() != epoch) return@launch
-                handleProjectIntent(projectIntent, epoch)
+                val known = if (projectIntent.explicit) knownProjects else projectsForGate()
+                if (turnEpoch.get() != epoch) return@launch
+                if (ProjectIntentParser.shouldOpen(projectIntent, known)) {
+                    handleProjectIntent(projectIntent, epoch)
+                } else {
+                    routeNonProject(text, epoch)
+                }
             }
             return
         }
+        routeNonProject(text, epoch)
+    }
+
+    /** Memory commands, the offline responder and the PC agent (everything but G2). */
+    private fun routeNonProject(text: String, epoch: Long) {
         val repo = memoryRepository
         val memoryCommand = if (repo != null) PhoneMemoryPolicy.matchMemoryCommand(text) else null
         if (repo != null && memoryCommand != null) {
@@ -778,9 +791,26 @@ class BubbleChatController(
      * Reads the projects and agents, then opens the guided flow. Project names
      * stay in the UI only; nothing here is logged.
      */
+    /** Project names last fetched, used to gate generic phrasings (G2). */
+    @Volatile
+    private var knownProjects: List<com.idupi.app.domain.model.Project> = emptyList()
+
+    /** Cached project list, fetched once when empty; empty on failure. */
+    private suspend fun projectsForGate(): List<com.idupi.app.domain.model.Project> {
+        if (knownProjects.isNotEmpty()) return knownProjects
+        return try {
+            clientSource.client.getProjects().also { knownProjects = it }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Unknown list: a generic phrasing goes to the agent.
+            emptyList()
+        }
+    }
+
     private suspend fun handleProjectIntent(intent: ProjectIntent.Open, epoch: Long) {
         val projects = try {
-            clientSource.client.getProjects()
+            clientSource.client.getProjects().also { knownProjects = it }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
