@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -26,10 +28,15 @@ func TestRenderBubbleSizeAndTransparency(t *testing.T) {
 			t.Errorf("corner %v alpha = %d, want 0", corner, a)
 		}
 	}
-	// The centre lands inside the water drop and must be opaque.
-	_, _, _, a := pixelAt(bgra, size, size/2, size/2)
-	if a != 255 {
-		t.Errorf("centre alpha = %d, want 255", a)
+	// The upper half sits above the wave crest: the glass is translucent there.
+	_, _, _, glassA := pixelAt(bgra, size, size/2, size/4)
+	if glassA == 0 || glassA == 255 {
+		t.Fatalf("glass alpha = %d, want translucent glass", glassA)
+	}
+	// Deep inside the water the body becomes denser.
+	_, _, _, waterA := pixelAt(bgra, size, size/2, size*3/4)
+	if waterA <= glassA {
+		t.Errorf("water alpha = %d, want more than the glass %d", waterA, glassA)
 	}
 }
 
@@ -37,7 +44,7 @@ func TestRenderBubbleRingIsIndigo(t *testing.T) {
 	const size = 100
 	bgra := renderBubble(size, bubbleOptions{})
 	// Walk into the circle from the left and find the first opaque pixel: it
-	// must be the indigo ring, not the dark fill.
+	// must be the indigo ring, not the translucent glass.
 	for x := 0; x < size/2; x++ {
 		r, g, b, a := pixelAt(bgra, size, x, size/2)
 		if a < 200 {
@@ -54,9 +61,10 @@ func TestRenderBubbleRingIsIndigo(t *testing.T) {
 func TestRenderBubbleBadge(t *testing.T) {
 	const size = 120
 	without := renderBubble(size, bubbleOptions{})
-	offset := float64(size) * 0.15 * 0.55
-	bx := int(float64(size)*0.775) - int(offset) // inside the badge, left of the digits
-	by := int(float64(size) * 0.225)
+	// Inside the badge, below-right of the digits and away from the dome light.
+	bxFrac, byFrac := 0.835, 0.285
+	bx := int(float64(size) * bxFrac)
+	by := int(float64(size) * byFrac)
 	r0, _, _, _ := pixelAt(without, size, bx, by)
 	with := renderBubble(size, bubbleOptions{Unread: 4})
 	r1, g1, _, _ := pixelAt(with, size, bx, by)
@@ -83,18 +91,96 @@ func TestRenderBubbleStatusDot(t *testing.T) {
 	}
 }
 
-func TestPremultiplyBGRA(t *testing.T) {
-	px := []byte{200, 100, 50, 128, 255, 255, 255, 0}
-	premultiplyBGRA(px)
+// ringSample returns the pixel at the middle of the ring band on the left.
+func ringSample(bgra []byte, size int) (r, g, b, a byte) {
+	radius := float64(size) * bubbleRadiusFactor
+	ringWidth := float64(size)*0.013 + 1
+	x := int(float64(size)/2 - (radius - ringWidth/2))
+	return pixelAt(bgra, size, x, size/2)
+}
+
+func TestRenderBubbleStateRingColours(t *testing.T) {
+	const size = 120
+	ready := renderBubble(size, bubbleOptions{State: bubbleReady})
+	working := renderBubble(size, bubbleOptions{State: bubbleWorking})
+	needsYou := renderBubble(size, bubbleOptions{State: bubbleNeedsYou})
+	unavailable := renderBubble(size, bubbleOptions{State: bubbleUnavailable})
+
+	rr, rg, rb, ra := ringSample(ready, size)
+	if ra < 200 || rb < 150 || rr > 160 || rg > 160 {
+		t.Errorf("ready ring = rgba(%d,%d,%d,%d), want indigo", rr, rg, rb, ra)
+	}
+	wr, wg, wb, _ := ringSample(working, size)
+	if wb < 150 || wr <= rr || wg <= rg {
+		t.Errorf("working ring = rgb(%d,%d,%d), want the lighter #818CF8", wr, wg, wb)
+	}
+	nr, ng, nb, _ := ringSample(needsYou, size)
+	if nr < 200 || ng < 120 || nb > 80 {
+		t.Errorf("needs-you ring = rgb(%d,%d,%d), want amber", nr, ng, nb)
+	}
+	_, _, _, ua := ringSample(unavailable, size)
+	if ua >= 200 {
+		t.Errorf("unavailable ring alpha = %d, want a muted ring", ua)
+	}
+}
+
+func TestRenderBubbleWaterLevelFollowsState(t *testing.T) {
+	const size = 120
+	ready := renderBubble(size, bubbleOptions{State: bubbleReady})
+	unavailable := renderBubble(size, bubbleOptions{State: bubbleUnavailable})
+	// y = 80 sits inside the ready water but above the drained surface.
+	_, _, _, readyA := pixelAt(ready, size, size/2, 80)
+	_, _, _, goneA := pixelAt(unavailable, size, size/2, 80)
+	if readyA <= goneA+20 {
+		t.Errorf("ready water alpha = %d, drained = %d: the drained orb should be emptier", readyA, goneA)
+	}
+}
+
+func TestRenderBubbleWorkingFillIsFuller(t *testing.T) {
+	const size = 120
+	ready := renderBubble(size, bubbleOptions{State: bubbleReady})
+	working := renderBubble(size, bubbleOptions{State: bubbleWorking})
+	// y = 43% is above the ready wave crest and below the working surface.
+	frac := 0.43
+	y := int(float64(size) * frac)
+	_, _, _, readyA := pixelAt(ready, size, size/2, y)
+	_, _, _, workingA := pixelAt(working, size, size/2, y)
+	if workingA <= readyA {
+		t.Errorf("working water alpha = %d, ready = %d: working should sit fuller", workingA, readyA)
+	}
+}
+
+func TestRenderBubbleTrustMark(t *testing.T) {
+	const size = 120
+	plain := renderBubble(size, bubbleOptions{})
+	trust := renderBubble(size, bubbleOptions{Trust: true})
+	// The bolt is centred at (0.30, 0.70) of the sprite.
+	x, y := int(float64(size)*0.30), int(float64(size)*0.70)
+	pr, pg, pb, _ := pixelAt(plain, size, x, y)
+	tr, tg, tb, _ := pixelAt(trust, size, x, y)
+	if tr < 190 || tg < 100 || tb > 90 {
+		t.Errorf("trust bolt = rgb(%d,%d,%d), want amber", tr, tg, tb)
+	}
+	if pr == tr && pg == tg && pb == tb {
+		t.Error("trust mark did not change the pixel")
+	}
+}
+
+func TestUnpremultiplyBGRA(t *testing.T) {
+	px := []byte{100, 50, 25, 128, 255, 255, 255, 0, 10, 20, 30, 255}
+	unpremultiplyBGRA(px)
+	// 100*255/128 = 199.2, 50*255/128 = 99.6, 25*255/128 = 49.8.
+	if px[0] != 199 || px[1] != 100 || px[2] != 50 {
+		t.Errorf("unpremultiplied = %v", px[:4])
+	}
 	if px[3] != 128 {
 		t.Errorf("alpha changed to %d", px[3])
 	}
-	// 200*128/255 = 100, 100*128/255 = 50, 50*128/255 = 25.
-	if px[0] != 100 || px[1] != 50 || px[2] != 25 {
-		t.Errorf("premultiplied = %v", px[:4])
+	if px[4] != 0 || px[5] != 0 || px[6] != 0 || px[7] != 0 {
+		t.Errorf("transparent pixel kept colour: %v", px[4:8])
 	}
-	if px[4] != 0 || px[5] != 0 || px[6] != 0 {
-		t.Errorf("transparent pixel gained colour: %v", px[4:8])
+	if px[8] != 10 || px[9] != 20 || px[10] != 30 || px[11] != 255 {
+		t.Errorf("opaque pixel changed: %v", px[8:12])
 	}
 }
 
@@ -118,9 +204,87 @@ func TestRenderIcon(t *testing.T) {
 	}
 }
 
-// TestRenderPreview writes the sprites as PNGs when IDUPI_SPRITE_PREVIEW points
-// at a directory. It is skipped otherwise, so a normal run never touches disk
-// outside t.TempDir.
+func TestBreathIndexBounds(t *testing.T) {
+	if got := breathIndex(breathMin); got != 0 {
+		t.Errorf("breathIndex(min) = %d", got)
+	}
+	if got := breathIndex(1); got != breathSteps-1 {
+		t.Errorf("breathIndex(1) = %d", got)
+	}
+	if got := breathIndex(2); got != breathSteps-1 {
+		t.Errorf("breathIndex(2) = %d", got)
+	}
+	if got := breathIndex(0); got != 0 {
+		t.Errorf("breathIndex(0) = %d", got)
+	}
+	for i := 0; i < breathSteps; i++ {
+		if scaled := breathScaleAt(i); breathIndex(scaled) != i {
+			t.Errorf("breath round-trip at %d: scale %v -> %d", i, scaled, breathIndex(scaled))
+		}
+	}
+}
+
+func TestFillTargetForState(t *testing.T) {
+	cases := map[bubbleState]float64{
+		bubbleReady:       liquidCalmFill,
+		bubbleWorking:     liquidActiveFill + 0.03,
+		bubbleNeedsYou:    liquidActiveFill,
+		bubbleUnavailable: liquidDrainedFill,
+	}
+	for state, want := range cases {
+		if got := fillTargetForState(state); !near(got, want, liquidEpsilon) {
+			t.Errorf("fillTargetForState(%d) = %v, want %v", state, got, want)
+		}
+	}
+}
+
+func BenchmarkRenderFrame(b *testing.B) {
+	const size = 150 // 120 logical px at 125% scaling
+	r := newBubbleRenderer(size, bubbleOptions{State: bubbleWorking, Shadow: true})
+	dst := make([]byte, size*size*4)
+	snap := liquidSnapshot{
+		PrimaryPhase:   1.2,
+		SecondaryPhase: 3.1,
+		AmbientPhase:   2.0,
+		FillLevel:      liquidActiveFill + 0.03,
+		TiltRadians:    0.05,
+		RippleEnergy:   0.35,
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r.renderIntoPremultiplied(dst, snap, 1)
+	}
+}
+
+func BenchmarkRenderFrameIdle(b *testing.B) {
+	const size = 150
+	r := newBubbleRenderer(size, bubbleOptions{State: bubbleReady, Shadow: true})
+	dst := make([]byte, size*size*4)
+	snap := liquidSnapshot{
+		SecondaryPhase: 1.9,
+		AmbientPhase:   0.6,
+		FillLevel:      liquidCalmFill,
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r.renderIntoPremultiplied(dst, snap, 1)
+	}
+}
+
+func BenchmarkBuildBase(b *testing.B) {
+	r := newBubbleRenderer(150, bubbleOptions{State: bubbleReady, Shadow: true, Status: serverOffline, Unread: 6})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r.buildBase(1)
+	}
+}
+
+// TestRenderPreview writes the sprite frames as PNGs when IDUPI_SPRITE_PREVIEW
+// points at a directory. It is skipped otherwise, so a normal run never touches
+// disk outside t.TempDir. Three frames per state show the liquid moving.
 func TestRenderPreview(t *testing.T) {
 	dir := os.Getenv("IDUPI_SPRITE_PREVIEW")
 	if dir == "" {
@@ -129,18 +293,36 @@ func TestRenderPreview(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	states := map[string]bubbleOptions{
-		"bubble.png":           {Shadow: true},
-		"bubble-hover.png":     {Shadow: true, Hover: true},
-		"bubble-unread.png":    {Shadow: true, Unread: 7},
-		"bubble-offline.png":   {Shadow: true, Status: serverOffline},
-		"bubble-uploading.png": {Shadow: true, Flash: flashUploading},
+	const size = 240
+	specs := []struct {
+		name  string
+		opts  bubbleOptions
+		panel bool
+	}{
+		{"ready", bubbleOptions{State: bubbleReady, Shadow: true}, false},
+		{"ready-hover", bubbleOptions{State: bubbleReady, Shadow: true, Hover: true}, false},
+		{"working", bubbleOptions{State: bubbleWorking, Shadow: true}, false},
+		{"needs-you", bubbleOptions{State: bubbleNeedsYou, Shadow: true, Unread: 3}, false},
+		{"unavailable", bubbleOptions{State: bubbleUnavailable, Shadow: true, Status: serverOffline}, false},
+		{"trust", bubbleOptions{State: bubbleReady, Shadow: true, Trust: true}, false},
+		{"panel-open", bubbleOptions{State: bubbleReady, Shadow: true}, true},
 	}
-	for name, opts := range states {
-		const size = 240
-		writePNG(t, dir+"/"+name, size, renderBubble(size, opts))
+	for _, spec := range specs {
+		r := newBubbleRenderer(size, spec.opts)
+		target := fillTargetForState(spec.opts.State)
+		if spec.panel {
+			target = liquidDrainedFill
+		}
+		physics := newLiquidPhysics(target)
+		for frame := 1; frame <= 3; frame++ {
+			if frame > 1 {
+				physics.step(0.35, calmFactorFor(spec.opts, spec.panel))
+			}
+			path := filepath.Join(dir, fmt.Sprintf("bubble-%s-%d.png", spec.name, frame))
+			writePNG(t, path, size, r.renderFrame(physics.snapshot(), 1))
+		}
 	}
-	writePNG(t, dir+"/icon.png", 64, renderIcon(64))
+	writePNG(t, filepath.Join(dir, "icon.png"), 64, renderIcon(64))
 }
 
 func writePNG(t *testing.T, path string, size int, bgra []byte) {

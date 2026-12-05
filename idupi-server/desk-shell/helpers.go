@@ -17,7 +17,7 @@ func errKind(err error) string {
 		return "sin error"
 	}
 	msg := err.Error()
-	for _, prefix := range []string{"desk stream:", "attachments:"} {
+	for _, prefix := range []string{"desk stream:", "attachments:", "desk signals:"} {
 		if strings.HasPrefix(msg, prefix) {
 			return msg
 		}

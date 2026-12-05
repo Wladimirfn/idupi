@@ -38,13 +38,22 @@ type app struct {
 	panel *panel
 	tray  trayIcon
 
-	uiMu     sync.Mutex
-	unread   int
-	status   serverState
-	hover    bool
-	flash    bubbleFlash
-	flashGen int
-	flashEnd time.Time
+	uiMu      sync.Mutex
+	unread    int
+	status    serverState
+	hover     bool
+	flash     bubbleFlash
+	flashGen  int
+	flashEnd  time.Time
+	working   bool
+	approvals map[string]struct{}
+	trust     bool
+
+	// sprite is the liquid animator; nil until the bubble window exists. It is
+	// swapped atomically because the stream goroutine pokes it from a command
+	// callback while the window thread uploads frames.
+	sprite    atomic.Pointer[bubbleAnimator]
+	uploadBuf []byte
 
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -167,6 +176,8 @@ func (a *app) reflowAfterDisplayChange() {
 	a.stateMu.Lock()
 	a.state.Bubble = r
 	a.stateMu.Unlock()
+	// The sprite size follows the DPI; rebuild the cached layers for it.
+	a.startBubbleAnimator()
 	a.requestRedraw()
 	if a.panel != nil {
 		a.panel.reflow()
@@ -238,6 +249,128 @@ func (a *app) setHover(v bool) {
 	}
 }
 
+// --- desk signals (turns, approvals, trust) --------------------------------
+
+// applyDeskSignal folds one stream frame into the bubble's liquid state. Only
+// kinds, ids and counts are logged; the payload's text never leaves the stream.
+func (a *app) applyDeskSignal(sig deskSignal) {
+	newApproval := false
+	changed := false
+	a.uiMu.Lock()
+	switch sig.Kind {
+	case deskSignalTurn:
+		if a.working != sig.Working {
+			a.working = sig.Working
+			changed = true
+		}
+	case deskSignalApprovalPending:
+		if a.approvals == nil {
+			a.approvals = make(map[string]struct{})
+		}
+		if _, ok := a.approvals[sig.ApprovalID]; !ok {
+			a.approvals[sig.ApprovalID] = struct{}{}
+			changed = true
+			newApproval = true
+		}
+	case deskSignalApprovalResolved:
+		if _, ok := a.approvals[sig.ApprovalID]; ok {
+			delete(a.approvals, sig.ApprovalID)
+			changed = true
+		}
+	case deskSignalTrust:
+		if a.trust != sig.TrustEnabled {
+			a.trust = sig.TrustEnabled
+			changed = true
+		}
+	}
+	pending := len(a.approvals)
+	a.uiMu.Unlock()
+	if !changed {
+		return
+	}
+	switch sig.Kind {
+	case deskSignalTurn:
+		if sig.Working {
+			a.logf("desk: turno en curso")
+		} else {
+			a.logf("desk: turno terminado")
+		}
+	case deskSignalApprovalPending, deskSignalApprovalResolved:
+		a.logf("desk: aprobaciones pendientes %d", pending)
+	case deskSignalTrust:
+		a.logTrust(sig.TrustEnabled)
+	}
+	if newApproval {
+		if sprite := a.sprite.Load(); sprite != nil {
+			sprite.splash(0.7)
+		}
+	}
+	a.requestRedraw()
+}
+
+func (a *app) logTrust(enabled bool) {
+	if enabled {
+		a.logf("desk: confianza activada")
+	} else {
+		a.logf("desk: confianza desactivada")
+	}
+}
+
+// setPendingApprovals replaces the pending set with the server's authoritative
+// list after a (re)connect.
+func (a *app) setPendingApprovals(ids []string) {
+	next := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		next[id] = struct{}{}
+	}
+	a.uiMu.Lock()
+	newApproval := false
+	for id := range next {
+		if _, ok := a.approvals[id]; !ok {
+			newApproval = true
+		}
+	}
+	a.approvals = next
+	pending := len(next)
+	a.uiMu.Unlock()
+	if newApproval {
+		a.logf("desk: aprobaciones pendientes %d", pending)
+		if sprite := a.sprite.Load(); sprite != nil {
+			sprite.splash(0.7)
+		}
+	}
+	a.requestRedraw()
+}
+
+func (a *app) setTrust(enabled bool) {
+	a.uiMu.Lock()
+	changed := a.trust != enabled
+	a.trust = enabled
+	a.uiMu.Unlock()
+	if changed {
+		a.logTrust(enabled)
+		a.requestRedraw()
+	}
+}
+
+// syncDeskSignals re-reads the two small endpoints after the stream connects,
+// so a shell restart starts with the real approval and trust state.
+func (a *app) syncDeskSignals() {
+	client := newDeskSignalClient(a.cfg.BaseURL, a.token)
+	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+	defer cancel()
+	if ids, err := client.pendingApprovalIDs(ctx); err != nil {
+		a.logf("desk: no se pudieron leer las aprobaciones (%v)", errKind(err))
+	} else {
+		a.setPendingApprovals(ids)
+	}
+	if trust, err := client.trustEnabled(ctx); err != nil {
+		a.logf("desk: no se pudo leer el modo confianza (%v)", errKind(err))
+	} else {
+		a.setTrust(trust)
+	}
+}
+
 func (a *app) startFlash(f bubbleFlash, d time.Duration) {
 	a.uiMu.Lock()
 	a.flash = f
@@ -273,39 +406,108 @@ func (a *app) clearFlash(gen int) {
 	a.requestRedraw()
 }
 
-func (a *app) currentBubbleOptions() bubbleOptions {
-	a.uiMu.Lock()
-	defer a.uiMu.Unlock()
+// bubbleOptionsLocked builds the sprite options; the caller holds uiMu.
+func (a *app) bubbleOptionsLocked() bubbleOptions {
 	flash := a.flash
 	if !a.flashEnd.IsZero() && time.Now().After(a.flashEnd) {
 		flash = flashNone
 	}
+	state := bubbleReady
+	switch a.status {
+	case serverOffline, serverUnauthorized:
+		state = bubbleUnavailable
+	case serverOnline:
+		if len(a.approvals) > 0 {
+			state = bubbleNeedsYou
+		} else if a.working {
+			state = bubbleWorking
+		}
+	}
+	// A waiting approval is itself a badge: the owner must see it even when no
+	// separate notification arrived.
+	badge := a.unread
+	if state == bubbleNeedsYou && badge < 1 {
+		badge = 1
+	}
 	return bubbleOptions{
 		Hover:  a.hover,
-		Unread: a.unread,
+		Unread: badge,
 		Status: a.status,
 		Flash:  flash,
 		Shadow: true,
+		State:  state,
+		Trust:  a.trust,
 	}
 }
 
+// bubbleFrameStateNow is read by the animation goroutine every tick. The panel
+// pointer is set once at startup (see run), before the animator exists.
+func (a *app) bubbleFrameStateNow() bubbleFrameState {
+	a.uiMu.Lock()
+	opts := a.bubbleOptionsLocked()
+	a.uiMu.Unlock()
+	p := a.panel
+	return bubbleFrameState{opts: opts, panelOpen: p != nil && p.visibleNow()}
+}
+
 func (a *app) requestRedraw() {
+	if sprite := a.sprite.Load(); sprite != nil {
+		sprite.wake()
+	}
+	a.postBubbleRedraw()
+}
+
+// postBubbleRedraw asks the window thread to upload the newest frame. The
+// animator calls it after publishing, without waking itself again.
+func (a *app) postBubbleRedraw() {
 	if a.bubbleHWND != 0 {
 		procPostMessageW.Call(a.bubbleHWND, msgRedraw, 0, 0)
 	}
 }
 
-// drawBubble must run on the thread that created the bubble window.
+// drawBubble must run on the thread that created the bubble window. It copies
+// the newest frame out of the animator before premultiplying it, so a second
+// redraw of the same frame can never premultiply it twice.
 func (a *app) drawBubble() {
-	if a.bubbleHWND == 0 {
+	sprite := a.sprite.Load()
+	if sprite == nil || a.bubbleHWND == 0 {
 		return
 	}
-	size := int(a.bubbleSize)
-	if size < 8 {
-		return
+	sprite.withReadyFrame(func(frame []byte) {
+		if cap(a.uploadBuf) < len(frame) {
+			a.uploadBuf = make([]byte, len(frame))
+		}
+		a.uploadBuf = a.uploadBuf[:len(frame)]
+		copy(a.uploadBuf, frame)
+		a.uploadBubble(a.uploadBuf)
+	})
+}
+
+// startBubbleAnimator (re)builds the frame driver for the current DPI size.
+func (a *app) startBubbleAnimator() {
+	a.stopBubbleAnimator()
+	animator := newBubbleAnimator(int(a.bubbleSize),
+		a.postBubbleRedraw,
+		func() bool {
+			return !a.quitting.Load() && a.bubbleHWND != 0 && isWindowVisible(a.bubbleHWND)
+		},
+		a.bubbleFrameStateNow,
+	)
+	a.sprite.Store(animator)
+	animator.start()
+}
+
+func (a *app) stopBubbleAnimator() {
+	if animator := a.sprite.Swap(nil); animator != nil {
+		animator.stopAnimator()
 	}
-	bgra := renderBubble(size, a.currentBubbleOptions())
-	a.uploadBubble(bgra)
+}
+
+// dragBubble passes the window movement's inertia to the liquid.
+func (a *app) dragBubble(dx, dy, dt float64) {
+	if sprite := a.sprite.Load(); sprite != nil {
+		sprite.drag(dx, dy, dt)
+	}
 }
 
 // --- panel actions ----------------------------------------------------------
@@ -349,7 +551,14 @@ func (a *app) showPanel() {
 		}()
 		return
 	}
+	wasVisible := a.panel.visibleNow()
 	a.panel.show()
+	if !wasVisible {
+		if sprite := a.sprite.Load(); sprite != nil {
+			// The water pours out as the floating window takes it.
+			sprite.panelOpened()
+		}
+	}
 	a.setUnread(0)
 	a.updateTrayTip()
 }
@@ -358,7 +567,14 @@ func (a *app) hidePanel() {
 	if a.panel == nil {
 		return
 	}
+	wasVisible := a.panel.visibleNow()
 	a.panel.hide()
+	if wasVisible {
+		if sprite := a.sprite.Load(); sprite != nil {
+			// The window flows back into the orb with a soft ripple.
+			sprite.panelClosed()
+		}
+	}
 	a.updateTrayTip()
 }
 
@@ -420,6 +636,11 @@ func (a *app) runSSE() {
 			return
 		}
 		err := client.stream(a.ctx, func(f sseFrame) {
+			// Turn/approval/trust frames move the liquid; the notification
+			// frames move the badge. Both are classified independently.
+			if sig := classifyDeskSignal(f); sig.Kind != deskSignalNone {
+				a.applyDeskSignal(sig)
+			}
 			hint := classifyNotification(f)
 			if !hint.IsNotification {
 				return
@@ -439,6 +660,9 @@ func (a *app) runSSE() {
 			case sseConnected:
 				attempt = 0
 				a.setStatus(serverOnline)
+				// The stream only reports changes; fetch the current pending
+				// approvals and trust mode so a reconnect starts in step.
+				go a.syncDeskSignals()
 			case sseUnauthorized:
 				a.setStatus(serverUnauthorized)
 			case sseDisconnected:
@@ -481,6 +705,9 @@ func (a *app) handleDroppedFiles(hdrop uintptr) {
 		return
 	}
 	a.logf("arrastre: %d archivo(s)", len(paths))
+	if sprite := a.sprite.Load(); sprite != nil {
+		sprite.splash(0.6)
+	}
 	go a.uploadDropped(paths)
 }
 
