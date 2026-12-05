@@ -436,6 +436,11 @@ class RealIduPiClient : IduPiClient {
         if (e.statusCode == 404) false else throw e
     }
 
+    /** G3: server opens the window; the response is `{ok, launcher}`. */
+    override suspend fun openPtyOnPc(id: String) {
+        send(HttpMethod.Post, "/api/v1/pty/$id/open-on-pc")
+    }
+
     // --- APK deliveries (PC -> phone) ---
 
     override suspend fun listDeliveries(): List<DeliveryInfo> =

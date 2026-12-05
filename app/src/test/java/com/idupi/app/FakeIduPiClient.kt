@@ -325,6 +325,16 @@ class FakeIduPiClient : IduPiClient {
         return killPtyResult
     }
 
+    /** G3: ids that asked the server to open a PC window, in call order. */
+    val openPtyOnPcCalls = mutableListOf<String>()
+    var failOpenPtyOnPcWith: Exception? = null
+
+    override suspend fun openPtyOnPc(id: String) {
+        maybeFail()
+        failOpenPtyOnPcWith?.let { throw it }
+        openPtyOnPcCalls.add(id)
+    }
+
     // --- APK deliveries ---
 
     var deliveriesToReturn: List<com.idupi.app.domain.model.DeliveryInfo> = emptyList()

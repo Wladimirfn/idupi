@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -24,6 +26,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -103,6 +108,7 @@ fun PtyTerminalScreen(
     var fontSize by remember { mutableIntStateOf(13) }
     var wideMode by rememberSaveable { mutableStateOf(false) }
     var showKillConfirm by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
     val currentOnBack by rememberUpdatedState(onBack)
     val latestFontSize by rememberUpdatedState(fontSize)
     val latestWideMode by rememberUpdatedState(wideMode)
@@ -137,10 +143,14 @@ fun PtyTerminalScreen(
         }
     }
 
-    // One-shot navigation events (a kill completed).
+    // One-shot events: a completed kill navigates away; "Continuar en PC"
+    // reports its outcome in a snackbar and never detaches the phone session.
     LaunchedEffect(Unit) {
         for (event in viewModel.events) {
-            if (event is PtyTerminalEvent.Closed) currentOnBack()
+            when (event) {
+                is PtyTerminalEvent.Closed -> currentOnBack()
+                is PtyTerminalEvent.OpenOnPc -> snackbarHostState.showSnackbar(event.message)
+            }
         }
     }
 
@@ -185,6 +195,29 @@ fun PtyTerminalScreen(
                     }
                 },
                 actions = {
+                    // "Continuar en PC" only makes sense while the terminal is
+                    // live: the server attaches a window to this same PTY.
+                    if (uiState.state == PtyConnectionState.CONNECTED) {
+                        TextButton(
+                            onClick = { viewModel.openOnPc() },
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DesktopWindows,
+                                contentDescription = null,
+                                tint = PrimaryIndigo,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Continuar en PC",
+                                style = AppTypography.labelSmall,
+                                color = PrimaryIndigo,
+                                maxLines = 1
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(AppSpacing.xs))
+                    }
                     ConnectionStateChip(uiState.state)
                     Spacer(modifier = Modifier.width(AppSpacing.xs))
                     IconButton(onClick = { showKillConfirm = true }) {
@@ -197,6 +230,15 @@ fun PtyTerminalScreen(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = SlateCard)
             )
+        },
+        snackbarHost = {
+            SnackbarHost(snackbarHostState) { data ->
+                Snackbar(
+                    containerColor = SlateCard,
+                    contentColor = TextPrimary,
+                    shape = AppShapes.card
+                ) { Text(data.visuals.message) }
+            }
         },
         containerColor = SlateBg
     ) { paddingValues ->

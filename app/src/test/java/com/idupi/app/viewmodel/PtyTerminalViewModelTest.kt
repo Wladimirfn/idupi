@@ -262,6 +262,73 @@ class PtyTerminalViewModelTest {
     }
 
     @Test
+    fun `openOnPc asks the server for the active terminal and reports success`() = runTest {
+        val fake = FakeIduPiClient().apply {
+            ptyCreateResult = PtyInfo(id = "pty-pc", alive = true)
+            ptyStreamScript.addLast(PtyStreamCall(listOf("ok".toByteArray()), hang = true))
+        }
+        val viewModel = PtyTerminalViewModel(FakeClientSource(fake))
+
+        viewModel.prepare(null)
+        viewModel.onViewportReady(80, 24)
+        advanceUntilIdle()
+
+        viewModel.openOnPc()
+        advanceUntilIdle()
+
+        assertEquals(listOf("pty-pc"), fake.openPtyOnPcCalls)
+        assertEquals(
+            PtyTerminalEvent.OpenOnPc(OPEN_ON_PC_SUCCESS),
+            viewModel.events.tryReceive().getOrNull()
+        )
+        // The phone session must stay attached: still connected, same id.
+        assertEquals(PtyConnectionState.CONNECTED, viewModel.uiState.value.state)
+        assertEquals("pty-pc", viewModel.uiState.value.terminalId)
+
+        viewModel.detach()
+    }
+
+    @Test
+    fun `openOnPc reports a failure without leaving the terminal`() = runTest {
+        val fake = FakeIduPiClient().apply {
+            ptyCreateResult = PtyInfo(id = "pty-fail", alive = true)
+            ptyStreamScript.addLast(PtyStreamCall(listOf("ok".toByteArray()), hang = true))
+            failOpenPtyOnPcWith = RuntimeException("sin ventana")
+        }
+        val viewModel = PtyTerminalViewModel(FakeClientSource(fake))
+
+        viewModel.prepare(null)
+        viewModel.onViewportReady(80, 24)
+        advanceUntilIdle()
+
+        viewModel.openOnPc()
+        advanceUntilIdle()
+
+        assertEquals(
+            PtyTerminalEvent.OpenOnPc(OPEN_ON_PC_FAILURE),
+            viewModel.events.tryReceive().getOrNull()
+        )
+        assertEquals(PtyConnectionState.CONNECTED, viewModel.uiState.value.state)
+
+        viewModel.detach()
+    }
+
+    @Test
+    fun `openOnPc does nothing before a terminal exists`() = runTest {
+        val fake = FakeIduPiClient()
+        val viewModel = PtyTerminalViewModel(FakeClientSource(fake))
+
+        viewModel.prepare(null)
+        viewModel.openOnPc()
+        advanceUntilIdle()
+
+        assertEquals(emptyList<String>(), fake.openPtyOnPcCalls)
+        assertNull(viewModel.events.tryReceive().getOrNull())
+
+        viewModel.detach()
+    }
+
+    @Test
     fun `a failing create surfaces an actionable error state`() = runTest {
         val fake = FakeIduPiClient().apply {
             failWith = RuntimeException("sin conexión")
