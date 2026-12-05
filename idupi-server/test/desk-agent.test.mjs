@@ -130,6 +130,9 @@ test("desk argv pre-approves read tools and both CLIs, and denies edits", () => 
     assert.equal(args[args.indexOf("--permission-mode") + 1], "dontAsk");
     assert.equal(args[args.indexOf("--permission-prompts") + 1], "none");
     assert.equal(args[args.indexOf("--strict-mcp-config") + 1], "--mcp-config");
+    const mcp = JSON.parse(args[args.indexOf("--mcp-config") + 1]);
+    assert.deepEqual(Object.keys(mcp.mcpServers), ["engram"]);
+    assert.deepEqual(mcp.mcpServers.engram.args.slice(0, 2), ["mcp", "--tools=agent"]);
 
     const allowedIndex = args.indexOf("--allowedTools");
     const disallowedIndex = args.indexOf("--disallowedTools");
@@ -168,6 +171,19 @@ test("desk argv pre-approves read tools and both CLIs, and denies edits", () => 
     // The prompt rides as ONE inert argv element after `--`.
     assert.equal(args[args.length - 2], "--");
     assert.equal(args[args.length - 1], "hola");
+});
+
+test("desk agent can run without Engram when it is not installed", () => {
+    const built = buildDeskArgv({
+        agent: "claude",
+        model: "claude-sonnet-5-5",
+        effort: "medium",
+        prompt: "hola",
+        engramCommand: null,
+    });
+    const args = built.args;
+    assert.equal(args[args.indexOf("--mcp-config") + 1], '{"mcpServers":{}}');
+    assert.equal(args.includes("mcp__engram"), false);
 });
 
 test("desk profile is never the phone profile", () => {
