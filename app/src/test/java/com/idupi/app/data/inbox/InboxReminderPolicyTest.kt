@@ -80,7 +80,7 @@ class InboxReminderPolicyTest {
         nowMillis = now,
         stateFor = { states[it] ?: InboxReminderPolicy.ItemState() },
         hasLiveReplyAction = { it in liveActions },
-        isSilencedConversation = { it in silenced }
+        isSilenced = { item -> inboxConversationKey(item.app, item.conversation) in silenced }
     )
 
     private fun conversationKey(app: String = InboxApp.WHATSAPP.id, conversation: String = "Ana") =

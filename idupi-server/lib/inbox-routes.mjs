@@ -69,6 +69,10 @@ const PROACTIVE_MIN_TOKEN_CHARS = 4;
 // App-facing counts: the first argument of str.slice is a JS index.
 const MAX_TEXT_CHARS = DEFAULT_MAX_TEXT_CHARS;
 
+/** B5: bounded VIP context for the classifier prompt (names only). */
+const MAX_VIP_CONTEXT_ITEMS = 20;
+const MAX_VIP_CONTEXT_CHARS = 80;
+
 function typedError(code, message) {
     const err = new Error(message);
     err.code = code;
@@ -455,6 +459,27 @@ export function createInboxRoutes({
             sendError(res, 400, "fromOwner must be a boolean", "INVALID_MESSAGE");
             return;
         }
+        // B5: the phone may send the owner's VIP names as classifier context.
+        let vipContext = [];
+        if (body.vipContext !== undefined && body.vipContext !== null) {
+            if (!Array.isArray(body.vipContext)) {
+                sendError(res, 400, "vipContext must be an array", "INVALID_MESSAGE");
+                return;
+            }
+            if (body.vipContext.length > MAX_VIP_CONTEXT_ITEMS) {
+                sendError(
+                    res,
+                    400,
+                    `vipContext exceeds ${MAX_VIP_CONTEXT_ITEMS} items`,
+                    "INVALID_MESSAGE",
+                );
+                return;
+            }
+            vipContext = body.vipContext
+                .filter((entry) => typeof entry === "string")
+                .map((entry) => entry.trim().slice(0, MAX_VIP_CONTEXT_CHARS))
+                .filter((entry) => entry.length > 0);
+        }
 
         let input;
         try {
@@ -471,6 +496,7 @@ export function createInboxRoutes({
                 notificationKey,
                 digestOnly: body.digestOnly === true,
                 isGroup: body.isGroup === true,
+                vipContext,
             };
         } catch (err) {
             sendError(res, 400, (err && err.message) || "invalid message", "INVALID_MESSAGE");

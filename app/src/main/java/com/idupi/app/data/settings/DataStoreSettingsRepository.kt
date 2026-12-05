@@ -70,6 +70,12 @@ class DataStoreSettingsRepository(
                 silencedConversations = (prefs[INBOX_SILENCED_CONVERSATIONS_KEY] ?: emptySet())
                     .toSet(),
                 silencedSince = SilencedChats.decode(prefs[INBOX_SILENCED_SINCE_KEY]),
+                silencedApps = (prefs[INBOX_SILENCED_APPS_KEY] ?: emptySet()).toSet(),
+                silencedTypes = (prefs[INBOX_SILENCED_TYPES_KEY] ?: emptySet()).toSet(),
+                vipApps = (prefs[INBOX_VIP_APPS_KEY] ?: emptySet()).toSet(),
+                vipConversations = (prefs[INBOX_VIP_CONVERSATIONS_KEY] ?: emptySet()).toSet(),
+                vipTypes = (prefs[INBOX_VIP_TYPES_KEY] ?: emptySet()).toSet(),
+                hideFilteredFromShade = prefs[INBOX_HIDE_FILTERED_FROM_SHADE_KEY] ?: true,
                 clearCapturedFromShade = prefs[INBOX_CLEAR_CAPTURED_FROM_SHADE_KEY] ?: true,
                 bubbleAlertLevel = BubbleAlertLevel.normalize(
                     prefs[INBOX_BUBBLE_ALERT_LEVEL_KEY]
@@ -141,6 +147,30 @@ class DataStoreSettingsRepository(
             prefs[INBOX_SILENCED_CONVERSATIONS_KEY] = conversations
             prefs[INBOX_SILENCED_SINCE_KEY] = SilencedChats.encode(since)
         }
+    }
+
+    override suspend fun setInboxSilencedApps(apps: Set<String>) {
+        dataStore.edit { prefs -> prefs[INBOX_SILENCED_APPS_KEY] = apps }
+    }
+
+    override suspend fun setInboxSilencedTypes(types: Set<String>) {
+        dataStore.edit { prefs -> prefs[INBOX_SILENCED_TYPES_KEY] = types }
+    }
+
+    override suspend fun setInboxVipApps(apps: Set<String>) {
+        dataStore.edit { prefs -> prefs[INBOX_VIP_APPS_KEY] = apps }
+    }
+
+    override suspend fun setInboxVipConversations(conversations: Set<String>) {
+        dataStore.edit { prefs -> prefs[INBOX_VIP_CONVERSATIONS_KEY] = conversations }
+    }
+
+    override suspend fun setInboxVipTypes(types: Set<String>) {
+        dataStore.edit { prefs -> prefs[INBOX_VIP_TYPES_KEY] = types }
+    }
+
+    override suspend fun setInboxHideFilteredFromShade(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[INBOX_HIDE_FILTERED_FROM_SHADE_KEY] = enabled }
     }
 
     /**
@@ -296,6 +326,33 @@ class DataStoreSettingsRepository(
         /** polish round T1: JSON map of conversation key -> silenced-at millis. */
         val INBOX_SILENCED_SINCE_KEY: Preferences.Key<String> =
             stringPreferencesKey("inbox_silenced_since")
+
+        /** B3: apps silenced inside IDUPI (preset ids or package names). */
+        val INBOX_SILENCED_APPS_KEY: Preferences.Key<Set<String>> =
+            stringSetPreferencesKey("inbox_silenced_apps")
+
+        /** B3: notification types silenced inside IDUPI (promotion, social_group, other). */
+        val INBOX_SILENCED_TYPES_KEY: Preferences.Key<Set<String>> =
+            stringSetPreferencesKey("inbox_silenced_types")
+
+        /** B5: VIP apps. Missing means none. */
+        val INBOX_VIP_APPS_KEY: Preferences.Key<Set<String>> =
+            stringSetPreferencesKey("inbox_vip_apps")
+
+        /** B5: VIP conversations stored as `app|conversation`. */
+        val INBOX_VIP_CONVERSATIONS_KEY: Preferences.Key<Set<String>> =
+            stringSetPreferencesKey("inbox_vip_conversations")
+
+        /** B5: VIP notification types. */
+        val INBOX_VIP_TYPES_KEY: Preferences.Key<Set<String>> =
+            stringSetPreferencesKey("inbox_vip_types")
+
+        /**
+         * B1: keep filtered captures out of the shade. Missing means ON, the
+         * feature's agreed default.
+         */
+        val INBOX_HIDE_FILTERED_FROM_SHADE_KEY: Preferences.Key<Boolean> =
+            booleanPreferencesKey("inbox_hide_filtered_from_shade")
 
         /**
          * alerts-flow A1: clear captured notifications from the shade once the

@@ -98,6 +98,24 @@ interface SettingsRepository {
      */
     suspend fun setInboxSilencedConversations(conversations: Set<String>)
 
+    /** B3: apps silenced inside IDUPI (preset ids or package names). */
+    suspend fun setInboxSilencedApps(apps: Set<String>)
+
+    /** B3: [com.idupi.app.data.inbox.InboxNotificationType] values silenced inside IDUPI. */
+    suspend fun setInboxSilencedTypes(types: Set<String>)
+
+    /** B5: VIP apps that always alert. */
+    suspend fun setInboxVipApps(apps: Set<String>)
+
+    /** B5: VIP conversations that always alert. */
+    suspend fun setInboxVipConversations(conversations: Set<String>)
+
+    /** B5: VIP notification types that always alert. */
+    suspend fun setInboxVipTypes(types: Set<String>)
+
+    /** B1: "Ocultar de la barra lo que IDUPI filtra"; missing means ON. */
+    suspend fun setInboxHideFilteredFromShade(enabled: Boolean)
+
     /**
      * "Remove what IDUPI already captured from the shade" (alerts-flow A1).
      * Missing value means ON.
@@ -234,6 +252,30 @@ class InMemorySettingsRepository(
 
     override suspend fun setInboxClearCapturedFromShade(enabled: Boolean) {
         _inboxSettings.update { it.copy(clearCapturedFromShade = enabled) }
+    }
+
+    override suspend fun setInboxSilencedApps(apps: Set<String>) {
+        _inboxSettings.update { it.copy(silencedApps = apps.toSet()) }
+    }
+
+    override suspend fun setInboxSilencedTypes(types: Set<String>) {
+        _inboxSettings.update { it.copy(silencedTypes = types.toSet()) }
+    }
+
+    override suspend fun setInboxVipApps(apps: Set<String>) {
+        _inboxSettings.update { it.copy(vipApps = apps.toSet()) }
+    }
+
+    override suspend fun setInboxVipConversations(conversations: Set<String>) {
+        _inboxSettings.update { it.copy(vipConversations = conversations.toSet()) }
+    }
+
+    override suspend fun setInboxVipTypes(types: Set<String>) {
+        _inboxSettings.update { it.copy(vipTypes = types.toSet()) }
+    }
+
+    override suspend fun setInboxHideFilteredFromShade(enabled: Boolean) {
+        _inboxSettings.update { it.copy(hideFilteredFromShade = enabled) }
     }
 
     override suspend fun setInboxBubbleAlertLevel(level: String) {

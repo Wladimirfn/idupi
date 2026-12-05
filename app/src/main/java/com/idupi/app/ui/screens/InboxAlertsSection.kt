@@ -70,6 +70,7 @@ import com.idupi.app.data.car.CarConnectionKind
 import com.idupi.app.data.car.CarConnectionMonitor
 import com.idupi.app.data.car.CarMessagingBridge
 import com.idupi.app.data.inbox.InboxCaptureState
+import com.idupi.app.data.inbox.InboxNotificationType
 import com.idupi.app.data.inbox.InstalledApp
 import com.idupi.app.data.inbox.ai.OnDeviceAiAvailability
 import com.idupi.app.data.inbox.ai.OnDeviceAiEngineKind
@@ -91,7 +92,7 @@ import com.idupi.app.ui.screens.settings.SettingsSubScreenScaffold
 import com.idupi.app.ui.screens.settings.analystSummary
 import com.idupi.app.ui.screens.settings.captureStatusSummary
 import com.idupi.app.ui.screens.settings.followedAppsSummary
-import com.idupi.app.ui.screens.settings.silencedChatsSummary
+import com.idupi.app.ui.screens.settings.inboxRulesSummary
 import com.idupi.app.ui.theme.AppShapes
 import com.idupi.app.ui.theme.AppSpacing
 import com.idupi.app.ui.theme.AppTypography
@@ -162,6 +163,15 @@ fun InboxAlertsSection(
             onToggle = viewModel::setClearCapturedFromShade
         )
 
+        ShadeToggleCard(
+            title = "Ocultar de la barra lo que IDUPI filtra",
+            description = "Las promociones, los silenciados y los resúmenes no aparecen en la " +
+                "barra del teléfono: quedan solo en IDUPI. Nunca se ocultan llamadas, alarmas, " +
+                "navegación, multimedia, códigos de verificación ni lo que marques como importante.",
+            enabled = settings.hideFilteredFromShade,
+            onToggle = viewModel::setHideFilteredFromShade,
+        )
+
         WaterDropSoundCard(
             enabled = settings.waterDropNotificationsEnabled,
             onToggle = viewModel::setWaterDropNotificationsEnabled
@@ -182,8 +192,13 @@ fun InboxAlertsSection(
 
         SettingsCategoryRow(
             icon = Icons.Default.NotificationsOff,
-            title = "Chats silenciados por IDUPI",
-            summary = silencedChatsSummary(settings.silencedConversations.size),
+            title = "Silenciados e importantes",
+            summary = inboxRulesSummary(
+                silenced = settings.silencedApps.size + settings.silencedConversations.size +
+                    settings.silencedTypes.size,
+                vip = settings.vipApps.size + settings.vipConversations.size +
+                    settings.vipTypes.size,
+            ),
             onClick = { onOpenRoute(SettingsRoute.SilencedChats) },
         )
 
@@ -856,6 +871,23 @@ private fun QuietAlertsCard(
  */
 @Composable
 private fun ShadeClearingCard(enabled: Boolean, onToggle: (Boolean) -> Unit) {
+    ShadeToggleCard(
+        title = "Quitar de la bandeja lo que IDUPI ya capturó",
+        description = "Las notificaciones pasan a Alertas y la bandeja queda limpia. " +
+            "Si la PC no responde, se quedan en la bandeja.",
+        enabled = enabled,
+        onToggle = onToggle,
+    )
+}
+
+/** B1: one switch row with its explanation, reused by both shade settings. */
+@Composable
+private fun ShadeToggleCard(
+    title: String,
+    description: String,
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = SlateCard),
@@ -873,7 +905,7 @@ private fun ShadeClearingCard(enabled: Boolean, onToggle: (Boolean) -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
             ) {
                 Text(
-                    text = "Quitar de la bandeja lo que IDUPI ya capturó",
+                    text = title,
                     style = AppTypography.bodyLarge,
                     color = TextPrimary,
                     modifier = Modifier.weight(1f)
@@ -891,8 +923,7 @@ private fun ShadeClearingCard(enabled: Boolean, onToggle: (Boolean) -> Unit) {
                 )
             }
             Text(
-                text = "Las notificaciones pasan a Alertas y la bandeja queda limpia. " +
-                    "Si la PC no responde, se quedan en la bandeja.",
+                text = description,
                 style = AppTypography.bodySmall,
                 color = TextSecondary
             )
@@ -1071,42 +1102,58 @@ internal fun FollowedAppsScreen(
     }
 }
 
-/** Settings redesign T4: "Chats silenciados por IDUPI" as its own screen. */
+/** Settings redesign T4 / B3 / B5: silence and VIP rules as their own screen. */
 @Composable
 internal fun SilencedChatsScreen(
     viewModel: InboxSettingsViewModel,
     onBack: () -> Unit,
 ) {
     val settings by viewModel.inboxSettings.collectAsState()
-    var pickerOpen by rememberSaveable { mutableStateOf(false) }
-    // Recents are read when the picker opens (and again after every add/remove),
-    // so the list never shows a chat that is already silenced.
-    val recent = remember(pickerOpen, settings.silencedConversations) {
-        if (!pickerOpen) {
+    var pickerMode by rememberSaveable { mutableStateOf(RulePickerMode.NONE) }
+    val existingConversations = settings.silencedConversations + settings.vipConversations
+    // Recents are read when a picker opens (and again after every add/remove),
+    // so the list never offers a chat that already has a rule.
+    val recent = remember(pickerMode, existingConversations) {
+        if (pickerMode == RulePickerMode.NONE) {
             emptyList()
         } else {
             viewModel.recentConversations()
-                .filterNot { it.conversationKey in settings.silencedConversations }
+                .filterNot { it.conversationKey in existingConversations }
         }
     }
 
-    SettingsSubScreen("Chats silenciados por IDUPI", onBack = onBack) {
+    SettingsSubScreen("Silenciados e importantes", onBack = onBack) {
         SettingsSection {
-            SilencedChatsCard(
+            InboxRulesCard(
                 settings = settings,
                 recent = recent,
-                pickerOpen = pickerOpen,
-                onTogglePicker = { pickerOpen = !pickerOpen },
-                onAdd = { conversationKey ->
+                pickerMode = pickerMode,
+                onTogglePicker = { mode ->
+                    pickerMode = if (pickerMode == mode) RulePickerMode.NONE else mode
+                },
+                onAddSilencedConversation = { conversationKey ->
                     viewModel.setConversationSilenced(conversationKey, silenced = true)
                 },
-                onRemove = { conversationKey ->
-                    viewModel.setConversationSilenced(conversationKey, silenced = false)
+                onAddVipConversation = { conversationKey ->
+                    viewModel.setConversationVip(conversationKey, vip = true)
                 },
+                onRemoveSilencedApp = { app -> viewModel.setAppSilenced(app, silenced = false) },
+                onRemoveSilencedConversation = { key ->
+                    viewModel.setConversationSilenced(key, silenced = false)
+                },
+                onRemoveSilencedType = { type -> viewModel.setTypeSilenced(type, silenced = false) },
+                onRemoveVipApp = { app -> viewModel.setAppVip(app, vip = false) },
+                onRemoveVipConversation = { key ->
+                    viewModel.setConversationVip(key, vip = false)
+                },
+                onRemoveVipType = { type -> viewModel.setTypeVip(type, vip = false) },
             )
         }
     }
 }
+
+/** Which recent-conversation picker is open. */
+internal enum class RulePickerMode { NONE, SILENCED, VIP }
 
 /** Settings redesign T4: the PC analyst configuration as its own screen. */
 @Composable
@@ -1247,21 +1294,26 @@ private fun AppFollowRow(
 }
 
 /**
- * Chats silenced inside IDUPI (inbox-management T4, polish round T1). The
- * hint is the whole contract: IDUPI can only read a chat the source app does
- * not mute, so the owner un-mutes it there and marks it here. Each row shows
- * the app, the chat and when it was silenced; "Agregar chat" picks one from
- * the conversations the phone already captured. Removing a row restores the
- * notifications on the next capture.
+ * B3/B5: the silence and VIP rules the owner can review and remove. Apps,
+ * conversations and notification types are listed together; "Agregar chat"
+ * picks a recent conversation, and the app/type actions live in the Alertas
+ * card menu. IDUPI can only read a chat the source app does not mute, so the
+ * hint explains where to un-mute it.
  */
 @Composable
-private fun SilencedChatsCard(
+private fun InboxRulesCard(
     settings: InboxSettings,
     recent: List<RecentConversation>,
-    pickerOpen: Boolean,
-    onTogglePicker: () -> Unit,
-    onAdd: (String) -> Unit,
-    onRemove: (String) -> Unit,
+    pickerMode: RulePickerMode,
+    onTogglePicker: (RulePickerMode) -> Unit,
+    onAddSilencedConversation: (String) -> Unit,
+    onAddVipConversation: (String) -> Unit,
+    onRemoveSilencedApp: (String) -> Unit,
+    onRemoveSilencedConversation: (String) -> Unit,
+    onRemoveSilencedType: (String) -> Unit,
+    onRemoveVipApp: (String) -> Unit,
+    onRemoveVipConversation: (String) -> Unit,
+    onRemoveVipType: (String) -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1274,69 +1326,97 @@ private fun SilencedChatsCard(
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
         ) {
-            Text("Chats silenciados por IDUPI", style = AppTypography.bodyLarge, color = TextPrimary)
+            Text("Silenciados", style = AppTypography.bodyLarge, color = TextPrimary)
             Text(
-                text = "Para que IDUPI lea un grupo silenciado, quítale el silencio en la app " +
-                    "original y márcalo aquí como silenciado.",
+                text = "No suenan ni aparecen en la barra: quedan en Resúmenes. Para que IDUPI " +
+                    "lea un grupo silenciado, quítale el silencio en la app original y silencia " +
+                    "la conversación aquí.",
                 style = AppTypography.bodySmall,
                 color = TextSecondary
             )
-            val silenced = settings.silencedConversations
-            if (silenced.isEmpty()) {
+            val silencedRules = settings.silencedApps
+                .map { appRuleLabel(it) to { onRemoveSilencedApp(it) } } +
+                settings.silencedConversations
+                    .sortedBy { silencedConversationLabel(it) }
+                    .map { silencedConversationLabel(it) to { onRemoveSilencedConversation(it) } } +
+                settings.silencedTypes
+                    .sortedBy { InboxNotificationType.label(it) }
+                    .map { InboxNotificationType.label(it) to { onRemoveSilencedType(it) } }
+            if (silencedRules.isEmpty()) {
                 Text(
-                    text = "Todavía no hay chats silenciados. Silencia uno desde los tres puntos " +
-                        "de una alerta o agrégalo aquí con «Agregar chat».",
+                    text = "Todavía no hay nada silenciado. Silencia una app, una persona o un " +
+                        "tipo desde los tres puntos de una alerta.",
                     style = AppTypography.bodySmall,
                     color = TextSecondary
                 )
             } else {
-                silenced
-                    .sortedBy { silencedConversationLabel(it) }
-                    .forEach { conversationKey ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = silencedConversationLabel(conversationKey),
-                                    style = AppTypography.bodySmall,
-                                    color = TextPrimary
-                                )
-                                Text(
-                                    text = SilencedChats.sinceLine(
-                                        settings.silencedSince[conversationKey] ?: 0L
-                                    ),
-                                    style = AppTypography.labelSmall,
-                                    color = TextSecondary
-                                )
-                            }
-                            TextButton(onClick = { onRemove(conversationKey) }) {
-                                Text(
-                                    text = "Quitar",
-                                    style = AppTypography.labelSmall,
-                                    color = PrimaryIndigo
-                                )
-                            }
-                        }
-                    }
+                silencedRules.forEach { (label, remove) ->
+                    RuleRow(label = label, onRemove = remove)
+                }
             }
-
             TextButton(
-                onClick = onTogglePicker,
+                onClick = { onTogglePicker(RulePickerMode.SILENCED) },
                 contentPadding = PaddingValues(horizontal = AppSpacing.xs)
             ) {
                 Text(
-                    text = if (pickerOpen) "Cerrar" else "Agregar chat",
+                    text = if (pickerMode == RulePickerMode.SILENCED) "Cerrar" else "Agregar chat",
                     style = AppTypography.labelSmall,
                     color = PrimaryIndigo
                 )
             }
-            if (pickerOpen) {
+
+            Text(
+                text = "Importantes para mí",
+                style = AppTypography.bodyLarge,
+                color = TextPrimary,
+                modifier = Modifier.padding(top = AppSpacing.sm)
+            )
+            Text(
+                text = "Siempre avisan, aunque estén silenciados como app o tipo. Una promoción " +
+                    "clasificada como tal nunca avisa.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary
+            )
+            val vipRules = settings.vipApps
+                .map { appRuleLabel(it) to { onRemoveVipApp(it) } } +
+                settings.vipConversations
+                    .sortedBy { silencedConversationLabel(it) }
+                    .map { silencedConversationLabel(it) to { onRemoveVipConversation(it) } } +
+                settings.vipTypes
+                    .sortedBy { InboxNotificationType.label(it) }
+                    .map { InboxNotificationType.label(it) to { onRemoveVipType(it) } }
+            if (vipRules.isEmpty()) {
+                Text(
+                    text = "Todavía no hay apps ni personas importantes. Márcalas desde los tres " +
+                        "puntos de una alerta.",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary
+                )
+            } else {
+                vipRules.forEach { (label, remove) ->
+                    RuleRow(label = label, onRemove = remove)
+                }
+            }
+            TextButton(
+                onClick = { onTogglePicker(RulePickerMode.VIP) },
+                contentPadding = PaddingValues(horizontal = AppSpacing.xs)
+            ) {
+                Text(
+                    text = if (pickerMode == RulePickerMode.VIP) {
+                        "Cerrar"
+                    } else {
+                        "Agregar persona importante"
+                    },
+                    style = AppTypography.labelSmall,
+                    color = PrimaryIndigo
+                )
+            }
+
+            if (pickerMode != RulePickerMode.NONE) {
                 if (recent.isEmpty()) {
                     Text(
-                        text = "No hay conversaciones recientes para agregar. Silencia un chat " +
-                            "desde una alerta o espera a que IDUPI capture uno.",
+                        text = "No hay conversaciones recientes para agregar. Marca una desde " +
+                            "una alerta o espera a que IDUPI capture una.",
                         style = AppTypography.bodySmall,
                         color = TextSecondary
                     )
@@ -1345,7 +1425,13 @@ private fun SilencedChatsCard(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onAdd(conversation.conversationKey) }
+                                .clickable {
+                                    if (pickerMode == RulePickerMode.SILENCED) {
+                                        onAddSilencedConversation(conversation.conversationKey)
+                                    } else {
+                                        onAddVipConversation(conversation.conversationKey)
+                                    }
+                                }
                                 .padding(vertical = AppSpacing.xs),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1356,7 +1442,11 @@ private fun SilencedChatsCard(
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = "Toca para silenciarlo",
+                                    text = if (pickerMode == RulePickerMode.SILENCED) {
+                                        "Toca para silenciarla"
+                                    } else {
+                                        "Toca para marcarla como importante"
+                                    },
                                     style = AppTypography.labelSmall,
                                     color = TextSecondary
                                 )
@@ -1373,6 +1463,33 @@ private fun SilencedChatsCard(
         }
     }
 }
+
+/** One removable rule row. */
+@Composable
+private fun RuleRow(label: String, onRemove: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = AppTypography.bodySmall,
+            color = TextPrimary,
+            modifier = Modifier.weight(1f)
+        )
+        TextButton(onClick = onRemove) {
+            Text(
+                text = "Quitar",
+                style = AppTypography.labelSmall,
+                color = PrimaryIndigo
+            )
+        }
+    }
+}
+
+/** App rule label: preset label or package name, never a bare id when known. */
+private fun appRuleLabel(app: String): String =
+    com.idupi.app.domain.model.InboxApp.fromId(app)?.label ?: app
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

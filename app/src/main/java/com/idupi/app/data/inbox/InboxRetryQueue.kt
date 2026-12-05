@@ -31,7 +31,7 @@ data class PendingInboxUpload(
     val isGroup: Boolean = false,
 ) {
     /** The wire request rebuilt from the persisted capture. */
-    fun toRequest(): InboxMessageRequest = InboxMessageRequest(
+    fun toRequest(vipContext: List<String> = emptyList()): InboxMessageRequest = InboxMessageRequest(
         app = app,
         appLabel = appLabel,
         packageName = packageName,
@@ -41,7 +41,8 @@ data class PendingInboxUpload(
         postedAt = postedAt,
         notificationKey = notificationKey,
         digestOnly = digestOnly,
-        isGroup = isGroup
+        isGroup = isGroup,
+        vipContext = vipContext,
     )
 
     companion object {

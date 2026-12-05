@@ -103,6 +103,14 @@ internal fun silencedChatsSummary(count: Int): String = when (count) {
     else -> "$count chats"
 }
 
+/** Row summary of "Silenciados e importantes" (B3/B5). */
+internal fun inboxRulesSummary(silenced: Int, vip: Int): String = when {
+    silenced == 0 && vip == 0 -> "Sin reglas"
+    silenced > 0 && vip > 0 -> "$silenced silenciados · $vip importantes"
+    silenced > 0 -> if (silenced == 1) "1 silenciado" else "$silenced silenciados"
+    else -> if (vip == 1) "1 importante" else "$vip importantes"
+}
+
 /**
  * Row summary of "Analista en la PC": agent and model once the PC answered.
  * Null while the model is still unknown, so the row shows no invented choice.

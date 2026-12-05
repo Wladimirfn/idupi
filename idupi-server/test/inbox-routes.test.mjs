@@ -187,7 +187,6 @@ test("POST returns 202 and the serialized analysis later lands as ready", async 
     assert.equal(res.status, 202);
     assert.equal(body.item.status, "analyzing");
     assert.equal(body.item.state, "open");
-
     const item = await waitReady(base, body.item.id);
     assert.equal(item.status, "ready");
     assert.equal(item.importance, "high");
@@ -1845,4 +1844,28 @@ test("proactive off, no match, two matches or an existing interaction never auto
     });
     assert.equal(existingItem.interaction.instruction, "revisa tú esto");
     assert.equal(existing.interactionRunner.calls.length, 1);
+});
+
+test("vipContext is validated, bounded and stored as classifier context (B5)", async (t) => {
+    const { base } = await startHarness(t);
+
+    const valid = await postMessage(base, {
+        notificationKey: "vip-context",
+        vipContext: ["Ana", "  Banco de Chile  ", "", 42],
+    });
+    assert.equal(valid.res.status, 202);
+    assert.deepEqual(valid.body.item.vipContext, ["Ana", "Banco de Chile"]);
+
+    const invalid = await postJson(base, "/api/v1/inbox/messages", message({
+        notificationKey: "vip-bad",
+        vipContext: "Ana",
+    }));
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).code, "INVALID_MESSAGE");
+
+    const tooMany = await postJson(base, "/api/v1/inbox/messages", message({
+        notificationKey: "vip-many",
+        vipContext: Array.from({ length: 21 }, (_, index) => `Persona ${index}`),
+    }));
+    assert.equal(tooMany.status, 400);
 });

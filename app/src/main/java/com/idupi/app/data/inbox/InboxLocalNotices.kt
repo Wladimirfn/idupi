@@ -65,7 +65,14 @@ data class InboxLocalNoticeState(
         captureIdentity(upload.notificationKey, upload.text) in dismissed
 
     fun merge(remote: List<InboxItem>): List<InboxItem> =
-        (remote + items).distinctBy { it.noticeIdentity() }.filter {
+        (remote + items).distinctBy { it.noticeIdentity() }.map { merged ->
+            // B4: the phone may have flagged this capture as a promotion before
+            // the PC agreed; the local flag survives the merge.
+            val localPromotion = items.firstOrNull {
+                it.noticeIdentity() == merged.noticeIdentity()
+            }?.promotion == true
+            if (localPromotion) merged.copy(promotion = true) else merged
+        }.filter {
             it.state == InboxItemState.OPEN && !isDismissed(it)
         }
 }
@@ -136,6 +143,7 @@ class InboxLocalNotices(private val storage: InboxLocalNoticeStorage) {
             postedAt = capture.postedAt,
             notificationKey = capture.notificationKey.take(MAX_CAPTURE_KEY),
             isGroup = capture.isGroup,
+            promotion = capture.promotion,
         )
         val item = raw.copy(id = capture.noticeIdentity())
         val before = read()
@@ -159,8 +167,12 @@ class InboxLocalNotices(private val storage: InboxLocalNoticeStorage) {
                 closed += match
                 null
             } else {
-                // Keep the original posted time for the bubble's stable capture order.
-                match.copy(postedAt = item.postedAt ?: match.postedAt)
+                // Keep the original posted time for the bubble's stable capture
+                // order and the phone's own promotion flag until the PC agrees.
+                match.copy(
+                    postedAt = item.postedAt ?: match.postedAt,
+                    promotion = match.promotion || item.promotion,
+                )
             }
         }
         val after = before.copy(items = updated).without(closed)

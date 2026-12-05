@@ -112,7 +112,7 @@ class InboxAlertPolicyTest {
             InboxAlertPolicy.qualifies(
                 item,
                 BubbleAlertLevel.HIGH,
-                isSilenced = { key -> key == "whatsapp|Ana" }
+                isSilenced = { item -> inboxConversationKey(item.app, item.conversation) == "whatsapp|Ana" }
             )
         )
         assertEquals(
@@ -122,6 +122,35 @@ class InboxAlertPolicyTest {
                 BubbleAlertLevel.HIGH,
                 isSilenced = { true }
             ).map { it.id }
+        )
+    }
+
+    @Test
+    fun `a VIP item always qualifies, even at high level and while analyzing`() {
+        val analyzingLow = item(
+            "vip",
+            importance = null,
+            status = InboxItemStatus.ANALYZING,
+        )
+
+        assertFalse(
+            InboxAlertPolicy.qualifies(analyzingLow, BubbleAlertLevel.HIGH),
+        )
+        assertTrue(
+            InboxAlertPolicy.qualifies(
+                analyzingLow,
+                BubbleAlertLevel.HIGH,
+                isSilenced = { true },
+                isVip = { true },
+            ),
+        )
+        // A classified promotion still never alerts, not even for a VIP.
+        assertFalse(
+            InboxAlertPolicy.qualifies(
+                item("promo", promotion = true),
+                BubbleAlertLevel.MEDIUM_HIGH_MESSAGES,
+                isVip = { true },
+            ),
         )
     }
 
