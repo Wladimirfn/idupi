@@ -64,6 +64,14 @@ interface IduPiClient {
     suspend fun ptyResize(id: String, cols: Int, rows: Int)
     suspend fun killPty(id: String): Boolean
 
+    /**
+     * "Continuar en PC" (G3): asks the server to open a console window on the
+     * PC attached to this same live PTY. The phone's stream stays attached, so
+     * both stay live. Throws [IduPiHttpException] when the terminal is gone or
+     * the window cannot be opened.
+     */
+    suspend fun openPtyOnPc(id: String)
+
     // APK deliveries pushed from the PC (`idupi-push <archivo.apk>`).
     suspend fun listDeliveries(): List<DeliveryInfo>
 

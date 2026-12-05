@@ -127,10 +127,13 @@ function isKnownProjectPath(projects, cwd) {
  *   context?: { get: (terminals: Array<object>) => Promise<Map<string, object>> } | null,
  *   projects?: (() => Array<{ id?: string, path: string }>) | null,
  *   resolveAgent?: ((agentId: string) => Promise<{ argv: string[] } | null>) | null,
+ *   openOnPc?: ((target: { id: string, cwd?: string }) => Promise<{ launcher: string }>) | null,
  * }} [options]
  *   `projects` (G1) supplies the known project paths for cwd validation;
- *   `resolveAgent` (G1) maps an agentId to the server-side launch argv. Both
- *   are optional so the existing PTY harness and tests keep their behaviour.
+ *   `resolveAgent` (G1) maps an agentId to the server-side launch argv;
+ *   `openOnPc` (G3) opens a console window on the PC attached to the same PTY.
+ *   All three are optional so the existing PTY harness and tests keep their
+ *   behaviour.
  * @returns {(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse, pathname: string) => Promise<boolean>}
  */
 export function createPtyRoutes(
@@ -140,6 +143,7 @@ export function createPtyRoutes(
         context = null,
         projects = null,
         resolveAgent = null,
+        openOnPc = null,
     } = {},
 ) {
     return async function handlePtyRoute(req, res, pathname) {
@@ -325,6 +329,45 @@ export function createPtyRoutes(
             manager.write(id, body.data);
             res.writeHead(204);
             res.end();
+            return true;
+        }
+
+        // G3: open a console window on the PC attached to this same live PTY.
+        // The id and cwd come from the manager entry; the request body is
+        // ignored entirely. The phone's stream is untouched, so both stay live.
+        if (action === "open-on-pc" && req.method === "POST") {
+            if (!openOnPc) {
+                sendJson(res, 503, {
+                    status: "error",
+                    message: "abrir en el PC no está disponible",
+                });
+                return true;
+            }
+            const info = manager.get(id);
+            if (!info) {
+                notFound(res);
+                return true;
+            }
+            if (!info.alive) {
+                sendJson(res, 409, {
+                    status: "error",
+                    message: "la terminal ya terminó",
+                });
+                return true;
+            }
+            try {
+                const result = await openOnPc({ id, cwd: info.cwd });
+                sendJson(res, 200, { ok: true, launcher: result.launcher });
+            } catch (err) {
+                if (err && err.code === "UNSUPPORTED") {
+                    sendJson(res, 501, { status: "error", message: err.message });
+                    return true;
+                }
+                sendJson(res, 500, {
+                    status: "error",
+                    message: (err && err.message) || "no se pudo abrir la ventana en el PC",
+                });
+            }
             return true;
         }
 
