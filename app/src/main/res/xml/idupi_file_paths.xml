@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Task D2: camera capture lands in files/meal_cache, the stored (downscaled)
+     food photos live in files/meals. -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="meal_cache" path="meal_cache/" />
+    <files-path name="meals" path="meals/" />
+</paths>

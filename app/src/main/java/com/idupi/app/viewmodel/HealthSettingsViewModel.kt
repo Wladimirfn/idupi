@@ -11,6 +11,8 @@ import com.idupi.app.data.health.HealthInstalledApp
 import com.idupi.app.data.health.HealthReportState
 import com.idupi.app.data.health.HealthReporting
 import com.idupi.app.data.health.healthConnectAvailability
+import com.idupi.app.data.health.nudge.HealthNudgeScheduler
+import com.idupi.app.data.health.nudge.HealthNudgeStore
 import com.idupi.app.data.health.runHealthRefresh
 import com.idupi.app.domain.model.HealthAdbStatus
 import com.idupi.app.domain.model.HealthRefreshJob
@@ -32,6 +34,8 @@ data class HealthSettingsState(
     val adbStatus: HealthAdbStatus? = null,
     val isLoadingAdb: Boolean = false,
     val isReadingHuawei: Boolean = false,
+    /** "Recordatorios de salud" (task D1); default ON. */
+    val nudgeEnabled: Boolean = true,
 ) {
     /** Granted permissions that are actually part of the health read set. */
     val grantedCount: Int get() = grantedPermissions.count { it in requiredPermissions }
@@ -78,6 +82,13 @@ class HealthSettingsViewModel(
     },
     private val pollDelayMillis: Long = 1_000,
     private val maxPollAttempts: Int = 60,
+    private val loadNudgeEnabled: () -> Boolean = {
+        HealthNudgeStore(IduPiApp.instance).load().enabled
+    },
+    private val saveNudgeEnabled: (Boolean) -> Unit = { enabled ->
+        HealthNudgeStore(IduPiApp.instance).setEnabled(enabled)
+        HealthNudgeScheduler.setEnabled(IduPiApp.instance, enabled)
+    },
 ) : ViewModel() {
 
     val reportState: StateFlow<HealthReportState> = reportStateFlow
@@ -156,6 +167,18 @@ class HealthSettingsViewModel(
 
     fun clearFeedback() {
         _feedback.value = HealthSettingsFeedback()
+    }
+
+    /** Reads the persisted "Recordatorios de salud" switch (task D1). */
+    fun refreshNudge() {
+        val enabled = runCatching { loadNudgeEnabled() }.getOrDefault(true)
+        _state.value = _state.value.copy(nudgeEnabled = enabled)
+    }
+
+    /** "Recordatorios de salud": persists the switch and reschedules the pass. */
+    fun setNudgeEnabled(enabled: Boolean) {
+        _state.value = _state.value.copy(nudgeEnabled = enabled)
+        runCatching { saveNudgeEnabled(enabled) }
     }
 
     /**

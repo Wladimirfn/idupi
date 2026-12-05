@@ -230,6 +230,18 @@
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
 
+        <!-- Task D2: the food log keeps its photos in app-private files and
+             hands the camera a content URI for the temporary capture. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/idupi_file_paths" />
+        </provider>
+
         <!-- Phase 3: Android Auto capabilities (sideload-compatible media + messaging notifications). -->
         <meta-data
             android:name="com.google.android.gms.car.application"
