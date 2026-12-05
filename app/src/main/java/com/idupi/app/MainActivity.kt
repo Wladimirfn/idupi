@@ -101,6 +101,12 @@ class MainActivity : ComponentActivity() {
      * with [InboxNotifier.EXTRA_OPEN_ALERTS] for Alertas.
      */
     private fun openRequestedScreen(intent: Intent?) {
+        // G2: the bubble opened a project terminal on the phone; show it.
+        val openPtyId = intent?.getStringExtra(AppNavigationIntents.EXTRA_OPEN_PTY)
+        if (!openPtyId.isNullOrBlank()) {
+            AppNavigationIntents.requestPtyTerminal(openPtyId)
+            return
+        }
         val openDeliveries =
             intent?.getBooleanExtra(DeliveryNotifications.EXTRA_OPEN_DELIVERIES, false) == true
         if (openDeliveries) {
