@@ -26,6 +26,10 @@ data class PhoneAgentTurn(
     val error: String? = null,
     val createdAt: String = "",
     val updatedAt: String = "",
+    /** R10h: last moment the PC agent child showed any output (ISO), for liveness. */
+    val lastActivityAt: String = "",
+    /** R10h: how many output events the agent produced; 0 when unknown. */
+    val activity: Int = 0,
     val agent: String = "",
 )
 

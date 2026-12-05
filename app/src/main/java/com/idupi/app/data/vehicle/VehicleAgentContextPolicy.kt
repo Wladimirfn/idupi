@@ -10,16 +10,18 @@ import java.util.Locale
  * R10c: compact, content-safe vehicle summary injected into agent prompts.
  *
  * Only data already stored in the garage is read: the car's name, make, model
- * and year, its odometer, the R10e spec sheet, the last committed trip, the
- * next service from [IduCarHomeStatus.nextServiceChip], and the short titles
- * of the open maintenance reminders. The plate, addresses, destinations and
- * contacts are never rendered. [build] returns an empty string when no vehicle
- * is stored, and the result is bounded to [MAX_CHARS] characters.
+ * and year, its odometer, the R10e spec sheet, the R10f permit and market
+ * value, the last committed trip, the next service from
+ * [IduCarHomeStatus.nextServiceChip], and the short titles of the open
+ * maintenance reminders. The plate, addresses, destinations and contacts are
+ * never rendered. [build] returns an empty string when no vehicle is stored,
+ * and the result is bounded to [MAX_CHARS] characters.
  *
- * Part order is identity, odometer, spec sheet, last trip, next service, open
- * alerts. [bound] cuts from the end, so when the budget is exceeded the alerts
- * are dropped first, then the service, trip and spec line, keeping the most
- * stable facts (who the car is and how many kilometres it has) longest.
+ * Part order is identity, odometer, spec sheet, permit, market value, last
+ * trip, next service, open alerts. [bound] cuts from the end, so when the
+ * budget is exceeded the alerts are dropped first, then the service, trip,
+ * market, permit and spec line, keeping the most stable facts (who the car is
+ * and how many kilometres it has) longest.
  */
 object VehicleAgentContextPolicy {
 
@@ -50,6 +52,8 @@ object VehicleAgentContextPolicy {
             parts += "Odómetro: ${VehicleMaintenancePolicy.formatKm(vehicle.odometerKm)} km."
         }
         specLine(vehicle.specs)?.let { parts += it }
+        permitLine(vehicle.documents.permit)?.let { parts += it }
+        marketLine(vehicle.documents.marketValue)?.let { parts += it }
         state.lastTrip?.takeIf { trip ->
             trip.vehicleId == vehicle.id && trip.distanceKm >= MIN_TRIP_KM
         }?.let { trip ->
@@ -130,6 +134,31 @@ object VehicleAgentContextPolicy {
         if (version.isEmpty() && clauses.isEmpty()) return null
         val head = if (version.isEmpty()) "" else "$version; "
         return "Ficha: $head${clauses.joinToString("; ")}."
+    }
+
+    /**
+     * R10f: one line with the permit the owner stored. It is placed right
+     * after the spec sheet so the agent can answer cost questions without
+     * ever seeing the plate.
+     */
+    private fun permitLine(permit: VehiclePermitInfo?): String? {
+        if (permit == null || permit.year <= 0) return null
+        if (permit.tasacionFiscalClp <= 0L && permit.permisoClp <= 0L) return null
+        return "Permiso ${permit.year}: tasación fiscal " +
+            "${VehicleDocumentsFormat.clp(permit.tasacionFiscalClp)}, " +
+            "permiso ${VehicleDocumentsFormat.clp(permit.permisoClp)}."
+    }
+
+    /** R10f: the referential market range, when at least one bound exists. */
+    private fun marketLine(value: VehicleMarketValue?): String? {
+        if (value == null) return null
+        val range = VehicleDocumentsFormat.range(
+            value.minClp?.takeIf { it > 0L },
+            value.maxClp?.takeIf { it > 0L },
+        ) ?: return null
+        val asOf = value.asOfIso.trim()
+        val date = if (asOf.isEmpty()) "" else " ($asOf)"
+        return "Valor comercial referencial: $range$date."
     }
 
     private fun formatDistance(km: Double): String {

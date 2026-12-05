@@ -168,8 +168,12 @@ class IduCarDriveLogRecorder(private val context: Context) {
             "IduCarRender",
             "IduCarSensors",
             "IduCarTypePrompt",
+            // R10h: the agent turn lines ("agent turn: started/done") also land
+            // under this tag, next to the existing voice decision log.
             "IduCarVoice",
             "IduCarWebAccount",
+            // R10g: the shared assistant turn outcome line.
+            "IdupiCarAssistant",
         )
     }
 }

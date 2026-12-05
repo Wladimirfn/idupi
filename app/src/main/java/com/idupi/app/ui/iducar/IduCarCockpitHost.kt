@@ -19,6 +19,7 @@ import com.idupi.app.data.car.CarAlertGroup
 import com.idupi.app.data.car.CarAlertThrottle
 import com.idupi.app.data.car.CarAssistantCoordinator
 import com.idupi.app.data.car.CarAudioPolicy
+import com.idupi.app.data.car.CarPcTurnOutcome
 import com.idupi.app.data.car.SteeringDoubleTapDetector
 import com.idupi.app.data.inbox.InboxLocalNoticeState
 import com.idupi.app.data.inbox.InboxLocalNoticesProvider
@@ -47,7 +48,9 @@ import com.idupi.app.data.vehicle.VehicleGarageProvider
 import com.idupi.app.data.vehicle.obd.ObdRepositoryProvider
 import com.idupi.app.data.vehicle.obd.ObdState
 import com.idupi.app.data.vehicle.VehicleGarageState
+import com.idupi.app.data.vehicle.VehicleLiveSnapshot
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
+import com.idupi.app.data.vehicle.VehicleSpokenStatusPolicy
 import com.idupi.app.data.vehicle.VideoConsent
 import com.idupi.app.data.vehicle.VideoConsentPurpose
 import com.idupi.app.data.vehicle.bridge.BridgeCallResult
@@ -70,6 +73,9 @@ import com.idupi.app.domain.model.InboxSettings
 import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -231,6 +237,14 @@ internal class IduCarCockpitHost(
     private lateinit var voice: IduCarVoiceController
     private var activeVoiceJob: Job? = null
 
+    /**
+     * R10h: the one long PC agent turn. It runs on [voiceHostScope] so media,
+     * navigation, command prompts and tab taps never cancel it; only an
+     * explicit cancel phrase, a new assistant question, an orb cancel or the
+     * host release does.
+     */
+    private var activeAgentJob: Job? = null
+
     /** R10d: played once before an alert is spoken, when the owner switch is on. */
     private var alertChime: IduCarAlertChime? = null
 
@@ -310,6 +324,7 @@ internal class IduCarCockpitHost(
         released = true
         runCatching { ObdRepositoryProvider.get(context).detachBus(signalBus) }
         cancelVoiceWork(IduCarVoiceCancelReason.LIFECYCLE)
+        cancelAgentTurn(IduCarVoiceCancelReason.LIFECYCLE)
         // The host is going away; nothing can finish after this point.
         voiceHostScope.cancel()
         clearPlaceOptions()
@@ -800,6 +815,7 @@ internal class IduCarCockpitHost(
         // R7d: a tap while the cockpit is thinking, or while a route/assistant
         // job is still running, cancels the request instead of starting a new one.
         if (activeVoiceJob?.isActive == true ||
+            activeAgentJob?.isActive == true ||
             activeNavJob?.isActive == true ||
             voice.voiceState.value == CockpitVoiceState.THINKING
         ) {
@@ -822,6 +838,7 @@ internal class IduCarCockpitHost(
         reason: IduCarVoiceCancelReason = IduCarVoiceCancelReason.ORB_TAP,
     ) {
         cancelVoiceWork(reason)
+        cancelAgentTurn(reason)
         voice.stopListening(releaseFocus = false)
         voice.stopSpeaking()
         voice.setIdle()
@@ -854,6 +871,20 @@ internal class IduCarCockpitHost(
             navJob?.cancel()
         }
         clearPlaceOptions()
+    }
+
+    /**
+     * R10h: stops the running PC agent turn, if any, and lets the remote side
+     * know. The agent job's cancellation path fires the PC cancel; the log
+     * line carries only the reason. It never touches other jobs, so a new
+     * assistant question can replace just the agent turn.
+     */
+    private fun cancelAgentTurn(reason: IduCarVoiceCancelReason) {
+        val job = activeAgentJob ?: return
+        activeAgentJob = null
+        if (!job.isActive) return
+        Log.i(VOICE_LOG_TAG, IduCarVoiceCancelPolicy.logLine(reason))
+        job.cancel()
     }
 
     fun stopListening() {
@@ -896,6 +927,9 @@ internal class IduCarCockpitHost(
         // Cancel any in-flight prompt/briefing job so a delayed TTS reply never
         // plays into an open microphone and creates a self-echo loop.
         cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
+        // R10h: an open mic also silences a pending agent answer, for the same
+        // self-echo reason; a plain media or tab tap never does.
+        cancelAgentTurn(IduCarVoiceCancelReason.OTHER)
         replyDialogJob?.cancel()
         replyDialogJob = null
         startReplyCapture(reply)
@@ -1227,15 +1261,16 @@ internal class IduCarCockpitHost(
     }
 
     /**
-     * R7d: one prompt -> one routing decision -> one log line with the decision
-     * kind, whether the AI or the fallback decided, and elapsed time only. The
-     * spoken text and the destination are never logged.
+     * R7d: one prompt -> one decision -> one log line with the decision kind,
+     * its source and elapsed time only. The spoken text and the destination
+     * are never logged.
      *
-     * R9e: the AI intent router runs first, so a misheard phrase is understood
-     * instead of mis-routed by a regex. Explicit route cancellation stays
-     * deterministic and instant before the router: it must never wait for a
-     * network call. A null router result falls back to the unchanged
-     * deterministic policies. Typed prompts enter here too, through
+     * R9e/R10h: deterministic cancel phrases and strong commands stay instant
+     * and model-free. Everything else runs the deterministic nav/media
+     * policies and, when none matches, ONE PC agent turn with the action
+     * contract. The old PC intent router is gone: a misheard phrase no longer
+     * pays two PC turns, and the agent answers with an `ACCION:` directive the
+     * phone executes. Typed prompts enter here too, through
      * [submitTypedPrompt].
      */
     private fun dispatchAssistantPrompt(spoken: String) {
@@ -1249,67 +1284,35 @@ internal class IduCarCockpitHost(
             return
         }
 
+        // R10h: "cancela", "olvídalo" or "detente" stops the running agent
+        // turn without asking any model. A navigation cancel was handled above.
+        if (IduCarVoiceCancelPolicy.isAssistantCancel(spoken)) {
+            cancelActiveRequest(IduCarVoiceCancelReason.CANCEL_PHRASE)
+            return
+        }
+
+        // R10g: strong deterministic commands run before the agent, so a
+        // vehicle-status or alerts phrase is handled instantly instead of
+        // waiting for the model. The fixed wire name reaches the decision log,
+        // never the driver's words.
+        val commandIntent = CarVoiceCommandIntentParser.parse(spoken)
+        if (commandIntent != null) {
+            cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
+            handleVoiceCommandIntent(commandIntent)
+            logVoiceDecision(
+                decision = IduCarVoiceDecision.COMMAND,
+                startedAt = startedAt,
+                source = IduCarVoiceSource.FALLBACK,
+                commandName = commandIntent.wireName,
+            )
+            return
+        }
+
         cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
-        voice.setThinking()
-        _statusBanner.value = ROUTER_THINKING_BANNER
-        activeVoiceJob = scope.launch {
-            val routed = IduCarIntentRouter.route(appContext, spoken)
-            // The router's THINKING ends here. Handlers that do longer work
-            // (routes, assistant, briefing) set THINKING again themselves;
-            // instant ones (media transport, recorder) must not leave the orb
-            // stuck in THINKING.
-            voice.setIdle()
-            if (routed == null) {
-                dispatchDeterministicPrompt(spoken, nav, startedAt)
-            } else {
-                dispatchRoutedPrompt(routed, spoken, startedAt)
-            }
-        }
+        dispatchDeterministicPrompt(spoken, nav, startedAt)
     }
 
-    /** R9e: routes a validated AI intent through the existing handlers. */
-    private fun dispatchRoutedPrompt(
-        routed: IduCarRoutedIntent,
-        spoken: String,
-        startedAt: Long,
-    ) {
-        when (val intent = routed.intent) {
-            is IduCarIntent.Route -> startOwnRoute(
-                query = intent.destination,
-                startedAt = startedAt,
-                source = IduCarVoiceSource.AI,
-            )
-
-            IduCarIntent.CancelRoute -> {
-                cancelOwnRoute()
-                logVoiceDecision(IduCarVoiceDecision.NAV_CANCEL, startedAt, IduCarVoiceSource.AI)
-            }
-
-            is IduCarIntent.Command -> {
-                handleVoiceCommandIntent(intent.command)
-                logVoiceDecision(IduCarVoiceDecision.COMMAND, startedAt, IduCarVoiceSource.AI)
-            }
-
-            is IduCarIntent.Media -> {
-                handleMediaVoiceIntent(CarMediaVoiceIntent.Transport(intent.command))
-                logVoiceDecision(IduCarVoiceDecision.MEDIA, startedAt, IduCarVoiceSource.AI)
-            }
-
-            IduCarIntent.Briefing -> {
-                runAlertsBriefing()
-                logVoiceDecision(IduCarVoiceDecision.COMMAND, startedAt, IduCarVoiceSource.AI)
-            }
-
-            IduCarIntent.Assistant -> askAssistant(
-                decision = assistantDecision(),
-                spoken = spoken,
-                startedAt = startedAt,
-                source = IduCarVoiceSource.AI,
-            )
-        }
-    }
-
-    /** R7d/R9e: the deterministic policies, unchanged, when the router returns null. */
+    /** R7d/R10h: deterministic nav/media, otherwise the single agent turn. */
     private fun dispatchDeterministicPrompt(
         spoken: String,
         nav: IduCarNavVoiceCommand?,
@@ -1341,7 +1344,12 @@ internal class IduCarCockpitHost(
 
             IduCarVoiceDecision.COMMAND -> {
                 handleVoiceCommandIntent(commandIntent)
-                logVoiceDecision(decision, startedAt, IduCarVoiceSource.FALLBACK)
+                logVoiceDecision(
+                    decision = decision,
+                    startedAt = startedAt,
+                    source = IduCarVoiceSource.FALLBACK,
+                    commandName = commandIntent?.wireName,
+                )
             }
 
             IduCarVoiceDecision.MEDIA -> {
@@ -1362,6 +1370,19 @@ internal class IduCarCockpitHost(
             IduCarVoiceDecision.ASSISTANT
         }
 
+    /**
+     * R10h: one car agent turn for an ambiguous/question prompt.
+     *
+     * It runs on [voiceHostScope] as [activeAgentJob], so media, navigation,
+     * command prompts and tab taps never cancel it; only a new assistant
+     * question (which replaces it), an explicit cancel phrase, an orb cancel or
+     * the host release does. The orb is THINKING at once, the banner shows
+     * "Pensando…" and then elapsed time and steps, and after 6 s the phone says
+     * once that it is still working. When the answer arrives it is parsed for
+     * an `ACCION:` directive: a valid one runs through the existing handlers
+     * and only the spoken remainder is read; an invalid one is ignored and the
+     * remainder spoken; a plain answer is spoken whole.
+     */
     private fun askAssistant(
         decision: IduCarVoiceDecision,
         spoken: String,
@@ -1369,22 +1390,33 @@ internal class IduCarCockpitHost(
         source: IduCarVoiceSource,
     ) {
         cancelVoiceWork(IduCarVoiceCancelReason.NEW_PROMPT)
+        cancelAgentTurn(IduCarVoiceCancelReason.NEW_PROMPT)
         voice.setThinking()
-        _statusBanner.value = "Pensando…"
-        activeVoiceJob = scope.launch {
-            // R7e: the coordinator reports when a started PC turn crosses 5 s,
-            // so the banner explains the wait instead of looking stuck.
-            val slowBannerJob = launch {
-                CarAssistantCoordinator.pcTurnSlow.collect { slow ->
-                    if (slow) _statusBanner.value = PC_THINKING_BANNER
+        _statusBanner.value = IduCarAgentTurnBanner.THINKING
+        val agentStartedAt = SystemClock.elapsedRealtime()
+        Log.i(VOICE_LOG_TAG, IduCarAgentTurnLog.started())
+        activeAgentJob = voiceHostScope.launch {
+            val self = currentCoroutineContext()[Job]
+            val steps = AtomicInteger(0)
+            val pcOutcome = AtomicReference<CarPcTurnOutcome?>(null)
+            var slowNoticeSpoken = false
+            var finished = false
+            var outcomeToken = "failed"
+            val ticker = launch {
+                while (true) {
+                    delay(1_000L)
+                    val elapsed = SystemClock.elapsedRealtime() - agentStartedAt
+                    _statusBanner.value = IduCarAgentTurnBanner.progress(elapsed, steps.get())
+                    if (!slowNoticeSpoken &&
+                        elapsed >= IduCarAgentTurnBanner.SLOW_NOTICE_AFTER_MS
+                    ) {
+                        slowNoticeSpoken = true
+                        voice.speak(IduCarAgentTurnBanner.SLOW_NOTICE_REPLY)
+                    }
                 }
             }
             try {
                 val cfg = garageRepo.state.value.iduCarConfig
-                // Cancelling this coroutine closes the OkHttp call (the bridge
-                // client aborts it), but the PC side keeps running the answer.
-                // TODO(R7d): add POST /iducar/ask/cancel with a turn id so the
-                // PC agent run can be killed too; see the R7d note in the task doc.
                 val answer = withContext(Dispatchers.IO) {
                     if (isBridgeClientReady(cfg)) {
                         when (
@@ -1397,43 +1429,145 @@ internal class IduCarCockpitHost(
                         ) {
                             is BridgeCallResult.Ok -> remote.data.message
                             is BridgeCallResult.Error -> CarAssistantCoordinator.handlePrompt(
-                                appContext,
-                                spoken,
+                                context = appContext,
+                                rawPrompt = spoken,
                                 allowRouteDirective = true,
+                                agentInstruction = IduCarActionDirective.SYSTEM_INSTRUCTION,
+                                onPcOutcome = { pcOutcome.set(it) },
+                                onPcTurn = { turn -> steps.set(turn.steps.size) },
                             )
                         }
                     } else {
                         CarAssistantCoordinator.handlePrompt(
-                            appContext,
-                            spoken,
+                            context = appContext,
+                            rawPrompt = spoken,
                             allowRouteDirective = true,
+                            agentInstruction = IduCarActionDirective.SYSTEM_INSTRUCTION,
+                            onPcOutcome = { pcOutcome.set(it) },
+                            onPcTurn = { turn -> steps.set(turn.steps.size) },
                         )
                     }
                 }
-                val place = IduCarNavRouteHandoff.parse(answer)
-                if (place != null) {
-                    // R7d: the on-device model handed a destination to the own
-                    // route; start it instead of reading "RUTA: …" aloud.
-                    // R9a: the route runs on the host scope, so finishing this
-                    // assistant job never cancels it.
-                    voice.setThinking()
-                    _statusBanner.value = "Buscando $place…"
-                    startNavJob { runOwnRoute(place) }
-                } else {
-                    _statusBanner.value = answer
-                    voice.speak(answer)
+
+                val action = IduCarActionDirective.parse(answer)
+                outcomeToken = when {
+                    action != null -> carActionToken(action)
+                    else -> pcOutcomeToken(pcOutcome.get()) ?: "answer"
                 }
+                var spokenText = IduCarActionDirective.spokenRemainder(answer)
+                if (action != null) {
+                    executeCarAction(action, startedAt)
+                } else {
+                    val place = IduCarNavRouteHandoff.parse(answer)
+                    if (place != null) {
+                        // R7d: the on-device model handed a destination to the
+                        // own route; start it instead of reading "RUTA: …"
+                        // aloud. R9a: the route runs on the host scope, so
+                        // finishing this agent job never cancels it.
+                        voice.setThinking()
+                        _statusBanner.value = "Buscando $place…"
+                        startNavJob { runOwnRoute(place) }
+                        spokenText = ""
+                    }
+                }
+                if (spokenText.isNotBlank()) {
+                    _statusBanner.value = spokenText
+                    voice.speak(spokenText)
+                } else if (action == null) {
+                    voice.setIdle()
+                }
+                finished = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                Log.w(TAG, "agent turn failed: ${error.javaClass.simpleName}")
+                outcomeToken = "failed"
+                _statusBanner.value = "No se pudo completar la consulta en este momento."
+                voice.speak("No se pudo completar la consulta en este momento.")
+                finished = true
             } finally {
-                slowBannerJob.cancel()
+                ticker.cancel()
+                if (finished) {
+                    Log.i(
+                        VOICE_LOG_TAG,
+                        IduCarAgentTurnLog.done(
+                            outcome = outcomeToken,
+                            elapsedMs = SystemClock.elapsedRealtime() - agentStartedAt,
+                            steps = steps.get(),
+                        ),
+                    )
+                }
+                if (activeAgentJob === self) activeAgentJob = null
                 logVoiceDecision(decision, startedAt, source)
             }
         }
+    }
+
+    /** R10h: one validated directive through the existing cockpit handlers. */
+    private fun executeCarAction(action: IduCarAction, startedAt: Long) {
+        // The agent turn set THINKING; each handler decides the next state.
+        voice.setIdle()
+        when (action) {
+            is IduCarAction.Route -> startOwnRoute(
+                query = action.destination,
+                startedAt = startedAt,
+                source = IduCarVoiceSource.AI,
+            )
+
+            IduCarAction.CancelRoute -> {
+                cancelOwnRoute()
+                logVoiceDecision(IduCarVoiceDecision.NAV_CANCEL, startedAt, IduCarVoiceSource.AI)
+            }
+
+            is IduCarAction.Command -> {
+                handleVoiceCommandIntent(action.command)
+                logVoiceDecision(
+                    decision = IduCarVoiceDecision.COMMAND,
+                    startedAt = startedAt,
+                    source = IduCarVoiceSource.AI,
+                    commandName = action.command.wireName,
+                )
+            }
+
+            is IduCarAction.Media -> {
+                handleMediaVoiceIntent(CarMediaVoiceIntent.Transport(action.command))
+                logVoiceDecision(IduCarVoiceDecision.MEDIA, startedAt, IduCarVoiceSource.AI)
+            }
+
+            IduCarAction.Briefing -> {
+                runAlertsBriefing()
+                logVoiceDecision(
+                    decision = IduCarVoiceDecision.COMMAND,
+                    startedAt = startedAt,
+                    source = IduCarVoiceSource.AI,
+                    commandName = CarVoiceCommandIntent.ReadAlertsSummary.wireName,
+                )
+            }
+        }
+    }
+
+    /** R10h: the fixed log token of one executed directive. */
+    private fun carActionToken(action: IduCarAction): String = when (action) {
+        is IduCarAction.Route -> "action:route"
+        IduCarAction.CancelRoute -> "action:cancel_route"
+        is IduCarAction.Command -> "action:command"
+        is IduCarAction.Media -> "action:media"
+        IduCarAction.Briefing -> "action:briefing"
+    }
+
+    /** R10h: the PC wait's stop reason, or null when the PC answered. */
+    private fun pcOutcomeToken(outcome: CarPcTurnOutcome?): String? = when (outcome) {
+        is CarPcTurnOutcome.Answer, null -> null
+        CarPcTurnOutcome.Unreachable -> "unreachable"
+        CarPcTurnOutcome.Failed -> "failed"
+        is CarPcTurnOutcome.TimedOut -> outcome.reason.token
     }
 
     private fun logVoiceDecision(
         decision: IduCarVoiceDecision,
         startedAt: Long,
         source: IduCarVoiceSource,
+        commandName: String? = null,
     ) {
         Log.i(
             VOICE_LOG_TAG,
@@ -1441,6 +1575,7 @@ internal class IduCarCockpitHost(
                 decision = decision,
                 elapsedMs = SystemClock.elapsedRealtime() - startedAt,
                 source = source,
+                commandName = commandName,
             ),
         )
     }
@@ -1708,10 +1843,18 @@ internal class IduCarCockpitHost(
 
     fun speakVehicleBriefing() {
         val state = garageRepo.state.value
-        val script = VehicleMaintenancePolicy.buildVehicleSpokenBriefing(
-            vehicle = state.activeVehicle,
-            records = state.records,
-            todayIso = LocalDate.now().toString(),
+        val snapshot = signalBus.snapshot.value
+        val nowMillis = System.currentTimeMillis()
+        val live = VehicleLiveSnapshot(
+            coolantC = snapshot.fresh(IduCarSignal.COOLANT_C, nowMillis)?.value,
+            batteryV = snapshot.fresh(IduCarSignal.VOLTAGE_V, nowMillis)?.value,
+            rpm = snapshot.fresh(IduCarSignal.RPM, nowMillis)?.value,
+            speedKmh = snapshot.fresh(IduCarSignal.SPEED_KMH, nowMillis)?.value,
+        )
+        val script = VehicleSpokenStatusPolicy.build(
+            state = state,
+            today = LocalDate.now(),
+            live = live,
         )
         _statusBanner.value = script
         voice.speak(script)
@@ -1902,10 +2045,6 @@ internal class IduCarCockpitHost(
     companion object {
         const val IDLE_STATUS_BANNER = "Toca el orbe o pulsa el botón del volante para hablar."
         const val CANCELLED_STATUS_BANNER = "Solicitud cancelada."
-        const val PC_THINKING_BANNER = "Tu PC está pensando…"
-
-        /** R9e: shown while the short intent router decides. */
-        private const val ROUTER_THINKING_BANNER = "Entendiendo…"
         private const val TAG = "IduCar"
         private const val VOICE_LOG_TAG = "IduCarVoice"
         private const val BRIDGE_POLL_INTERVAL_MS = 3_000L

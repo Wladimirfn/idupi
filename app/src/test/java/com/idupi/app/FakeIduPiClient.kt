@@ -1048,12 +1048,14 @@ class FakeIduPiClient : IduPiClient {
     var lastPhoneTurnConversationId: String? = null
     var lastPhoneTurnCompactedSummary: String? = null
     var lastPhoneTurnMemoryContext: String? = null
+    var lastPhoneTurnSystemInstruction: String? = null
 
     override suspend fun startPhoneAgentTurn(
         text: String,
         conversationId: String?,
         compactedSummary: String?,
         memoryContext: String?,
+        systemInstruction: String?,
     ): PhoneAgentTurnStartResult {
         failPhoneTurnStartWith?.let { throw it }
         maybeFail()
@@ -1061,6 +1063,7 @@ class FakeIduPiClient : IduPiClient {
         lastPhoneTurnConversationId = conversationId
         lastPhoneTurnCompactedSummary = compactedSummary
         lastPhoneTurnMemoryContext = memoryContext
+        lastPhoneTurnSystemInstruction = systemInstruction
         if (phoneTurnStartResults.isNotEmpty()) return phoneTurnStartResults.removeFirst()
         return phoneTurnStartResult ?: PhoneAgentTurnStartResult.Started(
             PhoneAgentTurn(

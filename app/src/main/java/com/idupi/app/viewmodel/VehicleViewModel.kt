@@ -17,6 +17,9 @@ import com.idupi.app.data.vehicle.MaintenanceCategory
 import com.idupi.app.data.vehicle.VehicleGarageProvider
 import com.idupi.app.data.vehicle.VehicleGarageRepository
 import com.idupi.app.data.vehicle.VehicleGarageState
+import com.idupi.app.data.vehicle.VehicleMaintenancePlan
+import com.idupi.app.data.vehicle.VehicleMarketValue
+import com.idupi.app.data.vehicle.VehiclePermitInfo
 import com.idupi.app.data.vehicle.VehicleProfile
 import com.idupi.app.data.vehicle.VehicleSpecSheet
 import com.idupi.app.data.vehicle.bridge.BridgeCallResult
@@ -112,6 +115,21 @@ class VehicleViewModel(
     /** R10e: stores or clears the active vehicle's technical spec sheet. */
     fun setSpecSheet(vehicleId: String, sheet: VehicleSpecSheet?) {
         viewModelScope.launch { repository.setSpecSheet(vehicleId, sheet) }
+    }
+
+    /** R10f: stores or clears the permiso de circulación block. */
+    fun setPermit(vehicleId: String, permit: VehiclePermitInfo?) {
+        viewModelScope.launch { repository.setPermit(vehicleId, permit) }
+    }
+
+    /** R10f: stores or clears the referential used-market value. */
+    fun setMarketValue(vehicleId: String, value: VehicleMarketValue?) {
+        viewModelScope.launch { repository.setMarketValue(vehicleId, value) }
+    }
+
+    /** R10f: stores or clears the manufacturer maintenance schedule. */
+    fun setMaintenancePlan(vehicleId: String, plan: VehicleMaintenancePlan?) {
+        viewModelScope.launch { repository.setMaintenancePlan(vehicleId, plan) }
     }
 
     fun selectVehicle(vehicleId: String) {

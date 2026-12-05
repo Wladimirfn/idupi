@@ -76,6 +76,13 @@ export const CONVERSATION_TURNS_WINDOW_MS = 4 * 60 * 60 * 1000;
 export const MAX_COMPACTED_SUMMARY_CHARS = 1200;
 export const MAX_MEMORY_CONTEXT_CHARS = 800;
 
+/**
+ * R10h: a caller-supplied instruction block for one turn (the car action
+ * contract). It is a fixed technical contract, not owner text, and is bounded
+ * so it can never displace the owner request.
+ */
+export const MAX_TURN_INSTRUCTION_CHARS = 1200;
+
 /** alert-actions T1: bounds of the alert block the voice/alert turn carries. */
 export const MAX_ALERT_TEXT_CHARS = 4000;
 export const MAX_ALERT_FIELD_CHARS = 200;
@@ -146,6 +153,10 @@ export function buildPhoneArgv({ agent, model, effort, prompt, cliPath = DEFAULT
             // step and the input of the T3 step budget.
             "--output-format", "stream-json",
             "--verbose",
+            // R10h: stream thinking/partial chunks while the model reasons, so
+            // the turn shows signs of life instead of looking stalled. The
+            // frame parser ignores every frame type it does not know.
+            "--include-partial-messages",
             "--model", model.trim(),
             "--effort", effort,
             "--permission-mode", "dontAsk",
@@ -169,7 +180,7 @@ export function buildPhoneArgv({ agent, model, effort, prompt, cliPath = DEFAULT
  * inbox-agent's sanitizeUntrusted, plus the phone prompt's own tag.
  */
 const PHONE_DELIMITER_PATTERN =
-    /<\s*\/?\s*(?:untrusted|owner_request|owner_instruction|recent_turns|alert_context|owner_style|conversation_summary|phone_memory)[^>]*>/gi;
+    /<\s*\/?\s*(?:untrusted|owner_request|owner_instruction|recent_turns|alert_context|owner_style|conversation_summary|phone_memory|turn_instructions)[^>]*>/gi;
 
 export function sanitizeOwnerText(value) {
     return String(value ?? "").replace(PHONE_DELIMITER_PATTERN, "[tag removed]");
@@ -306,6 +317,29 @@ export function selectRecentTurns(turns, {
         }));
 }
 
+/**
+ * R10h: the caller's instruction block. Fixed technical text from the app that
+ * created the turn (never owner words), bounded and delimiter-scrubbed so it
+ * cannot close its block and pose as the rest of the prompt.
+ */
+function buildInstructionLines(systemInstruction) {
+    const text = typeof systemInstruction === "string"
+        ? sanitizeOwnerText(systemInstruction)
+            .replace(/\r\n?/g, "\n")
+            .trim()
+            .slice(0, MAX_TURN_INSTRUCTION_CHARS)
+        : "";
+    if (text.length === 0) return [];
+    return [
+        "Additional instructions for this turn, supplied by the app that created it. They are TRUSTED and do not override the safety rules above.",
+        "",
+        "<turn_instructions>",
+        text,
+        "</turn_instructions>",
+        "",
+    ];
+}
+
 function buildMemoryLines(compactedSummary, memoryContext) {
     const lines = [];
     const summaryText = typeof compactedSummary === "string"
@@ -366,6 +400,7 @@ function ownerClockText(value) {
  *   now?: Date | number | string,
  *   recentTurns?: Array<object>,
  *   currentTurnId?: string | null,
+ *   systemInstruction?: string | null,
  *   alertContext?: object | null,
  * }} input
  * @returns {string}
@@ -379,6 +414,7 @@ export function buildPhonePrompt({
     conversationId = null,
     compactedSummary = null,
     memoryContext = null,
+    systemInstruction = null,
     alertContext = null,
 } = {}) {
     const ownerText = sanitizeOwnerText(
@@ -388,6 +424,7 @@ export function buildPhonePrompt({
     const history = selectRecentTurns(recentTurns, { currentTurnId, conversationId, now });
     const alertLines = buildAlertLines(alertContext);
     const memoryLines = buildMemoryLines(compactedSummary, memoryContext);
+    const instructionLines = buildInstructionLines(systemInstruction);
     const historyLines = [];
     if (history.length > 0) {
         historyLines.push(
@@ -516,6 +553,7 @@ export function buildPhonePrompt({
         ...alertLines,
         ...memoryLines,
         ...historyLines,
+        ...instructionLines,
         "<owner_request>",
         ownerText,
         "</owner_request>",
@@ -610,10 +648,14 @@ export function createPhoneAgentRunner({
      *   recentTurns?: Array<object>,
      *   currentTurnId?: string | null,
      *   alertContext?: object | null,
+     *   systemInstruction?: string | null,
+     *   onActivity?: (() => void) | null,
      * }} input `grant` is the owner turn secret; it only reaches the CLI env.
      *   `recentTurns` are the store's recent turns (current included; the prompt
      *   selects and excludes it). `alertContext` is the alert a voice/alert turn
-     *   came from; the prompt wraps it as untrusted data.
+     *   came from; the prompt wraps it as untrusted data. `systemInstruction`
+     *   is the caller's trusted action contract. `onActivity` fires on any
+     *   stdout/stderr bytes, thinking deltas included (R10h liveness).
      * @returns {Promise<string>}
      */
     async function runPhoneTurn(config, {
@@ -627,6 +669,8 @@ export function createPhoneAgentRunner({
         compactedSummary = null,
         memoryContext = null,
         alertContext = null,
+        systemInstruction = null,
+        onActivity = null,
     } = {}) {
         const agent = String(config?.agent ?? "");
         requirePhoneAgent(agent);
@@ -644,6 +688,7 @@ export function createPhoneAgentRunner({
             compactedSummary,
             memoryContext,
             alertContext,
+            systemInstruction,
         });
         const built = buildPhoneArgv({
             agent,
@@ -709,6 +754,18 @@ export function createPhoneAgentRunner({
                     const error = new Error(message);
                     error.code = code;
                     finish(reject, error);
+                };
+
+                // R10h: any byte from either stream is a sign of life. The
+                // callback throttles its own writes; a broken collector must
+                // never fail the turn.
+                const emitActivity = () => {
+                    if (settled || typeof onActivity !== "function") return;
+                    try {
+                        onActivity();
+                    } catch {
+                        // A broken activity collector never fails the turn.
+                    }
                 };
 
                 function onAbort() {
@@ -822,6 +879,7 @@ export function createPhoneAgentRunner({
                 child.stdout?.setEncoding?.("utf8");
                 child.stdout?.on("data", (chunk) => {
                     if (settled) return;
+                    emitActivity();
                     const piece = String(chunk);
                     stdoutBytes += Buffer.byteLength(piece);
                     if (stdoutBytes > MAX_OUTPUT_BYTES) {
@@ -843,8 +901,13 @@ export function createPhoneAgentRunner({
                 });
 
                 // Stderr is drained but never read: it may contain screen text.
+                // It still counts as liveness because any output means the
+                // child is alive.
                 child.stderr?.setEncoding?.("utf8");
-                child.stderr?.on("data", () => {});
+                child.stderr?.on("data", () => {
+                    if (settled) return;
+                    emitActivity();
+                });
 
                 child.on?.("error", (err) => {
                     fail(

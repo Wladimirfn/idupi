@@ -302,12 +302,17 @@ interface IduPiClient {
      * with the queued turn, 400/413 for invalid text and 503 when the
      * configured agent cannot run phone turns; all three are typed values here
      * so the bubble shows copy instead of a stack trace.
+     *
+     * R10h: [systemInstruction] is a trusted, bounded per-turn contract for
+     * the PC agent (the car action contract). It travels with the request and
+     * is never stored in the turn record.
      */
     suspend fun startPhoneAgentTurn(
         text: String,
         conversationId: String? = null,
         compactedSummary: String? = null,
         memoryContext: String? = null,
+        systemInstruction: String? = null,
     ): PhoneAgentTurnStartResult
 
     /**

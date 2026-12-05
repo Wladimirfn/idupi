@@ -657,3 +657,39 @@ test("cancel logs the turn id only, never the request text", async (t) => {
     assert.ok(lines.some((line) => line.includes(turn.id) && line.includes("cancelled")));
     runner.calls[0].reject(Object.assign(new Error("aborted"), { code: "PHONE_TURN_ABORTED" }));
 });
+
+// --- R10h: liveness and the caller instruction block -----------------------
+
+test("POST forwards systemInstruction to the runner and never stores it in the turn", async (t) => {
+    const { base, runner, store } = await startHarness(t);
+    const res = await postJson(base, "/api/v1/phone/agent/turns", {
+        text: "llévame al mall",
+        systemInstruction: "  ACCION: {\"intent\":\"route\",\"destination\":\"Mall\"}  ",
+    });
+    const { turn } = await res.json();
+    await waitFor(() => runner.calls.length === 1);
+
+    assert.equal(
+        runner.calls[0].input.systemInstruction,
+        "ACCION: {\"intent\":\"route\",\"destination\":\"Mall\"}",
+    );
+    assert.equal(JSON.stringify(store.get(turn.id)).includes("ACCION"), false);
+    runner.calls[0].resolve("Listo.");
+});
+
+test("the turn exposes liveness fields and the long poll keeps them current", async (t) => {
+    const { base, runner, store, clock } = await startHarness(t);
+    const { turn } = await (await postJson(base, "/api/v1/phone/agent/turns", { text: "piensa" })).json();
+    await waitFor(() => runner.calls.length === 1);
+
+    clock.advance(1500);
+    store.touchActivity(turn.id);
+    clock.advance(1500);
+    store.touchActivity(turn.id);
+
+    const poll = await (await fetch(`${base}/api/v1/phone/agent/turns/${turn.id}?wait=0`)).json();
+    assert.equal(poll.turn.activity, 2);
+    assert.equal(poll.turn.lastActivityAt, "2026-11-26T12:00:03.000Z");
+    assert.ok(poll.turn.updatedAt <= poll.turn.lastActivityAt);
+    runner.calls[0].resolve("Listo.");
+});

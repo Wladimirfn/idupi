@@ -1024,6 +1024,9 @@ Review the R4 design worker result on the DHU (day and night, wide and compact),
     assembleRelease green.
 - 2026-12-04: R9e AI-first voice commands implemented on
   feat/iducar-r9e-ai-intent (worktree r9e-ai-intent), pending DHU/phone check.
+  **Superseded by R10h (2026-12-05):** the extra short PC router turn is gone;
+  the same intents now travel as the `ACCION:` directive of the single agent
+  turn, and `IduCarIntentRouter` plus its tests were removed.
   - `IduCarIntentRouter`: strict Spanish router prompt with route,
     cancel_route, command, media, briefing and assistant. Command names come
     from the existing `CarVoiceCommandIntent` wire names, so both paths share
@@ -1058,3 +1061,56 @@ Review the R4 design worker result on the DHU (day and night, wide and compact),
     card plus the bridge card).
   - Checks: 2,979 tests (333 suites, 0 failures, 0 errors, 0 skipped),
     assembleRelease green.
+
+- 2026-12-05: R10h one agent turn with a liveness-based wait (owner, 2026-12-05).
+  Branch feat/iducar-r10f-online-data, on top of R10f/R10g.
+  - Problem: the car voice path asked the PC agent to classify every phrase
+    with a short budget (R9e 4 s, R10g 6.5 s) and then, for questions, started
+    a SECOND PC turn capped at 90 s. Big reasoning models need far longer, so
+    the router timed out, the keyword fallback guessed, and long answers were
+    cut. The owner asked for the idu-pi worker model: start the job, tell the
+    driver at once, keep waiting while the agent shows signs of life, and
+    deliver when it is ready, without a short fixed deadline.
+  - Decision: ONE agent turn per assistant question, no router. Deterministic
+    cancel phrases, CarVoiceCommandIntentParser, nav and media parsers stay
+    instant and model-free; anything else is one PC turn with a car action
+    contract. The reply's first line may be `ACCION: {json}` (route,
+    cancel_route, command by wire name, media, briefing); the phone executes a
+    valid directive through the existing handlers and speaks the rest. The raw
+    line is never spoken, valid or not. The on-device fallback keeps its old
+    behavior, including the `RUTA:` handoff.
+  - Premise checked: Claude Code 2.1.337 supports `--include-partial-messages`
+    with `--print --output-format stream-json`; the frame parser ignores
+    unknown frame types (tests cover `stream_event`).
+  - Server: `lastActivityAt` (ISO, bumped at most once per second) and
+    `activity` (event count) on every turn, fed by any stdout/stderr bytes,
+    thinking/partial frames included; `updatedAt` keeps its meaning. GET
+    `/api/v1/phone/agent/turns/{id}` exposes both. Optional
+    `systemInstruction` (<= 1200 chars, memory-only) carries the car contract
+    inside `<turn_instructions>`. The Claude profile now passes
+    `--include-partial-messages`.
+  - App: `PhoneAgentTurn.lastActivityAt/activity`;
+    `IduPiClient.startPhoneAgentTurn(systemInstruction)`; pure
+    `PcTurnLivenessPolicy` (60 s stall, 10 min cap mirroring
+    `DEFAULT_PHONE_TURN_TIMEOUT_MS`, injected clocks) drives the wait;
+    `askPcAgentIfReachable` keeps an explicit budget only for callers that
+    need one (vehicle research). A stall or the cap cancels the remote turn.
+  - Cockpit: the agent turn runs on the host scope as its own job, so media,
+    navigation, command prompts and tab taps never cancel it; a new assistant
+    question, an explicit cancel phrase (`cancela`, `olvidalo`, `detente` —
+    exact phrases, new `cancel-phrase` reason), an orb/swipe cancel, the host
+    release and opening the mic do. Orb THINKING and "Pensando…" at once; the
+    banner shows "Pensando · 40 s · 2 pasos"; after 6 s the phone says
+    "Lo estoy pensando; te aviso cuando tenga la respuesta." once. A stall
+    says "Tu PC dejó de responder. Inténtalo de nuevo."; a caller budget keeps
+    the old timeout line.
+  - Logs: content-free `agent turn: started` and
+    `agent turn: done outcome=<answer|action:<intent>|stalled|capped|failed|unreachable>`
+    `elapsedMs=<n> steps=<n>` under `IduCarVoice`, already captured by
+    `IduCarDriveLogRecorder`.
+  - IduCarIntentRouter and its test file removed; `VehicleResearchPolicy` and
+    the command wire-name docs updated. No version bump, no push/merge, the
+    running server was not restarted.
+  - Checks: server 1,261 tests (1,260 pass, 1 skipped, 0 failures, 0 errors);
+    Android 3,071 tests (345 suites, 0 failures, 0 errors, 0 skipped);
+    `:app:assembleRelease` green.
