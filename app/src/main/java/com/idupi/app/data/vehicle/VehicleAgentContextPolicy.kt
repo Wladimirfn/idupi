@@ -10,16 +10,21 @@ import java.util.Locale
  * R10c: compact, content-safe vehicle summary injected into agent prompts.
  *
  * Only data already stored in the garage is read: the car's name, make, model
- * and year, its odometer, the last committed trip, the next service from
- * [IduCarHomeStatus.nextServiceChip], and the short titles of the open
- * maintenance reminders. The plate, addresses, destinations and contacts are
- * never rendered. [build] returns an empty string when no vehicle is stored,
- * and the result is bounded to [MAX_CHARS] characters.
+ * and year, its odometer, the R10e spec sheet, the last committed trip, the
+ * next service from [IduCarHomeStatus.nextServiceChip], and the short titles
+ * of the open maintenance reminders. The plate, addresses, destinations and
+ * contacts are never rendered. [build] returns an empty string when no vehicle
+ * is stored, and the result is bounded to [MAX_CHARS] characters.
+ *
+ * Part order is identity, odometer, spec sheet, last trip, next service, open
+ * alerts. [bound] cuts from the end, so when the budget is exceeded the alerts
+ * are dropped first, then the service, trip and spec line, keeping the most
+ * stable facts (who the car is and how many kilometres it has) longest.
  */
 object VehicleAgentContextPolicy {
 
     /** Hard cap for the full summary, so prompts keep their budget. */
-    const val MAX_CHARS = 600
+    const val MAX_CHARS = 900
 
     /** At most three alert titles: the agent only needs the open issues. */
     const val MAX_ALERTS = 3
@@ -44,6 +49,7 @@ object VehicleAgentContextPolicy {
         if (vehicle.odometerKm > 0) {
             parts += "Odómetro: ${VehicleMaintenancePolicy.formatKm(vehicle.odometerKm)} km."
         }
+        specLine(vehicle.specs)?.let { parts += it }
         state.lastTrip?.takeIf { trip ->
             trip.vehicleId == vehicle.id && trip.distanceKm >= MIN_TRIP_KM
         }?.let { trip ->
@@ -83,6 +89,47 @@ object VehicleAgentContextPolicy {
             }
         }
         return if (extras.isEmpty()) headline else "$headline (${extras.joinToString(" ")})"
+    }
+
+    /**
+     * R10e: one compact line with the spec-sheet facts an agent needs to
+     * answer questions about the car. Only present rows are rendered, so a
+     * partial hand-filled sheet never shows empty labels.
+     */
+    private fun specLine(sheet: VehicleSpecSheet?): String? {
+        if (sheet == null || sheet.isEmpty) return null
+        val clauses = mutableListOf<String>()
+        val engine = listOf(
+            sheet.value(VehicleSpecKey.ENGINE_TYPE),
+            sheet.value(VehicleSpecKey.DISPLACEMENT),
+        ).filter { it.isNotEmpty() }.joinToString(" ")
+        if (engine.isNotEmpty()) {
+            val cylinders = sheet.value(VehicleSpecKey.CYLINDERS)
+                .let { if (it.isEmpty()) "" else ", $it cilindros" }
+            clauses += "motor $engine$cylinders"
+        }
+        sheet.value(VehicleSpecKey.MAX_POWER)
+            .takeIf { it.isNotEmpty() }?.let { clauses += it }
+        sheet.value(VehicleSpecKey.MAX_TORQUE)
+            .takeIf { it.isNotEmpty() }?.let { clauses += it }
+        val transmission = sheet.value(VehicleSpecKey.TRANSMISSION_TYPE)
+        val finalDrive = sheet.value(VehicleSpecKey.FINAL_DRIVE)
+        when {
+            transmission.isEmpty() && finalDrive.isEmpty() -> Unit
+            transmission.isEmpty() -> clauses += "relación final $finalDrive"
+            finalDrive.isEmpty() -> clauses += transmission
+            else -> clauses += "$transmission, relación final $finalDrive"
+        }
+        sheet.value(VehicleSpecKey.TIRES)
+            .takeIf { it.isNotEmpty() }?.let { clauses += "neumáticos $it" }
+        sheet.value(VehicleSpecKey.FUEL_TANK)
+            .takeIf { it.isNotEmpty() }?.let { clauses += "estanque $it" }
+        sheet.value(VehicleSpecKey.CURB_WEIGHT)
+            .takeIf { it.isNotEmpty() }?.let { clauses += "peso $it" }
+        val version = sheet.versionLabel.trim()
+        if (version.isEmpty() && clauses.isEmpty()) return null
+        val head = if (version.isEmpty()) "" else "$version; "
+        return "Ficha: $head${clauses.joinToString("; ")}."
     }
 
     private fun formatDistance(km: Double): String {
