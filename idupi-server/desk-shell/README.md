@@ -146,9 +146,30 @@ page that reads the fragment keeps working unchanged.
   while the window is hidden. `go test -bench BenchmarkRenderFrame` reports the
   per-frame cost; on a Ryzen 5 5600X it is ~0.26 ms at the 150 px bubble, which
   is ~0.8 % of a core at 30 fps and ~0.26 % at the idle cadence.
-- **Panel** — WebView2 window (`IDUPI Desk`), tool-window (no taskbar/Alt-Tab),
-  minimum 380×520 logical px, position/size remembered. The close button hides
-  it (WebView2 stays warm) instead of destroying it.
+- **Panel** — a frameless WebView2 window (`IDUPI Desk`) drawn like a glass
+  panel: `WS_POPUP | WS_THICKFRAME` drops the caption while keeping resize,
+  `DWMWA_WINDOW_CORNER_PREFERENCE` rounds the corners and, on Windows 11 22H2+,
+  `DWMWA_SYSTEMBACKDROP_TYPE` acrylic plus an extended frame show the desktop
+  through the page's transparent body. Windows 11 21H2 gets rounded corners and
+  a transparent frame without the acrylic; Windows 10 keeps an opaque dark
+  background and degrades to a plain dark frameless window. Dark mode uses
+  `DWMWA_USE_IMMERSIVE_DARK_MODE`. Every DWM call is best-effort and only its
+  outcome kind is logged. The WebView background is made transparent through the
+  documented `WEBVIEW2_DEFAULT_BACKGROUND_COLOR=00000000` variable (the bundled
+  `go-webview2` binding does not expose
+  `ICoreWebView2Controller2.put_DefaultBackgroundColor` or Settings9). Tool
+  window (no taskbar/Alt-Tab), minimum 380×520 logical px, position/size
+  remembered; the close path still hides it (WebView2 stays warm) instead of
+  destroying it.
+  - **Custom title bar** — the page's close/minimise buttons post
+    `{"type":"hide"}` and its `-webkit-app-region: drag` header posts
+    `{"type":"drag"}`; the injected init script forwards both to Go. `hide`
+    runs the same path as the close button, `drag` does
+    `ReleaseCapture` + `WM_NCLBUTTONDOWN/HTCAPTION`. Because the binding cannot
+    enable WebView2's native non-client-region support, the init script also
+    turns an actual mousedown over a `-webkit-app-region: drag` element into
+    the same drag message. Unknown or malformed messages are ignored and never
+    logged.
 - **Hotkeys** — `RegisterHotKey` with `MOD_NOREPEAT` on a hidden message
   window: `Ctrl+Alt+Space` toggles the panel, `Ctrl+Alt+Esc` is the panic stop
   (`POST /api/v1/desk/computer/stop`, no turn header, so it works even if the
@@ -188,6 +209,7 @@ replies, file names, or notification content. Balloons report counts only.
 | `sprite.go` | pure-Go glass orb raster (static layer cache + per-frame water) |
 | `tray_windows.go` | tray icon, menu, global hotkey |
 | `panel.go` | WebView2 panel, runtime check, offline page, init script |
+| `panel_glass.go` | frameless style plan, DWM glass attributes, web-message parsing |
 | `win32.go` | Win32 bindings and helpers |
 | `sse.go` | SSE parser, tolerant notification classifier, stream client |
 | `upload.go` | multipart attachment client |
@@ -212,8 +234,10 @@ the animation cadence, the signal classifier and its HTTP client, hotkey
 parsing, state persistence (including legacy/partial JSON), rectangle clamping,
 SSE parsing plus notification and computer classification, the panic-stop HTTP
 request, the attachment multipart upload, token/config precedence and
-reachability. Set `IDUPI_SPRITE_PREVIEW=<dir>` when running `go test` to dump
-three PNG frames per bubble state.
+reachability, plus the glass panel decisions: the `hide`/`drag` message parser,
+the per-build DWM plan (corners/backdrop/dark fallback), the WebView background
+colors and the frameless window style. Set `IDUPI_SPRITE_PREVIEW=<dir>` when
+running `go test` to dump three PNG frames per bubble state.
 
 The benchmark `BenchmarkRenderFrame` is the CPU budget check: it rasterises one
 150 px frame with the water in motion. At 30 fps, `ns/op / 33333333` is the

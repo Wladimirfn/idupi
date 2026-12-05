@@ -3,6 +3,7 @@
 package main
 
 import (
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -30,6 +31,9 @@ type panel struct {
 	desired  string // "", "desk", "offline", "unauthorized"
 	running  bool
 	failure  string
+
+	build  uint32
+	chrome panelChromePlan
 
 	ready     chan struct{}
 	readyOnce sync.Once
@@ -92,6 +96,23 @@ func (p *panel) run() {
 	}
 	p.app.logf("webview2: runtime %s", version)
 
+	// The glass plan is decided before the controller exists: WebView2 reads
+	// WEBVIEW2_DEFAULT_BACKGROUND_COLOR only once, at creation. Where DWM can
+	// extend the frame the page gets a transparent host so its rounded glass
+	// container shows the backdrop; on Windows 10 the panel keeps an opaque
+	// dark background and simply looks like a frameless dark window.
+	p.build = windowsBuildNumber()
+	p.chrome = planPanelChrome(p.build)
+	backgroundKind := "oscuro"
+	if p.chrome.Background == webviewBackgroundTransparent {
+		backgroundKind = "transparente"
+	}
+	if err := os.Setenv(webviewBackgroundEnv, p.chrome.Background); err != nil {
+		p.app.logf("panel: fondo webview sin configurar (%v)", errKind(err))
+	} else {
+		p.app.logf("panel: fondo webview %s", backgroundKind)
+	}
+
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		DataPath:  p.app.webviewDataDir(),
 		AutoFocus: true,
@@ -119,6 +140,18 @@ func (p *panel) run() {
 		p.app.logf("panel: reintento manual")
 		p.app.wakeProbe()
 	})
+	// The frameless title bar talks to the shell through this one channel:
+	// {"type":"hide"} mirrors the current close/toggle path, {"type":"drag"}
+	// starts the native move loop. Unknown payloads are ignored and never
+	// logged.
+	_ = w.Bind("idupiPanelMessage", func(raw string) {
+		switch parsePanelMessage(raw) {
+		case panelMessageHide:
+			p.app.hidePanel()
+		case panelMessageDrag:
+			p.beginDrag()
+		}
+	})
 	w.Init(panelInitScript(p.app.token()))
 	showWindow(hwnd, swHide)
 	p.app.logf("panel: listo")
@@ -137,12 +170,16 @@ func (p *panel) run() {
 	p.mu.Unlock()
 }
 
-// installChrome gives the panel a tool-window identity (no taskbar/Alt-Tab
-// entry), its icon, a minimum size, the persisted geometry and the close-hide
-// subclass.
+// installChrome gives the panel a frameless tool-window identity (no caption,
+// no taskbar/Alt-Tab entry), its icon, a minimum size, the persisted geometry,
+// the glass attributes and the close-hide subclass.
 func (p *panel) installChrome(hwnd uintptr) {
 	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, winLongIndex(gwlExStyle))
 	procSetWindowLongPtrW.Call(hwnd, winLongIndex(gwlExStyle), exStyle|wsExToolWindow)
+	// Drop the caption and menu by replacing the whole style: WS_POPUP +
+	// WS_THICKFRAME is frameless, keeps the window resizable and leaves DWM a
+	// frame to attach the rounded corners and the acrylic backdrop to.
+	procSetWindowLongPtrW.Call(hwnd, winLongIndex(gwlStyle), framelessPanelStyle())
 	procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(utf16Ptr("IDUPI Desk"))))
 
 	iconSize := int(metric(smCxSmIcon))
@@ -164,6 +201,32 @@ func (p *panel) installChrome(hwnd uintptr) {
 		r = clampRect(r, work)
 	}
 	setWindowPos(hwnd, 0, r, swpNoZOrder|swpNoActivate|swpFrameChanged)
+
+	// Best-effort glass: an attribute the running build does not know about
+	// simply fails, leaving the plain dark frameless panel. Only outcome kinds
+	// are logged, never API text.
+	out := applyPanelChrome(hwnd, p.build, p.chrome)
+	p.app.logf("panel: cristal oscuro=%t esquinas=%t fondo=%t marco=%t",
+		out.Dark, out.Corners, out.Backdrop, out.Frame)
+	if out.Frame || out.Backdrop {
+		// Force a frame/NC recalc so the extended frame and backdrop repaint
+		// even though the window was created visible a moment ago.
+		setWindowPos(hwnd, 0, r, swpNoZOrder|swpNoActivate|swpFrameChanged|swpNoMove|swpNoSize)
+	}
+}
+
+// beginDrag starts the native window move for a drag message from the page's
+// custom title bar. ReleaseCapture is required because WebView2 holds the
+// mouse capture while the host message arrives.
+func (p *panel) beginDrag() {
+	p.mu.Lock()
+	hwnd := p.hwnd
+	p.mu.Unlock()
+	if hwnd == 0 {
+		return
+	}
+	procReleaseCapture.Call()
+	procSendMessageW.Call(hwnd, wmNCLButtonDown, htCaption, 0)
 }
 
 func panelWndProc(hwnd, msg, wp, lp uintptr) uintptr {
@@ -326,11 +389,81 @@ func (p *panel) onServerStatus(prev, s serverState) {
 // panelInitScript runs before the desk page's own scripts on every document.
 // It exposes the token to the page and, as a safety net for pages that call the
 // API with fetch() but do not attach the header themselves, adds the bearer
-// header to same-origin requests. The fragment navigation carries the token as
-// well, matching the existing /terminal page contract.
+// header to same-origin requests. It also wires the frameless title bar: the
+// shell's WebView2 binding does not expose Settings9 (native
+// -webkit-app-region support), so the page's postMessage control messages and
+// its CSS drag region are forwarded to one bound Go function instead. The
+// fragment navigation carries the token as well, matching the existing
+// /terminal page contract.
 func panelInitScript(token string) string {
 	quoted := strconv.Quote(token)
 	return `(function () {
+  try {
+    var sendPanel = function (kind) {
+      try {
+        if (typeof window.idupiPanelMessage === "function") {
+          window.idupiPanelMessage(JSON.stringify({ type: kind }));
+        }
+      } catch (e) {}
+    };
+    var controlKind = function (value) {
+      if (!value || typeof value !== "object") return "";
+      return value.type === "hide" || value.type === "drag" ? value.type : "";
+    };
+    var patchHost = function () {
+      try {
+        var wv = window.chrome && window.chrome.webview;
+        if (!wv || typeof wv.postMessage !== "function") return false;
+        if (wv.__idupiPanelPatched) return true;
+        var original = wv.postMessage.bind(wv);
+        var control = function (message) {
+          try {
+            if (typeof message === "string") {
+              var parsed = null;
+              try { parsed = JSON.parse(message); } catch (e) { parsed = null; }
+              if (parsed && typeof parsed === "object" && typeof parsed.type === "string") {
+                var kind = controlKind(parsed);
+                if (kind) sendPanel(kind);
+                return;
+              }
+              return original(message);
+            }
+            var direct = controlKind(message);
+            if (direct) sendPanel(direct);
+          } catch (e) {}
+        };
+        try {
+          wv.postMessage = control;
+        } catch (e) {}
+        if (wv.postMessage !== control) {
+          try {
+            Object.defineProperty(wv, "postMessage", { configurable: true, writable: true, value: control });
+          } catch (e) {}
+        }
+        if (wv.postMessage !== control) return false;
+        wv.__idupiPanelPatched = true;
+        return true;
+      } catch (e) { return false; }
+    };
+    if (!patchHost()) {
+      try { document.addEventListener("DOMContentLoaded", patchHost); } catch (e) {}
+      try { window.addEventListener("load", patchHost); } catch (e) {}
+    }
+    try {
+      document.addEventListener("mousedown", function (event) {
+        try {
+          if (event.button !== 0) return;
+          var node = event.target;
+          for (var depth = 0; node && depth < 6; depth++, node = node.parentElement) {
+            var style = getComputedStyle(node);
+            var region = style.getPropertyValue("-webkit-app-region") || style.webkitAppRegion;
+            if (region === "no-drag") return;
+            if (region === "drag") { sendPanel("drag"); return; }
+          }
+        } catch (e) {}
+      }, true);
+    } catch (e) {}
+  } catch (e) {}
   try {
     window.__IDUPI_DESK_TOKEN__ = ` + quoted + `;
     var token = window.__IDUPI_DESK_TOKEN__;
