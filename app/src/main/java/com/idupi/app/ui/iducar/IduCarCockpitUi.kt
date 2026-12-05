@@ -547,7 +547,7 @@ internal fun IduCarCockpitScreen(
                                         modelVersion = carModelVersion,
                                         modelCredit = carModelCredit,
                                         modelPaint = garage.iduCarConfig.carPaint,
-                                        mapContent = {
+                                        mapContent = { focused, onMapTap ->
                                             IduCarMiniMap(
                                                 modifier = Modifier.fillMaxSize(),
                                                 bus = signalBus,
@@ -558,6 +558,8 @@ internal fun IduCarCockpitScreen(
                                                 onOpenNavigation = {
                                                     onOpenNativeNavigation(IduCarNativeNavTarget.WAZE)
                                                 },
+                                                focused = focused,
+                                                onMapTap = onMapTap,
                                             )
                                         },
                                         onSelectTab = onSelectTab,

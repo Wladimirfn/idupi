@@ -165,4 +165,11 @@ class IduCarMiniMapPolicyTest {
     fun `a backwards clock does not block the map`() {
         assertTrue(IduCarMiniMapPolicy.shouldPushPosition(5_000L, 1_000L, 0.0, moving = false))
     }
+
+    @Test
+    fun `the focus resize waits for the map animation to settle`() {
+        assertTrue(
+            IduCarMiniMapPolicy.RESIZE_SETTLE_MS > IduCarMapFocusPolicy.ANIMATION_MS,
+        )
+    }
 }

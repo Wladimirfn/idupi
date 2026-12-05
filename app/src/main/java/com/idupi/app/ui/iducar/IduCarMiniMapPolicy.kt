@@ -32,11 +32,18 @@ internal object IduCarMiniMapPolicy {
     /** A move shorter than this keeps the previous heading (GPS jitter). */
     const val BEARING_MIN_DISTANCE_M = 3.0
 
-    const val DEFAULT_ZOOM = 17
+    /**
+     * R9f: the resting overview. The auto zoom moves to
+     * [IduCarMapZoomPolicy.STREETS_ZOOM] only while the car is moving.
+     */
+    const val DEFAULT_ZOOM = 15
     const val MAX_ZOOM = 19
 
     /** R8: the WebView gets at most one position push per second. */
     const val POSITION_MIN_INTERVAL_MS = 1_000L
+
+    /** R9f: wait for the focus animation to settle before measuring the map. */
+    const val RESIZE_SETTLE_MS = 350L
 
     /** R8: while parked, the map only redraws after the car really moved. */
     const val POSITION_MIN_DISTANCE_M = 5.0
