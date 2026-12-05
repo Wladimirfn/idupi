@@ -651,6 +651,24 @@ works at a glance while driving.
       800x400; the focus chip keeps speed plus odometer only.
     - Checks: 2,965 tests (332 suites, 0 failures, 0 errors, 0 skipped),
       assembleRelease green. Device verification pending.
+- [ ] R10a IDUCar car data polish (owner DHU review of 2.37, 2026-12-05):
+  bigger, more legible text in the car data pile; tapping the pile opens
+  the vehicle data view; the focus-mode translucent chip keeps the car data
+  rows instead of dropping them.
+- [ ] R10b odometer auto-sum and a tidy IDUPI "Vehículo" section: each
+  drive's trip km is added to the active vehicle's odometer when the drive
+  ends (persisted, owner can still correct it); the IDUCar hero card becomes
+  a car summary (odometer, last trip, next service) with "Abrir IDUCar en el
+  teléfono" as a secondary action; the screen is regrouped (summary,
+  maintenance, then IDUCar settings in collapsible groups).
+- [ ] R10c vehicle context for the agent: a compact, content-safe vehicle
+  summary (model, odometer, last trip, next service, open maintenance
+  alerts) reaches the phone and PC agent prompts so the agent can answer
+  questions about the car.
+- [ ] R10d water-drop notification sound: one original, pleasant,
+  procedurally generated water-like sound (IDUPI's style is the
+  transparency and purity of water) for IDUPI notifications and IDUCar
+  alerts, with on/off switches in IDUPI settings and in IDUCar settings.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
