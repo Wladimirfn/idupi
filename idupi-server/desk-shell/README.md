@@ -70,6 +70,7 @@ Flags win over environment, environment over discovery.
 | `-token` | `IDUPI_TOKEN` | — | explicit bearer token |
 | `-token-file` | `IDUPI_TOKEN_FILE` | discovered | file holding the token |
 | `-hotkey` | `IDUPI_DESK_HOTKEY` | `ctrl+alt+space` | global toggle hotkey |
+| `-stop-hotkey` | `IDUPI_DESK_STOP_HOTKEY` | `ctrl+alt+esc` | global panic stop for computer control |
 
 Token discovery order: `-token` → `IDUPI_TOKEN` → `-token-file` →
 `IDUPI_TOKEN_FILE` → `.idupi-token` found by walking up from the executable
@@ -103,6 +104,9 @@ page that reads the fragment keeps working unchanged.
 - **Bubble** — layered popup (`UpdateLayeredWindow`), per-pixel alpha, soft
   shadow, indigo `#6366F1` ring on obsidian (`#1B253A`→`#090D16`), the water
   drop in `#A5B4FC`. Always on top, no taskbar entry, never steals focus.
+  While the desk agent controls the PC (server SSE event `computer` with
+  `{active}`) the ring turns sky blue `#38BDF8` and the tray tooltip says
+  “controlando la PC”.
   - left click → toggle the panel; drag → move, the position is saved;
   - right click → the tray menu;
   - files dropped on it → uploaded to the attachments endpoint, with an amber
@@ -112,10 +116,13 @@ page that reads the fragment keeps working unchanged.
 - **Panel** — WebView2 window (`IDUPI Desk`), tool-window (no taskbar/Alt-Tab),
   minimum 380×520 logical px, position/size remembered. The close button hides
   it (WebView2 stays warm) instead of destroying it.
-- **Hotkey** — `RegisterHotKey` with `MOD_NOREPEAT` on a hidden message window;
-  if the combination is taken the shell logs it and keeps the tray working.
-- **Tray** — Abrir / Ocultar / Salir, with a tooltip showing unread count and
-  server state.
+- **Hotkeys** — `RegisterHotKey` with `MOD_NOREPEAT` on a hidden message
+  window: `Ctrl+Alt+Space` toggles the panel, `Ctrl+Alt+Esc` is the panic stop
+  (`POST /api/v1/desk/computer/stop`, no turn header, so it works even if the
+  server lost the turn). If a combination is taken the shell logs it and keeps
+  the other one working.
+- **Tray** — Abrir / Ocultar / Detener el control del PC / Salir, with a
+  tooltip showing the control state, unread count and server state.
 - **Offline state** — a TCP probe of the server port plus the SSE connection
   drive the state. When the server is down (or the token is rejected) the panel
   shows a self-contained local page: “IDUPI no está corriendo”, how to start it,
@@ -151,6 +158,7 @@ replies, file names, or notification content. Balloons report counts only.
 | `probe.go` | TCP reachability probe |
 | `state.go` | persisted window state (defaults, atomic save, clamp) |
 | `hotkey.go` | hotkey spec parser |
+| `computer_stop.go` | panic-stop request (hotkey, tray) |
 
 ## Tests
 
@@ -162,8 +170,9 @@ go build -o idupi-desk.exe .
 
 Tests cover the pure parts: hotkey parsing, state persistence (including
 legacy/partial JSON), rectangle clamping, the sprite raster (alpha, ring, badge,
-premultiply), SSE parsing and notification classification, the attachment
-multipart upload, token/config precedence and reachability. Set
+premultiply, the controlling ring), SSE parsing plus notification and computer
+classification, the panic-stop HTTP request, the attachment multipart upload,
+token/config precedence and reachability. Set
 `IDUPI_SPRITE_PREVIEW=<dir>` when running `go test` to dump PNG previews of the
 bubble states.
 
