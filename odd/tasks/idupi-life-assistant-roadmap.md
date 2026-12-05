@@ -269,6 +269,17 @@ feat/iducar-projection; no push without the owner's request.
   - [ ] G5c one continuous desk conversation with Engram memory and
     summary rollover (today: 6 turns / 4 h of context).
   - [ ] G5d connectors with send approvals (Gmail, Notion, Slack...).
+  - [ ] G5e "project doors" (owner vision 2026-12-05): a project mention
+    resolves among registered projects, reads that project's Engram memory
+    (verified: one DB, HTTP API 127.0.0.1:7437 /projects with directories,
+    /context?project=, /search?project=), says where it left off, takes
+    extra instructions, opens the project with its agent and hands over the
+    context via a server-side handoff file, reports what it starts with and
+    notifies when the agent goes idle. Server part dispatched (work-2,
+    IDU-20261205201446-work-2-wvi1); phone bubble + desk UI next.
+  - [ ] G5f personal memory used across agents: relationships and habits
+    ("mi mujer" → the right contact), learned from usage and confirmed once,
+    shared by the phone bubble and the PC desk.
 
 ## Next step
 
