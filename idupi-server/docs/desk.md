@@ -38,7 +38,7 @@ Source: [`lib/desk-routes.mjs`](../lib/desk-routes.mjs).
 | GET/POST | `/api/v1/desk/trust` | read or set “Modo confianza” (`{ enabled: bool }`) |
 | GET | `/api/v1/desk/projects` | registered project list for quick-open |
 | POST | `/api/v1/desk/actions/open-terminal` | `{ projectId, agentId? }` (called by `idupi-desk`) |
-| POST | `/api/v1/desk/actions/open` | `{ target }`, a path or http(s) URL |
+| POST | `/api/v1/desk/actions/open` | `{ target }`, a path or http(s) URL; executable/script/shortcut files and non-loopback URLs with a query/fragment are refused |
 | POST | `/api/v1/desk/actions/copy` | `{ text }` |
 | POST | `/api/v1/desk/actions/run` | `{ command }`; needs `x-idupi-desk-turn`, parks an approval, then runs |
 | POST | `/api/v1/desk/presentations` | `{ template, title, subtitle?, images, notes? }`: builds a `.pptx` from pulled images and registers it as a delivery (see [Presentations](./presentations.md)) |
@@ -61,7 +61,7 @@ It is a **second profile**, not a loosened phone profile. The phone profile in
 | Pre-approved | `Read`, `Glob`, `Grep`, `idupi-phone`, `idupi-desk` |
 | Denied | `Edit`, `Write`, `MultiEdit`, `Task`, `WebFetch`, `WebSearch`, every other Bash |
 | Working dir | desk workspace (`data/desk`, attachments included) or the named project |
-| Secrets | `IDUPI_*TOKEN*` scrubbed; `Read` deny rules for `.idupi-token` |
+| Secrets | `IDUPI_*TOKEN*` scrubbed; `Read`/`Grep`/`Glob` deny rules for `.idupi-token`, the server data secrets (Xiaomi extractor area, `*token*`, `*.key`, `credentials*`) and `local.properties`/`keystore.properties`/`*.keystore` |
 | Liveness | `activity` / `lastActivityAt`, 10 minute cap, 60 s stall in the panel |
 | Output | final answer stored with the phone turn caps (1200 chars) |
 
@@ -91,6 +91,37 @@ interactive answer path. What **is** verified and used here:
 A file is therefore changed by an approved `idupi-desk run` command (for
 example PowerShell), never by a silent `Write`. This is deliberate: the owner
 sees the exact command before it executes.
+
+### Opening files and URLs (`open`)
+
+`open` is pre-approved, so it only accepts shapes the default app cannot use to
+run code:
+
+- Folders are always allowed; opening one only shows its contents.
+- Files with an executable, script, installer or shortcut extension are refused
+  with `BLOCKED_TYPE` (`.exe`, `.bat`, `.cmd`, `.com`, `.scr`, `.pif`, `.hta`,
+  `.msi`, `.msp`, `.lnk`, `.url`, `.ps1`, `.psm1`, `.vbs`, `.vbe`, `.js`,
+  `.jse`, `.wsf`, `.wsh`, `.reg`, `.cpl`, `.jar`, `.appref-ms`,
+  `.application`, `.settingcontent-ms`, `.library-ms`, `.scf`, `.inf` and the
+  rest of the Windows blocked-extension set). Trailing dots/spaces and NTFS
+  alternate-stream syntax (`file.txt:stream`) are refused the same way, and a
+  symlink whose real target has a blocked extension is refused too.
+- An http(s) URL is allowed when its host is loopback (`localhost`,
+  `127.0.0.1`, `[::1]`) or when it carries **no** query string and **no**
+  fragment. Anything else answers `NEEDS_APPROVAL`: a non-local URL with a
+  query could carry a token the owner never saw in the card.
+
+`BLOCKED_TYPE` and `NEEDS_APPROVAL` tell the agent to use `idupi-desk run`,
+which parks an owner approval. The same rule is in the desk agent prompt.
+
+Approval cards strip bidi controls and zero-width characters from the shown
+`detail` and set `suspicious: true`; the panel then shows a visible
+**“El comando contiene caracteres ocultos”** warning. `run` refuses such a
+command outright (`HIDDEN_CHARACTERS`) because the shown and executed strings
+would differ.
+
+If an approval is approved after its turn was cancelled, superseded or already
+finished, the route answers `409 TURN_ENDED` and executes nothing.
 
 ### Open project terminal and G1
 
@@ -148,6 +179,27 @@ logged.
   logged.
 - The approval command is shown only in the owner's panel; step records keep
   just the helper subcommand (`idupi-desk run`), never its arguments.
+- Auth rejections (`server-auth.mjs`) log the method, the pathname (never the
+  query or fragment), the remote address and a fixed reason kind with lengths
+  only: no character of the presented token, of the expected token or of the
+  `Authorization` header.
+
+## Known limitations
+
+These two findings from the security audit are **not** fixed here; they are
+documented so nobody assumes more protection than exists:
+
+- **Bash prefix allowlist (M1).** The desk profile pre-approves Bash only for
+  the `idupi-desk` and `idupi-phone` command prefixes, and Claude Code matches
+  those prefixes itself. A prefix allowlist is not an argument parser: the model
+  can still pass any arguments a single helper call supports, and each helper's
+  own validation is the real boundary. Anything outside the two helpers still
+  requires `idupi-desk run`.
+- **Second factor for approvals (M2).** Aprobar is one click in a browser
+  session that can also read the bearer token from disk. There is no TOTP, push
+  confirmation or separate secret for approvals, so a compromised owner session
+  can approve its own commands. The approval protects against an agent acting
+  silently; it is not protection against a compromised PC account.
 
 ## Tests
 
@@ -160,6 +212,7 @@ node --test idupi-server/test/desk-routes.test.mjs
 node --test idupi-server/test/desk-web-routes.test.mjs
 node --test idupi-server/test/desk-auth-order.test.mjs
 node --test idupi-server/test/idupi-desk-cli.test.mjs
+node --test idupi-server/test/server-auth-log.test.mjs
 ```
 
 They cover: the desk argv never equals the phone argv; approval approve,
