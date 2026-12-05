@@ -513,6 +513,57 @@ test("run without a live desk turn is refused", async (t) => {
     assert.equal(fakeHeader.status, 409);
 });
 
+test("a command with hidden characters is refused before any approval (L1)", async (t) => {
+    const runner = controlledRunner();
+    const h = await startHarness(t, { runner });
+    const created = await postJson(h.base, "/api/v1/desk/turns", { text: "ejecuta" });
+    const { turn } = await created.json();
+    await waitFor(() => runner.calls.length === 1);
+
+    const res = await postJson(h.base, "/api/v1/desk/actions/run", {
+        command: "echo hola\u202Eecho malo",
+    }, { "x-idupi-desk-turn": turn.id });
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).code, "HIDDEN_CHARACTERS");
+    assert.equal(h.commands.length, 0);
+
+    const pending = await (await fetch(h.base + "/api/v1/desk/approvals")).json();
+    assert.equal(pending.approvals.length, 0);
+
+    runner.calls[0].resolve("fin");
+    await waitFor(() => h.store.get(turn.id).status === "done");
+});
+
+test("an approval that lands after the turn ended runs nothing (L4)", async (t) => {
+    const runner = controlledRunner();
+    const h = await startHarness(t, { runner });
+    const sse = createSseClient(h.base);
+    t.after(() => sse.close());
+    await sse.waitFor("snapshot");
+
+    const created = await postJson(h.base, "/api/v1/desk/turns", { text: "ejecuta" });
+    const { turn } = await created.json();
+    await waitFor(() => runner.calls.length === 1);
+
+    const runPromise = postJson(h.base, "/api/v1/desk/actions/run", { command: "echo hola" }, {
+        "x-idupi-desk-turn": turn.id,
+    });
+    const approval = await sse.waitFor("approval");
+
+    // The turn ends between the card and the decision: the command must not run.
+    h.store.cancel(turn.id);
+    const decided = await postJson(h.base, "/api/v1/desk/approvals/" + approval.id, { decision: "approve" });
+    assert.equal(decided.status, 200);
+
+    const runRes = await runPromise;
+    assert.equal(runRes.status, 409);
+    assert.equal((await runRes.json()).code, "TURN_ENDED");
+    assert.equal(h.commands.length, 0);
+
+    runner.calls[0].resolve("tarde");
+    await waitFor(() => h.store.get(turn.id).status === "cancelled");
+});
+
 // --- actions and attachments ----------------------------------------------
 
 test("open-terminal, open and copy call their injected implementations", async (t) => {

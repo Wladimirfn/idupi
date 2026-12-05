@@ -8,6 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createDeskApprovalRegistry } from "../lib/desk-approvals.mjs";
+import { containsHiddenCharacters, stripHiddenCharacters } from "../lib/desk-approvals.mjs";
 
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -95,6 +96,26 @@ test("a registered entry keeps only bounded fields", async () => {
     registry.resolve(approval.id, false);
     await wait;
     assert.equal(typeof approval.expiresAt, "string");
+});
+
+test("bidi and zero-width characters are stripped and flagged (L1)", async () => {
+    const registry = createDeskApprovalRegistry();
+    const plain = registry.register({ turnId: "dst-000000000008", detail: "echo hola" });
+    assert.equal(plain.approval.detail, "echo hola");
+    assert.equal(plain.approval.suspicious, undefined);
+    registry.cancelForTurn("dst-000000000008");
+
+    const sneaky = `echo hola\u202Eevil\u200B.exe\uFEFF`;
+    assert.equal(containsHiddenCharacters(sneaky), true);
+    assert.equal(stripHiddenCharacters(sneaky), "echo holaevil.exe");
+    const { approval, wait } = registry.register({
+        turnId: "dst-000000000009",
+        detail: sneaky,
+    });
+    assert.equal(approval.detail, "echo holaevil.exe");
+    assert.equal(approval.suspicious, true);
+    registry.resolve(approval.id, false);
+    await wait;
 });
 
 test("waiters can be checked without racing the deadline", async () => {

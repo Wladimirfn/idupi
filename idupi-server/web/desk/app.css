@@ -507,6 +507,17 @@ button:disabled {
   color: #fcd34d;
 }
 
+.approval-warning {
+  margin: 0 0 8px;
+  padding: 6px 9px;
+  font-size: 12px;
+  font-weight: 650;
+  color: #fecdd3;
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid var(--error);
+  border-radius: 8px;
+}
+
 .approval pre {
   margin: 0 0 10px;
   padding: 9px 10px;

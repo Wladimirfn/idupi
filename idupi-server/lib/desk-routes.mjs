@@ -30,6 +30,7 @@ import {
 import {
     DESK_APPROVAL_ID_PATTERN,
     MAX_DESK_APPROVAL_DETAIL_CHARS,
+    containsHiddenCharacters,
     createDeskApprovalRegistry,
 } from "./desk-approvals.mjs";
 import {
@@ -935,6 +936,13 @@ export function createDeskRoutes({
             sendError(res, 413, "command is too long", "TOO_LARGE");
             return;
         }
+        // A bidi/zero-width character makes the card and the executed string
+        // render differently, so such a command is never run (L1). The approval
+        // registry strips them too, as defense in depth.
+        if (containsHiddenCharacters(command)) {
+            sendError(res, 400, "el comando contiene caracteres ocultos; no se ejecutó", "HIDDEN_CHARACTERS");
+            return;
+        }
         const owner = activeTurnContext(req);
         if (!owner) {
             sendError(res, 409, "run needs an active desk turn", "NO_ACTIVE_TURN");
@@ -968,6 +976,14 @@ export function createDeskRoutes({
         }
 
         try {
+            // The approval may land after the turn was cancelled, superseded or
+            // finished: the owner approved a command nobody is waiting for, so
+            // nothing may run (desk-hardening L4).
+            const latestTurn = store.get(owner.id);
+            if (!latestTurn || latestTurn.status !== "running") {
+                sendError(res, 409, "el pedido terminó antes de que la aprobación llegara", "TURN_ENDED");
+                return;
+            }
             // The context may have vanished while waiting for the owner.
             const latest = turnContexts.get(owner.id);
             if (!latest) {

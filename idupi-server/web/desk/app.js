@@ -484,6 +484,9 @@
     Array.from(approvals.values()).forEach(function (approval) {
       var card = el("article", "approval");
       card.appendChild(el("h3", "", "Permiso para ejecutar en la PC"));
+      if (approval.suspicious) {
+        card.appendChild(el("p", "approval-warning", "El comando contiene caracteres ocultos"));
+      }
       card.appendChild(el("pre", "", approval.detail || ""));
       var actions = el("div", "approval-actions");
       var approve = el("button", "approve", "Aprobar");

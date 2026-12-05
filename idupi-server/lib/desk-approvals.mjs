@@ -21,6 +21,22 @@ export const DEFAULT_DESK_APPROVAL_TIMEOUT_MS = 120_000;
 export const MAX_DESK_APPROVAL_DETAIL_CHARS = 2000;
 export const MAX_DESK_APPROVAL_TITLE_CHARS = 120;
 
+// Bidi overrides/isolates reorder what the owner reads (a card can show a
+// harmless command while the executed bytes differ), and zero-width characters
+// are invisible separators that survive trim(). Both are stripped from the
+// card and flagged.
+const HIDDEN_CHARACTERS_PATTERN = /[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+
+/** True when `value` carries bidi controls or zero-width characters. */
+export function containsHiddenCharacters(value) {
+    return /[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/.test(String(value ?? ""));
+}
+
+/** Removes bidi controls and zero-width characters from `value`. */
+export function stripHiddenCharacters(value) {
+    return String(value ?? "").replace(HIDDEN_CHARACTERS_PATTERN, "");
+}
+
 function typedError(code, message) {
     const err = new Error(message);
     err.code = code;
@@ -93,12 +109,18 @@ export function createDeskApprovalRegistry({
             throw typedError("INVALID_APPROVAL", "turnId is required");
         }
         const createdAtMs = clockMs();
+        // The owner reads `detail`; hidden characters would make the shown and
+        // the executed strings differ. Strip them and keep a flag so the panel
+        // can warn even if a future caller forgets to refuse the command.
+        const rawDetail = clip(detail, MAX_DESK_APPROVAL_DETAIL_CHARS);
+        const suspicious = containsHiddenCharacters(rawDetail);
         const approval = {
             id: `dap-${randomBytes(6).toString("hex")}`,
             turnId: owner,
             kind: clip(kind, 40) || "run",
             title: clip(title, MAX_DESK_APPROVAL_TITLE_CHARS) || "Ejecutar comando",
-            detail: clip(detail, MAX_DESK_APPROVAL_DETAIL_CHARS),
+            detail: stripHiddenCharacters(rawDetail),
+            ...(suspicious ? { suspicious: true } : {}),
             createdAt: new Date(createdAtMs).toISOString(),
             expiresAt: new Date(createdAtMs + deadline).toISOString(),
         };
