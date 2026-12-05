@@ -1,0 +1,228 @@
+//go:build windows
+
+package main
+
+import (
+	"fmt"
+	"syscall"
+	"unsafe"
+)
+
+// The bubble is a layered, always-on-top, frameless popup window. Its content
+// is the pure-Go raster in sprite.go, uploaded with UpdateLayeredWindow, which
+// gives per-pixel alpha: the circle is anti-aliased and its shadow floats,
+// while fully transparent pixels let clicks and drops through.
+
+var activeApp *app
+
+const (
+	bubbleClassName  = "IDUPIDeskBubble"
+	swShowNoActivate = 4
+)
+
+func (a *app) createBubble() error {
+	activeApp = a
+	hinst, _, _ := procGetModuleHandleW.Call(0)
+	cursor, _, _ := procLoadCursorW.Call(0, idcArrow)
+	className := utf16Ptr(bubbleClassName)
+	wc := wndClassEx{
+		CbSize:        uint32(unsafe.Sizeof(wndClassEx{})),
+		Style:         csHRedraw | csVRedraw,
+		LpfnWndProc:   syscall.NewCallback(bubbleWndProc),
+		HInstance:     hinst,
+		HCursor:       cursor,
+		LpszClassName: className,
+	}
+	if r, _, callErr := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
+		// The single-instance mutex keeps a second process out; a second class
+		// registration inside one process would be a programming error, but it
+		// is harmless to continue with the registered class.
+		a.logf("burbuja: RegisterClassExW falló (%v)", callErr)
+	}
+
+	state := a.stateSnapshot()
+	size := a.bubbleSize
+	exStyle := uintptr(wsExLayered | wsExTopmost | wsExToolWindow | wsExNoActivate)
+	hwnd, _, err := procCreateWindowExW.Call(
+		exStyle,
+		uintptr(unsafe.Pointer(className)),
+		uintptr(unsafe.Pointer(utf16Ptr("IDUPI Desk"))),
+		uintptr(wsPopup),
+		uintptr(state.Bubble.X),
+		uintptr(state.Bubble.Y),
+		uintptr(size),
+		uintptr(size),
+		0, 0, hinst, 0,
+	)
+	if hwnd == 0 {
+		return fmt.Errorf("CreateWindowExW devolvió 0 (%v)", err)
+	}
+	a.bubbleHWND = hwnd
+	procDragAcceptFiles.Call(hwnd, 1)
+	a.drawBubble()
+	setWindowPos(hwnd, hWndTopMost, rect{X: state.Bubble.X, Y: state.Bubble.Y, W: size, H: size}, swpNoActivate|swpShowWindow)
+	showWindow(hwnd, swShowNoActivate)
+	return nil
+}
+
+// uploadBubble pushes a straight-alpha BGRA sprite to the layered window.
+func (a *app) uploadBubble(bgra []byte) {
+	hwnd := a.bubbleHWND
+	size := int(a.bubbleSize)
+	if hwnd == 0 || size < 8 {
+		return
+	}
+	if len(bgra) < size*size*4 {
+		return
+	}
+	premultiplyBGRA(bgra)
+
+	hdcScreen, _, _ := procGetDC.Call(0)
+	if hdcScreen == 0 {
+		return
+	}
+	defer procReleaseDC.Call(0, hdcScreen)
+	hdcMem, _, _ := procCreateCompatibleDC.Call(hdcScreen)
+	if hdcMem == 0 {
+		return
+	}
+	defer procDeleteDC.Call(hdcMem)
+
+	bmi := bitmapInfo{Header: bitmapInfoHeader{
+		BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+		BiWidth:       int32(size),
+		BiHeight:      -int32(size), // top-down rows, matching the raster
+		BiPlanes:      1,
+		BiBitCount:    32,
+		BiCompression: biRGB,
+	}}
+	var bits uintptr
+	bmp, _, _ := procCreateDIBSection.Call(hdcMem, uintptr(unsafe.Pointer(&bmi)), dibRGBColors, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if bmp == 0 || bits == 0 {
+		return
+	}
+	defer procDeleteObject.Call(bmp)
+	procSelectObject.Call(hdcMem, bmp)
+	copyToPtr(bits, bgra)
+
+	ptDst := point32{X: a.bubbleOriginX(), Y: a.bubbleOriginY()}
+	sz := size32{CX: int32(size), CY: int32(size)}
+	blend := blendFunction{BlendOp: acSrcOver, SourceConstantAlpha: 255, AlphaFormat: acSrcAlpha}
+	procUpdateLayeredWindow.Call(
+		hwnd, hdcScreen,
+		uintptr(unsafe.Pointer(&ptDst)), uintptr(unsafe.Pointer(&sz)),
+		hdcMem, 0, 0,
+		uintptr(unsafe.Pointer(&blend)), ulwAlpha,
+	)
+}
+
+// bubbleOriginX/Y keeps the window where it is while the sprite changes. The
+// position is read fresh instead of cached so a drag in flight is never fought.
+func (a *app) bubbleOriginX() int32 {
+	r := windowRectOf(a.bubbleHWND)
+	return r.X
+}
+
+func (a *app) bubbleOriginY() int32 {
+	r := windowRectOf(a.bubbleHWND)
+	return r.Y
+}
+
+func bubbleWndProc(hwnd, msg, wp, lp uintptr) uintptr {
+	a := activeApp
+	if a == nil {
+		return defWindowProc(hwnd, msg, wp, lp)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			a.logf("burbuja: pánico en WndProc, mensaje 0x%X", msg)
+		}
+	}()
+
+	switch msg {
+	case wmPaint:
+		return 0
+	case msgRedraw:
+		a.drawBubble()
+		return 0
+	case wmLButtonDown:
+		mouseDown = true
+		mouseMoved = false
+		dragStartCursor = getCursorPos()
+		r := windowRectOf(hwnd)
+		dragStartWindow = point32{X: r.X, Y: r.Y}
+		procSetCapture.Call(hwnd)
+		return 0
+	case wmMouseMove:
+		if !mouseTracking {
+			mouseTracking = true
+			tme := trackMouseEvent{CbSize: uint32(unsafe.Sizeof(trackMouseEvent{})), DwFlags: tmeLeave, HwndTrack: hwnd}
+			procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
+		}
+		a.setHover(true)
+		if mouseDown {
+			pt := getCursorPos()
+			dx, dy := pt.X-dragStartCursor.X, pt.Y-dragStartCursor.Y
+			if !mouseMoved && (abs32(dx)+abs32(dy) > 4) {
+				mouseMoved = true
+			}
+			if mouseMoved {
+				setWindowPos(hwnd, 0, rect{
+					X: dragStartWindow.X + dx,
+					Y: dragStartWindow.Y + dy,
+					W: a.bubbleSize,
+					H: a.bubbleSize,
+				}, swpNoSize|swpNoZOrder|swpNoActivate)
+			}
+		}
+		return 0
+	case wmLButtonUp:
+		if mouseDown {
+			mouseDown = false
+			procReleaseCapture.Call()
+			if mouseMoved {
+				a.persistBubbleRect()
+			} else {
+				a.togglePanel()
+			}
+		}
+		return 0
+	case wmMouseLeave:
+		mouseTracking = false
+		a.setHover(false)
+		return 0
+	case wmRButtonUp:
+		a.showTrayMenu()
+		return 0
+	case wmDropFiles:
+		a.handleDroppedFiles(lp)
+		return 0
+	case wmDisplayChange, wmDpiChanged:
+		a.reflowAfterDisplayChange()
+		return 0
+	case wmDestroy:
+		procPostQuitMessage.Call(0)
+		return 0
+	}
+	return defWindowProc(hwnd, msg, wp, lp)
+}
+
+var (
+	mouseDown       bool
+	mouseMoved      bool
+	mouseTracking   bool
+	dragStartCursor point32
+	dragStartWindow point32
+)
+
+func defWindowProc(hwnd, msg, wp, lp uintptr) uintptr {
+	r, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, lp)
+	return r
+}
+
+func abs32(v int32) int32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}

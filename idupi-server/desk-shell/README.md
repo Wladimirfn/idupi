@@ -1,0 +1,176 @@
+# idupi-desk — the floating IDUPI Desk bubble
+
+Native Windows shell for IDUPI Desk (task G4b). A frameless, always-on-top,
+round bubble with the IDUPI water drop sits on the desktop; clicking it (or
+`Ctrl+Alt+Space`, or the tray icon) opens a WebView2 panel with the server's
+`/desk` page. The shell owns no product logic: the server (G4a) does the work,
+the bubble only hosts the page, uploads dropped files and counts notifications.
+
+## Build and launch
+
+```powershell
+cd idupi-server/desk-shell
+go build -o idupi-desk.exe .
+.\idupi-desk.exe
+```
+
+Or opt in from the server launcher (it never registers Windows autostart):
+
+```powershell
+cd idupi-server
+.\scripts\start-server.ps1 -Desk          # start server + shell
+.\scripts\start-server.ps1 -Desk -Restart
+```
+
+The executable is **not** committed, following `screen-helper`'s precedent
+(`.gitignore` lists the built `.exe`).
+
+Requirements:
+
+- Windows 10/11 x64.
+- Go 1.25 to build. **No CGO**, no C toolchain, no Wails.
+- The Microsoft Edge **WebView2 Evergreen Runtime** (preinstalled on Windows 11
+  and most Windows 10 machines; otherwise install it from
+  <https://developer.microsoft.com/microsoft-edge/webview2/>).
+
+## Why `github.com/jchv/go-webview2`
+
+| | jchv/go-webview2 | webview/webview_go |
+|---|---|---|
+| Windows build | pure Go, `CGO_ENABLED=0` works | requires CGO + a C++ toolchain |
+| WebView2Loader.dll | embedded through `go-winloader`, loaded from memory | must ship the DLL or use CGO linking |
+| API | small `WebView` interface + `Dispatch` for cross-thread work | similar |
+| Native window control | we own the Win32 window entirely (`Window()` returns the HWND) | also possible |
+
+`go-webview2` wins on the "builds without CGO" requirement, and because this
+shell needs full control of a *second* native window anyway (the bubble is
+drawn by us), a thin wrapper is the right level.
+
+### How WebView2 runtime presence is checked
+
+`webviewloader.GetInstalledVersion()` calls
+`GetAvailableCoreWebView2BrowserVersionString` through the embedded loader and
+returns an empty string when the runtime is absent (it is a documented,
+no-fatal check). `panel.run` calls it before creating the WebView2 window:
+
+- empty version → the panel is not created; clicking the bubble shows a
+  message box with the Microsoft download link;
+- loader failure → the same friendly message with a redacted reason.
+
+The bubble itself is pure Go/Win32 and keeps working even without WebView2.
+
+## Configuration
+
+Flags win over environment, environment over discovery.
+
+| Flag | Environment | Default | Meaning |
+| --- | --- | --- | --- |
+| `-port` | `IDUPI_PORT` | `8788` | server port (builds `http://127.0.0.1:<port>`) |
+| `-url` | `IDUPI_DESK_URL` | derived | base URL; a path ending in `/desk` is used as the page |
+| `-token` | `IDUPI_TOKEN` | — | explicit bearer token |
+| `-token-file` | `IDUPI_TOKEN_FILE` | discovered | file holding the token |
+| `-hotkey` | `IDUPI_DESK_HOTKEY` | `ctrl+alt+space` | global toggle hotkey |
+
+Token discovery order: `-token` → `IDUPI_TOKEN` → `-token-file` →
+`IDUPI_TOKEN_FILE` → `.idupi-token` found by walking up from the executable
+directory (two levels up from `idupi-server/desk-shell` is the repository root,
+where `server-auth.mjs` writes it), then from the working directory. The file is
+re-read on every use, so a server restart that rotates the token does not leave
+the shell stuck.
+
+The token is never logged, never put in a command line, and never kept in the
+window title. It reaches the page in the URL fragment
+(`/desk#token=…`, the same convention as the existing `/terminal` page) and is
+also exposed as `window.__IDUPI_DESK_TOKEN__` by an init script that adds the
+`Authorization: Bearer …` header to same-origin `fetch()` calls. That safety net
+covers a desk page that calls the API without attaching the header itself; a
+page that reads the fragment keeps working unchanged.
+
+## Server contracts assumed
+
+- `GET /desk` — the web UI (served authenticated like `/terminal`; the fragment
+  carries the token).
+- `POST /api/v1/desk/attachments` — one multipart request per dropped file,
+  part name `file`, filename = the base name; any 2xx counts as uploaded.
+- `GET /api/v1/desk/stream` — SSE, `Authorization: Bearer <token>`. An event is
+  counted as a notification when its event name, or the payload's
+  `type`/`kind`/`event`, contains `notification` (or the name is
+  `inbox`/`inbox_item`). A numeric `unread`/`unreadCount` field, when present,
+  sets the badge count instead of incrementing it.
+
+## Behaviour
+
+- **Bubble** — layered popup (`UpdateLayeredWindow`), per-pixel alpha, soft
+  shadow, indigo `#6366F1` ring on obsidian (`#1B253A`→`#090D16`), the water
+  drop in `#A5B4FC`. Always on top, no taskbar entry, never steals focus.
+  - left click → toggle the panel; drag → move, the position is saved;
+  - right click → the tray menu;
+  - files dropped on it → uploaded to the attachments endpoint, with an amber
+    ring while uploading, green/red flash after, and a balloon with counts only;
+  - red badge with the unread count (`1..99`); the status dot turns amber when
+    the server is unreachable and red when the token is rejected.
+- **Panel** — WebView2 window (`IDUPI Desk`), tool-window (no taskbar/Alt-Tab),
+  minimum 380×520 logical px, position/size remembered. The close button hides
+  it (WebView2 stays warm) instead of destroying it.
+- **Hotkey** — `RegisterHotKey` with `MOD_NOREPEAT` on a hidden message window;
+  if the combination is taken the shell logs it and keeps the tray working.
+- **Tray** — Abrir / Ocultar / Salir, with a tooltip showing unread count and
+  server state.
+- **Offline state** — a TCP probe of the server port plus the SSE connection
+  drive the state. When the server is down (or the token is rejected) the panel
+  shows a self-contained local page: “IDUPI no está corriendo”, how to start it,
+  and a Reintentar button. When the port comes back the panel returns to
+  `/desk` on its own.
+- **Single instance** — named mutex `Local\idupi-desk-shell-single` plus an
+  activation event: launching the exe again asks the running instance to open
+  the panel and exits.
+- **DPI** — per-monitor v2 awareness; the bubble sprite is rendered at the
+  monitor's scale.
+
+## Privacy
+
+The log (`%AppData%\IDUPI\desk-shell.log`, rotated at 1 MB) contains only kinds,
+counts and timings: ports, hotkey, server state, attachment counts, redacted
+URLs (fragment and userinfo stripped). It never contains the token, prompts,
+replies, file names, or notification content. Balloons report counts only.
+
+## Files
+
+| File | Role |
+| --- | --- |
+| `main.go` | wiring, single instance, message loop, console hiding |
+| `config.go` | flags/env/token resolution, navigation URL, URL redaction |
+| `app.go` | shared state, badge/status, probe and SSE watchers, uploads |
+| `bubble_windows.go` | layered bubble window, drag/click, drop target |
+| `sprite.go` | pure-Go bubble/tray raster (testable, previewable) |
+| `tray_windows.go` | tray icon, menu, global hotkey |
+| `panel.go` | WebView2 panel, runtime check, offline page, init script |
+| `win32.go` | Win32 bindings and helpers |
+| `sse.go` | SSE parser, tolerant notification classifier, stream client |
+| `upload.go` | multipart attachment client |
+| `probe.go` | TCP reachability probe |
+| `state.go` | persisted window state (defaults, atomic save, clamp) |
+| `hotkey.go` | hotkey spec parser |
+
+## Tests
+
+```powershell
+go vet ./...
+go test ./...
+go build -o idupi-desk.exe .
+```
+
+Tests cover the pure parts: hotkey parsing, state persistence (including
+legacy/partial JSON), rectangle clamping, the sprite raster (alpha, ring, badge,
+premultiply), SSE parsing and notification classification, the attachment
+multipart upload, token/config precedence and reachability. Set
+`IDUPI_SPRITE_PREVIEW=<dir>` when running `go test` to dump PNG previews of the
+bubble states.
+
+## Not done here
+
+- No Windows autostart registration. `-Desk` only starts the shell now; wiring
+  it to logon is a deliberate owner decision (see
+  `scripts/install-autostart.ps1` for the server and extend it yourself if you
+  want the shell there too).
+- No voice input, no phone bubble replacement (out of scope for G4b).

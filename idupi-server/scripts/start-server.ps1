@@ -15,13 +15,31 @@
 #>
 param(
     [int]$Port = 8788,
-    [switch]$Restart
+    [switch]$Restart,
+    # Opt-in: also launch the floating IDUPI Desk bubble (desk-shell). This
+    # never registers Windows autostart; it only starts the shell now.
+    [switch]$Desk
 )
 
 $ErrorActionPreference = "Stop"
 $serverDir = Split-Path -Parent $PSScriptRoot
 $logDir = Join-Path $serverDir "logs"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+
+# Starts the WebView2 shell when -Desk was passed and the executable exists.
+# Repeated launches are harmless: the shell is single-instance and a second
+# process only asks the running one to show its panel.
+function Start-DeskShell {
+    if (-not $Desk) { return }
+    $deskExe = Join-Path $serverDir "desk-shell\idupi-desk.exe"
+    if (-not (Test-Path $deskExe)) {
+        Write-Output "IDUPI Desk no está compilado. Compílalo una vez: cd idupi-server\desk-shell; go build -o idupi-desk.exe ."
+        return
+    }
+    Start-Process -FilePath $deskExe -ArgumentList "-port", "$Port" `
+        -WorkingDirectory (Split-Path -Parent $deskExe) -WindowStyle Hidden | Out-Null
+    Write-Output "IDUPI Desk iniciado (burbuja flotante)."
+}
 
 function Get-Listener {
     Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
@@ -66,6 +84,7 @@ if ($listener) {
     $owner = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
     if (-not $Restart) {
         Write-Output "IDUPI ya está corriendo en el puerto $Port (PID $($listener.OwningProcess))."
+        Start-DeskShell
         exit 0
     }
     if (-not $owner -or $owner.ProcessName -ne "node") {
@@ -111,6 +130,7 @@ try {
 for ($i = 0; $i -lt 40 -and -not (Get-Listener); $i++) { Start-Sleep -Milliseconds 250 }
 if (Get-Listener) {
     Write-Output "IDUPI iniciado (PID $($process.Id)) en el puerto $Port. Logs: $logDir"
+    Start-DeskShell
 } else {
     Write-Error "IDUPI no quedó escuchando en el puerto $Port. Revisa $logDir\server.err.log"
     exit 1
