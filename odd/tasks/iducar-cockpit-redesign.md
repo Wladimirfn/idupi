@@ -600,6 +600,19 @@ works at a glance while driving.
       zoomed. Leaflet page exposes `setZoom` and `invalidateSize`.
     - Checks: 2,932 tests (329 suites, 0 failures, 0 errors, 0 skipped),
       assembleRelease green. Device verification pending.
+- [ ] R9g interactive focus map, night fix and car data pile (owner DHU
+  review of 2.36, 2026-12-04):
+  - Focus map is interactive: pan and pinch zoom; a plain tap (no drag)
+    still leaves focus. Manual pan/zoom pauses follow and auto zoom; a
+    recenter button returns to the car at the driving zoom and resumes
+    follow (auto recenter after 20 s idle while moving).
+  - Remove the "Abrir mapa" chip; routes still open Waze.
+  - AUTO theme: night when the car reports night OR the sun has set (or the
+    clock rule when there is no location). The DHU always reports day, and a
+    real car with headlights off would too.
+  - The speed pile has spare room: stack tidy car data next to the speed
+    (odometer, this drive's trip distance and time, next service) using only
+    data the app already has.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
