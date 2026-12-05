@@ -89,7 +89,7 @@ Hogar devices, and grow health, finance, agent and project features.
   "abre mi proyecto X con la terminal", drop texts/files/images to work on
   them ("un dot en PC más vitaminado"). Decided architecture: server desk API
   + web UI at /desk (G4a) and a small Go WebView2 floating bubble (G4b).
-  Spec: $CLAUDE_JOB_DIR/tmp/g4-task.md (copied into this repo when dispatched).
+  Spec: odd/tasks/idupi-desk.md.
 - [ ] H1 Routines: learn the owner's routines, prepare things ahead and suggest
   actions (aperitivo, jugar, retomar un trabajo, alarmas ya programadas).
 
