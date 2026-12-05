@@ -16,18 +16,18 @@ function isActiveTurn(turn) {
 
 /**
  * The water header is the panel's only ambient signal. One state at a time,
- * in priority order: no connection wins over everything, then a pending human
- * decision, then the special PC-control mode, then work in progress.
+ * in priority order: no connection wins over everything, then the special
+ * PC-control mode, then a pending human decision, then work in progress.
  */
 export function visualState({ connected = false, approvals = [], notifications = [], turns = [], computer = false } = {}) {
     if (!connected) {
         return { id: "unavailable", title: "La conexión está en pausa." };
     }
-    if (approvals.length > 0 || notifications.length > 0) {
-        return { id: "needs-you", title: "Hay algo que necesita de ti." };
-    }
     if (computer === true) {
         return { id: "controlling", title: "Estoy cuidando tu PC." };
+    }
+    if (approvals.length > 0 || notifications.length > 0) {
+        return { id: "needs-you", title: "Hay algo que necesita de ti." };
     }
     if (turns.some(isActiveTurn)) {
         return { id: "working", title: "Manos a la obra." };

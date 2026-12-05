@@ -27,7 +27,10 @@ test("water state has an explicit priority and Spanish copy", () => {
     assert.equal(visualState({ connected: true, turns: [{ status: "queued" }] }).id, "working");
     assert.equal(visualState({ connected: true, computer: true }).id, "controlling");
     assert.equal(visualState({ connected: true, approvals: [{}], notifications: [{}] }).id, "needs-you");
-    assert.equal(visualState({ connected: true, computer: true, approvals: [{}] }).id, "needs-you");
+    assert.equal(visualState({ connected: true, computer: true, approvals: [{}] }).id, "controlling");
+    assert.equal(visualState({ connected: true, computer: true, turns: [{ status: "running" }] }).id, "controlling");
+    assert.equal(visualState({ connected: true, approvals: [{}], turns: [{ status: "running" }] }).id, "needs-you");
+    assert.equal(visualState({ connected: false, computer: true, approvals: [{}], turns: [{ status: "running" }] }).id, "unavailable");
     assert.equal(visualState({ connected: false, notifications: [{}] }).id, "unavailable");
     assert.equal(visualState({ connected: true }).title, "Un momento de calma.");
     assert.match(visualState().title, /conexión/);
