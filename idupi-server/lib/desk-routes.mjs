@@ -47,6 +47,10 @@ import {
     createDeskCommandRunner,
     resolveOpenTarget,
 } from "./desk-actions.mjs";
+import {
+    COMPUTER_ACTIONS,
+    createDeskComputer,
+} from "./desk-computer.mjs";
 
 export const DESK_PREFIX = "/api/v1/desk";
 export const DESK_TURN_ID_PATTERN = /^dst-[0-9a-f]{12}$/;
@@ -234,6 +238,7 @@ function findProjectRecord(projects, projectId) {
  *   openExternal?: Function | null,
  *   copyText?: Function | null,
  *   runCommand?: Function | null,
+ *   computer?: { helper: object, keepFile?: string | null, tools?: object | null } | null,
  *   now?: () => Date | number | string,
  *   maxJsonBytes?: number,
  *   notificationPollMs?: number,
@@ -255,6 +260,7 @@ export function createDeskRoutes({
     openExternal = null,
     copyText = null,
     runCommand = null,
+    computer = null,
     now = () => new Date(),
     // Optional JSON file that keeps "always" trust mode across restarts.
     trustFile = null,
@@ -391,6 +397,57 @@ export function createDeskRoutes({
         const state = trustState();
         publish("trust", { trust: state });
         return state;
+    }
+
+    // --- computer use (G5a) -------------------------------------------------
+
+    // The service owns the safety rules; the routes only parse and answer.
+    // It needs this module's approval registry, live panel publisher and the
+    // same trust state `run` uses, so it is built here instead of in index.mjs.
+    const computerService = computer && typeof computer === "object" && computer.helper
+        ? createDeskComputer({
+            helper: computer.helper,
+            workspaceRoot,
+            approvals,
+            publish,
+            trust: () => trustState().enabled,
+            keepFile: computer.keepFile ?? null,
+            tools: computer.tools ?? null,
+            log,
+        })
+        : null;
+
+    function computerErrorStatus(code) {
+        switch (code) {
+            case "COMPUTER_DENIED":
+            case "RISK_DENIED":
+            case "BLOCKED_TARGET":
+                return 403;
+            case "STOPPED":
+            case "NO_ACTIVE_TURN":
+                return 409;
+            case "RATE_LIMIT":
+                return 429;
+            case "APP_NOT_FOUND":
+                return 404;
+            case "SCREEN_UNAVAILABLE":
+            case "INPUT_FAILED":
+            case "APP_UNAVAILABLE":
+            case "APP_FAILED":
+                return 503;
+            default:
+                return 400;
+        }
+    }
+
+    function sendComputerError(res, err) {
+        const status = computerErrorStatus(err?.code);
+        sendJson(res, status, {
+            error: (err && err.message) || "computer action failed",
+            code: err?.code || "COMPUTER_FAILED",
+            ...(typeof err?.decision === "string" ? { decision: err.decision } : {}),
+            ...(typeof err?.reason === "string" ? { reason: err.reason } : {}),
+        });
     }
 
     // --- notifications ------------------------------------------------------
@@ -625,12 +682,14 @@ export function createDeskRoutes({
             } finally {
                 approvals.cancelForTurn(id);
                 turnGrants?.revoke(id);
+                computerService?.endTurn(id);
                 controllers.delete(id);
                 turnContexts.delete(id);
             }
         } catch {
             turnGrants?.revoke(id);
             approvals.cancelForTurn(id);
+            computerService?.endTurn(id);
             controllers.delete(id);
             turnContexts.delete(id);
         }
@@ -699,6 +758,7 @@ export function createDeskRoutes({
             } finally {
                 if (wasRunning) controllers.get(active.id)?.abort();
                 turnGrants?.revoke(active.id);
+                computerService?.endTurn(active.id);
             }
             publish("turn_finished", { turn: store.get(active.id) });
             log?.info?.(`[desk] turn ${active.id} cancelled`);
@@ -752,6 +812,7 @@ export function createDeskRoutes({
         } finally {
             approvals.cancelForTurn(id);
             turnGrants?.revoke(id);
+            computerService?.endTurn(id);
         }
         publish("turn_finished", { turn: store.get(id) });
         log?.info?.(`[desk] turn ${id} cancelled`);
@@ -802,6 +863,7 @@ export function createDeskRoutes({
             recentTurns: store.list({ limit: 20 }),
             approvals: approvals.pending(),
             notifications: currentDeskNotifications(),
+            computer: computerService ? computerService.status() : { active: false },
         };
     }
 
@@ -1329,6 +1391,87 @@ export function createDeskRoutes({
             return true;
         }
 
+        if (parts[0] === "computer") {
+            if (!computerService) {
+                sendError(res, 503, "computer use is not available", "COMPUTER_UNAVAILABLE");
+                return true;
+            }
+            const action = parts[1] ?? "";
+            if (parts.length === 2 && method === "GET" && action === "state") {
+                sendJson(res, 200, computerService.status());
+                return true;
+            }
+            if (method !== "POST" || parts.length !== 2) {
+                methodNotAllowed(res, "GET, POST");
+                return true;
+            }
+            // Panic stop carries no turn header: the tray, the hotkey and the
+            // panel must be able to stop the PC even after the turn died; the
+            // live turn is still whose control must stop.
+            if (action === "stop") {
+                const active = store.findActive();
+                const stoppedFor = turnIdFrom(req) || (active && active.id) || null;
+                sendJson(res, 200, {
+                    ok: true,
+                    ...computerService.stop(stoppedFor),
+                });
+                return true;
+            }
+            if (action === "keep") {
+                let body;
+                try {
+                    body = await readJsonBody(req, maxJsonBytes);
+                } catch (err) {
+                    sendError(res, err?.code === "TOO_LARGE" ? 413 : 400, (err && err.message) || "invalid body", err?.code || "BAD_REQUEST");
+                    return true;
+                }
+                if (!body || typeof body.enabled !== "boolean") {
+                    sendError(res, 400, "enabled must be a boolean", "INVALID_KEEP");
+                    return true;
+                }
+                sendJson(res, 200, { ok: true, ...computerService.setKeep(body.enabled) });
+                return true;
+            }
+            if (!["screenshot", "batch", ...COMPUTER_ACTIONS].includes(action)) {
+                return false;
+            }
+            const owner = activeTurnContext(req);
+            if (!owner) {
+                sendError(res, 409, "computer actions need an active desk turn", "NO_ACTIVE_TURN");
+                return true;
+            }
+            let body;
+            try {
+                body = await readJsonBody(req, maxJsonBytes);
+            } catch (err) {
+                sendError(res, err?.code === "TOO_LARGE" ? 413 : 400, (err && err.message) || "invalid body", err?.code || "BAD_REQUEST");
+                return true;
+            }
+            if (!body || typeof body !== "object" || Array.isArray(body)) {
+                sendError(res, 400, "body must be a JSON object", "INVALID_BODY");
+                return true;
+            }
+            try {
+                if (action === "screenshot") {
+                    const result = await computerService.screenshot(owner.id, {
+                        window: body.window === true,
+                    });
+                    sendJson(res, 200, result);
+                    return true;
+                }
+                if (action === "batch") {
+                    const result = await computerService.batch(owner.id, body.steps);
+                    sendJson(res, 200, result);
+                    return true;
+                }
+                const result = await computerService.act(owner.id, action, body);
+                sendJson(res, 200, result);
+            } catch (err) {
+                sendComputerError(res, err);
+            }
+            return true;
+        }
+
         if (parts[0] === "actions" && parts.length === 2) {
             if (method !== "POST") {
                 methodNotAllowed(res, "POST");
@@ -1380,6 +1523,7 @@ export function createDeskRoutes({
     // Test/lifecycle seam: leave nothing pending behind a stopped server.
     handleDeskRoute.stop = () => {
         stopNotificationPolling();
+        computerService?.stopAll();
         approvals.cancelAll();
         for (const controller of controllers.values()) {
             try {

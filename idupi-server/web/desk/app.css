@@ -706,3 +706,35 @@ button:disabled {
     flex-wrap: wrap;
   }
 }
+
+.computer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 20px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.computer-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #475569;
+  box-shadow: none;
+}
+
+.computer[data-active="true"] {
+  color: #e0f2fe;
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.computer[data-active="true"] .computer-dot {
+  background: var(--terminal);
+  box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.18);
+}
+
+.computer #computer-label {
+  flex: 1;
+}

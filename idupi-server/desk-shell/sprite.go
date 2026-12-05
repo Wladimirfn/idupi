@@ -34,6 +34,7 @@ var (
 	colRed            = rgb(0xF43F5E) // statusError
 	colGreen          = rgb(0x22C55E) // statusConnected
 	colShadow         = rgb(0x020617)
+	colControl        = rgb(0x38BDF8) // the agent is driving the PC
 )
 
 // serverState drives the small status dot on the bubble.
@@ -58,11 +59,12 @@ const (
 )
 
 type bubbleOptions struct {
-	Hover  bool
-	Unread int
-	Status serverState
-	Flash  bubbleFlash
-	Shadow bool
+	Hover       bool
+	Unread      int
+	Status      serverState
+	Flash       bubbleFlash
+	Shadow      bool
+	Controlling bool
 }
 
 // renderBubble returns size*size pixels in BGRA order with straight (not
@@ -88,7 +90,13 @@ func renderBubble(size int, opts bubbleOptions) []byte {
 	case flashError:
 		ringColor = colRed
 	}
-	if opts.Hover && opts.Flash == flashNone {
+	if opts.Controlling && opts.Flash == flashNone {
+		// A distinct ring while the agent drives the PC: visible at a glance,
+		// and the tray tooltip says it in words too.
+		ringColor = colControl
+		ringWidth += fs * 0.005
+	}
+	if opts.Hover && opts.Flash == flashNone && !opts.Controlling {
 		ringColor = colIndigoLight
 	}
 

@@ -31,7 +31,7 @@ Source: [`lib/desk-routes.mjs`](../lib/desk-routes.mjs).
 | GET | `/api/v1/desk/turns?limit=20` | recent turns, newest first |
 | GET | `/api/v1/desk/turns/{id}?wait=0..30` | one turn; holds until it changes or `wait` elapses |
 | POST | `/api/v1/desk/turns/{id}/cancel` | cancel a queued/running turn |
-| GET | `/api/v1/desk/stream` | SSE: `snapshot`, `turn`, `turn_delta`, `turn_finished`, `approval`, `approval_resolved`, `notification`, `notification_removed`, `trust` |
+| GET | `/api/v1/desk/stream` | SSE: `snapshot`, `turn`, `turn_delta`, `turn_finished`, `approval`, `approval_resolved`, `notification`, `notification_removed`, `trust`, `computer` |
 | POST | `/api/v1/desk/attachments?name=<file>` | raw body upload (≤ 50 MB), answers `201 { attachment }` |
 | GET | `/api/v1/desk/approvals` | pending command approvals |
 | POST | `/api/v1/desk/approvals/{id}` | `{ decision: "approve" \| "reject" }` |
@@ -44,6 +44,18 @@ Source: [`lib/desk-routes.mjs`](../lib/desk-routes.mjs).
 | POST | `/api/v1/desk/presentations` | `{ template, title, subtitle?, images, notes? }`: builds a `.pptx` from pulled images and registers it as a delivery (see [Presentations](./presentations.md)) |
 | POST | `/api/v1/desk/notifications/{id}/reply` | `{}` uses the item's suggested reply; `{ text }` overrides |
 | POST | `/api/v1/desk/notifications/{id}/open` | asks the phone to open that alert |
+| POST | `/api/v1/desk/computer/screenshot` | `{ window? }`: saves a downscaled PNG in the desk workspace and answers its path, size, screen size and scale |
+| POST | `/api/v1/desk/computer/click` | `{ x, y, button?: "right", double? }` (screenshot pixels) |
+| POST | `/api/v1/desk/computer/move` | `{ x, y }` |
+| POST | `/api/v1/desk/computer/drag` | `{ x1, y1, x2, y2 }` |
+| POST | `/api/v1/desk/computer/type` | `{ text }`, one line; use `key enter` to submit |
+| POST | `/api/v1/desk/computer/key` | `{ combo }`: `ctrl+s`, `alt+tab`, `enter`, `win+r`, `f12` |
+| POST | `/api/v1/desk/computer/scroll` | `{ dx, dy }`, notches; dy positive scrolls down |
+| POST | `/api/v1/desk/computer/open-app` | `{ name }`: Start-menu / AppsFolder lookup, launches by AppID |
+| POST | `/api/v1/desk/computer/batch` | `{ steps }`, up to 20 action objects executed in order |
+| POST | `/api/v1/desk/computer/stop` | panic stop; no turn header needed (tray, hotkey, panel) |
+| GET | `/api/v1/desk/computer/state` | `{ active, turnId, keepScreenshots }` |
+| POST | `/api/v1/desk/computer/keep` | `{ enabled }`: keep screenshots after the turn ends |
 
 Turns are serialized: one desk agent child at a time, and a new request
 supersedes the previous queued/running one, exactly like the phone bubble.
@@ -142,6 +154,79 @@ exists:
 - the TODO in `createProjectTerminalOpener` names G1 so the wiring is not
   forgotten.
 
+## Computer use (G5a)
+
+The desk agent can operate the PC like a person at the keyboard: see the
+screen, click, type, use shortcuts, scroll, drag and open apps. The owner asked
+for free operation under trust mode, so the safety rules are enforced
+**server-side** in [`lib/desk-computer.mjs`](../lib/desk-computer.mjs), never by
+the prompt, and they stay on in every mode.
+
+### Commands
+
+`bin/idupi-desk.mjs` adds `screen`:
+
+```
+idupi-desk screen screenshot [--window]
+idupi-desk screen click <x> <y> [--right] [--double]
+idupi-desk screen move <x> <y>
+idupi-desk screen drag <x1> <y1> <x2> <y2>
+idupi-desk screen type "<text>"
+idupi-desk screen key <combo>
+idupi-desk screen scroll <dx> <dy>
+idupi-desk screen open-app <name>
+idupi-desk screen batch '<json>'      (max 20 steps)
+```
+
+Coordinates are pixels in the **last screenshot of the turn**. The server maps
+them to the physical desktop: the screenshot carries its source rect, the
+helper reports monitors in physical pixels (it is per-monitor DPI aware) and
+the click goes out as monitor-relative normalised coordinates, the same wire
+format the phone remote screen uses.
+
+A screenshot is a PNG capped at 1280 px on its longest side, saved under
+`data/desk/computer/`. The command prints the absolute path; the agent `Read`s
+it, because Claude reads images. The answer also carries the screen size and
+the scale, so the agent can reason about what it sees.
+
+### Safety, always on
+
+| Rule | Behaviour |
+|------|-----------|
+| Session grant | The first computer action of a turn parks an approval card **“IDUPI quiere usar tu PC”**; approving it grants control until that turn ends. Rejected, timed out or cancelled means nothing runs. |
+| Trust mode | With **Modo confianza** (2 h or “Siempre”) there is no card: the session is granted automatically. |
+| Blocklist | An action is refused with `BLOCKED_TARGET` while the foreground window (and, for clicks/drags, the window under the point) belongs to a password manager (1Password, Bitwarden, KeePass, LastPass, Dashlane), Windows Security / UAC consent (`consent.exe`, the UAC title), a credential dialog, or a banking site detected by window title. |
+| Risky controls | Clicking or pressing Enter while the target window title matches the risk words (send, pay, buy, purchase, delete, remove, submit, confirm, transfer, place order, checkout + enviar, pagar, comprar, eliminar, borrar, confirmar, transferir) parks **“Acción riesgosa”**. Whole words only: “Sender” and “Paypal” do not match. With trust mode on the action proceeds and only the kind is logged. The card names the matched word, never the window title. |
+| Rate limit | ≤ 10 actions per second and ≤ 600 per turn; a batch counts each step. `RATE_LIMIT` is a 429. |
+| Panic stop | `POST /api/v1/desk/computer/stop` cancels the session and any queued batch step. It is wired to the panel's **Detener**, the tray item and the global **Ctrl+Alt+Esc** hotkey of the desk shell. After a stop the turn stays halted: later computer actions answer `STOPPED` until a new turn. |
+| Visible indicator | The server publishes SSE `computer` `{ active, turnId }`; the desk shell paints its bubble with the control ring and shows “controlando la PC” in the tray tooltip. |
+
+The blocklist and the risk card read the **window title and process name**,
+not accessibility metadata: the Windows UI Automation tree is not queried, so
+the classifier judges the window, not the individual button label. This is the
+honest limit of the feature and is why the blocklist is title/process based.
+
+### Screenshots and privacy
+
+- Logs carry only the action kind and counters (`[computer] click double`,
+  `[computer] type chars=7`, `[computer] blocked password_manager`). Never
+  typed text, coordinates, window titles, screenshot bytes or app names.
+- The desk panel never sees the typed text or the window title: approval cards
+  show only the action kind and the matched risk word.
+- Screenshots are deleted when the turn ends. The owner can keep them with
+  **Conservar capturas** (persisted in `data/desk-keep-screenshots.json`).
+- The agent can only capture what the desk turn sees; screenshots of blocked
+  windows are refused before the capture happens.
+
+### Agent profile
+
+`screen` rides the existing `Bash(idupi-desk:*)` prefix, so the profile's
+allowlist does not change. The prompt adds the short protocol: one screenshot,
+act in batches, screenshot to verify, stop on `BLOCKED_TARGET`, `RISK_DENIED`
+or `STOPPED`, never type secrets, 600 actions per turn. Batching exists so a
+20-step flow costs one helper call and stays inside the 60-helper-call turn
+budget.
+
 ## Attachments
 
 Source: [`lib/desk-workspace.mjs`](../lib/desk-workspace.mjs).
@@ -215,10 +300,16 @@ node --test idupi-server/test/desk-routes.test.mjs
 node --test idupi-server/test/desk-web-routes.test.mjs
 node --test idupi-server/test/desk-auth-order.test.mjs
 node --test idupi-server/test/idupi-desk-cli.test.mjs
+node --test idupi-server/test/desk-computer.test.mjs
+node --test idupi-server/test/desk-computer-routes.test.mjs
 node --test idupi-server/test/server-auth-log.test.mjs
 ```
 
 They cover: the desk argv never equals the phone argv; approval approve,
 reject, timeout, cancel and trust bypass; attachment name sanitizing and the
 byte cap; the SSE notification filter; the desk route mounted after
-`requireAuth` and the attachment-only body limit; CLI parsing.
+`requireAuth` and the attachment-only body limit; CLI parsing; the computer
+rules (coordinate mapping, blocklist EN/ES, risk classifier, rate limit,
+session grant/trust bypass, panic stop, screenshot cleanup, open-app matching)
+and the computer routes (live-turn header, grant card, stop without header,
+snapshot state, unavailable helper).

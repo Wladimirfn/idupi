@@ -160,3 +160,24 @@ func writePNG(t *testing.T, path string, size int, bgra []byte) {
 		t.Fatal(err)
 	}
 }
+
+func TestRenderBubbleControllingRing(t *testing.T) {
+	const size = 100
+	normal := renderBubble(size, bubbleOptions{})
+	controlling := renderBubble(size, bubbleOptions{Controlling: true})
+	if string(normal) == string(controlling) {
+		t.Fatal("the controlling state must repaint the bubble")
+	}
+	// Walk into the ring from the left: the controlling ring is sky blue.
+	for x := 0; x < size/2; x++ {
+		r, g, b, a := pixelAt(controlling, size, x, size/2)
+		if a < 200 {
+			continue
+		}
+		if b < 180 || g < 140 || r > 150 {
+			t.Fatalf("controlling ring at x=%d = rgb(%d,%d,%d)", x, r, g, b)
+		}
+		return
+	}
+	t.Fatal("no opaque controlling ring pixel found")
+}

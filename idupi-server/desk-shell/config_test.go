@@ -201,3 +201,36 @@ func TestRedactURLDropsSecretParts(t *testing.T) {
 		t.Errorf("redactURL = %q", got)
 	}
 }
+
+func TestConfigStopHotkeyDefault(t *testing.T) {
+	cfg, err := parseConfig(baseInput(t))
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if cfg.StopHotkey != "ctrl+alt+esc" {
+		t.Errorf("StopHotkey = %q, want ctrl+alt+esc", cfg.StopHotkey)
+	}
+}
+
+func TestConfigStopHotkeyOverrides(t *testing.T) {
+	in := baseInput(t)
+	in.getenv = testEnv(map[string]string{
+		"APPDATA":                t.TempDir(),
+		"IDUPI_DESK_STOP_HOTKEY": "ctrl+shift+f10",
+	})
+	cfg, err := parseConfig(in)
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if cfg.StopHotkey != "ctrl+shift+f10" {
+		t.Errorf("env StopHotkey = %q", cfg.StopHotkey)
+	}
+
+	flagCfg, err := parseConfig(baseInput(t, "-stop-hotkey", "alt+f9"))
+	if err != nil {
+		t.Fatalf("parseConfig flag: %v", err)
+	}
+	if flagCfg.StopHotkey != "alt+f9" {
+		t.Errorf("flag StopHotkey = %q", flagCfg.StopHotkey)
+	}
+}

@@ -38,13 +38,14 @@ type app struct {
 	panel *panel
 	tray  trayIcon
 
-	uiMu     sync.Mutex
-	unread   int
-	status   serverState
-	hover    bool
-	flash    bubbleFlash
-	flashGen int
-	flashEnd time.Time
+	uiMu        sync.Mutex
+	unread      int
+	controlling bool
+	status      serverState
+	hover       bool
+	flash       bubbleFlash
+	flashGen    int
+	flashEnd    time.Time
 
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -218,6 +219,25 @@ func (a *app) setUnread(n int) {
 	}
 }
 
+// setControlling mirrors the server's `computer` event on the bubble and the
+// tray tooltip. It never decides policy; the server does.
+func (a *app) setControlling(v bool) {
+	a.uiMu.Lock()
+	changed := a.controlling != v
+	a.controlling = v
+	a.uiMu.Unlock()
+	if changed {
+		a.requestRedraw()
+		a.updateTrayTip()
+	}
+}
+
+func (a *app) isControlling() bool {
+	a.uiMu.Lock()
+	defer a.uiMu.Unlock()
+	return a.controlling
+}
+
 func (a *app) bumpUnread() {
 	a.uiMu.Lock()
 	a.unread++
@@ -281,11 +301,12 @@ func (a *app) currentBubbleOptions() bubbleOptions {
 		flash = flashNone
 	}
 	return bubbleOptions{
-		Hover:  a.hover,
-		Unread: a.unread,
-		Status: a.status,
-		Flash:  flash,
-		Shadow: true,
+		Hover:       a.hover,
+		Unread:      a.unread,
+		Status:      a.status,
+		Flash:       flash,
+		Shadow:      true,
+		Controlling: a.controlling,
 	}
 }
 
@@ -420,6 +441,9 @@ func (a *app) runSSE() {
 			return
 		}
 		err := client.stream(a.ctx, func(f sseFrame) {
+			if active, ok := classifyComputer(f); ok {
+				a.setControlling(active)
+			}
 			hint := classifyNotification(f)
 			if !hint.IsNotification {
 				return

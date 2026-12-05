@@ -23,6 +23,8 @@ type Config struct {
 	DeskURL string
 	// Hotkey is the registration spec, e.g. "ctrl+alt+space".
 	Hotkey string
+	// StopHotkey is the panic stop for computer control, e.g. "ctrl+alt+esc".
+	StopHotkey string
 	// Token is the bearer token resolved at startup. It may be empty when no
 	// token file exists yet; the shell shows a hint and still starts.
 	Token string
@@ -45,18 +47,20 @@ type configInput struct {
 }
 
 const (
-	defaultPort   = 8788
-	defaultHotkey = "ctrl+alt+space"
-	tokenFile     = ".idupi-token"
-	appDirName    = "IDUPI"
+	defaultPort       = 8788
+	defaultHotkey     = "ctrl+alt+space"
+	defaultStopHotkey = "ctrl+alt+esc"
+	tokenFile         = ".idupi-token"
+	appDirName        = "IDUPI"
 )
 
 // parseConfig resolves flags over environment over defaults, then finds the
 // bearer token. It never logs or returns the token in errors.
 func parseConfig(in configInput) (Config, error) {
 	cfg := Config{
-		Port:   defaultPort,
-		Hotkey: defaultHotkey,
+		Port:       defaultPort,
+		Hotkey:     defaultHotkey,
+		StopHotkey: defaultStopHotkey,
 	}
 
 	if raw := strings.TrimSpace(in.getenv("IDUPI_PORT")); raw != "" {
@@ -75,6 +79,10 @@ func parseConfig(in configInput) (Config, error) {
 	if hotkey != "" {
 		cfg.Hotkey = hotkey
 	}
+	stopHotkey := strings.TrimSpace(in.getenv("IDUPI_DESK_STOP_HOTKEY"))
+	if stopHotkey != "" {
+		cfg.StopHotkey = stopHotkey
+	}
 
 	fs := flag.NewFlagSet("idupi-desk", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -83,6 +91,7 @@ func parseConfig(in configInput) (Config, error) {
 	tokenFlag := fs.String("token", token, "token de acceso (por defecto se lee de .idupi-token)")
 	tokenFile := fs.String("token-file", tokenFileFlag, "ruta del archivo con el token")
 	hotkeyFlag := fs.String("hotkey", cfg.Hotkey, "atajo global (por defecto ctrl+alt+space)")
+	stopHotkeyFlag := fs.String("stop-hotkey", cfg.StopHotkey, "atajo global para detener el control de la PC (por defecto ctrl+alt+esc)")
 	if err := fs.Parse(in.args); err != nil {
 		return Config{}, err
 	}
@@ -94,6 +103,7 @@ func parseConfig(in configInput) (Config, error) {
 	}
 	cfg.Port = *port
 	cfg.Hotkey = strings.TrimSpace(*hotkeyFlag)
+	cfg.StopHotkey = strings.TrimSpace(*stopHotkeyFlag)
 
 	// Base URL: an explicit override wins, otherwise derive from the port.
 	base := strings.TrimSpace(*urlFlag)

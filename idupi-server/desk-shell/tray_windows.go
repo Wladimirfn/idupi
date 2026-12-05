@@ -16,10 +16,13 @@ import (
 const (
 	trayClassName = "IDUPIDeskTray"
 	hotkeyID      = 1
+	// stopHotkeyID is the panic stop for computer control (Ctrl+Alt+Esc).
+	stopHotkeyID = 2
 
 	menuOpen = 1
 	menuHide = 2
 	menuQuit = 3
+	menuStop = 4
 )
 
 type trayIcon struct {
@@ -111,6 +114,9 @@ func (a *app) trayTip() string {
 	status := a.status
 	a.uiMu.Unlock()
 	tip := "IDUPI Desk"
+	if a.isControlling() {
+		tip += " · controlando la PC"
+	}
 	if unread > 0 {
 		tip += " · " + itoa(unread) + " sin leer"
 	}
@@ -154,22 +160,28 @@ func (a *app) balloon(title, text string, flags uint32) {
 }
 
 func (a *app) registerHotkey() {
-	hk, err := parseHotkey(a.cfg.Hotkey)
+	a.registerOneHotkey(hotkeyID, a.cfg.Hotkey)
+	a.registerOneHotkey(stopHotkeyID, a.cfg.StopHotkey)
+}
+
+func (a *app) registerOneHotkey(id uintptr, spec string) {
+	hk, err := parseHotkey(spec)
 	if err != nil {
 		a.logf("atajo: %v", err)
 		return
 	}
-	r, _, _ := procRegisterHotKey.Call(a.hotkeyWindow, hotkeyID, uintptr(hk.Mods|modNoRepeat), uintptr(hk.VK))
+	r, _, _ := procRegisterHotKey.Call(a.hotkeyWindow, id, uintptr(hk.Mods|modNoRepeat), uintptr(hk.VK))
 	if r == 0 {
-		a.logf("atajo: no se pudo registrar %q (¿ya está en uso?)", a.cfg.Hotkey)
+		a.logf("atajo: no se pudo registrar %q (¿ya está en uso?)", spec)
 		return
 	}
-	a.logf("atajo: registrado %q", a.cfg.Hotkey)
+	a.logf("atajo: registrado %q", spec)
 }
 
 func (a *app) unregisterHotkey() {
 	if a.hotkeyWindow != 0 {
 		procUnregisterHotKey.Call(a.hotkeyWindow, hotkeyID)
+		procUnregisterHotKey.Call(a.hotkeyWindow, stopHotkeyID)
 	}
 }
 
@@ -191,6 +203,8 @@ func (a *app) showTrayMenu() {
 	procAppendMenuW.Call(menu, openFlags, menuOpen, uintptr(unsafe.Pointer(utf16Ptr("Abrir"))))
 	procAppendMenuW.Call(menu, hideFlags, menuHide, uintptr(unsafe.Pointer(utf16Ptr("Ocultar"))))
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+	procAppendMenuW.Call(menu, mfString, menuStop, uintptr(unsafe.Pointer(utf16Ptr("Detener el control del PC"))))
+	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	procAppendMenuW.Call(menu, mfString, menuQuit, uintptr(unsafe.Pointer(utf16Ptr("Salir"))))
 
 	// The classic tray-menu dance: foreground the owner first so the menu is
@@ -210,6 +224,8 @@ func (a *app) showTrayMenu() {
 		a.showPanel()
 	case menuHide:
 		a.hidePanel()
+	case menuStop:
+		a.stopComputerControl()
 	case menuQuit:
 		a.quit()
 	}
@@ -232,8 +248,12 @@ func trayWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case wmHotkey:
-		if wp == hotkeyID {
+		switch wp {
+		case hotkeyID:
 			a.togglePanel()
+		case stopHotkeyID:
+			// Panic stop: never depend on the panel being open or focused.
+			a.stopComputerControl()
 		}
 		return 0
 	case wmDestroy:

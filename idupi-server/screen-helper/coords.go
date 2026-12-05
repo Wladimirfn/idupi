@@ -1,6 +1,9 @@
 package main
 
-import "math"
+import (
+	"math"
+	"strings"
+)
 
 // Bounds describes a monitor rectangle in virtual-desktop coordinates.
 type Bounds struct {
@@ -64,4 +67,41 @@ func pointerChecked(monitor, virtual Bounds, nx, ny float64) (x, y uint32, ok bo
 
 func clamp01(v float64) float64 {
 	return math.Max(0, math.Min(1, v))
+}
+
+// ShotSize returns the saved screenshot size for a capture rect capped to
+// maxLongSide on its longest edge, preserving the source aspect ratio. The
+// desk agent reads these PNGs, so 1280 px is the legibility/bytes compromise.
+func ShotSize(srcW, srcH, maxLongSide int32) (int32, int32) {
+	if srcW <= 0 || srcH <= 0 || maxLongSide <= 0 {
+		return 0, 0
+	}
+	if srcW <= maxLongSide && srcH <= maxLongSide {
+		return srcW, srcH
+	}
+	if srcW >= srcH {
+		h := int32(math.Round(float64(srcH) * float64(maxLongSide) / float64(srcW)))
+		if h < 1 {
+			h = 1
+		}
+		return maxLongSide, h
+	}
+	w := int32(math.Round(float64(srcW) * float64(maxLongSide) / float64(srcH)))
+	if w < 1 {
+		w = 1
+	}
+	return w, maxLongSide
+}
+
+// ProcessBaseName normalises a full executable path to the lowercase base name
+// without extension, which is what the blocklist compares.
+func ProcessBaseName(path string) string {
+	name := strings.ReplaceAll(path, "\\", "/")
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	if i := strings.LastIndex(name, "."); i > 0 {
+		name = name[:i]
+	}
+	return strings.ToLower(name)
 }

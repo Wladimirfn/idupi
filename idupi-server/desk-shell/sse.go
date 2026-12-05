@@ -128,6 +128,30 @@ func isNotificationName(name string) bool {
 	return strings.Contains(name, "notification")
 }
 
+// classifyComputer reads the desk computer-control state from a `computer`
+// event ({active: bool}) or a fresh snapshot (computer.active). It never logs
+// the payload: it only carries the boolean.
+func classifyComputer(f sseFrame) (active bool, ok bool) {
+	event := strings.ToLower(strings.TrimSpace(f.Event))
+	if event != "computer" && event != "snapshot" {
+		return false, false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(f.Data), &payload); err != nil {
+		return false, false
+	}
+	if event == "snapshot" {
+		computer, isMap := payload["computer"].(map[string]any)
+		if !isMap {
+			return false, false
+		}
+		value, isBool := computer["active"].(bool)
+		return value, isBool
+	}
+	value, isBool := payload["active"].(bool)
+	return value, isBool
+}
+
 func number(v any) (int, bool) {
 	switch n := v.(type) {
 	case float64:

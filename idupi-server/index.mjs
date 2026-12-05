@@ -116,6 +116,10 @@ import { createDeskAgentRunner } from "./lib/desk-agent.mjs";
 import { createDeskAttachmentStore, MAX_DESK_ATTACHMENT_BYTES } from "./lib/desk-workspace.mjs";
 import { createProjectTerminalOpener, createDefaultAppOpener } from "./lib/desk-actions.mjs";
 import { createDeskRoutes, DESK_TURN_ID_PATTERN } from "./lib/desk-routes.mjs";
+import {
+    ensureDeskComputerReady,
+    getDeskComputerHelper,
+} from "./lib/desk-computer-helper.mjs";
 import { createDeskWebRoutes } from "./lib/desk-web-routes.mjs";
 // PC-assisted Xiaomi account link (odd/tasks/xiaomi-home.md, T9): the primary
 // route is the official extractor driven on the PC (engine A), with the native
@@ -1617,6 +1621,33 @@ const deskProjectTerminal = createProjectTerminalOpener({
     openExternal: deskOpenExternal,
     terminalPageUrl: () => `http://127.0.0.1:${PORT}/terminal/`,
 });
+// Computer use (G5a): one long-lived screen helper instance, driven through
+// the same Go binary the phone remote screen uses. Everything else (session
+// grant, blocklist, risk cards, rate limit, panic stop, cleanup) lives in
+// lib/desk-computer.mjs behind this thin transport.
+const deskComputerHelper = {
+    monitors: async () => (await ensureDeskComputerReady()).list(),
+    window: async (options = {}) => {
+        const helper = await ensureDeskComputerReady();
+        return helper.request({
+            cmd: "window",
+            ...(Number.isFinite(options.x) && Number.isFinite(options.y)
+                ? { x: options.x, y: options.y }
+                : {}),
+        });
+    },
+    input: async (payload) => (await ensureDeskComputerReady()).request({
+        cmd: "input",
+        ...payload,
+    }),
+    screenshot: async ({ path, maxLongSide, mode }) => (await ensureDeskComputerReady()).request({
+        cmd: "screenshot",
+        text: path,
+        width: maxLongSide,
+        mode,
+    }),
+};
+
 const handleDeskRoute = createDeskRoutes({
     store: deskTurnStore,
     runner: deskAgentRunner,
@@ -1637,6 +1668,10 @@ const handleDeskRoute = createDeskRoutes({
     openProjectTerminal: deskProjectTerminal,
     openExternal: deskOpenExternal,
     trustFile: join(DESK_DATA_DIR, "desk-trust.json"),
+    computer: {
+        helper: deskComputerHelper,
+        keepFile: join(DESK_DATA_DIR, "desk-keep-screenshots.json"),
+    },
     now: () => new Date(),
 });
 
