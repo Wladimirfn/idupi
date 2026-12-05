@@ -254,24 +254,38 @@ class FakeIduPiClient : IduPiClient {
     var ptyStreamChunks: List<ByteArray> = emptyList()
     var ptyStreamHang: Boolean = false
 
+    /** G1: detected agents answered by [getAgents]. */
+    var agentsToReturn: List<com.idupi.app.domain.model.AgentInfo> = emptyList()
+
+    /** Every [getAgents] call's redetect flag, in order. */
+    val getAgentsRedetectCalls: MutableList<Boolean> = mutableListOf()
+
     /** Per-call stream script: each ptyStream() consumes one entry in FIFO order. */
     val ptyStreamScript: ArrayDeque<PtyStreamCall> = ArrayDeque()
     var ptyStreamCalls: Int = 0
     var failPtyStreamWith: Exception? = null
     var lastCreatedPtyDims: Pair<Int, Int>? = null
     var lastCreatedPtyCwd: String? = null
+    var lastCreatedPtyAgentId: String? = null
     val ptyInputs = mutableListOf<Pair<String, String>>()
     val ptyResizes = mutableListOf<Triple<String, Int, Int>>()
     var killPtyResult: Boolean = true
     var lastKilledPtyId: String? = null
     var listPtysCalls: Int = 0
 
-    override suspend fun createPty(cols: Int, rows: Int, cwd: String?): PtyInfo {
+    override suspend fun createPty(cols: Int, rows: Int, cwd: String?, agentId: String?): PtyInfo {
         maybeFail()
         lastCreatedPtyDims = cols to rows
         lastCreatedPtyCwd = cwd
+        lastCreatedPtyAgentId = agentId
         if (ptyCreateDelayMs > 0) delay(ptyCreateDelayMs)
         return ptyCreateResult
+    }
+
+    override suspend fun getAgents(redetect: Boolean): List<com.idupi.app.domain.model.AgentInfo> {
+        maybeFail()
+        getAgentsRedetectCalls += redetect
+        return agentsToReturn
     }
 
     override suspend fun listPtys(): List<PtyInfo> {

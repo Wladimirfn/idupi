@@ -429,7 +429,11 @@ fun AppNavigation() {
                             )
                             Screen.PROJECTS -> ProjectsScreen(
                                 viewModel = projectsViewModel,
-                                onMenuClick = { scope.launch { drawerState.open() } }
+                                onMenuClick = { scope.launch { drawerState.open() } },
+                                onOpenTerminal = { id ->
+                                    ptyTerminalTargetId = id
+                                    navigateTo(Screen.PTY_TERMINAL)
+                                }
                             )
                             Screen.CONSOLE -> ConsoleScreen(
                                 viewModel = consoleViewModel,

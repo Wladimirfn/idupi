@@ -12,6 +12,7 @@ import com.idupi.app.domain.model.BubbleAlertLevel
 import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxImportance
 import com.idupi.app.domain.model.InboxSettings
+import com.idupi.app.domain.model.TerminalAgentPreferences
 import com.idupi.app.domain.model.ThemeColors
 import com.idupi.app.domain.model.ThemeDefaults
 import com.idupi.app.domain.model.ThemeMode
@@ -285,6 +286,21 @@ class DataStoreSettingsRepository(
         dataStore.edit { prefs -> prefs[CALENDAR_AUTO_ACCEPT_KEY] = enabled }
     }
 
+    // Missing key means empty: before this feature there was no remembered
+    // agent, and a blank record makes the picker fall back to the first
+    // detected agent instead of preselecting nothing.
+    override val terminalAgentPreferences: Flow<TerminalAgentPreferences> =
+        dataStore.data.map { prefs ->
+            TerminalAgentPreferences.decode(prefs[TERMINAL_AGENT_PREFERENCES_KEY])
+        }
+
+    override suspend fun setTerminalAgentPreferences(preferences: TerminalAgentPreferences) {
+        dataStore.edit { prefs ->
+            prefs[TERMINAL_AGENT_PREFERENCES_KEY] =
+                TerminalAgentPreferences.encode(preferences)
+        }
+    }
+
     private inline fun <reified T : Enum<T>> enumValue(raw: String?, fallback: T): T =
         raw?.let { stored -> enumValues<T>().firstOrNull { it.name == stored } } ?: fallback
 
@@ -420,6 +436,14 @@ class DataStoreSettingsRepository(
         /** polish-round T4: Agenda auto mode mirror; default OFF. */
         val CALENDAR_AUTO_ACCEPT_KEY: Preferences.Key<Boolean> =
             booleanPreferencesKey("calendar_auto_accept")
+
+        /**
+         * G1: remembered agent for project terminals, a single JSON string so
+         * the default and the per-project map travel together. Missing means
+         * the empty record.
+         */
+        val TERMINAL_AGENT_PREFERENCES_KEY: Preferences.Key<String> =
+            stringPreferencesKey("terminal_agent_preferences")
 
         private val DEFAULT_VIEW_MODE = CalendarViewMode.DEFAULT.storageValue
     }

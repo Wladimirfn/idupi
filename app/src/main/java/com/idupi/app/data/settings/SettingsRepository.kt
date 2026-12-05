@@ -6,6 +6,7 @@ import com.idupi.app.domain.model.InboxSettings
 import com.idupi.app.domain.model.ThemeColors
 import com.idupi.app.domain.model.ThemeMode
 import com.idupi.app.domain.model.ThemePreset
+import com.idupi.app.domain.model.TerminalAgentPreferences
 import com.idupi.app.domain.model.ThemeSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,6 +69,13 @@ interface SettingsRepository {
      * cached value keeps the Agenda toggle usable offline. Missing means OFF.
      */
     val calendarAutoAccept: Flow<Boolean>
+
+    /**
+     * Remembered agent for project terminals (G1): the global default and the
+     * per-project overrides. Missing means empty, so a fresh install preselects
+     * the first detected agent.
+     */
+    val terminalAgentPreferences: Flow<TerminalAgentPreferences>
 
     suspend fun setThemeMode(mode: ThemeMode)
 
@@ -156,6 +164,9 @@ interface SettingsRepository {
     suspend fun setCalendarViewMode(mode: String)
 
     suspend fun setCalendarAutoAccept(enabled: Boolean)
+
+    /** G1: stores the whole remembered-agent record (default + overrides). */
+    suspend fun setTerminalAgentPreferences(preferences: TerminalAgentPreferences)
 }
 
 /** In-memory [SettingsRepository] backed by [MutableStateFlow]s. */
@@ -169,6 +180,7 @@ class InMemorySettingsRepository(
     initialCalendarLastUsedId: String = "",
     initialCalendarViewMode: String = CalendarViewMode.DEFAULT.storageValue,
     initialCalendarAutoAccept: Boolean = false,
+    initialTerminalAgentPreferences: TerminalAgentPreferences = TerminalAgentPreferences(),
 ) : SettingsRepository {
 
     private val _themeSettings = MutableStateFlow(initial)
@@ -180,6 +192,7 @@ class InMemorySettingsRepository(
     private val _calendarLastUsedId = MutableStateFlow(initialCalendarLastUsedId)
     private val _calendarViewMode = MutableStateFlow(initialCalendarViewMode)
     private val _calendarAutoAccept = MutableStateFlow(initialCalendarAutoAccept)
+    private val _terminalAgentPreferences = MutableStateFlow(initialTerminalAgentPreferences)
 
     override val themeSettings: Flow<ThemeSettings> = _themeSettings.asStateFlow()
 
@@ -198,6 +211,9 @@ class InMemorySettingsRepository(
     override val calendarViewMode: Flow<String> = _calendarViewMode.asStateFlow()
 
     override val calendarAutoAccept: Flow<Boolean> = _calendarAutoAccept.asStateFlow()
+
+    override val terminalAgentPreferences: Flow<TerminalAgentPreferences> =
+        _terminalAgentPreferences.asStateFlow()
 
     override suspend fun setThemeMode(mode: ThemeMode) {
         _themeSettings.update { it.copy(mode = mode) }
@@ -332,5 +348,9 @@ class InMemorySettingsRepository(
 
     override suspend fun setCalendarAutoAccept(enabled: Boolean) {
         _calendarAutoAccept.value = enabled
+    }
+
+    override suspend fun setTerminalAgentPreferences(preferences: TerminalAgentPreferences) {
+        _terminalAgentPreferences.value = preferences
     }
 }

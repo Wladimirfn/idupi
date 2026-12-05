@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.idupi.app.domain.model.FileNode
 import com.idupi.app.domain.model.Project
+import com.idupi.app.domain.model.TerminalAgentPicker
 import com.idupi.app.ui.components.CodeViewer
 import com.idupi.app.ui.theme.*
 import com.idupi.app.viewmodel.ProjectsViewModel
@@ -33,7 +34,8 @@ import com.idupi.app.viewmodel.ProjectsViewModel
 @Composable
 fun ProjectsScreen(
     viewModel: ProjectsViewModel,
-    onMenuClick: () -> Unit
+    onMenuClick: () -> Unit,
+    onOpenTerminal: (String) -> Unit = {}
 ) {
     val projects by viewModel.projects.collectAsState()
     val activeProjectId by viewModel.activeProjectId.collectAsState()
@@ -45,6 +47,25 @@ fun ProjectsScreen(
     val addProjectError by viewModel.addProjectError.collectAsState()
     val isAddingProject by viewModel.isAddingProject.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
+
+    // G1: agent picker for "Abrir terminal".
+    val terminalPickerProject by viewModel.terminalPickerProject.collectAsState()
+    val openTerminalId by viewModel.openTerminalId.collectAsState()
+
+    // Navigate to the created terminal once, then clear the one-shot id.
+    LaunchedEffect(openTerminalId) {
+        val id = openTerminalId ?: return@LaunchedEffect
+        viewModel.consumeOpenTerminalId()
+        onOpenTerminal(id)
+    }
+
+    if (terminalPickerProject != null) {
+        OpenTerminalAgentDialog(
+            viewModel = viewModel,
+            project = terminalPickerProject!!,
+            onDismiss = { viewModel.closeTerminalPicker() }
+        )
+    }
 
     // Multi-selection and deletion states
     val selectedProjectIds by viewModel.selectedProjectIds.collectAsState()
@@ -225,7 +246,8 @@ fun ProjectsScreen(
                             onDeleteClick = {
                                 projectsToDelete = listOf(project)
                                 showDeleteDialog = true
-                            }
+                            },
+                            onOpenTerminal = { viewModel.openTerminalPicker(project) }
                         )
                     }
                 }
@@ -724,7 +746,8 @@ fun ProjectCard(
     onActivate: () -> Unit,
     onToggleSelect: () -> Unit,
     onLongClick: () -> Unit,
-    onDeleteClick: () -> Unit
+    onDeleteClick: () -> Unit,
+    onOpenTerminal: () -> Unit
 ) {
     Card(
         modifier = Modifier
@@ -803,6 +826,16 @@ fun ProjectCard(
                         )
                     }
 
+                    Text(
+                        text = "Abrir terminal",
+                        style = AppTypography.labelSmall,
+                        color = AccentPurple,
+                        modifier = Modifier
+                            .clip(AppShapes.small)
+                            .clickable { onOpenTerminal() }
+                            .padding(horizontal = AppSpacing.sm, vertical = AppSpacing.xs)
+                    )
+
                     IconButton(
                         onClick = onDeleteClick,
                         modifier = Modifier.size(32.dp)
@@ -818,6 +851,128 @@ fun ProjectCard(
             }
         }
     }
+}
+
+@Composable
+fun OpenTerminalAgentDialog(
+    viewModel: ProjectsViewModel,
+    project: Project,
+    onDismiss: () -> Unit
+) {
+    val agents by viewModel.agents.collectAsState()
+    val isDetecting by viewModel.isDetectingAgents.collectAsState()
+    val isOpening by viewModel.isOpeningTerminal.collectAsState()
+
+    val available = TerminalAgentPicker.detected(agents)
+    val preferred = viewModel.preferredAgentFor(project.id)
+    var selected by remember(preferred, available) {
+        mutableStateOf(preferred ?: available.firstOrNull()?.id)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SlateCard,
+        icon = {
+            Icon(Icons.Default.Terminal, contentDescription = null, tint = AccentPurple)
+        },
+        title = {
+            Text("Abrir terminal", style = AppTypography.titleMedium, color = TextPrimary)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                Text(
+                    text = "Elige el agente con el que abrir ${project.name}:",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary
+                )
+
+                if (isDetecting && agents.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(AppSpacing.md),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), color = PrimaryIndigo)
+                    }
+                } else if (available.isEmpty()) {
+                    Text(
+                        text = "No se detectó ningún agente en tu PC. Instala uno (por ejemplo claude u opencode) y vuelve a detectar.",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary
+                    )
+                } else {
+                    available.forEach { agent ->
+                        Surface(
+                            color = if (agent.id == selected) {
+                                PrimaryIndigo.copy(alpha = 0.1f)
+                            } else {
+                                SlateBg
+                            },
+                            shape = AppShapes.small,
+                            border = BorderStroke(
+                                1.dp,
+                                if (agent.id == selected) PrimaryIndigo.copy(alpha = 0.5f) else SlateBorder
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selected = agent.id }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(AppSpacing.sm),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = agent.id == selected,
+                                    onClick = { selected = agent.id },
+                                    colors = RadioButtonDefaults.colors(selectedColor = PrimaryIndigo)
+                                )
+                                Spacer(modifier = Modifier.width(AppSpacing.xs))
+                                Text(agent.label, style = AppTypography.bodySmall, color = TextPrimary)
+                            }
+                        }
+                    }
+                }
+
+                TextButton(
+                    onClick = { viewModel.detectAgents(redetect = true) },
+                    enabled = !isDetecting,
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = AccentPurple
+                    )
+                    Spacer(modifier = Modifier.width(AppSpacing.xs))
+                    Text(
+                        if (isDetecting) "Detectando..." else "Volver a detectar",
+                        style = AppTypography.labelSmall,
+                        color = AccentPurple
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { selected?.let { viewModel.openTerminal(project, it) } },
+                enabled = selected != null && !isOpening,
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo)
+            ) {
+                if (isOpening) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = TextPrimary, strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(AppSpacing.xs))
+                    Text("Abriendo...", style = AppTypography.labelSmall)
+                } else {
+                    Text("Abrir terminal", style = AppTypography.labelSmall)
+                }
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("Cancelar", style = AppTypography.labelSmall, color = TextSecondary)
+            }
+        }
+    )
 }
 
 @Composable
