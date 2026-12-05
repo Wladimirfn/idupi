@@ -279,7 +279,7 @@ private fun TurnGuidanceSlot(
             maneuver = guidance.maneuver,
             roundaboutExit = guidance.roundaboutExit,
             color = palette.accent,
-            modifier = Modifier.size(if (compact) 30.dp else 34.dp),
+            modifier = Modifier.size(if (compact) 36.dp else 42.dp),
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
