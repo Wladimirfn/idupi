@@ -81,6 +81,7 @@ import com.idupi.app.ui.theme.ThemePalettes
 import com.idupi.app.viewmodel.InboxSettingsViewModel
 import com.idupi.app.viewmodel.MainViewModel
 import com.idupi.app.viewmodel.CalendarSettingsViewModel
+import com.idupi.app.viewmodel.FinanceSettingsViewModel
 import com.idupi.app.viewmodel.HealthSettingsViewModel
 import com.idupi.app.viewmodel.PhoneAgentSettingsViewModel
 import com.idupi.app.viewmodel.PhoneShellViewModel
@@ -100,6 +101,7 @@ fun SettingsScreen(
     phoneShellViewModel: PhoneShellViewModel,
     calendarViewModel: CalendarSettingsViewModel,
     healthViewModel: HealthSettingsViewModel,
+    financeViewModel: FinanceSettingsViewModel,
     xiaomiViewModel: XiaomiAccountViewModel,
     onMenuClick: () -> Unit,
     onNavigateToConnection: () -> Unit,
@@ -142,6 +144,7 @@ fun SettingsScreen(
             phoneShellViewModel = phoneShellViewModel,
             calendarViewModel = calendarViewModel,
             healthViewModel = healthViewModel,
+            financeViewModel = financeViewModel,
             xiaomiViewModel = xiaomiViewModel,
             onMenuClick = onMenuClick,
             onNavigateToConnection = onNavigateToConnection,
@@ -186,6 +189,9 @@ fun SettingsScreen(
         }
         SettingsRoute.Health -> SettingsSubScreen("Salud", onBack = goBack) {
             HealthSection(healthViewModel)
+        }
+        SettingsRoute.Finance -> SettingsSubScreen("Finanzas", onBack = goBack) {
+            FinanceSettingsSection(financeViewModel)
         }
         SettingsRoute.Accounts -> SettingsSubScreen("Cuentas", onBack = goBack) {
             // Agent-started PC links (T9) are discovered when Cuentas opens, so
@@ -259,6 +265,7 @@ private fun SettingsHub(
     phoneShellViewModel: PhoneShellViewModel,
     calendarViewModel: CalendarSettingsViewModel,
     healthViewModel: HealthSettingsViewModel,
+    financeViewModel: FinanceSettingsViewModel,
     xiaomiViewModel: XiaomiAccountViewModel,
     onMenuClick: () -> Unit,
     onNavigateToConnection: () -> Unit,
@@ -272,6 +279,7 @@ private fun SettingsHub(
     val calendarShareEnabled by calendarViewModel.shareEnabled.collectAsState()
     val calendarPermission by calendarViewModel.permission.collectAsState()
     val healthState by healthViewModel.state.collectAsState()
+    val financeSettings by financeViewModel.financeSettings.collectAsState()
     val xiaomiState by xiaomiViewModel.state.collectAsState()
     val notificationAccess = rememberNotificationAccess()
 
@@ -355,6 +363,13 @@ private fun SettingsHub(
                 title = "Salud",
                 summary = healthSummary(healthState),
                 onClick = { onOpenRoute(SettingsRoute.Health) },
+            )
+
+            SettingsCategoryRow(
+                icon = IdupiIcons.Finance,
+                title = "Finanzas",
+                summary = financeSummary(financeSettings.enabled),
+                onClick = { onOpenRoute(SettingsRoute.Finance) },
             )
 
             SettingsCategoryRow(

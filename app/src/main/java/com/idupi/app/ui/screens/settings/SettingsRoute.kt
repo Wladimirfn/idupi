@@ -20,6 +20,7 @@ enum class SettingsRoute {
     PhoneShell,
     Calendar,
     Health,
+    Finance,
     Accounts,
     XiaomiAccount,
     Actions;
@@ -48,6 +49,7 @@ fun parent(route: SettingsRoute): SettingsRoute? = when (route) {
     SettingsRoute.PhoneShell -> SettingsRoute.Hub
     SettingsRoute.Calendar -> SettingsRoute.Hub
     SettingsRoute.Health -> SettingsRoute.Hub
+    SettingsRoute.Finance -> SettingsRoute.Hub
     SettingsRoute.Accounts -> SettingsRoute.Hub
     SettingsRoute.XiaomiAccount -> SettingsRoute.Accounts
     SettingsRoute.Actions -> SettingsRoute.Hub

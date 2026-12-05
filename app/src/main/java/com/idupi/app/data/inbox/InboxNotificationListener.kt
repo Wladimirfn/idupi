@@ -15,6 +15,10 @@ import com.idupi.app.data.car.CarAlertThrottle
 import com.idupi.app.data.car.CarAudioPolicy
 import com.idupi.app.data.car.CarConnectionMonitor
 import com.idupi.app.data.car.CarMessagingBridge
+import com.idupi.app.data.finance.FinanceCapturePolicy
+import com.idupi.app.data.finance.FinanceLedgerProvider
+import com.idupi.app.data.finance.FinanceNotification
+import com.idupi.app.data.finance.FinanceNotificationParser
 import com.idupi.app.data.health.HealthReporting
 import com.idupi.app.data.inbox.ai.OnDeviceAiAvailability
 import com.idupi.app.data.inbox.ai.OnDeviceAiProvider
@@ -29,6 +33,7 @@ import com.idupi.app.data.phone.approval.AlertInteractionTurns
 import com.idupi.app.data.phone.bubble.SuggestionBubbleHost
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.vehicle.nav.IduCarNavNotificationHook
+import com.idupi.app.domain.model.FinanceSettings
 import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxItem
 import com.idupi.app.domain.model.InboxItemState
@@ -116,6 +121,9 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     /** Keeps [followedApps] in sync while the listener is connected. */
     private var settingsJob: Job? = null
 
+    /** Keeps [financeSettings] in sync while the listener is connected. */
+    private var financeSettingsJob: Job? = null
+
     /**
      * Owner silence/VIP rules (B3/B5) as last observed. A silenced source is
      * still captured, but its upload asks the server to skip the per-message
@@ -124,6 +132,14 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
      */
     @Volatile
     private var rules: InboxRuleSet = InboxRuleSet.EMPTY
+
+    /**
+     * Finance-ledger switches as last observed (finance ledger S2). Default is
+     * OFF, so a listener that starts before Ajustes has ever been opened never
+     * reads a bank notification.
+     */
+    @Volatile
+    private var financeSettings: FinanceSettings = FinanceSettings()
 
     /**
      * "Ocultar de la barra lo que IDUPI filtra" (B1), as last observed.
@@ -359,6 +375,10 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
 
     private fun handlePosted(sbn: StatusBarNotification, rankingMap: RankingMap?) {
         val snapshot = snapshotOf(sbn)
+        // Finance ledger (S2): banks are normally not followed apps, so this
+        // runs before NotificationParser can return null and skip the post.
+        // The capture is opt-in and never changes the inbox path below.
+        captureFinance(snapshot)
         val parsed = NotificationParser.parse(snapshot, followedApps)?.withPackageLabel()
         // Cache the conversation's own content intent even when this capture
         // will not be uploaded; a group summary is refused inside.
@@ -659,6 +679,35 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         )
     }
 
+    /**
+     * Finance ledger (S2): one extra pure parse per post, then an app-private
+     * write in the background. Nothing here touches [InboxSession], the shade,
+     * the upload or the reminder loop, so inbox behaviour is unchanged.
+     *
+     * Privacy: only kinds and counts are ever logged; a failure records its
+     * exception class.
+     */
+    private fun captureFinance(snapshot: NotificationSnapshot) {
+        if (!FinanceCapturePolicy.shouldCapture(financeSettings, snapshot.packageName)) return
+        val parsed = FinanceNotificationParser.parse(
+            FinanceNotification(
+                packageName = snapshot.packageName,
+                title = snapshot.title.orEmpty(),
+                text = snapshot.bigText ?: snapshot.text.orEmpty(),
+                postedAtMillis = snapshot.postTime,
+            ),
+        ) ?: return
+        scope.launch {
+            try {
+                FinanceLedgerProvider.get().addCapture(parsed)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "finance capture failed: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
     /** The conversation IDUPI's own quiet notice stands for, from its extras. */
     private data class QuietNoticeTap(val app: String, val conversation: String)
 
@@ -711,8 +760,7 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
      */
     private fun startSettingsWatch() {
         if (settingsJob?.isActive == true) return
-        settingsJob = scope.launch {
-            try {
+        settingsJob = scope.launch {            try {
                 SettingsProvider.repository.inboxSettings.collect { settings ->
                     followedApps = settings.followedApps
                     rules = InboxRuleSet.of(settings)
@@ -732,6 +780,17 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "could not observe inbox settings: ${e.javaClass.simpleName}")
+            }
+        }
+        financeSettingsJob = scope.launch {
+            try {
+                SettingsProvider.repository.financeSettings.collect { settings ->
+                    financeSettings = settings
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "could not observe finance settings: ${e.javaClass.simpleName}")
             }
         }
     }
@@ -756,6 +815,8 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
     private fun stopSettingsWatch() {
         settingsJob?.cancel()
         settingsJob = null
+        financeSettingsJob?.cancel()
+        financeSettingsJob = null
     }
 
     private fun cancelLocalSummaryJobs() {
@@ -910,6 +971,9 @@ class InboxNotificationListener : NotificationListenerService(), InboxScanHost {
         // The content-intent cache covers every active notification, including
         // children the upload selection skips; the summary check is inside.
         for ((sbn, snapshot) in pairs) {
+            // Finance ledger (S2): the connect-time scan is the only way a
+            // bank notification posted while IDUPI was not listening is seen.
+            captureFinance(snapshot)
             cacheContentIntent(
                 sbn,
                 snapshot,
