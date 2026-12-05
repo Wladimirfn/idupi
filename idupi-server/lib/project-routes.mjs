@@ -163,6 +163,7 @@ async function writeHandoffFile({ dataDir, project, brief, request, conversation
  *   manager: { create: Function, subscribe: Function, write: Function },
  *   resolveAgent: (agentId: string) => Promise<{ id: string, command: string, argv: string[] } | null>,
  *   openOnPc?: ((target: { id: string, cwd: string }) => Promise<object>) | null,
+ *   onHandoff?: ((input: { ptyId: string, project: object }) => void) | null,
  *   waitMs?: number,
  *   log?: { info?: Function, warn?: Function },
  * }} options
@@ -175,6 +176,7 @@ export function createProjectRoutes({
     manager,
     resolveAgent,
     openOnPc = null,
+    onHandoff = null,
     waitMs = HANDOFF_WAIT_MS,
     log = console,
 } = {}) {
@@ -301,6 +303,16 @@ export function createProjectRoutes({
                     /* terminal already gone */
                 }
             }, 1500);
+        }
+
+        // The caller (index.mjs) turns this into an idle watcher: the handoff
+        // is the only place that knows the PTY belongs to a project door.
+        if (typeof onHandoff === "function") {
+            try {
+                onHandoff({ ptyId: terminal.id, project, agentId });
+            } catch (err) {
+                log.warn?.(`[project-handoff] onHandoff failed id=${project.id} kind=${err?.code ?? "error"}`);
+            }
         }
 
         const openPcPromise = (target === "pc" || target === "both") && typeof openOnPc === "function"
