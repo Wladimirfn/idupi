@@ -98,6 +98,14 @@ import { createPhoneAgentTurnStore } from "./lib/phone-agent-turns.mjs";
 import { createPhoneAgentRoutes } from "./lib/phone-agent-routes.mjs";
 import { createPhoneTurnGrants } from "./lib/phone-turn-grants.mjs";
 import { createPhoneAgentRunner } from "./lib/phone-agent.mjs";
+// IDUPI Desk (G4a): a PC assistant at /desk with its own profile, approval
+// queue, attachments and SSE panel. It reuses the PTY manager and the phone
+// command queue; nothing here loosens the phone profile.
+import { createDeskAgentRunner } from "./lib/desk-agent.mjs";
+import { createDeskAttachmentStore, MAX_DESK_ATTACHMENT_BYTES } from "./lib/desk-workspace.mjs";
+import { createProjectTerminalOpener, createDefaultAppOpener } from "./lib/desk-actions.mjs";
+import { createDeskRoutes, DESK_TURN_ID_PATTERN } from "./lib/desk-routes.mjs";
+import { createDeskWebRoutes } from "./lib/desk-web-routes.mjs";
 // PC-assisted Xiaomi account link (odd/tasks/xiaomi-home.md, T9): the primary
 // route is the official extractor driven on the PC (engine A), with the native
 // password/QR port as the fallback (engine B). The phone supplies the
@@ -1522,6 +1530,59 @@ const handlePhoneAgentRoute = createPhoneAgentRoutes({
     turnGrants: phoneTurnGrants,
 });
 
+// IDUPI Desk (G4a): the PC assistant behind /desk. Turns are persisted in
+// their own file and id space; attachments live under data/desk; the agent
+// profile is lib/desk-agent.mjs. Everything either reads registered projects,
+// creates PTYs through the existing manager, or enqueues phone commands
+// through the existing queue — no second implementation of those.
+const DESK_DATA_DIR = fileURLToPath(new URL("./data", import.meta.url));
+// The workspace is the desk turn's default cwd; attachments live inside it, so
+// a turn with no named project can reach both with relative paths.
+const DESK_WORKSPACE_ROOT = join(DESK_DATA_DIR, "desk");
+const DESK_AGENT_CONFIG = Object.freeze({
+    agent: "claude",
+    model: process.env.IDUPI_DESK_AGENT_MODEL?.trim() || "claude-sonnet-5-5",
+    effort: "medium",
+});
+const deskTurnStore = createPhoneAgentTurnStore({
+    dataDir: DESK_DATA_DIR,
+    fileName: "desk-agent-turns.json",
+    idPrefix: "dst",
+    idPattern: DESK_TURN_ID_PATTERN,
+});
+const deskAgentRunner = createDeskAgentRunner({
+    resolveCommand: resolveInboxAgentCommand,
+});
+const deskAttachments = createDeskAttachmentStore({ dataDir: DESK_DATA_DIR });
+const deskOpenExternal = createDefaultAppOpener();
+const deskProjectTerminal = createProjectTerminalOpener({
+    projects: () => registeredProjects,
+    createTerminal: (input) => ptyManager.create(input),
+    openExternal: deskOpenExternal,
+    terminalPageUrl: () => `http://127.0.0.1:${PORT}/terminal/`,
+});
+const handleDeskRoute = createDeskRoutes({
+    store: deskTurnStore,
+    runner: deskAgentRunner,
+    getConfig: () => DESK_AGENT_CONFIG,
+    // A desk turn is also the owner's own turn, so it gets the same per-turn
+    // grant as a bubble turn: phone messaging steps run without a second card.
+    turnGrants: phoneTurnGrants,
+    projects: () => registeredProjects,
+    attachments: deskAttachments,
+    inbox: {
+        list: (options) => inboxStore.list(options),
+        get: (id) => inboxStore.get(id),
+    },
+    phoneCommands: {
+        create: (input) => phoneStore.createCommand({ ...input, requestedBy: "desk" }),
+    },
+    workspaceRoot: DESK_WORKSPACE_ROOT,
+    openProjectTerminal: deskProjectTerminal,
+    openExternal: deskOpenExternal,
+    now: () => new Date(),
+});
+
 // Phone health (phone-health, T1/T3/T4): the ADB link, the hidden-display
 // reader, the daily store and the digest. The scheduler only runs when a target
 // is already saved, so a machine that never paired with the phone stays quiet.
@@ -1727,6 +1788,12 @@ const handleTerminalWebRoute = createTerminalWebRoutes({
     vendorRoot: fileURLToPath(
         new URL("../app/src/main/assets/terminal/vendor", import.meta.url),
     ),
+});
+
+// Desk panel: the same loopback-only static-page model as /terminal. The page
+// holds no secrets; every API call it makes carries the bearer token.
+const handleDeskWebRoute = createDeskWebRoutes({
+    webRoot: fileURLToPath(new URL("./web/desk", import.meta.url)),
 });
 
 // Mapa global en memoria para resolver sessionId -> filePath en <1ms
@@ -3603,10 +3670,16 @@ const handleRequest = async (req, res) => {
     // are loopback-only, so they answer before the token check; every API
     // route below still requires the bearer token.
     if (await handleTerminalWebRoute(req, res, pathname)) return;
+    // Desk panel page: loopback-only and secret-free, same model as /terminal.
+    if (await handleDeskWebRoute(req, res, pathname)) return;
 
     // Every endpoint below can read files or spawn shells, so nothing is
     // reachable before the bearer token is verified.
     if (!requireAuth(req, res)) return;
+
+    // IDUPI Desk: turns, SSE, approvals, attachments and PC actions
+    // (lib/desk-routes.mjs), behind the same token as everything below.
+    if (await handleDeskRoute(req, res, pathname)) return;
 
     // Remote screen routes live in lib/screen-routes.mjs; it answers true when
     // the path is theirs. Still behind requireAuth like everything below.
@@ -5792,6 +5865,23 @@ async function runOpenCodeCli(projPath, sessionId, message, openCodeModel = null
 };
 
 /**
+ * Body cap for one request. Attachments are the one route that legitimately
+ * carries up to 50 MB; every other route keeps the server-wide 1 MiB cap.
+ */
+function requestBodyLimit(req) {
+    let pathname = "";
+    try {
+        pathname = new URL(req.url || "", "http://localhost").pathname;
+    } catch {
+        pathname = String(req.url || "").split("?")[0];
+    }
+    if (pathname.replace(/\/+$/, "") === "/api/v1/desk/attachments") {
+        return MAX_DESK_ATTACHMENT_BYTES + 64 * 1024;
+    }
+    return undefined;
+}
+
+/**
  * Never rejects. http.createServer does not await its handler, so a throw
  * inside an async one becomes an unhandled rejection -- fatal in Node 24. The
  * process exits, taking every SSE subscriber and the persistent Pi subprocess
@@ -5807,7 +5897,7 @@ async function runOpenCodeCli(projPath, sessionId, message, openCodeModel = null
  */
 export async function guardedRequest(req, res) {
     try {
-        const limitError = checkBodyLimits(req);
+        const limitError = checkBodyLimits(req, requestBodyLimit(req));
         if (limitError) {
             // Connection: close so Node does not keep reading the rejected body.
             res.writeHead(limitError.status, { "Content-Type": "application/json", "Connection": "close" });

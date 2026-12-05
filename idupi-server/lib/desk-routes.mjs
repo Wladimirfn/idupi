@@ -1,0 +1,1344 @@
+// IDUPI Desk routes (G4a): turns, streaming, approvals, attachments, actions.
+//
+// Mounted after requireAuth in index.mjs, like every other API module: the
+// browser page may load before the token, but every JSON/SSE byte here needs a
+// valid bearer token.
+//
+// Flow:
+//   POST /api/v1/desk/turns      one owner request; one desk agent child at a
+//                                time, newest request supersedes the previous.
+//   GET  /api/v1/desk/stream     SSE: turn state, live text deltas, approvals
+//                                and new high-importance phone notifications.
+//   POST /api/v1/desk/approvals  the owner's Aprobar/Rechazar decision.
+//   POST /api/v1/desk/attachments raw body + filename; stored in the workspace.
+//   POST /api/v1/desk/actions/*  what bin/idupi-desk.mjs calls.
+//
+// Privacy: prompts, answers, commands, attachment names and notification text
+// travel to the owner's own panel and are never written to the server log. Log
+// lines carry only the opaque turn id and a fixed outcome word.
+
+import { mkdirSync, statSync } from "node:fs";
+
+import {
+    MAX_TURN_TEXT_CHARS,
+    DEFAULT_TURN_LIST_LIMIT,
+    MAX_TURN_LIST_LIMIT,
+} from "./phone-agent-turns.mjs";
+import {
+    DESK_TURN_HEADER,
+} from "./desk-agent.mjs";
+import {
+    DESK_APPROVAL_ID_PATTERN,
+    MAX_DESK_APPROVAL_DETAIL_CHARS,
+    createDeskApprovalRegistry,
+} from "./desk-approvals.mjs";
+import {
+    DESK_ATTACHMENT_ID_PATTERN,
+    MAX_DESK_ATTACHMENTS_PER_TURN,
+    MAX_DESK_ATTACHMENT_BYTES,
+} from "./desk-workspace.mjs";
+import {
+    MAX_DESK_COMMAND_CHARS,
+    MAX_DESK_COPY_CHARS,
+    createClipboardCopier,
+    createDefaultAppOpener,
+    createDeskCommandRunner,
+    resolveOpenTarget,
+} from "./desk-actions.mjs";
+
+export const DESK_PREFIX = "/api/v1/desk";
+export const DESK_TURN_ID_PATTERN = /^dst-[0-9a-f]{12}$/;
+export const DESK_TRUST_DURATION_MS = 2 * 60 * 60 * 1000;
+export const MAX_DESK_NOTIFICATION_TEXT_CHARS = 160;
+
+const PREFIX = DESK_PREFIX;
+const DEFAULT_MAX_JSON_BYTES = 64 * 1024;
+const DEFAULT_NOTIFICATION_POLL_MS = 3000;
+const MAX_NOTIFICATION_POLL_MS = 60_000;
+const MAX_ERROR_CHARS = 300;
+const MAX_TURN_WAIT_SECONDS = 30;
+const SSE_KEEPALIVE_MS = 15_000;
+
+function typedError(code, message) {
+    const err = new Error(message);
+    err.code = code;
+    return err;
+}
+
+function sendJson(res, status, payload) {
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(payload));
+}
+
+function sendError(res, status, message, code) {
+    sendJson(res, status, { error: message, code });
+}
+
+function methodNotAllowed(res, allow) {
+    res.writeHead(405, { "Content-Type": "application/json", "Allow": allow });
+    res.end(JSON.stringify({ error: "method not allowed", code: "METHOD_NOT_ALLOWED" }));
+}
+
+function queryValue(req, key) {
+    try {
+        return new URL(req.url || "", "http://localhost").searchParams.get(key);
+    } catch {
+        return null;
+    }
+}
+
+function readJsonBody(req, maxBytes) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        let size = 0;
+        let settled = false;
+        req.on("data", (chunk) => {
+            if (settled) return;
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            size += buf.length;
+            if (size > maxBytes) {
+                settled = true;
+                reject(typedError("TOO_LARGE", `body exceeds ${maxBytes} bytes`));
+                return;
+            }
+            chunks.push(buf);
+        });
+        req.on("end", () => {
+            if (settled) return;
+            settled = true;
+            try {
+                resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
+            } catch {
+                reject(typedError("BAD_REQUEST", "invalid JSON body"));
+            }
+        });
+        req.on("error", (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err);
+        });
+    });
+}
+
+/** Raw bytes for one attachment; the cap is enforced while reading. */
+function readRawBody(req, maxBytes) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        let size = 0;
+        let settled = false;
+        req.on("data", (chunk) => {
+            if (settled) return;
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            size += buf.length;
+            if (size > maxBytes) {
+                settled = true;
+                reject(typedError("TOO_LARGE", `body exceeds ${maxBytes} bytes`));
+                return;
+            }
+            chunks.push(buf);
+        });
+        req.on("end", () => {
+            if (settled) return;
+            settled = true;
+            resolve(Buffer.concat(chunks));
+        });
+        req.on("error", (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err);
+        });
+    });
+}
+
+function shortError(err) {
+    const text = String(err?.message || err || "agent failed").replace(/\s+/g, " ").trim();
+    return (text || "agent failed").slice(0, MAX_ERROR_CHARS);
+}
+
+function parseLimit(raw) {
+    if (raw === null || raw === "") return DEFAULT_TURN_LIST_LIMIT;
+    if (!/^\d+$/.test(raw)) return null;
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < 1 || value > MAX_TURN_LIST_LIMIT) return null;
+    return value;
+}
+
+function parseWait(raw) {
+    if (raw === null || raw === "") return 0;
+    if (!/^\d+$/.test(raw)) return null;
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < 0 || value > MAX_TURN_WAIT_SECONDS) return null;
+    return value;
+}
+
+/**
+ * A phone notification belongs in the desk feed only while it is open and the
+ * inbox classified it as important.
+ */
+export function isDeskNotificationItem(item) {
+    return Boolean(item) && typeof item === "object" &&
+        item.state === "open" &&
+        item.importance === "high" &&
+        typeof item.text === "string" &&
+        item.text.trim().length > 0;
+}
+
+/**
+ * Small, UI-shaped notification payload. These fields are the owner's own
+ * notification content: they go to the panel and never to a log.
+ *
+ * @param {object} item inbox store item
+ * @returns {object | null}
+ */
+export function deskNotificationFromItem(item) {
+    if (!isDeskNotificationItem(item)) return null;
+    return {
+        id: String(item.id ?? ""),
+        app: String(item.app ?? ""),
+        appLabel: String(item.appLabel ?? item.app ?? ""),
+        sender: String(item.sender ?? ""),
+        conversation: String(item.conversation ?? ""),
+        text: String(item.text).replace(/\s+/g, " ").trim().slice(0, MAX_DESK_NOTIFICATION_TEXT_CHARS),
+        receivedAt: item.receivedAt ?? item.postedAt ?? null,
+    };
+}
+
+/** One Server-Sent Event frame. */
+export function formatSseEvent(event, data) {
+    const name = String(event ?? "message").replace(/[^\w-]/g, "");
+    const payload = typeof data === "string" ? data : JSON.stringify(data ?? null);
+    return `event: ${name}\ndata: ${payload.replace(/\r?\n/g, "\ndata: ")}\n\n`;
+}
+
+function findProjectRecord(projects, projectId) {
+    const list = Array.isArray(projects) ? projects : [];
+    const wanted = String(projectId ?? "").trim();
+    if (wanted.length === 0) return null;
+    return list.find((project) => project && project.id === wanted) ?? null;
+}
+
+/**
+ * @param {{
+ *   store: ReturnType<import("./phone-agent-turns.mjs").createPhoneAgentTurnStore>,
+ *   runner?: { runDeskTurn: Function, supportsDeskTurn?: Function } | null,
+ *   getConfig?: () => object,
+ *   turnGrants?: ReturnType<import("./phone-turn-grants.mjs").createPhoneTurnGrants> | null,
+ *   projects?: () => Array<object>,
+ *   attachments?: ReturnType<import("./desk-workspace.mjs").createDeskAttachmentStore> | null,
+ *   inbox?: { list?: Function, get?: Function } | null,
+ *   phoneCommands?: { create: Function } | null,
+ *   workspaceRoot: string,
+ *   openProjectTerminal?: Function | null,
+ *   openExternal?: Function | null,
+ *   copyText?: Function | null,
+ *   runCommand?: Function | null,
+ *   now?: () => Date | number | string,
+ *   maxJsonBytes?: number,
+ *   notificationPollMs?: number,
+ *   approvalTimeoutMs?: number,
+ *   log?: { info?: Function, warn?: Function },
+ * }} options
+ */
+export function createDeskRoutes({
+    store,
+    runner = null,
+    getConfig = () => ({}),
+    turnGrants = null,
+    projects = () => [],
+    attachments = null,
+    inbox = null,
+    phoneCommands = null,
+    workspaceRoot,
+    openProjectTerminal = null,
+    openExternal = null,
+    copyText = null,
+    runCommand = null,
+    now = () => new Date(),
+    maxJsonBytes = DEFAULT_MAX_JSON_BYTES,
+    notificationPollMs = DEFAULT_NOTIFICATION_POLL_MS,
+    approvalTimeoutMs,
+    log = console,
+} = {}) {
+    if (typeof workspaceRoot !== "string" || workspaceRoot.length === 0) {
+        throw new Error("workspaceRoot is required");
+    }
+
+    const pollMs = Number.isFinite(notificationPollMs) && notificationPollMs > 0
+        ? Math.min(Math.floor(notificationPollMs), MAX_NOTIFICATION_POLL_MS)
+        : DEFAULT_NOTIFICATION_POLL_MS;
+
+    const opener = typeof openExternal === "function"
+        ? openExternal
+        : createDefaultAppOpener();
+    const copier = typeof copyText === "function"
+        ? copyText
+        : createClipboardCopier();
+    const commandRunner = typeof runCommand === "function"
+        ? runCommand
+        : createDeskCommandRunner();
+
+    let queueTail = Promise.resolve();
+    const controllers = new Map();
+    /** @type {Map<string, { cwd: string, project: object | null, attachments: Array<object> }>} */
+    const turnContexts = new Map();
+
+    // --- live panel ---------------------------------------------------------
+
+    /** @type {Set<import("node:http").ServerResponse>} */
+    const streamClients = new Set();
+
+    function clockMs() {
+        const value = typeof now === "function" ? now() : now;
+        const date = value instanceof Date ? value : new Date(value);
+        return Number.isFinite(date.getTime()) ? date.getTime() : Date.now();
+    }
+
+    function clockIso(ms = clockMs()) {
+        return new Date(ms).toISOString();
+    }
+
+    function publish(event, data) {
+        if (streamClients.size === 0) return;
+        const frame = formatSseEvent(event, data);
+        for (const res of [...streamClients]) {
+            if (res.writableEnded || res.destroyed) {
+                streamClients.delete(res);
+                continue;
+            }
+            try {
+                res.write(frame);
+            } catch {
+                streamClients.delete(res);
+            }
+        }
+    }
+
+    // --- approvals ----------------------------------------------------------
+
+    const approvals = createDeskApprovalRegistry({
+        ...(Number.isFinite(approvalTimeoutMs) && approvalTimeoutMs > 0
+            ? { deadlineMs: approvalTimeoutMs }
+            : {}),
+        now,
+        onSettled: (approval, decision) => {
+            publish("approval_resolved", {
+                id: approval.id,
+                decision: decision.approved ? "approved" : "rejected",
+                source: decision.source,
+            });
+        },
+    });
+
+    // --- trust mode ---------------------------------------------------------
+
+    /** @type {{ enabledAt: string | null, expiresAt: string | null }} */
+    let trust = { enabledAt: null, expiresAt: null };
+
+    function trustState() {
+        if (trust.expiresAt && Date.parse(trust.expiresAt) <= clockMs()) {
+            trust = { enabledAt: null, expiresAt: null };
+        }
+        return trust.expiresAt
+            ? { enabled: true, enabledAt: trust.enabledAt, expiresAt: trust.expiresAt }
+            : { enabled: false, enabledAt: null, expiresAt: null };
+    }
+
+    function setTrust(enabled) {
+        if (enabled) {
+            const start = clockMs();
+            trust = {
+                enabledAt: clockIso(start),
+                expiresAt: clockIso(start + DESK_TRUST_DURATION_MS),
+            };
+        } else {
+            trust = { enabledAt: null, expiresAt: null };
+        }
+        const state = trustState();
+        publish("trust", { trust: state });
+        return state;
+    }
+
+    // --- notifications ------------------------------------------------------
+
+    /** @type {Map<string, object>} */
+    let knownNotifications = new Map();
+    let notificationTimer = null;
+
+    function currentDeskNotifications() {
+        if (!inbox || typeof inbox.list !== "function") return [];
+        try {
+            const items = inbox.list({ limit: 50 });
+            return (Array.isArray(items) ? items : [])
+                .map(deskNotificationFromItem)
+                .filter(Boolean);
+        } catch {
+            return [];
+        }
+    }
+
+    function pollNotifications() {
+        const next = new Map(currentDeskNotifications().map((item) => [item.id, item]));
+        for (const [id, notification] of next) {
+            if (!knownNotifications.has(id)) publish("notification", notification);
+        }
+        for (const id of knownNotifications.keys()) {
+            if (!next.has(id)) publish("notification_removed", { id });
+        }
+        knownNotifications = next;
+    }
+
+    function startNotificationPolling() {
+        if (notificationTimer || !inbox || typeof inbox.list !== "function") return;
+        notificationTimer = setInterval(pollNotifications, pollMs);
+        notificationTimer.unref?.();
+    }
+
+    function stopNotificationPolling() {
+        if (notificationTimer) {
+            clearInterval(notificationTimer);
+            notificationTimer = null;
+        }
+        knownNotifications = new Map();
+    }
+
+    // --- projects -----------------------------------------------------------
+
+    function publicProjects() {
+        try {
+            const list = typeof projects === "function" ? projects() : projects;
+            if (!Array.isArray(list)) return [];
+            return list
+                .filter((project) => project && typeof project === "object" && typeof project.id === "string")
+                .map((project) => ({
+                    id: project.id,
+                    name: typeof project.name === "string" ? project.name : project.id,
+                    path: typeof project.path === "string" ? project.path : "",
+                    isActive: project.isActive === true,
+                }));
+        } catch {
+            return [];
+        }
+    }
+
+    function ensureWorkspace() {
+        try {
+            mkdirSync(workspaceRoot, { recursive: true });
+        } catch {
+            throw typedError("WORKSPACE_UNAVAILABLE", "desk workspace is not available");
+        }
+        return workspaceRoot;
+    }
+
+    // --- runner config ------------------------------------------------------
+
+    function runnerConfig() {
+        try {
+            const config = getConfig();
+            return config && typeof config === "object" ? config : {};
+        } catch {
+            return {};
+        }
+    }
+
+    function runnerSupports(config) {
+        if (!runner || typeof runner.runDeskTurn !== "function") return false;
+        if (typeof runner.supportsDeskTurn === "function") {
+            try {
+                return runner.supportsDeskTurn(config?.agent) === true;
+            } catch {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // --- turns --------------------------------------------------------------
+
+    function turnPollMarker(turn) {
+        return `${turn?.updatedAt ?? ""}|${turn?.status ?? ""}|${Array.isArray(turn?.steps) ? turn.steps.length : 0}`;
+    }
+
+    /**
+     * Answers the current turn, or holds the response until the turn changes
+     * or `waitSeconds` elapses. The panel uses the SSE stream; this is the
+     * reconnect/read fallback.
+     */
+    function waitForTurn(req, res, id, waitSeconds) {
+        const first = store.get(id);
+        if (!first) {
+            sendError(res, 404, "turn not found", "NOT_FOUND");
+            return;
+        }
+        if (waitSeconds === 0 || ["done", "failed", "cancelled"].includes(first.status)) {
+            sendJson(res, 200, { turn: first });
+            return;
+        }
+
+        const marker = turnPollMarker(first);
+        let settled = false;
+        let timer = null;
+        let unsubscribe = () => {};
+
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (timer) {
+                clearTimeout(timer);
+                timer = null;
+            }
+            unsubscribe();
+            const next = store.get(id);
+            if (!next) sendError(res, 404, "turn not found", "NOT_FOUND");
+            else sendJson(res, 200, { turn: next });
+        };
+
+        const check = () => {
+            if (settled) return;
+            const next = store.get(id);
+            if (!next || turnPollMarker(next) !== marker) finish();
+        };
+
+        const onClose = () => {
+            if (settled) return;
+            settled = true;
+            if (timer) {
+                clearTimeout(timer);
+                timer = null;
+            }
+            unsubscribe();
+        };
+
+        timer = setTimeout(finish, waitSeconds * 1000);
+        unsubscribe = store.subscribe(check);
+        req.on("close", onClose);
+        res.on("close", onClose);
+    }
+
+    function enqueueTurn(id) {
+        queueTail = queueTail
+            .then(() => runTurnJob(id), () => runTurnJob(id))
+            .catch(() => {});
+    }
+
+    async function runTurnJob(id) {
+        const context = turnContexts.get(id) ?? null;
+        try {
+            const queued = store.get(id);
+            // Cancelled while waiting behind another turn: never spawn.
+            if (!queued || queued.status !== "queued" || !context) {
+                turnGrants?.revoke(id);
+                turnContexts.delete(id);
+                return;
+            }
+
+            const controller = new AbortController();
+            controllers.set(id, controller);
+            try {
+                store.update(id, { status: "running" });
+                publish("turn", { turn: store.get(id) });
+                store.addStep(id, { kind: "started", summary: "Pedido iniciado" });
+
+                const grant = turnGrants?.secretFor(id) ?? null;
+                const answer = await runner.runDeskTurn(runnerConfig(), {
+                    text: queued.text,
+                    cwd: context.cwd,
+                    project: context.project,
+                    attachments: context.attachments,
+                    projects: publicProjects(),
+                    turnId: id,
+                    grant,
+                    recentTurns: store.list({ limit: 20 }),
+                    currentTurnId: id,
+                    signal: controller.signal,
+                    onDelta: (delta) => {
+                        publish("turn_delta", { turnId: id, text: delta });
+                    },
+                    onActivity: () => {
+                        try {
+                            store.touchActivity(id);
+                        } catch {
+                            // A failed liveness write must not abort the turn.
+                        }
+                    },
+                    onStep: (step) => {
+                        try {
+                            store.addStep(id, step);
+                        } catch {
+                            // A failed step write must not abort the turn.
+                        }
+                    },
+                });
+
+                turnGrants?.revoke(id);
+                const current = store.get(id);
+                if (!current || current.status === "cancelled") return;
+                store.update(id, { status: "done", answer: String(answer ?? ""), error: null });
+                store.addStep(id, { kind: "answer", summary: "Respuesta lista" });
+                publish("turn_finished", { turn: store.get(id) });
+                log?.info?.(`[desk] turn ${id} done`);
+            } catch (err) {
+                turnGrants?.revoke(id);
+                const current = store.get(id);
+                if (!current || current.status === "cancelled" || controller.signal.aborted) return;
+                try {
+                    store.update(id, { status: "failed", answer: "", error: shortError(err) });
+                } catch {
+                    // The file could not be written; a restart marks it failed.
+                }
+                publish("turn_finished", { turn: store.get(id) });
+                log?.info?.(`[desk] turn ${id} failed`);
+            } finally {
+                approvals.cancelForTurn(id);
+                turnGrants?.revoke(id);
+                controllers.delete(id);
+                turnContexts.delete(id);
+            }
+        } catch {
+            turnGrants?.revoke(id);
+            approvals.cancelForTurn(id);
+            controllers.delete(id);
+            turnContexts.delete(id);
+        }
+    }
+
+    function beginTurn({ text, attachmentIds = [], projectId = null } = {}) {
+        const normalized = typeof text === "string" ? text.trim() : "";
+        if (normalized.length === 0) {
+            throw typedError("INVALID_TEXT", "text is required");
+        }
+        if (normalized.length > MAX_TURN_TEXT_CHARS) {
+            throw typedError("INVALID_TEXT", `text exceeds ${MAX_TURN_TEXT_CHARS} characters`);
+        }
+
+        const config = runnerConfig();
+        if (!runnerSupports(config)) {
+            throw typedError("AGENT_UNAVAILABLE", "desk agent is not available");
+        }
+
+        const ids = Array.isArray(attachmentIds)
+            ? attachmentIds.filter((id) => typeof id === "string" && id.length > 0)
+            : [];
+        if (ids.length > MAX_DESK_ATTACHMENTS_PER_TURN) {
+            throw typedError(
+                "INVALID_ATTACHMENT",
+                `at most ${MAX_DESK_ATTACHMENTS_PER_TURN} attachments per turn`,
+            );
+        }
+        const attachmentList = [];
+        const seenIds = new Set();
+        for (const id of ids) {
+            if (seenIds.has(id)) continue;
+            seenIds.add(id);
+            if (!DESK_ATTACHMENT_ID_PATTERN.test(id)) {
+                throw typedError("UNKNOWN_ATTACHMENT", "attachment not found");
+            }
+            const found = attachments ? attachments.get(id) : null;
+            if (!found) throw typedError("UNKNOWN_ATTACHMENT", "attachment not found");
+            attachmentList.push({ name: found.name, kind: found.kind, path: found.path });
+        }
+
+        let project = null;
+        if (typeof projectId === "string" && projectId.trim().length > 0) {
+            project = findProjectRecord(publicProjects(), projectId);
+            if (!project) throw typedError("UNKNOWN_PROJECT", "project not found");
+            let stat;
+            try {
+                stat = statSync(project.path);
+            } catch {
+                throw typedError("PROJECT_UNAVAILABLE", "project directory is not available");
+            }
+            if (!stat.isDirectory()) {
+                throw typedError("PROJECT_UNAVAILABLE", "project path is not a directory");
+            }
+        }
+
+        const cwd = project ? project.path : ensureWorkspace();
+
+        const active = store.findActive();
+        if (active) {
+            const wasRunning = active.status === "running";
+            approvals.cancelForTurn(active.id);
+            turnContexts.delete(active.id);
+            try {
+                store.cancel(active.id);
+            } finally {
+                if (wasRunning) controllers.get(active.id)?.abort();
+                turnGrants?.revoke(active.id);
+            }
+            publish("turn_finished", { turn: store.get(active.id) });
+            log?.info?.(`[desk] turn ${active.id} cancelled`);
+        }
+
+        const turn = store.create({
+            text: normalized,
+            agent: String(config.agent ?? ""),
+            conversationId: "desk",
+        });
+        turnGrants?.issue?.(turn.id);
+        turnContexts.set(turn.id, {
+            cwd,
+            project: project
+                ? { id: project.id, name: project.name, path: project.path }
+                : null,
+            attachments: attachmentList,
+        });
+        enqueueTurn(turn.id);
+        log?.info?.(`[desk] turn ${turn.id} created`);
+        return turn;
+    }
+
+    function cancelTurn(req, res, id) {
+        const existing = store.get(id);
+        if (!existing) {
+            sendError(res, 404, "turn not found", "NOT_FOUND");
+            return;
+        }
+        if (existing.status !== "queued" && existing.status !== "running") {
+            sendError(res, 409, "turn already finished", "TURN_NOT_ACTIVE");
+            return;
+        }
+        const wasRunning = existing.status === "running";
+        let cancelled;
+        try {
+            cancelled = store.cancel(id);
+        } catch {
+            sendError(res, 500, "could not cancel the turn", "CANCEL_FAILED");
+            return;
+        }
+        if (!cancelled) {
+            const current = store.get(id);
+            if (!current) sendError(res, 404, "turn not found", "NOT_FOUND");
+            else if (current.status === "cancelled") sendJson(res, 200, { turn: current });
+            else sendError(res, 409, "turn already finished", "TURN_NOT_ACTIVE");
+            return;
+        }
+        try {
+            if (wasRunning) controllers.get(id)?.abort();
+        } finally {
+            approvals.cancelForTurn(id);
+            turnGrants?.revoke(id);
+        }
+        publish("turn_finished", { turn: store.get(id) });
+        log?.info?.(`[desk] turn ${id} cancelled`);
+        sendJson(res, 200, { turn: cancelled });
+    }
+
+    async function createTurn(req, res) {
+        let body;        try {
+            body = await readJsonBody(req, maxJsonBytes);
+        } catch (err) {
+            if (err && err.code === "TOO_LARGE") {
+                sendError(res, 413, err.message, "TOO_LARGE");
+            } else {
+                sendError(res, 400, (err && err.message) || "invalid body", "BAD_REQUEST");
+            }
+            return;
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+            sendError(res, 400, "body must be a JSON object", "INVALID_TEXT");
+            return;
+        }
+        if (typeof body.text !== "string") {
+            sendError(res, 400, "text must be a string", "INVALID_TEXT");
+            return;
+        }
+        try {
+            const turn = beginTurn({
+                text: body.text,
+                attachmentIds: body.attachmentIds,
+                projectId: typeof body.projectId === "string" ? body.projectId : null,
+            });
+            sendJson(res, 202, { turn });
+        } catch (err) {
+            const status = err?.code === "AGENT_UNAVAILABLE" ? 503
+                : err?.code === "WORKSPACE_UNAVAILABLE" ? 500
+                    : 400;
+            sendError(res, status, (err && err.message) || "invalid turn", (err && err.code) || "INVALID_TEXT");
+        }
+    }
+
+    // --- SSE ----------------------------------------------------------------
+
+    function snapshotPayload() {
+        return {
+            trust: trustState(),
+            projects: publicProjects(),
+            activeTurn: store.findActive(),
+            recentTurns: store.list({ limit: 20 }),
+            approvals: approvals.pending(),
+            notifications: currentDeskNotifications(),
+        };
+    }
+
+    function handleStream(req, res) {
+        res.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-store",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        });
+        res.write(": idupi desk\n\n");
+        streamClients.add(res);
+        res.write(formatSseEvent("snapshot", snapshotPayload()));
+
+        // The first client seeds the notification baseline from its snapshot;
+        // later clients get their own snapshot but never re-emit seen items.
+        if (streamClients.size === 1) {
+            stopNotificationPolling();
+            knownNotifications = new Map(currentDeskNotifications().map((item) => [item.id, item]));
+            startNotificationPolling();
+        }
+
+        const keepalive = setInterval(() => {
+            if (res.writableEnded || res.destroyed) return;
+            try {
+                res.write(": ping\n\n");
+            } catch {
+                // The close handler removes it.
+            }
+        }, SSE_KEEPALIVE_MS);
+        keepalive.unref?.();
+
+        let closed = false;
+        const cleanup = () => {
+            if (closed) return;
+            closed = true;
+            clearInterval(keepalive);
+            streamClients.delete(res);
+            if (streamClients.size === 0) stopNotificationPolling();
+        };
+        req.on("close", cleanup);
+        res.on("close", cleanup);
+        res.on("error", cleanup);
+    }
+
+    // --- actions ------------------------------------------------------------
+
+    function turnIdFrom(req) {
+        const raw = req.headers?.[DESK_TURN_HEADER];
+        const value = Array.isArray(raw) ? raw[0] : raw;
+        return typeof value === "string" ? value.trim() : "";
+    }
+
+    function activeTurnContext(req) {
+        const id = turnIdFrom(req);
+        if (!DESK_TURN_ID_PATTERN.test(id)) return null;
+        const turn = store.get(id);
+        if (!turn || (turn.status !== "queued" && turn.status !== "running")) return null;
+        const context = turnContexts.get(id);
+        if (!context) return null;
+        return { id, turn, context };
+    }
+
+    async function postOpenTerminal(req, res) {
+        let body;
+        try {
+            body = await readJsonBody(req, maxJsonBytes);
+        } catch (err) {
+            sendError(res, err?.code === "TOO_LARGE" ? 413 : 400, (err && err.message) || "invalid body", err?.code || "BAD_REQUEST");
+            return;
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+            sendError(res, 400, "body must be a JSON object", "INVALID_BODY");
+            return;
+        }
+        if (typeof openProjectTerminal !== "function") {
+            sendError(res, 503, "open-terminal is not available", "ACTION_UNAVAILABLE");
+            return;
+        }
+        try {
+            const result = await openProjectTerminal({
+                projectId: typeof body.projectId === "string" ? body.projectId : "",
+                agentId: typeof body.agentId === "string" ? body.agentId : null,
+            });
+            sendJson(res, 200, result);
+        } catch (err) {
+            const code = err?.code || "ACTION_FAILED";
+            const status = code === "UNKNOWN_PROJECT" ? 404
+                : code === "PROJECT_UNAVAILABLE" || code === "ACTION_UNAVAILABLE" ? 503
+                    : code === "LIMIT" ? 429
+                        : 400;
+            sendError(res, status, (err && err.message) || "action failed", code);
+        }
+    }
+
+    async function postOpen(req, res) {
+        let body;
+        try {
+            body = await readJsonBody(req, maxJsonBytes);
+        } catch (err) {
+            sendError(res, err?.code === "TOO_LARGE" ? 413 : 400, (err && err.message) || "invalid body", err?.code || "BAD_REQUEST");
+            return;
+        }
+        const owner = activeTurnContext(req);
+        const cwd = owner ? owner.context.cwd : ensureWorkspace();
+        const target = resolveOpenTarget({
+            target: body && typeof body.target === "string" ? body.target : body?.path,
+            cwd,
+        });
+        if (!target.ok) {
+            sendError(res, 400, target.reason, "INVALID_TARGET");
+            return;
+        }
+        try {
+            await opener(target.value);
+            sendJson(res, 200, { ok: true, kind: target.kind });
+        } catch (err) {
+            sendError(res, 500, (err && err.message) || "could not open the target", err?.code || "OPEN_FAILED");
+        }
+    }
+
+    async function postCopy(req, res) {
+        let body;
+        try {
+            body = await readJsonBody(req, maxJsonBytes);
+        } catch (err) {
+            sendError(res, err?.code === "TOO_LARGE" ? 413 : 400, (err && err.message) || "invalid body", err?.code || "BAD_REQUEST");
+            return;
+        }
+        const text = body && typeof body.text === "string" ? body.text : "";
+        if (text.length === 0) {
+            sendError(res, 400, "text is required", "INVALID_TEXT");
+            return;
+        }
+        if (text.length > MAX_DESK_COPY_CHARS) {
+            sendError(res, 413, "text is too long", "TOO_LARGE");
+            return;
+        }
+        try {
+            await copier(text);
+            sendJson(res, 200, { ok: true });
+        } catch (err) {
+            sendError(res, 500, (err && err.message) || "clipboard copy failed", err?.code || "COPY_FAILED");
+        }
+    }
+
+    async function postRun(req, res) {
+        let body;
+        try {
+            body = await readJsonBody(req, maxJsonBytes);
+        } catch (err) {
+            sendError(res, err?.code === "TOO_LARGE" ? 413 : 400, (err && err.message) || "invalid body", err?.code || "BAD_REQUEST");
+            return;
+        }
+        const command = body && typeof body.command === "string" ? body.command.trim() : "";
+        if (command.length === 0) {
+            sendError(res, 400, "command is required", "INVALID_COMMAND");
+            return;
+        }
+        if (command.length > MAX_DESK_COMMAND_CHARS) {
+            sendError(res, 413, "command is too long", "TOO_LARGE");
+            return;
+        }
+        const owner = activeTurnContext(req);
+        if (!owner) {
+            sendError(res, 409, "run needs an active desk turn", "NO_ACTIVE_TURN");
+            return;
+        }
+
+        if (!trustState().enabled) {
+            let pending;
+            try {
+                pending = approvals.register({
+                    turnId: owner.id,
+                    kind: "run",
+                    title: "Ejecutar comando",
+                    detail: command.slice(0, MAX_DESK_APPROVAL_DETAIL_CHARS),
+                });
+            } catch {
+                sendError(res, 500, "could not create the approval", "APPROVAL_FAILED");
+                return;
+            }
+            publish("approval", pending.approval);
+            const decision = await pending.wait;
+            if (!decision.approved) {
+                const status = decision.source === "timeout"
+                    ? "timeout"
+                    : decision.source === "cancelled"
+                        ? "cancelled"
+                        : "rejected";
+                sendJson(res, 200, { status });
+                return;
+            }
+        }
+
+        try {
+            // The context may have vanished while waiting for the owner.
+            const latest = turnContexts.get(owner.id);
+            if (!latest) {
+                sendError(res, 409, "run needs an active desk turn", "NO_ACTIVE_TURN");
+                return;
+            }
+            const result = await commandRunner(command, { cwd: latest.cwd });
+            sendJson(res, 200, { status: "ok", ...result });
+        } catch (err) {
+            sendError(res, 500, (err && err.message) || "command failed", err?.code || "RUN_FAILED");
+        }
+    }
+
+    // --- attachments --------------------------------------------------------
+
+    async function postAttachment(req, res) {
+        if (!attachments) {
+            sendError(res, 503, "attachments are not available", "ATTACHMENTS_UNAVAILABLE");
+            return;
+        }
+        const name = queryValue(req, "name") || req.headers["x-desk-filename"] || "";
+        const contentType = String(req.headers["content-type"] || "");
+        let bytes;
+        try {
+            bytes = await readRawBody(req, attachments.maxBytes ?? MAX_DESK_ATTACHMENT_BYTES);
+        } catch (err) {
+            if (err && err.code === "TOO_LARGE") {
+                sendError(res, 413, err.message, "TOO_LARGE");
+            } else {
+                sendError(res, 400, "could not read the attachment", "BAD_REQUEST");
+            }
+            return;
+        }
+        try {
+            const info = attachments.save({
+                name,
+                bytes,
+                contentType,
+            });
+            sendJson(res, 201, { attachment: info });
+        } catch (err) {
+            const status = err?.code === "TOO_LARGE" ? 413 : 400;
+            sendError(res, status, (err && err.message) || "invalid attachment", err?.code || "INVALID_ATTACHMENT");
+        }
+    }
+
+    // --- notifications ------------------------------------------------------
+
+    function inboxItem(id) {
+        if (!inbox) return null;
+        try {
+            if (typeof inbox.get === "function") {
+                const found = inbox.get(id);
+                if (found) return found;
+            }
+            if (typeof inbox.list === "function") {
+                const items = inbox.list({ limit: 50 });
+                return (Array.isArray(items) ? items : []).find((item) => item && item.id === id) ?? null;
+            }
+        } catch {
+            return null;
+        }
+        return null;
+    }
+
+    async function postNotificationReply(req, res, id) {
+        if (!phoneCommands || typeof phoneCommands.create !== "function") {
+            sendError(res, 503, "phone commands are not available", "PHONE_UNAVAILABLE");
+            return;
+        }
+        const item = inboxItem(id);
+        if (!item) {
+            sendError(res, 404, "notification not found", "NOT_FOUND");
+            return;
+        }
+        let body = {};
+        try {
+            body = await readJsonBody(req, maxJsonBytes);
+        } catch (err) {
+            sendError(res, err?.code === "TOO_LARGE" ? 413 : 400, (err && err.message) || "invalid body", err?.code || "BAD_REQUEST");
+            return;
+        }
+        const text = typeof body?.text === "string" && body.text.trim().length > 0
+            ? body.text.trim()
+            : String(item.suggestedReply ?? "").trim();
+        if (text.length === 0) {
+            sendError(res, 400, "there is no reply text", "NO_REPLY");
+            return;
+        }
+        if (text.length > 2000) {
+            sendError(res, 400, "reply text is too long", "INVALID_TEXT");
+            return;
+        }
+        const conversation = String(item.conversation ?? "").trim();
+        if (conversation.length === 0) {
+            sendError(res, 400, "the notification has no conversation", "NO_CONVERSATION");
+            return;
+        }
+        try {
+            const command = phoneCommands.create({
+                type: "reply",
+                args: {
+                    conversationKey: `${String(item.app ?? "")}|${conversation}`,
+                    text,
+                    alertId: String(item.id ?? ""),
+                },
+            });
+            sendJson(res, 201, { command: { id: command.id, state: command.state } });
+        } catch (err) {
+            sendError(res, 400, (err && err.message) || "could not queue the reply", err?.code || "INVALID_COMMAND");
+        }
+    }
+
+    function postNotificationOpen(req, res, id) {
+        if (!phoneCommands || typeof phoneCommands.create !== "function") {
+            sendError(res, 503, "phone commands are not available", "PHONE_UNAVAILABLE");
+            return;
+        }
+        const item = inboxItem(id);
+        if (!item) {
+            sendError(res, 404, "notification not found", "NOT_FOUND");
+            return;
+        }
+        const conversation = String(item.conversation ?? "").trim();
+        const args = { alertId: String(item.id ?? "") };
+        if (conversation.length > 0) {
+            args.conversationKey = `${String(item.app ?? "")}|${conversation}`;
+        }
+        try {
+            const command = phoneCommands.create({ type: "open-alert", args });
+            sendJson(res, 201, { command: { id: command.id, state: command.state } });
+        } catch (err) {
+            sendError(res, 400, (err && err.message) || "could not queue the action", err?.code || "INVALID_COMMAND");
+        }
+    }
+
+    // --- dispatch -----------------------------------------------------------
+
+    async function handleDeskRoute(req, res, pathname) {
+        if (pathname !== PREFIX && !pathname.startsWith(PREFIX + "/")) return false;
+        const parts = pathname.slice(PREFIX.length).split("/").filter(Boolean);
+
+        const method = req.method;
+
+        if (parts.length === 0) {
+            if (method !== "GET") {
+                methodNotAllowed(res, "GET");
+                return true;
+            }
+            sendJson(res, 200, snapshotPayload());
+            return true;
+        }
+
+        if (parts[0] === "stream" && parts.length === 1) {
+            if (method !== "GET") {
+                methodNotAllowed(res, "GET");
+                return true;
+            }
+            handleStream(req, res);
+            return true;
+        }
+
+        if (parts[0] === "turns") {
+            if (parts.length === 1) {
+                if (method === "POST") {
+                    await createTurn(req, res);
+                    return true;
+                }
+                if (method === "GET") {
+                    const limit = parseLimit(queryValue(req, "limit"));
+                    if (limit === null) {
+                        sendError(res, 400, `limit must be between 1 and ${MAX_TURN_LIST_LIMIT}`, "INVALID_LIMIT");
+                        return true;
+                    }
+                    sendJson(res, 200, { turns: store.list({ limit }) });
+                    return true;
+                }
+                methodNotAllowed(res, "GET, POST");
+                return true;
+            }
+            if (parts.length === 2) {
+                const id = parts[1];
+                if (!DESK_TURN_ID_PATTERN.test(id)) {
+                    sendError(res, 404, "turn not found", "NOT_FOUND");
+                    return true;
+                }
+                if (method !== "GET") {
+                    methodNotAllowed(res, "GET");
+                    return true;
+                }
+                const wait = parseWait(queryValue(req, "wait"));
+                if (wait === null) {
+                    sendError(res, 400, `wait must be between 0 and ${MAX_TURN_WAIT_SECONDS}`, "INVALID_WAIT");
+                    return true;
+                }
+                const turn = store.get(id);
+                if (!turn) {
+                    sendError(res, 404, "turn not found", "NOT_FOUND");
+                    return true;
+                }
+                waitForTurn(req, res, id, wait);
+                return true;
+            }
+            if (parts.length === 3 && parts[2] === "cancel") {
+                const id = parts[1];
+                if (!DESK_TURN_ID_PATTERN.test(id)) {
+                    sendError(res, 404, "turn not found", "NOT_FOUND");
+                    return true;
+                }
+                if (method !== "POST") {
+                    methodNotAllowed(res, "POST");
+                    return true;
+                }
+                cancelTurn(req, res, id);
+                return true;
+            }
+            return false;
+        }
+
+        if (parts[0] === "attachments" && parts.length === 1) {
+            if (method !== "POST") {
+                methodNotAllowed(res, "POST");
+                return true;
+            }
+            await postAttachment(req, res);
+            return true;
+        }
+
+        if (parts[0] === "approvals") {
+            if (parts.length === 1) {
+                if (method !== "GET") {
+                    methodNotAllowed(res, "GET");
+                    return true;
+                }
+                sendJson(res, 200, { approvals: approvals.pending() });
+                return true;
+            }
+            if (parts.length === 2) {
+                const id = parts[1];
+                if (!DESK_APPROVAL_ID_PATTERN.test(id)) {
+                    sendError(res, 404, "approval not found", "NOT_FOUND");
+                    return true;
+                }
+                if (method !== "POST") {
+                    methodNotAllowed(res, "POST");
+                    return true;
+                }
+                let body;
+                try {
+                    body = await readJsonBody(req, maxJsonBytes);
+                } catch (err) {
+                    sendError(res, err?.code === "TOO_LARGE" ? 413 : 400, (err && err.message) || "invalid body", err?.code || "BAD_REQUEST");
+                    return true;
+                }
+                const decision = body && typeof body === "object" ? body.decision : undefined;
+                if (decision !== "approve" && decision !== "reject") {
+                    sendError(res, 400, "decision must be approve or reject", "INVALID_DECISION");
+                    return true;
+                }
+                const result = approvals.resolve(id, decision === "approve");
+                if (!result.ok) {
+                    sendError(res, result.status, result.reason, result.status === 404 ? "NOT_FOUND" : "INVALID_DECISION");
+                    return true;
+                }
+                sendJson(res, 200, {
+                    approvalId: id,
+                    decision: decision === "approve" ? "approved" : "rejected",
+                });
+                return true;
+            }
+            return false;
+        }
+
+        if (parts[0] === "trust" && parts.length === 1) {
+            if (method === "GET") {
+                sendJson(res, 200, { trust: trustState() });
+                return true;
+            }
+            if (method !== "POST") {
+                methodNotAllowed(res, "GET, POST");
+                return true;
+            }
+            let body;
+            try {
+                body = await readJsonBody(req, maxJsonBytes);
+            } catch (err) {
+                sendError(res, err?.code === "TOO_LARGE" ? 413 : 400, (err && err.message) || "invalid body", err?.code || "BAD_REQUEST");
+                return true;
+            }
+            if (!body || typeof body.enabled !== "boolean") {
+                sendError(res, 400, "enabled must be a boolean", "INVALID_TRUST");
+                return true;
+            }
+            sendJson(res, 200, { trust: setTrust(body.enabled) });
+            return true;
+        }
+
+        if (parts[0] === "projects" && parts.length === 1) {
+            if (method !== "GET") {
+                methodNotAllowed(res, "GET");
+                return true;
+            }
+            sendJson(res, 200, { projects: publicProjects() });
+            return true;
+        }
+
+        if (parts[0] === "actions" && parts.length === 2) {
+            if (method !== "POST") {
+                methodNotAllowed(res, "POST");
+                return true;
+            }
+            if (parts[1] === "open-terminal") {
+                await postOpenTerminal(req, res);
+                return true;
+            }
+            if (parts[1] === "open") {
+                await postOpen(req, res);
+                return true;
+            }
+            if (parts[1] === "copy") {
+                await postCopy(req, res);
+                return true;
+            }
+            if (parts[1] === "run") {
+                await postRun(req, res);
+                return true;
+            }
+            return false;
+        }
+
+        if (parts[0] === "notifications" && parts.length === 3) {
+            if (method !== "POST") {
+                methodNotAllowed(res, "POST");
+                return true;
+            }
+            const id = parts[1];
+            if (!/^inb-[0-9a-f]{12}$/.test(id)) {
+                sendError(res, 404, "notification not found", "NOT_FOUND");
+                return true;
+            }
+            if (parts[2] === "reply") {
+                await postNotificationReply(req, res, id);
+                return true;
+            }
+            if (parts[2] === "open") {
+                postNotificationOpen(req, res, id);
+                return true;
+            }
+            return false;
+        }
+
+        return false;
+    }
+
+    // Test/lifecycle seam: leave nothing pending behind a stopped server.
+    handleDeskRoute.stop = () => {
+        stopNotificationPolling();
+        approvals.cancelAll();
+        for (const controller of controllers.values()) {
+            try {
+                controller.abort();
+            } catch {
+                // Already aborted.
+            }
+        }
+        controllers.clear();
+        turnContexts.clear();
+        for (const res of [...streamClients]) {
+            try {
+                res.end();
+            } catch {
+                // Socket already gone.
+            }
+        }
+        streamClients.clear();
+    };
+    handleDeskRoute.beginTurn = beginTurn;
+    return handleDeskRoute;
+}

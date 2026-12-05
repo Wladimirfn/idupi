@@ -1,0 +1,683 @@
+// Tests for the desk routes (G4a): turns, SSE, approvals, attachments,
+// actions and notification actions.
+//
+// A real http.Server on an ephemeral port wires the handler exactly as
+// index.mjs does (minus auth, which index.mjs owns upstream and a static test
+// pins). The agent is a controllable fake; runCommand/open/copy are stubs, so
+// no real command, PTY, clipboard or phone is touched.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { createPhoneAgentTurnStore } from "../lib/phone-agent-turns.mjs";
+import { createDeskAttachmentStore } from "../lib/desk-workspace.mjs";
+import { DESK_TURN_ID_PATTERN, createDeskRoutes } from "../lib/desk-routes.mjs";
+
+const silentLog = { info() {}, warn() {}, error() {} };
+
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(predicate, { timeoutMs = 2000 } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        if (predicate()) return;
+        await sleep(10);
+    }
+    throw new Error("condition was not met in time");
+}
+
+// --- fakes -----------------------------------------------------------------
+
+function controlledRunner({ supported = true } = {}) {
+    const calls = [];
+    return {
+        calls,
+        supportsDeskTurn: () => supported,
+        runDeskTurn: (config, input) => new Promise((resolve, reject) => {
+            calls.push({ config, input, resolve, reject });
+        }),
+    };
+}
+
+function fakeInbox() {
+    const items = [];
+    return {
+        items,
+        list: ({ limit = 50 } = {}) => items.slice(-limit).reverse(),
+        get: (id) => items.find((item) => item.id === id) ?? null,
+    };
+}
+
+function fakePhoneCommands() {
+    const calls = [];
+    return {
+        calls,
+        create: (input) => {
+            calls.push(input);
+            return { id: "phc-000000000001", state: "pending", type: input.type, args: input.args };
+        },
+    };
+}
+
+// --- harness ---------------------------------------------------------------
+
+async function startHarness(t, {
+    runner = controlledRunner(),
+    attachmentMaxBytes,
+    inbox = null,
+    phoneCommands = null,
+    runCommand,
+    openProjectTerminal,
+    openExternal,
+    copyText,
+    notificationPollMs = 20,
+    approvalTimeoutMs = 5000,
+} = {}) {
+    const dir = await mkdtemp(join(tmpdir(), "idupi-desk-routes-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const projectDir = join(dir, "mi-proyecto");
+    await writeFile(join(dir, "placeholder.txt"), "x");
+    // The project folder must exist for the turn validation.
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(projectDir, { recursive: true });
+
+    const workspaceRoot = join(dir, "desk-workspace");
+    const store = createPhoneAgentTurnStore({
+        dataDir: dir,
+        fileName: "desk-agent-turns.json",
+        idPrefix: "dst",
+        idPattern: DESK_TURN_ID_PATTERN,
+        log: silentLog,
+    });
+    const attachments = createDeskAttachmentStore({
+        dataDir: dir,
+        ...(Number.isFinite(attachmentMaxBytes) ? { maxBytes: attachmentMaxBytes } : {}),
+        log: silentLog,
+    });
+
+    const commands = [];
+    const commandRunner = typeof runCommand === "function"
+        ? runCommand
+        : async (command, { cwd }) => {
+            commands.push({ command, cwd });
+            return { exitCode: 0, output: `ok: ${command}`, timedOut: false };
+        };
+    const openerCalls = [];
+    const terminalOpener = typeof openProjectTerminal === "function"
+        ? openProjectTerminal
+        : async (input) => {
+            openerCalls.push(input);
+            return {
+                project: { id: input.projectId, name: "Mi Proyecto" },
+                terminal: { id: "pty-test0001", cwd: projectDir },
+                agentApplied: false,
+            };
+        };
+
+    const handle = createDeskRoutes({
+        store,
+        runner,
+        getConfig: () => ({ agent: "claude", model: "claude-sonnet-5-5", effort: "medium" }),
+        projects: () => [
+            { id: "mi-proyecto", name: "Mi Proyecto", path: projectDir, isActive: true },
+        ],
+        attachments,
+        inbox,
+        phoneCommands,
+        workspaceRoot,
+        openProjectTerminal: terminalOpener,
+        openExternal: typeof openExternal === "function" ? openExternal : async () => {},
+        copyText: typeof copyText === "function" ? copyText : async () => {},
+        runCommand: commandRunner,
+        notificationPollMs,
+        approvalTimeoutMs,
+        log: silentLog,
+    });
+
+    const server = http.createServer(async (req, res) => {
+        try {
+            const pathname = new URL(req.url, "http://localhost").pathname;
+            if (await handle(req, res, pathname)) return;
+            res.writeHead(418);
+            res.end("not handled");
+        } catch (err) {
+            if (!res.headersSent) res.writeHead(500);
+            res.end(String((err && err.message) || err));
+        }
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    t.after(async () => {
+        handle.stop();
+        server.closeAllConnections?.();
+        await new Promise((resolve) => server.close(resolve));
+    });
+
+    return {
+        base,
+        dir,
+        projectDir,
+        workspaceRoot,
+        store,
+        attachments,
+        runner,
+        commands,
+        openerCalls,
+        server,
+    };
+}
+
+function postJson(base, path, body, headers = {}) {
+    return fetch(base + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: typeof body === "string" ? body : JSON.stringify(body ?? {}),
+    });
+}
+
+// --- SSE client ------------------------------------------------------------
+
+function createSseClient(base) {
+    const events = [];
+    const controller = new AbortController();
+    let failure = null;
+    let ready = null;
+
+    ready = (async () => {
+        const res = await fetch(base + "/api/v1/desk/stream", {
+            headers: { Authorization: "Bearer test" },
+            signal: controller.signal,
+        });
+        if (!res.ok || !res.body) throw new Error(`sse status ${res.status}`);
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        try {
+            for (;;) {
+                const step = await reader.read();
+                if (step.done) break;
+                buffer += decoder.decode(step.value, { stream: true }).replace(/\r\n/g, "\n");
+                let index;
+                while ((index = buffer.indexOf("\n\n")) >= 0) {
+                    const block = buffer.slice(0, index);
+                    buffer = buffer.slice(index + 2);
+                    const lines = block.split("\n");
+                    let event = "message";
+                    const data = [];
+                    for (const line of lines) {
+                        if (!line || line.startsWith(":")) continue;
+                        const colon = line.indexOf(":");
+                        const field = colon >= 0 ? line.slice(0, colon) : line;
+                        let value = colon >= 0 ? line.slice(colon + 1) : "";
+                        if (value.startsWith(" ")) value = value.slice(1);
+                        if (field === "event") event = value;
+                        else if (field === "data") data.push(value);
+                    }
+                    if (data.length === 0) continue;
+                    try {
+                        events.push({ event, data: JSON.parse(data.join("\n")), used: false });
+                    } catch {
+                        events.push({ event, data: data.join("\n"), used: false });
+                    }
+                }
+            }
+        } catch (err) {
+            if (!controller.signal.aborted) failure = err;
+        }
+    })().catch((err) => {
+        if (!controller.signal.aborted) failure = err;
+    });
+
+    async function waitFor(name, predicate = () => true, timeoutMs = 3000) {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            if (failure) throw failure;
+            for (const entry of events) {
+                if (entry.used) continue;
+                if (entry.event === name && predicate(entry.data)) {
+                    entry.used = true;
+                    return entry.data;
+                }
+            }
+            await sleep(10);
+        }
+        throw new Error(`event not received: ${name}`);
+    }
+
+    return {
+        waitFor,
+        ready,
+        events,
+        close() {
+            controller.abort();
+        },
+    };
+}
+
+// --- turns -----------------------------------------------------------------
+
+test("POST /turns answers 503 when no desk agent can run", async (t) => {
+    const h = await startHarness(t, { runner: null });
+    const res = await postJson(h.base, "/api/v1/desk/turns", { text: "hola" });
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).code, "AGENT_UNAVAILABLE");
+});
+
+test("POST /turns rejects empty text and bad bodies", async (t) => {
+    const h = await startHarness(t);
+    for (const body of [{}, { text: "" }, { text: "   " }, { text: 42 }]) {
+        const res = await postJson(h.base, "/api/v1/desk/turns", body);
+        assert.equal(res.status, 400);
+        assert.equal((await res.json()).code, "INVALID_TEXT");
+    }
+    const broken = await postJson(h.base, "/api/v1/desk/turns", "{ nope");
+    assert.equal(broken.status, 400);
+    assert.equal((await broken.json()).code, "BAD_REQUEST");
+    const array = await postJson(h.base, "/api/v1/desk/turns", [1, 2]);
+    assert.equal(array.status, 400);
+});
+
+test("a turn runs in the desk workspace and streams deltas and its answer", async (t) => {
+    const runner = controlledRunner();
+    const h = await startHarness(t, { runner });
+    const sse = createSseClient(h.base);
+    t.after(() => sse.close());
+    await sse.waitFor("snapshot");
+
+    const res = await postJson(h.base, "/api/v1/desk/turns", { text: "  haz algo  " });
+    assert.equal(res.status, 202);
+    const { turn } = await res.json();
+    assert.match(turn.id, /^dst-[0-9a-f]{12}$/);
+    assert.equal(turn.text, "haz algo");
+
+    await waitFor(() => runner.calls.length === 1);
+    const call = runner.calls[0];
+    assert.equal(call.input.cwd, h.workspaceRoot);
+    assert.ok((await stat(h.workspaceRoot)).isDirectory());
+    assert.equal(call.input.turnId, turn.id);
+    assert.equal(call.config.model, "claude-sonnet-5-5");
+
+    call.input.onDelta("Hola ");
+    const delta = await sse.waitFor("turn_delta", (data) => data.turnId === turn.id);
+    assert.equal(delta.text, "Hola ");
+
+    call.resolve("Listo, hecho.");
+    const finished = await sse.waitFor("turn_finished", (data) => data.turn.id === turn.id);
+    assert.equal(finished.turn.status, "done");
+    assert.equal(finished.turn.answer, "Listo, hecho.");
+
+    const list = await fetch(h.base + "/api/v1/desk/turns?limit=5");
+    const listed = await list.json();
+    assert.equal(listed.turns.length, 1);
+    assert.equal(listed.turns[0].answer, "Listo, hecho.");
+});
+
+test("a project turn uses the project path and resolves attachments", async (t) => {
+    const runner = controlledRunner();
+    const h = await startHarness(t, { runner });
+
+    const upload = await fetch(h.base + "/api/v1/desk/attachments?name=" + encodeURIComponent("../nota.txt"), {
+        method: "POST",
+        headers: { "Content-Type": "text/plain", Authorization: "Bearer test" },
+        body: Buffer.from("contenido"),
+    });
+    assert.equal(upload.status, 201);
+    const { attachment } = await upload.json();
+    assert.match(attachment.id, /^att-[0-9a-f]{12}$/);
+    assert.equal(attachment.name, "nota.txt");
+
+    const res = await postJson(h.base, "/api/v1/desk/turns", {
+        text: "mira el archivo",
+        projectId: "mi-proyecto",
+        attachmentIds: [attachment.id],
+    });
+    assert.equal(res.status, 202);
+    const { turn } = await res.json();
+
+    await waitFor(() => runner.calls.length === 1);
+    const input = runner.calls[0].input;
+    assert.equal(input.cwd, h.projectDir);
+    assert.equal(input.project.id, "mi-proyecto");
+    assert.equal(input.attachments.length, 1);
+    assert.equal(await readFile(input.attachments[0].path, "utf8"), "contenido");
+
+    runner.calls[0].resolve("ok");
+    await waitFor(() => h.store.get(turn.id).status === "done");
+});
+
+test("an unknown project or attachment is a 400", async (t) => {
+    const h = await startHarness(t);
+    const project = await postJson(h.base, "/api/v1/desk/turns", {
+        text: "x",
+        projectId: "no-existe",
+    });
+    assert.equal(project.status, 400);
+    assert.equal((await project.json()).code, "UNKNOWN_PROJECT");
+
+    const attachment = await postJson(h.base, "/api/v1/desk/turns", {
+        text: "x",
+        attachmentIds: ["att-ffffffffffff"],
+    });
+    assert.equal(attachment.status, 400);
+    assert.equal((await attachment.json()).code, "UNKNOWN_ATTACHMENT");
+});
+
+test("a new request supersedes the queued one", async (t) => {
+    const runner = controlledRunner();
+    const h = await startHarness(t, { runner });
+    const first = await postJson(h.base, "/api/v1/desk/turns", { text: "primero" });
+    const firstTurn = (await first.json()).turn;
+    const second = await postJson(h.base, "/api/v1/desk/turns", { text: "segundo" });
+    const secondTurn = (await second.json()).turn;
+
+    assert.equal(h.store.get(firstTurn.id).status, "cancelled");
+    assert.equal(h.store.get(secondTurn.id).status === "running" || h.store.get(secondTurn.id).status === "queued", true);
+    runner.calls[0]?.resolve("nunca");
+});
+
+// --- approvals -------------------------------------------------------------
+
+test("approved run executes once the owner approves, and the command is not logged in steps", async (t) => {
+    const runner = controlledRunner();
+    const h = await startHarness(t, { runner });
+    const sse = createSseClient(h.base);
+    t.after(() => sse.close());
+    await sse.waitFor("snapshot");
+
+    const created = await postJson(h.base, "/api/v1/desk/turns", { text: "ejecuta algo" });
+    const { turn } = await created.json();
+    await waitFor(() => runner.calls.length === 1);
+
+    const runPromise = postJson(h.base, "/api/v1/desk/actions/run", { command: "echo hola" }, {
+        "x-idupi-desk-turn": turn.id,
+    });
+    const approval = await sse.waitFor("approval");
+        assert.match(approval.id, /^dap-[0-9a-f]{12}$/);
+    assert.equal(approval.detail, "echo hola");
+    assert.equal(approval.turnId, turn.id);
+
+    const pending = await (await fetch(h.base + "/api/v1/desk/approvals")).json();
+    assert.equal(pending.approvals.length, 1);
+    assert.equal(pending.approvals[0].detail, "echo hola");
+
+        const decided = await postJson(h.base, "/api/v1/desk/approvals/" + approval.id, { decision: "approve" });
+    assert.equal(decided.status, 200);
+    assert.equal((await decided.json()).decision, "approved");
+
+    const runRes = await runPromise;
+    assert.equal(runRes.status, 200);
+    const result = await runRes.json();
+    assert.equal(result.status, "ok");
+    assert.equal(result.exitCode, 0);
+    assert.equal(h.commands.length, 1);
+    assert.equal(h.commands[0].command, "echo hola");
+
+    await sse.waitFor("approval_resolved", (data) => data.id === approval.id);
+    // The persisted step says only the subcommand; the command text never is.
+    const steps = h.store.get(turn.id).steps.map((step) => step.summary);
+    assert.equal(steps.some((summary) => summary.includes("echo hola")), false);
+
+    runner.calls[0].resolve("listo");
+    await waitFor(() => h.store.get(turn.id).status === "done");
+});
+
+test("a rejected run answers rejected and executes nothing", async (t) => {
+    const runner = controlledRunner();
+    const h = await startHarness(t, { runner });
+    const sse = createSseClient(h.base);
+    t.after(() => sse.close());
+    await sse.waitFor("snapshot");
+
+    const created = await postJson(h.base, "/api/v1/desk/turns", { text: "ejecuta" });
+    const { turn } = await created.json();
+    await waitFor(() => runner.calls.length === 1);
+
+    const runPromise = postJson(h.base, "/api/v1/desk/actions/run", { command: "rm -rf" }, {
+        "x-idupi-desk-turn": turn.id,
+    });
+    const approval = await sse.waitFor("approval");
+    await postJson(h.base, "/api/v1/desk/approvals/" + approval.id, { decision: "reject" });
+
+    const result = await (await runPromise).json();
+    assert.equal(result.status, "rejected");
+    assert.equal(h.commands.length, 0);
+
+    runner.calls[0].resolve("nada");
+    await waitFor(() => h.store.get(turn.id).status === "done");
+});
+
+test("an approval with no answer times out as rejected", async (t) => {
+    const runner = controlledRunner();
+    const h = await startHarness(t, { runner, approvalTimeoutMs: 40 });
+    const created = await postJson(h.base, "/api/v1/desk/turns", { text: "ejecuta" });
+    const { turn } = await created.json();
+    await waitFor(() => runner.calls.length === 1);
+
+    const res = await postJson(h.base, "/api/v1/desk/actions/run", { command: "echo x" }, {
+        "x-idupi-desk-turn": turn.id,
+    });
+    const result = await res.json();
+    assert.equal(result.status, "timeout");
+    assert.equal(h.commands.length, 0);
+
+    runner.calls[0].resolve("fin");
+    await waitFor(() => h.store.get(turn.id).status === "done");
+});
+
+test("Modo confianza runs immediately without an approval card", async (t) => {
+    const runner = controlledRunner();
+    const h = await startHarness(t, { runner });
+    const trustRes = await postJson(h.base, "/api/v1/desk/trust", { enabled: true });
+    assert.equal(trustRes.status, 200);
+    const trust = (await trustRes.json()).trust;
+    assert.equal(trust.enabled, true);
+    const remaining = Date.parse(trust.expiresAt) - Date.now();
+    assert.ok(remaining > 100 * 60 * 1000 && remaining <= 2 * 60 * 60 * 1000);
+
+    const created = await postJson(h.base, "/api/v1/desk/turns", { text: "ejecuta" });
+    const { turn } = await created.json();
+    await waitFor(() => runner.calls.length === 1);
+
+    const runRes = await postJson(h.base, "/api/v1/desk/actions/run", { command: "echo libre" }, {
+        "x-idupi-desk-turn": turn.id,
+    });
+    const result = await runRes.json();
+    assert.equal(result.status, "ok");
+    assert.equal(h.commands.length, 1);
+
+    const pending = await (await fetch(h.base + "/api/v1/desk/approvals")).json();
+    assert.equal(pending.approvals.length, 0);
+
+    const off = await postJson(h.base, "/api/v1/desk/trust", { enabled: false });
+    assert.equal((await off.json()).trust.enabled, false);
+
+    runner.calls[0].resolve("fin");
+    await waitFor(() => h.store.get(turn.id).status === "done");
+});
+
+test("run without a live desk turn is refused", async (t) => {
+    const h = await startHarness(t);
+    const noHeader = await postJson(h.base, "/api/v1/desk/actions/run", { command: "dir" });
+    assert.equal(noHeader.status, 409);
+    assert.equal((await noHeader.json()).code, "NO_ACTIVE_TURN");
+
+    const fakeHeader = await postJson(h.base, "/api/v1/desk/actions/run", { command: "dir" }, {
+        "x-idupi-desk-turn": "dst-ffffffffffff",
+    });
+    assert.equal(fakeHeader.status, 409);
+});
+
+// --- actions and attachments ----------------------------------------------
+
+test("open-terminal, open and copy call their injected implementations", async (t) => {
+    const opened = [];
+    const copied = [];
+    const h = await startHarness(t, {
+        openExternal: async (target) => opened.push(target),
+        copyText: async (text) => copied.push(text),
+    });
+
+    const terminal = await postJson(h.base, "/api/v1/desk/actions/open-terminal", { projectId: "mi-proyecto" });
+    assert.equal(terminal.status, 200);
+    assert.equal((await terminal.json()).terminal.id, "pty-test0001");
+    assert.equal(h.openerCalls.length, 1);
+
+    const open = await postJson(h.base, "/api/v1/desk/actions/open", { target: "https://example.com" });
+    assert.equal(open.status, 200);
+    assert.deepEqual(opened, ["https://example.com"]);
+
+    const copy = await postJson(h.base, "/api/v1/desk/actions/copy", { text: "hola" });
+    assert.equal(copy.status, 200);
+    assert.deepEqual(copied, ["hola"]);
+});
+
+test("open-terminal maps an unknown project to 404", async (t) => {
+    const h = await startHarness(t, {
+        openProjectTerminal: async () => {
+            const err = new Error("project not found");
+            err.code = "UNKNOWN_PROJECT";
+            throw err;
+        },
+    });
+    const res = await postJson(h.base, "/api/v1/desk/actions/open-terminal", { projectId: "x" });
+    assert.equal(res.status, 404);
+    assert.equal((await res.json()).code, "UNKNOWN_PROJECT");
+});
+
+test("the attachment route enforces the byte cap from the bytes", async (t) => {
+    const h = await startHarness(t, { attachmentMaxBytes: 8 });
+    const ok = await fetch(h.base + "/api/v1/desk/attachments?name=ok.txt", {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: Buffer.from("12345678"),
+    });
+    assert.equal(ok.status, 201);
+    const tooBig = await fetch(h.base + "/api/v1/desk/attachments?name=big.txt", {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: Buffer.from("123456789"),
+    });
+    assert.equal(tooBig.status, 413);
+    assert.equal((await tooBig.json()).code, "TOO_LARGE");
+});
+
+// --- notifications ---------------------------------------------------------
+
+test("only NEW high-importance open notifications reach the stream", async (t) => {
+    const inbox = fakeInbox();
+    const h = await startHarness(t, { inbox, notificationPollMs: 20 });
+    const sse = createSseClient(h.base);
+    t.after(() => sse.close());
+    const snapshot = await sse.waitFor("snapshot");
+    assert.deepEqual(snapshot.notifications, []);
+
+    inbox.items.push({
+        id: "inb-000000000001",
+        app: "whatsapp",
+        appLabel: "WhatsApp",
+        sender: "Ana",
+        conversation: "Ana",
+        text: "Mensaje poco importante",
+        importance: "low",
+        state: "open",
+        receivedAt: "2026-12-05T12:00:00.000Z",
+    });
+    inbox.items.push({
+        id: "inb-000000000002",
+        app: "whatsapp",
+        appLabel: "WhatsApp",
+        sender: "Jefe",
+        conversation: "Jefe",
+        text: "Necesito eso hoy",
+        importance: "high",
+        state: "open",
+        receivedAt: "2026-12-05T12:01:00.000Z",
+    });
+
+    const notification = await sse.waitFor("notification");
+    assert.equal(notification.id, "inb-000000000002");
+    assert.equal(notification.appLabel, "WhatsApp");
+    assert.equal(notification.sender, "Jefe");
+    assert.equal(notification.text, "Necesito eso hoy");
+    // The low-importance item was never emitted.
+    assert.equal(sse.events.some((entry) => entry.event === "notification" && entry.data.id === "inb-000000000001"), false);
+
+    inbox.items[1].state = "handled";
+    const removed = await sse.waitFor("notification_removed");
+    assert.equal(removed.id, "inb-000000000002");
+});
+
+test("Responder and Abrir en el teléfono use the existing phone command queue", async (t) => {
+    const inbox = fakeInbox();
+    inbox.items.push({
+        id: "inb-000000000003",
+        app: "whatsapp",
+        appLabel: "WhatsApp",
+        sender: "Ana",
+        conversation: "Ana",
+        text: "¿Vienes?",
+        suggestedReply: "Sí, voy en camino.",
+        importance: "high",
+        state: "open",
+        receivedAt: "2026-12-05T12:00:00.000Z",
+    });
+    const phoneCommands = fakePhoneCommands();
+    const h = await startHarness(t, { inbox, phoneCommands });
+
+    const reply = await postJson(h.base, "/api/v1/desk/notifications/inb-000000000003/reply", {});
+    assert.equal(reply.status, 201);
+    assert.equal(phoneCommands.calls.length, 1);
+    assert.equal(phoneCommands.calls[0].type, "reply");
+    assert.equal(phoneCommands.calls[0].args.conversationKey, "whatsapp|Ana");
+    assert.equal(phoneCommands.calls[0].args.text, "Sí, voy en camino.");
+
+    const open = await postJson(h.base, "/api/v1/desk/notifications/inb-000000000003/open", {});
+    assert.equal(open.status, 201);
+    assert.equal(phoneCommands.calls[1].type, "open-alert");
+    assert.equal(phoneCommands.calls[1].args.conversationKey, "whatsapp|Ana");
+    assert.equal(phoneCommands.calls[1].args.alertId, "inb-000000000003");
+
+    const missing = await postJson(h.base, "/api/v1/desk/notifications/inb-000000000004/reply", {});
+    assert.equal(missing.status, 404);
+});
+
+test("responder without a suggested reply is a 400 and does not queue", async (t) => {
+    const inbox = fakeInbox();
+    inbox.items.push({
+        id: "inb-000000000005",
+        app: "telegram",
+        appLabel: "Telegram",
+        sender: "Luis",
+        conversation: "Luis",
+        text: "hola",
+        suggestedReply: "",
+        importance: "high",
+        state: "open",
+        receivedAt: "2026-12-05T12:00:00.000Z",
+    });
+    const phoneCommands = fakePhoneCommands();
+    const h = await startHarness(t, { inbox, phoneCommands });
+    const res = await postJson(h.base, "/api/v1/desk/notifications/inb-000000000005/reply", {});
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).code, "NO_REPLY");
+    assert.equal(phoneCommands.calls.length, 0);
+});
+
+test("the root route answers a state snapshot", async (t) => {
+    const inbox = fakeInbox();
+    const h = await startHarness(t, { inbox });
+    const res = await fetch(h.base + "/api/v1/desk");
+    assert.equal(res.status, 200);
+    const state = await res.json();
+    assert.equal(Array.isArray(state.projects), true);
+    assert.equal(state.projects[0].id, "mi-proyecto");
+    assert.equal(state.trust.enabled, false);
+    assert.deepEqual(state.notifications, []);
+    assert.equal(Array.isArray(state.recentTurns), true);
+});

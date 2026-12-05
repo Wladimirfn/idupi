@@ -1,0 +1,348 @@
+// Desk PC actions (G4a).
+//
+// The desk agent only gets a few named PC actions: open a project terminal,
+// open a path or URL with the default app, copy text to the clipboard, and run
+// an arbitrary shell command after the owner approves it. This module owns the
+// argv/validation behind those actions so nothing here ever goes through a
+// shell by surprise:
+//
+//   - open-terminal resolves a REGISTERED project id, never a free-form path,
+//     and creates a plain PTY in that project through the existing manager.
+//   - open accepts an http(s) URL or an existing local file/folder; UNC and
+//     device paths are refused like the PTY manager refuses them.
+//   - copy and the default-app opener spawn a fixed executable with an argv
+//     array.
+//   - run is the ONE deliberate shell execution, and it only happens after the
+//     desk approval registry says the owner approved it. Its child env is
+//     scrubbed of every server token first.
+
+import { exec, execFile, spawn } from "node:child_process";
+import { statSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
+import { TURN_GRANT_ENV } from "./phone-turn-grants.mjs";
+
+// The owner approves the exact command text, so the command never exceeds
+// what the approval card can show in full.
+export const MAX_DESK_COMMAND_CHARS = 2000;
+export const MAX_DESK_COMMAND_TIMEOUT_MS = 60_000;
+export const MAX_DESK_COMMAND_OUTPUT_CHARS = 32_000;
+export const MAX_DESK_COPY_CHARS = 100_000;
+
+function typedError(code, message) {
+    const err = new Error(message);
+    err.code = code;
+    return err;
+}
+
+/** Removes every server secret from an env object before a child sees it. */
+export function scrubDeskEnv(env = process.env) {
+    const next = { ...env };
+    for (const key of Object.keys(next)) {
+        if (key === "IDUPI_TOKEN" || /^IDUPI_.*TOKEN/i.test(key) || key === TURN_GRANT_ENV) {
+            delete next[key];
+        }
+    }
+    return next;
+}
+
+/**
+ * Decides whether `target` is a URL or a contained local path.
+ *
+ * @param {{ target?: unknown, cwd?: string }} input
+ * @returns {{ ok: true, kind: "url", value: string } | { ok: true, kind: "path", value: string } | { ok: false, reason: string }}
+ */
+export function resolveOpenTarget({ target, cwd } = {}) {
+    const text = String(target ?? "").trim();
+    if (text.length === 0) return { ok: false, reason: "target is required" };
+    if (/^https?:\/\//i.test(text)) {
+        if (text.length > 2000) return { ok: false, reason: "url is too long" };
+        return { ok: true, kind: "url", value: text };
+    }
+    // UNC and device paths name another machine or a device namespace; never
+    // hand those to the opener.
+    if (text.startsWith("\\\\") || text.startsWith("//")) {
+        return { ok: false, reason: "unc paths are not allowed" };
+    }
+    if (typeof cwd !== "string" || cwd.length === 0) {
+        return { ok: false, reason: "working directory is required" };
+    }
+    const full = resolvePath(cwd, text);
+    try {
+        const stat = statSync(full);
+        if (!stat.isFile() && !stat.isDirectory()) {
+            return { ok: false, reason: "target is not a file or folder" };
+        }
+    } catch {
+        return { ok: false, reason: "target does not exist" };
+    }
+    return { ok: true, kind: "path", value: full };
+}
+
+/**
+ * Opens a file, folder or http(s) URL with the default application.
+ *
+ * @param {{
+ *   execFileImpl?: Function,
+ *   platform?: string,
+ * }} [deps]
+ * @returns {(target: string) => Promise<void>}
+ */
+export function createDefaultAppOpener({
+    execFileImpl = execFile,
+    platform = process.platform,
+} = {}) {
+    return function openWithDefaultApp(target) {
+        const value = String(target ?? "");
+        if (value.length === 0) {
+            return Promise.reject(typedError("BAD_TARGET", "target is required"));
+        }
+        let command;
+        let args;
+        if (platform === "win32") {
+            if (/^https?:\/\//i.test(value)) {
+                // ShellExecute through the URL handler: no shell string, no
+                // `start` parsing rules.
+                command = "rundll32.exe";
+                args = ["url.dll,FileProtocolHandler", value];
+            } else {
+                command = "explorer.exe";
+                args = [value];
+            }
+        } else if (platform === "darwin") {
+            command = "open";
+            args = [value];
+        } else {
+            command = "xdg-open";
+            args = [value];
+        }
+        return new Promise((resolve, reject) => {
+            try {
+                execFileImpl(command, args, { windowsHide: true }, (err) => {
+                    // explorer.exe answers 1 even when it opens the window;
+                    // only a missing opener is a real failure.
+                    if (err && err.code === "ENOENT") {
+                        reject(typedError("OPENER_UNAVAILABLE", "no default app opener"));
+                        return;
+                    }
+                    resolve();
+                });
+            } catch (err) {
+                reject(err);
+            }
+        });
+    };
+}
+
+/**
+ * Copies text to the Windows clipboard through clip.exe (argv, stdin).
+ *
+ * @param {{ spawnImpl?: Function, platform?: string }} [deps]
+ * @returns {(text: string) => Promise<void>}
+ */
+export function createClipboardCopier({
+    spawnImpl = spawn,
+    platform = process.platform,
+} = {}) {
+    return function copyToClipboard(text) {
+        const value = String(text ?? "");
+        if (value.length === 0) {
+            return Promise.reject(typedError("EMPTY_TEXT", "text is required"));
+        }
+        const command = platform === "win32"
+            ? "clip.exe"
+            : platform === "darwin"
+                ? "pbcopy"
+                : "xclip";
+        const args = platform === "win32" || platform === "darwin"
+            ? []
+            : ["-selection", "clipboard"];
+        return new Promise((resolve, reject) => {
+            let child;
+            try {
+                child = spawnImpl(command, args, {
+                    stdio: ["pipe", "ignore", "ignore"],
+                    windowsHide: true,
+                });
+            } catch (err) {
+                reject(err);
+                return;
+            }
+            child.on?.("error", (err) => {
+                reject(typedError(
+                    err && err.code === "ENOENT" ? "CLIPBOARD_UNAVAILABLE" : "CLIPBOARD_FAILED",
+                    err && err.code === "ENOENT"
+                        ? "no clipboard tool found"
+                        : "clipboard copy failed",
+                ));
+            });
+            child.on?.("close", (code) => {
+                if (Number.isInteger(code) && code !== 0) {
+                    reject(typedError("CLIPBOARD_FAILED", "clipboard copy failed"));
+                    return;
+                }
+                resolve();
+            });
+            try {
+                child.stdin?.end(value, "utf8");
+            } catch (err) {
+                reject(err);
+            }
+        });
+    };
+}
+
+/**
+ * Runs an approved owner command. This is the one deliberate shell execution
+ * in the desk: the command string is exactly what the owner approved, in the
+ * turn's working directory, with the secret env removed and a hard timeout.
+ *
+ * @param {{
+ *   execImpl?: Function,
+ *   env?: Record<string, string | undefined>,
+ *   timeoutMs?: number,
+ *   maxOutputChars?: number,
+ * }} [deps]
+ * @returns {(command: string, options: { cwd: string }) => Promise<{ exitCode: number | null, output: string, timedOut: boolean }>}
+ */
+export function createDeskCommandRunner({
+    execImpl = exec,
+    env = process.env,
+    timeoutMs = MAX_DESK_COMMAND_TIMEOUT_MS,
+    maxOutputChars = MAX_DESK_COMMAND_OUTPUT_CHARS,
+} = {}) {
+    const limitMs = Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? Math.floor(timeoutMs)
+        : MAX_DESK_COMMAND_TIMEOUT_MS;
+    const outputLimit = Number.isFinite(maxOutputChars) && maxOutputChars > 0
+        ? Math.floor(maxOutputChars)
+        : MAX_DESK_COMMAND_OUTPUT_CHARS;
+    const cleanEnv = scrubDeskEnv(env);
+
+    return function runDeskCommand(command, { cwd } = {}) {
+        const text = String(command ?? "").trim();
+        if (text.length === 0) {
+            return Promise.reject(typedError("INVALID_COMMAND", "command is required"));
+        }
+        if (text.length > MAX_DESK_COMMAND_CHARS) {
+            return Promise.reject(typedError("INVALID_COMMAND", "command is too long"));
+        }
+        if (typeof cwd !== "string" || cwd.length === 0) {
+            return Promise.reject(typedError("INVALID_CWD", "working directory is required"));
+        }
+        return new Promise((resolve) => {
+            execImpl(
+                text,
+                {
+                    cwd,
+                    env: cleanEnv,
+                    timeout: limitMs,
+                    maxBuffer: 4 * 1024 * 1024,
+                    windowsHide: true,
+                },
+                (error, stdout, stderr) => {
+                    const combined = `${stdout ?? ""}${stderr ?? ""}`.trim();
+                    const output = combined.length > outputLimit
+                        ? combined.slice(0, outputLimit) + "\n[… salida truncada]"
+                        : combined;
+                    const exitCode = error
+                        ? (Number.isInteger(error.code) ? error.code : null)
+                        : 0;
+                    resolve({
+                        exitCode,
+                        output,
+                        timedOut: Boolean(error && error.killed),
+                    });
+                },
+            );
+        });
+    };
+}
+
+function findProject(projects, projectId) {
+    const list = Array.isArray(projects) ? projects : [];
+    const wanted = String(projectId ?? "").trim();
+    if (wanted.length === 0) return null;
+    const exact = list.find((project) => project && project.id === wanted);
+    if (exact) return exact;
+    // Forgiving name match, never a path: the prompt lists ids, but an owner
+    // request may repeat the visible name.
+    const byName = list.find((project) => (
+        project && typeof project.name === "string" &&
+        project.name.toLowerCase() === wanted.toLowerCase()
+    ));
+    return byName ?? null;
+}
+
+/**
+ * Default `openProjectTerminal({ projectId, agentId })` implementation.
+ *
+ * G1 (agent-aware PTY creation) is landing concurrently on another branch and
+ * is NOT part of this worktree. Until it lands, `agentId` is accepted and
+ * reported back as not applied, and the terminal is a plain shell in the
+ * validated project directory.
+ *
+ * TODO(G1): once the agent table and agent-aware PTY creation exist, resolve
+ * `agentId` to its command line here and pass it to `createTerminal` instead
+ * of ignoring it.
+ *
+ * @param {{
+ *   projects: () => Array<object>,
+ *   createTerminal: (input: { cwd: string }) => Promise<object>,
+ *   openExternal?: ((url: string) => Promise<void>) | null,
+ *   terminalPageUrl?: ((terminal: object) => string) | null,
+ * }} options
+ */
+export function createProjectTerminalOpener({
+    projects,
+    createTerminal,
+    openExternal = null,
+    terminalPageUrl = null,
+} = {}) {
+    return async function openProjectTerminal({ projectId, agentId = null } = {}) {
+        const list = typeof projects === "function" ? projects() : projects;
+        const project = findProject(list, projectId);
+        if (!project) {
+            throw typedError("UNKNOWN_PROJECT", "project not found");
+        }
+        if (!project.path || typeof project.path !== "string") {
+            throw typedError("PROJECT_UNAVAILABLE", "project has no path");
+        }
+        let stat;
+        try {
+            stat = statSync(project.path);
+        } catch {
+            throw typedError("PROJECT_UNAVAILABLE", "project directory is not available");
+        }
+        if (!stat.isDirectory()) {
+            throw typedError("PROJECT_UNAVAILABLE", "project path is not a directory");
+        }
+
+        // TODO(G1): use agentId for the PTY command line (agent table lands on
+        // another branch).
+        const terminal = await createTerminal({ cwd: project.path });
+
+        let openedInBrowser = false;
+        if (typeof openExternal === "function" && typeof terminalPageUrl === "function") {
+            const url = terminalPageUrl(terminal);
+            if (typeof url === "string" && url.length > 0) {
+                try {
+                    await openExternal(url);
+                    openedInBrowser = true;
+                } catch {
+                    // The terminal exists either way; opening the page is a
+                    // courtesy, not the action's success condition.
+                }
+            }
+        }
+
+        return {
+            project: { id: project.id, name: project.name ?? project.id },
+            terminal,
+            agentId: typeof agentId === "string" && agentId.trim().length > 0
+                ? agentId.trim()
+                : null,
+            agentApplied: false,
+            openedInBrowser,
+        };
+    };
+}

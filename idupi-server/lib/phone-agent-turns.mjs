@@ -43,6 +43,7 @@ export const MAX_CONVERSATION_ID_CHARS = 64;
 export const ACTIVITY_THROTTLE_MS = 1000;
 
 const TURNS_FILE = "phone-agent-turns.json";
+const DEFAULT_ID_PREFIX = "pat";
 const MAX_STEP_KIND_CHARS = 40;
 const RESTART_ERROR = "El servidor se reinició antes de terminar el pedido.";
 
@@ -122,19 +123,37 @@ function requireOwnerText(raw) {
  *   now?: (() => Date | number | string) | Date | number | string,
  *   maxTurns?: number,
  *   log?: { warn?: Function, info?: Function },
+ *   fileName?: string,
+ *   idPrefix?: string,
+ *   idPattern?: RegExp,
  * }} options
+ *   `fileName`, `idPrefix` and `idPattern` let the desk module keep its own
+ *   turn file and id space while reusing this lifecycle (the phone defaults
+ *   stay exactly as they were).
  */
 export function createPhoneAgentTurnStore({
     dataDir,
     now = () => new Date(),
     maxTurns = DEFAULT_MAX_TURNS,
     log = console,
+    fileName = TURNS_FILE,
+    idPrefix = DEFAULT_ID_PREFIX,
+    idPattern = TURN_ID_PATTERN,
 } = {}) {
     if (typeof dataDir !== "string" || dataDir.length === 0) {
         throw new Error("dataDir is required");
     }
+    if (typeof fileName !== "string" || fileName.length === 0) {
+        throw new Error("fileName must be a non-empty string");
+    }
+    if (typeof idPrefix !== "string" || !/^[a-z]{2,8}$/.test(idPrefix)) {
+        throw new Error("idPrefix must be a short lowercase word");
+    }
+    if (!(idPattern instanceof RegExp)) {
+        throw new Error("idPattern must be a RegExp");
+    }
 
-    const turnsFile = join(dataDir, TURNS_FILE);
+    const turnsFile = join(dataDir, fileName);
     const cap = Number.isInteger(maxTurns) && maxTurns > 0 ? maxTurns : DEFAULT_MAX_TURNS;
 
     /** @type {object[]} insertion order: oldest first */
@@ -202,7 +221,7 @@ export function createPhoneAgentTurnStore({
 
     function normalizeRecord(raw) {
         if (!isPlainObject(raw)) return null;
-        if (typeof raw.id !== "string" || !TURN_ID_PATTERN.test(raw.id)) return null;
+        if (typeof raw.id !== "string" || !idPattern.test(raw.id)) return null;
         if (typeof raw.text !== "string") return null;
         const text = raw.text.trim();
         if (text.length === 0 || text.length > MAX_TURN_TEXT_CHARS) return null;
@@ -276,7 +295,7 @@ export function createPhoneAgentTurnStore({
         const ownerText = requireOwnerText(text);
         const stamp = nowIso();
         const turn = {
-            id: `pat-${randomBytes(6).toString("hex")}`,
+            id: `${idPrefix}-${randomBytes(6).toString("hex")}`,
             text: ownerText,
             status: "queued",
             answer: "",
