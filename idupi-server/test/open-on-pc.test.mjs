@@ -301,7 +301,7 @@ test("POST open-on-pc on a dead terminal answers 409", async (t) => {
 
 test("labelFor drops characters cmd.exe could interpret", async () => {
     const { labelFor } = await import("../lib/open-on-pc.mjs");
-    assert.equal(labelFor("C:\proj\a%PATH%&b^c!d"), "aPATHbcd");
-    assert.equal(labelFor("C:\proj\Mi Proyecto_ñ-1.2\\"), "Mi Proyecto_ñ-1.2");
-    assert.equal(labelFor("C:\proj\%%%"), "terminal");
+    assert.equal(labelFor(String.raw`C:\proj\a%PATH%&b^c!d`), "aPATHbcd");
+    assert.equal(labelFor(String.raw`C:\proj\Mi Proyecto_ñ-1.2\ `.trimEnd()), "Mi Proyecto_ñ-1.2");
+    assert.equal(labelFor(String.raw`C:\proj\%%%`), "terminal");
 });
