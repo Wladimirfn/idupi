@@ -112,6 +112,17 @@ feat/iducar-projection; no push without the owner's request.
 
 - 2026-12-05: document created; batch 1 dispatched (work-1 B, work-2 C,
   work-3 A1+A3; A2 researched by the orchestrator).
+- 2026-12-05: RAM cleanup at the owner's request (77 stale agent/MCP
+  processes, ~3.5 GB; free RAM 6.1 → 9.1 GB); batch 1 relaunched clean
+  (runs IDU-20261205144712-work-1-ptyd, IDU-20261205144716-work-2-tmm5,
+  IDU-20261205144719-work-3-j2bi).
+- 2026-12-05 A2: 12 real recorded water-drop candidates, all Freesound
+  CC0 (sound ids 165206, 166325, 174718, 273870, 348022, 425209, 51754,
+  533146, 611642, 661630, 792927, 873027; HQ previews, silence-trimmed,
+  ≤1.2 s, peak -3 dBFS, mono OGG) pushed to the phone at
+  Download/IDUPI-sonidos/gota-NN-<id>.ogg; waiting for the owner's pick.
+  Rejected: Google Actions sound library (terms forbid use outside Actions),
+  Wikimedia Waterharpsound.ogg (35 s, CC BY-SA).
 
 ## Next step
 
