@@ -56,10 +56,10 @@ edge cases, dedup, categories, insights, persistence round-trip + legacy/empty l
 
 ## Tasks
 
-- [ ] T1 Parse bank notifications into transactions — S1 (`data/finance/`, tests)
-- [ ] T2 Ledger persistence, dedup, categories, insights, diet link — S2/S3/S5/S7 (tests)
-- [ ] T3 Hook capture into the inbox listener — S2
-- [ ] T4 Finanzas screen, navigation and settings section — S4/S6
+- [x] T1 Parse bank notifications into transactions — S1 (`data/finance/`, tests) · ef0d92f
+- [x] T2 Ledger persistence, dedup, categories, insights, diet link — S2/S3/S5/S7 (tests) · b507c3e
+- [x] T3 Hook capture into the inbox listener — S2 · e9fbe0a
+- [x] T4 Finanzas screen, navigation and settings section — S4/S6 · 7a14c82
 
 ## Log
 
@@ -68,3 +68,14 @@ edge cases, dedup, categories, insights, persistence round-trip + legacy/empty l
   in `domain/model` for the settings repository; ledger is an app-private JSON file
   (`finance-ledger.json`) like the inbox retry queue; merchant category overrides persist in
   the same file; UI copy neutral Spanish (tú).
+- Decisions (parser): package allowlist plus vendor prefixes (`cl.bancofalabella.`, …) because
+  bank apps publish edition variants; exact package names are also declared in the manifest
+  `<queries>` for installed detection. Generic verb + amount patterns, never a bank-specific
+  template. Promotions win unless the text carries a completed past-tense signal. Amounts
+  outside 1..999.999.999 are rejected; cents truncate.
+- Decisions (ledger): dedupe key = package + amount + ±120 s; manual entries are never deduped.
+  Income/expense totals exclude transfers (an internal move is not spending); card purchases
+  count as expenses. Insights order: share of salary, unusual (>2× category median), then
+  month-over-month change; salary history looks back 6 months.
+- Verified (2026-12-05): `:app:testDebugUnitTest` via the build lock — 365 suites, 3,222
+  tests, 0 failures, 0 errors, 0 skipped.
