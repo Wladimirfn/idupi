@@ -1,0 +1,484 @@
+//go:build windows
+
+package main
+
+import (
+	"syscall"
+	"unsafe"
+)
+
+// Win32 bindings used by the bubble, the tray icon and the panel window. They
+// are deliberately explicit (no CGO, no third-party wrapper) and mirrored after
+// idupi-server/screen-helper, which uses the same style.
+
+var (
+	user32   = syscall.NewLazyDLL("user32.dll")
+	gdi32    = syscall.NewLazyDLL("gdi32.dll")
+	kernel32 = syscall.NewLazyDLL("kernel32.dll")
+	shell32  = syscall.NewLazyDLL("shell32.dll")
+
+	procRegisterClassExW    = user32.NewProc("RegisterClassExW")
+	procCreateWindowExW     = user32.NewProc("CreateWindowExW")
+	procDefWindowProcW      = user32.NewProc("DefWindowProcW")
+	procCallWindowProcW     = user32.NewProc("CallWindowProcW")
+	procDestroyWindow       = user32.NewProc("DestroyWindow")
+	procShowWindow          = user32.NewProc("ShowWindow")
+	procIsWindowVisible     = user32.NewProc("IsWindowVisible")
+	procUpdateWindow        = user32.NewProc("UpdateWindow")
+	procSetWindowPos        = user32.NewProc("SetWindowPos")
+	procGetWindowRect       = user32.NewProc("GetWindowRect")
+	procSetWindowLongPtrW   = user32.NewProc("SetWindowLongPtrW")
+	procGetWindowLongPtrW   = user32.NewProc("GetWindowLongPtrW")
+	procSetCapture          = user32.NewProc("SetCapture")
+	procReleaseCapture      = user32.NewProc("ReleaseCapture")
+	procGetCursorPos        = user32.NewProc("GetCursorPos")
+	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
+	procPostMessageW        = user32.NewProc("PostMessageW")
+	procGetMessageW         = user32.NewProc("GetMessageW")
+	procTranslateMessage    = user32.NewProc("TranslateMessage")
+	procDispatchMessageW    = user32.NewProc("DispatchMessageW")
+	procRegisterHotKey      = user32.NewProc("RegisterHotKey")
+	procUnregisterHotKey    = user32.NewProc("UnregisterHotKey")
+	procCreatePopupMenu     = user32.NewProc("CreatePopupMenu")
+	procAppendMenuW         = user32.NewProc("AppendMenuW")
+	procTrackPopupMenu      = user32.NewProc("TrackPopupMenu")
+	procDestroyMenu         = user32.NewProc("DestroyMenu")
+	procSetWindowTextW      = user32.NewProc("SetWindowTextW")
+	procSendMessageW        = user32.NewProc("SendMessageW")
+	procDragAcceptFiles     = shell32.NewProc("DragAcceptFiles")
+	procDragQueryFileW      = shell32.NewProc("DragQueryFileW")
+	procDragFinish          = shell32.NewProc("DragFinish")
+	procGetDpiForWindow     = user32.NewProc("GetDpiForWindow")
+	procGetDpiForSystem     = user32.NewProc("GetDpiForSystem")
+	procSetProcessDpiCtx    = user32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDPIAware  = user32.NewProc("SetProcessDPIAware")
+	procMonitorFromPoint    = user32.NewProc("MonitorFromPoint")
+	procGetMonitorInfoW     = user32.NewProc("GetMonitorInfoW")
+	procGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
+	procLoadCursorW         = user32.NewProc("LoadCursorW")
+	procUpdateLayeredWindow = user32.NewProc("UpdateLayeredWindow")
+	procGetDC               = user32.NewProc("GetDC")
+	procReleaseDC           = user32.NewProc("ReleaseDC")
+	procTrackMouseEvent     = user32.NewProc("TrackMouseEvent")
+	procCreateIconIndirect  = user32.NewProc("CreateIconIndirect")
+	procDestroyIcon         = user32.NewProc("DestroyIcon")
+	procMessageBoxW         = user32.NewProc("MessageBoxW")
+	procGetForegroundWindow = user32.NewProc("GetForegroundWindow")
+	procPostQuitMessage     = user32.NewProc("PostQuitMessage")
+	procGetWindowLongPtrAlt = user32.NewProc("GetWindowLongW")
+
+	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
+	procDeleteDC           = gdi32.NewProc("DeleteDC")
+	procCreateDIBSection   = gdi32.NewProc("CreateDIBSection")
+	procSelectObject       = gdi32.NewProc("SelectObject")
+	procDeleteObject       = gdi32.NewProc("DeleteObject")
+	procCreateBitmap       = gdi32.NewProc("CreateBitmap")
+
+	procGetModuleHandleW  = kernel32.NewProc("GetModuleHandleW")
+	procCreateMutexW      = kernel32.NewProc("CreateMutexW")
+	procCreateEventW      = kernel32.NewProc("CreateEventW")
+	procSetEvent          = kernel32.NewProc("SetEvent")
+	procWaitForSingleObj  = kernel32.NewProc("WaitForSingleObject")
+	procGetModuleFileName = kernel32.NewProc("GetModuleFileNameW")
+	procGetConsoleWindow  = kernel32.NewProc("GetConsoleWindow")
+	procGetConsolePids    = kernel32.NewProc("GetConsoleProcessList")
+	procRtlMoveMemory     = kernel32.NewProc("RtlMoveMemory")
+
+	procShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
+)
+
+// Window messages and styles.
+const (
+	wmDestroy       = 0x0002
+	wmClose         = 0x0010
+	wmPaint         = 0x000F
+	wmSize          = 0x0005
+	wmGetMinMaxInfo = 0x0024
+	wmMouseMove     = 0x0200
+	wmLButtonDown   = 0x0201
+	wmLButtonUp     = 0x0202
+	wmRButtonUp     = 0x0205
+	wmMouseLeave    = 0x02A3
+	wmDpiChanged    = 0x02E0
+	wmDisplayChange = 0x007E
+	wmHotkey        = 0x0312
+	wmExitSizeMove  = 0x0232
+	wmSetIcon       = 0x0080
+	wmDropFiles     = 0x0233
+	wmContextMenu   = 0x007B
+	wmApp           = 0x8000 // jchv Dispatch uses WM_APP; our own messages start above it
+	msgRedraw       = wmApp + 10
+	trayCallbackMsg = wmApp + 11
+
+	iconSmall = 0
+	iconBig   = 1
+
+	wsPopup           = 0x80000000
+	wsOverlappedWndow = 0x00CF0000
+	wsVisible         = 0x10000000
+
+	wsExTopmost    = 0x00000008
+	wsExToolWindow = 0x00000080
+	wsExLayered    = 0x00080000
+	wsExNoActivate = 0x08000000
+
+	swHide       = 0
+	swShow       = 5
+	swShowNormal = 1
+	swRestore    = 9
+
+	swpNoSize       = 0x0001
+	swpNoMove       = 0x0002
+	swpNoZOrder     = 0x0004
+	swpNoActivate   = 0x0010
+	swpFrameChanged = 0x0020
+	swpShowWindow   = 0x0040
+
+	gwlpWndProc int32 = -4
+	gwlExStyle  int32 = -20
+
+	cwUseDefault = 0x80000000
+	idcArrow     = 32512
+
+	csHRedraw = 0x0002
+	csVRedraw = 0x0001
+
+	smCxSmIcon = 49
+	smCySmIcon = 50
+
+	tmeLeave = 0x0002
+
+	monitorDefaultToNearest = 2
+
+	modNoRepeat = 0x4000
+
+	tpmRightButton = 0x0002
+	tpmNonotify    = 0x0080
+	tpmReturnCmd   = 0x0100
+
+	mfString    = 0x00000000
+	mfSeparator = 0x00000800
+	mfGrayed    = 0x00000001
+	mfDisabled  = 0x00000002
+
+	nimAdd    = 0
+	nimModify = 1
+	nimDelete = 2
+	nimSetVer = 4
+
+	nifMessage          = 0x01
+	nifIcon             = 0x02
+	nifTip              = 0x04
+	nifInfo             = 0x10
+	nifShowTip          = 0x80
+	niifInfo            = 0x01
+	niifWarning         = 0x02
+	niifError           = 0x03
+	ninSelect           = 0x0400
+	ninKeysel           = 0x0401
+	ninBalloonUserClick = 0x0405
+	notifyVersion4      = 4
+
+	ulwAlpha      = 0x00000002
+	acSrcOver     = 0x00
+	acSrcAlpha    = 0x01
+	dibRGBColors  = 0
+	biRGB         = 0
+	hWndTopMost   = ^uintptr(0) // (HWND)-1
+	hWndNoTopMost = ^uintptr(1) // (HWND)-2
+
+	errorAlreadyExists = 183
+
+	mbOK        = 0x00000000
+	mbIconError = 0x00000010
+	mbIconInfo  = 0x00000040
+
+	sizeMinimized = 1
+)
+
+type point32 struct{ X, Y int32 }
+type size32 struct{ CX, CY int32 }
+type winRect struct{ Left, Top, Right, Bottom int32 }
+
+type winMsg struct {
+	HWnd     uintptr
+	Message  uint32
+	WParam   uintptr
+	LParam   uintptr
+	Time     uint32
+	Pt       point32
+	LPrivate uint32
+}
+
+type wndClassEx struct {
+	CbSize        uint32
+	Style         uint32
+	LpfnWndProc   uintptr
+	CbClsExtra    int32
+	CbWndExtra    int32
+	HInstance     uintptr
+	HIcon         uintptr
+	HCursor       uintptr
+	HbrBackground uintptr
+	LpszMenuName  *uint16
+	LpszClassName *uint16
+	HIconSm       uintptr
+}
+
+type blendFunction struct {
+	BlendOp             byte
+	BlendFlags          byte
+	SourceConstantAlpha byte
+	AlphaFormat         byte
+}
+
+type bitmapInfoHeader struct {
+	BiSize          uint32
+	BiWidth         int32
+	BiHeight        int32
+	BiPlanes        uint16
+	BiBitCount      uint16
+	BiCompression   uint32
+	BiSizeImage     uint32
+	BiXPelsPerMeter int32
+	BiYPelsPerMeter int32
+	BiClrUsed       uint32
+	BiClrImportant  uint32
+}
+
+type bitmapInfo struct {
+	Header bitmapInfoHeader
+	Colors [3]uint32
+}
+
+type iconInfo struct {
+	FIcon    int32
+	XHotspot uint32
+	YHotspot uint32
+	HbmMask  uintptr
+	HbmColor uintptr
+}
+
+type trackMouseEvent struct {
+	CbSize      uint32
+	DwFlags     uint32
+	HwndTrack   uintptr
+	DwHoverTime uint32
+}
+
+type monitorInfo struct {
+	CbSize    uint32
+	RcMonitor winRect
+	RcWork    winRect
+	DwFlags   uint32
+}
+
+type minMaxInfo struct {
+	PtReserved     point32
+	PtMaxSize      point32
+	PtMaxPosition  point32
+	PtMinTrackSize point32
+	PtMaxTrackSize point32
+}
+
+type guid struct {
+	Data1 uint32
+	Data2 uint16
+	Data3 uint16
+	Data4 [8]byte
+}
+
+type notifyIconData struct {
+	CbSize           uint32
+	HWnd             uintptr
+	UID              uint32
+	UFlags           uint32
+	UCallbackMessage uint32
+	HIcon            uintptr
+	SzTip            [128]uint16
+	DwState          uint32
+	DwStateMask      uint32
+	SzInfo           [256]uint16
+	UVersion         uint32
+	SzInfoTitle      [64]uint16
+	DwInfoFlags      uint32
+	GuidItem         guid
+	HBalloonIcon     uintptr
+}
+
+func utf16Ptr(s string) *uint16 {
+	p, err := syscall.UTF16PtrFromString(s)
+	if err != nil {
+		empty, _ := syscall.UTF16PtrFromString("")
+		return empty
+	}
+	return p
+}
+
+// unsafePointer exists so non-syscall files can pass Go pointers to Win32
+// without importing unsafe themselves.
+func unsafePointer(p *uint16) unsafe.Pointer { return unsafe.Pointer(p) }
+
+func syscallUTF16ToString(buf []uint16) string { return syscall.UTF16ToString(buf) }
+
+// winLongIndex passes a negative Get/SetWindowLong index through the syscall
+// ABI, where Win32 reads it back as a 32-bit signed int.
+func winLongIndex(index int32) uintptr { return uintptr(index) }
+
+func loword(v uintptr) uint32 { return uint32(v & 0xFFFF) }
+func hiword(v uintptr) uint32 { return uint32((v >> 16) & 0xFFFF) }
+
+func rectFromWin(r winRect) rect {
+	return rect{X: r.Left, Y: r.Top, W: r.Right - r.Left, H: r.Bottom - r.Top}
+}
+
+func winRectFrom(r rect) winRect {
+	return winRect{Left: r.X, Top: r.Y, Right: r.X + r.W, Bottom: r.Y + r.H}
+}
+
+func getCursorPos() point32 {
+	var pt point32
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	return pt
+}
+
+// workAreaFor returns the work area (screen minus taskbar) of the monitor that
+// contains pt.
+func workAreaFor(pt point32) rect {
+	var mi monitorInfo
+	mi.CbSize = uint32(unsafe.Sizeof(mi))
+	hmon, _, _ := procMonitorFromPoint.Call(uintptr(unsafe.Pointer(&pt)), monitorDefaultToNearest)
+	if hmon == 0 {
+		return rect{}
+	}
+	if r, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&mi))); r == 0 {
+		return rect{}
+	}
+	return rectFromWin(mi.RcWork)
+}
+
+func primaryWorkArea() rect {
+	return workAreaFor(point32{X: 0, Y: 0})
+}
+
+func windowRectOf(hwnd uintptr) rect {
+	var r winRect
+	if ret, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ret == 0 {
+		return rect{}
+	}
+	return rectFromWin(r)
+}
+
+func setWindowPos(hwnd uintptr, insertAfter uintptr, r rect, flags uint32) {
+	procSetWindowPos.Call(hwnd, insertAfter, uintptr(r.X), uintptr(r.Y), uintptr(r.W), uintptr(r.H), uintptr(flags))
+}
+
+func showWindow(hwnd uintptr, cmd int32) {
+	procShowWindow.Call(hwnd, uintptr(cmd))
+}
+
+func isWindowVisible(hwnd uintptr) bool {
+	r, _, _ := procIsWindowVisible.Call(hwnd)
+	return r != 0
+}
+
+func getDpiForWindow(hwnd uintptr) uint32 {
+	if r, _, _ := procGetDpiForWindow.Call(hwnd); r > 0 {
+		return uint32(r)
+	}
+	return systemDPI()
+}
+
+func systemDPI() uint32 {
+	if r, _, _ := procGetDpiForSystem.Call(); r > 0 {
+		return uint32(r)
+	}
+	return 96
+}
+
+// enableDPIAwareness asks for per-monitor v2 so the bubble and panel stay crisp
+// on scaled displays. Every call is best-effort: older Windows falls back.
+func enableDPIAwareness() {
+	const perMonitorAwareV2 = ^uintptr(3) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == -4
+	if r, _, _ := procSetProcessDpiCtx.Call(perMonitorAwareV2); r != 0 {
+		return
+	}
+	procSetProcessDPIAware.Call()
+}
+
+// scale converts a 96-DPI logical value to physical pixels.
+func scaleFor(dpi uint32, logical int32) int32 {
+	if dpi == 0 {
+		dpi = 96
+	}
+	return int32(float64(logical)*float64(dpi)/96.0 + 0.5)
+}
+
+func messageBox(text, caption string, flags uint32) {
+	procMessageBoxW.Call(0, uintptr(unsafe.Pointer(utf16Ptr(text))), uintptr(unsafe.Pointer(utf16Ptr(caption))), uintptr(flags))
+}
+
+// createMessageIcon builds an HICON from a straight-alpha BGRA buffer.
+func createMessageIcon(size int, bgra []byte) uintptr {
+	hdc, _, _ := procGetDC.Call(0)
+	if hdc == 0 {
+		return 0
+	}
+	defer procReleaseDC.Call(0, hdc)
+	memDC, _, _ := procCreateCompatibleDC.Call(hdc)
+	if memDC == 0 {
+		return 0
+	}
+	defer procDeleteDC.Call(memDC)
+
+	bmi := bitmapInfo{Header: bitmapInfoHeader{
+		BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+		BiWidth:       int32(size),
+		BiHeight:      -int32(size),
+		BiPlanes:      1,
+		BiBitCount:    32,
+		BiCompression: biRGB,
+	}}
+	var bits uintptr
+	bmp, _, _ := procCreateDIBSection.Call(memDC, uintptr(unsafe.Pointer(&bmi)), dibRGBColors, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if bmp == 0 || bits == 0 {
+		return 0
+	}
+	copyToPtr(bits, bgra)
+	procSelectObject.Call(memDC, bmp)
+
+	mask, _, _ := procCreateBitmap.Call(uintptr(size), uintptr(size), 1, 1, 0)
+	if mask == 0 {
+		procDeleteObject.Call(bmp)
+		return 0
+	}
+	ii := iconInfo{FIcon: 1, HbmMask: mask, HbmColor: bmp}
+	icon, _, _ := procCreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))
+	procDeleteObject.Call(mask)
+	procDeleteObject.Call(bmp)
+	return icon
+}
+
+// copyToPtr writes Go bytes into an address Win32 handed us (a DIB's pixel
+// buffer, an lParam struct). It goes through RtlMoveMemory so vet sees a
+// pointer-to-uintptr conversion in a syscall, never the unsafe uintptr-to-
+// pointer cast the unsafeptr analyser rejects.
+func copyToPtr(dst uintptr, data []byte) {
+	if dst == 0 || len(data) == 0 {
+		return
+	}
+	procRtlMoveMemory.Call(dst, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)))
+}
+
+// copyFromPtr reads a Win32 address into a Go buffer.
+func copyFromPtr(dst unsafe.Pointer, src uintptr, size uintptr) {
+	if dst == nil || src == 0 || size == 0 {
+		return
+	}
+	procRtlMoveMemory.Call(uintptr(dst), src, size)
+}
+
+// unsafeBytes exposes the raw bytes of a fixed-layout struct for a syscall copy.
+func unsafeBytes[T any](v *T) []byte {
+	return unsafe.Slice((*byte)(unsafe.Pointer(v)), int(unsafe.Sizeof(*v)))
+}

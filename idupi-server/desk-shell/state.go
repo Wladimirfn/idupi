@@ -1,0 +1,127 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+)
+
+// rect is a screen rectangle in physical pixels. The persisted state stores
+// physical pixels on purpose: it is what SetWindowPos/GetWindowRect use, so a
+// reload restores the exact spot.
+type rect struct {
+	X int32 `json:"x"`
+	Y int32 `json:"y"`
+	W int32 `json:"w"`
+	H int32 `json:"h"`
+}
+
+func (r rect) valid() bool { return r.W > 0 && r.H > 0 }
+
+// deskState is the persisted window state. Every field has a default so a
+// legacy or partial JSON file still loads (see loadState).
+type deskState struct {
+	Version int  `json:"version"`
+	Bubble  rect `json:"bubble"`
+	Panel   rect `json:"panel"`
+}
+
+const currentStateVersion = 1
+
+// defaultState places the bubble near the bottom-right of the work area and the
+// panel centered on it. Sizes are the logical defaults; the caller scales them
+// to the current DPI before use.
+func defaultState(work rect, bubbleSize, panelW, panelH int32) deskState {
+	margin := bubbleSize / 6
+	x := work.X + work.W - bubbleSize - margin
+	y := work.Y + work.H - bubbleSize - margin
+	return deskState{
+		Version: currentStateVersion,
+		Bubble:  rect{X: x, Y: y, W: bubbleSize, H: bubbleSize},
+		Panel: rect{
+			X: work.X + (work.W-panelW)/2,
+			Y: work.Y + (work.H-panelH)/2,
+			W: panelW,
+			H: panelH,
+		},
+	}
+}
+
+// normalizeState fills in the defaults for anything a legacy file did not
+// carry. It keeps whatever the file already has and never drops a value.
+func normalizeState(s deskState, work rect, bubbleSize, panelW, panelH int32) deskState {
+	def := defaultState(work, bubbleSize, panelW, panelH)
+	if !s.Bubble.valid() {
+		s.Bubble = def.Bubble
+	}
+	if !s.Panel.valid() {
+		s.Panel = def.Panel
+	}
+	if s.Version == 0 {
+		s.Version = currentStateVersion
+	}
+	return s
+}
+
+// loadState reads the JSON file. A missing or corrupt file reports an error and
+// leaves the caller free to use defaults; this function never mutates the file.
+func loadState(path string) (deskState, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return deskState{}, err
+	}
+	var s deskState
+	if err := json.Unmarshal(data, &s); err != nil {
+		return deskState{}, err
+	}
+	return s, nil
+}
+
+// saveState writes the JSON file atomically (temp file + rename) so a crash
+// mid-write cannot leave a truncated state that the next start cannot read.
+func saveState(path string, s deskState) error {
+	if path == "" {
+		return errors.New("ruta de estado vacía")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	s.Version = currentStateVersion
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// clampRect keeps a window fully inside the work area. It is pure so a monitor
+// unplug or a resolution change can be tested without touching Win32.
+func clampRect(r rect, work rect) rect {
+	if work.W <= 0 || work.H <= 0 {
+		return r
+	}
+	if r.W > work.W {
+		r.W = work.W
+	}
+	if r.H > work.H {
+		r.H = work.H
+	}
+	if r.X < work.X {
+		r.X = work.X
+	}
+	if r.Y < work.Y {
+		r.Y = work.Y
+	}
+	if r.X+r.W > work.X+work.W {
+		r.X = work.X + work.W - r.W
+	}
+	if r.Y+r.H > work.Y+work.H {
+		r.Y = work.Y + work.H - r.H
+	}
+	return r
+}
