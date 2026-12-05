@@ -1,0 +1,89 @@
+// Tests for bin/idupi-desk.mjs (G4a).
+//
+// Parsing and header helpers are pure; the direct invocation test runs the CLI
+// itself only for help/usage, so no server, no phone and no command is touched.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import { USAGE, deskTurnHeader, parseDeskArgs } from "../bin/idupi-desk.mjs";
+
+const run = promisify(execFile);
+const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "idupi-desk.mjs");
+
+test("open-terminal takes a project id and an optional agent", () => {
+    assert.deepEqual(
+        parseDeskArgs(["open-terminal", "mi-proyecto"]),
+        { command: "open-terminal", projectId: "mi-proyecto" },
+    );
+    assert.deepEqual(
+        parseDeskArgs(["open-terminal", "mi-proyecto", "--agent", "claude"]),
+        { command: "open-terminal", projectId: "mi-proyecto", agentId: "claude" },
+    );
+    assert.equal(parseDeskArgs(["open-terminal"]).command, "error");
+    assert.equal(parseDeskArgs(["open-terminal", "a", "b"]).command, "error");
+});
+
+test("open keeps the whole path or URL", () => {
+    assert.deepEqual(parseDeskArgs(["open", "https://example.com/x?a=1"]), {
+        command: "open",
+        target: "https://example.com/x?a=1",
+    });
+    assert.deepEqual(parseDeskArgs(["open", "C:\\Mi Proyecto\\README.md"]), {
+        command: "open",
+        target: "C:\\Mi Proyecto\\README.md",
+    });
+    assert.equal(parseDeskArgs(["open"]).command, "error");
+});
+
+test("copy and run join their text arguments", () => {
+    assert.deepEqual(parseDeskArgs(["copy", "hola", "mundo"]), { command: "copy", text: "hola mundo" });
+    assert.deepEqual(parseDeskArgs(["run", "dir", "/s"]), { command: "run", command: "dir /s" });
+    assert.equal(parseDeskArgs(["copy"]).command, "error");
+    assert.equal(parseDeskArgs(["run", "   "]).command, "error");
+});
+
+test("run refuses a command over the cap before calling the server", () => {
+    const parsed = parseDeskArgs(["run", "x".repeat(5000)]);
+    assert.equal(parsed.command, "error");
+    assert.match(parsed.error, /demasiado largo/);
+});
+
+test("help is the default, unknown verbs point at help", () => {
+    assert.deepEqual(parseDeskArgs([]), { command: "help" });
+    assert.deepEqual(parseDeskArgs(["help"]), { command: "help" });
+    assert.deepEqual(parseDeskArgs(["voltear"]), { command: "help", unknown: "voltear" });
+});
+
+test("the live turn id travels only through the env header", () => {
+    assert.deepEqual(deskTurnHeader({}), {});
+    assert.deepEqual(deskTurnHeader({ IDUPI_DESK_TURN_ID: "" }), {});
+    assert.deepEqual(deskTurnHeader({ IDUPI_DESK_TURN_ID: "dst-0123456789ab" }), {
+        "x-idupi-desk-turn": "dst-0123456789ab",
+    });
+});
+
+test("the usage lists every command", () => {
+    for (const command of ["open-terminal", "open", "copy", "run"]) {
+        assert.ok(USAGE.includes(`idupi-desk ${command}`), command);
+    }
+});
+
+test("direct invocation prints usage and exits without a server", async () => {
+    const { stdout } = await run(process.execPath, [CLI, "help"], { windowsHide: true });
+    assert.match(stdout, /idupi-desk/);
+    assert.match(stdout, /open-terminal/);
+
+    await assert.rejects(
+        () => run(process.execPath, [CLI, "open"], { windowsHide: true }),
+        (err) => {
+            assert.equal(err.code, 1);
+            assert.match(String(err.stderr), /Uso: idupi-desk open/);
+            return true;
+        },
+    );
+});
