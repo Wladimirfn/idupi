@@ -774,7 +774,19 @@ works at a glance while driving.
 - [ ] R10f online vehicle data (owner, 2026-12-05): the app or the agent
   fetches model spec sheet, maintenance plan, permiso de circulación value
   and car valuation automatically. Research sources first (official SII
-  tasación fiscal vs unofficial plate lookups); pending owner decision.
+  tasación fiscal vs unofficial plate lookups).
+  - Owner decision (2026-12-05): combine agent web research with the SII
+    tasación; paid plate reports are bought by each user directly.
+  - Findings: the SII consult (www4.sii.cl/vehiculospubui) has a 4-digit
+    captcha, so the owner consults it in a browser and types the values; the
+    app computes the permiso with the official progressive UTM scale (UTM
+    January 2026 $69.751, minimum half UTM). Alerta Vehículo has no API,
+    sells only a yearly subscription by bank transfer and forbids scraping;
+    Autofact sells reports on its web. IDUPI opens the provider and the owner
+    pastes the report for agent extraction. The PC agent (phone-agent) has
+    WebSearch/WebFetch for market value and maintenance plan research.
+  - Branch feat/iducar-r10f-online-data, worker run
+    IDU-20261205125333-work-1-cbvx.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
