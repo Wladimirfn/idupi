@@ -170,6 +170,25 @@ feat/iducar-projection; no push without the owner's request.
   feat/idupi-g1-project-terminal; small scope because of its 100-turn cap).
   Next wave: G2, G3, F1, H1; F2 targets the separate idu-pi repo; G4 waits
   for the owner's clarification.
+- 2026-12-05 E1 (work-1): ef0d92f, b507c3e, e9fbe0a, 7a14c82, 1d6afd2,
+  07bb9fc — parser for 10 Chilean banks/fintechs, local ledger, categories,
+  insights, Finanzas screen, master switch default OFF, content-free logs.
+  Bank package names are best-effort (BCI, Scotiabank, Tenpo, MACH least
+  certain). Merged 32689ab.
+- 2026-12-05 D1+D2 (work-3): c6f2929, 1afaca2 — nudge policy (missing data,
+  learned hourly pattern with 90 min stillness, waking hours, caps), "Hoy"
+  card, food log with PC estimate via askResearchText. Limitation: the
+  one-shot PC path is text-only, so meal photos stay on the phone.
+- 2026-12-05 G1 (work-2): 76f98cf, df34338 — server agent catalog
+  (`GET /api/v1/agents`, redetect), PTY create validates cwd against the
+  project registry and resolves agentId server-side; app picker with
+  per-project/global preference.
+- 2026-12-05 integration check after E1+D+G1 merges: 3266 app tests 0 failures;
+  server 1272 tests, 1271 pass, 1 skipped.
+- 2026-12-05 dispatched: G4a desk server+web (work-1,
+  IDU-20261205182739-work-1-eey0), G4b Go bubble (work-3,
+  IDU-20261205182839-work-3-tsp6), G3 "Continuar en PC" (work-2,
+  IDU-20261205183535-work-2-modw).
 
 ## Next step
 
