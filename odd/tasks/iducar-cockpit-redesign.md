@@ -763,6 +763,14 @@ works at a glance while driving.
   catalog ships the three Chilean Celerio versions (5MT GL, 5MT GLX,
   5AMT GLX) from the owner's pasted sheet. The sheet reaches the agent
   context and the IDUCar Vehículo detail. Branch feat/iducar-r10e-spec-sheet.
+  - Implemented (d86b2ca, c00b45a; merged 7410eaf; 2.40/141 d11c278),
+    device verification pending: `VehicleSpecModels` (sections, keys, sparse
+    sheet), `VehicleSpecCatalog` (Celerio 5MT GL/GLX, 5AMT GLX),
+    `VehicleSpecSheetCard` with catalog/edit/remove dialogs, repository
+    `setSpecSheet`, spec line in `VehicleAgentContextPolicy` (cap 900 chars,
+    alerts trimmed first), read-only rows in the IDUCar Vehículo detail.
+    Saving keeps source CATALOG only when nothing changed.
+  - Checks: 3,009 tests (0 failures, 0 errors), assembleRelease green.
 - [ ] R10f online vehicle data (owner, 2026-12-05): the app or the agent
   fetches model spec sheet, maintenance plan, permiso de circulación value
   and car valuation automatically. Research sources first (official SII
