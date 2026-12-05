@@ -223,6 +223,14 @@ feat/iducar-projection; no push without the owner's request.
   CGO_ENABLED=0 build ok; exe built locally (gitignored). Merged.
 - 2026-12-05 security audit of IDUPI Desk dispatched (audit-3,
   IDU-20261205192112-audit-3-u1eb, read-only).
+- 2026-12-05 F1 (work-1): 3b29d1a, ee2f950, 7d7d874, 6c4978b — phone `media
+  list|pull` (MediaStore, WhatsApp/camera, READ_MEDIA_IMAGES, counts-only logs,
+  read = no approval), server media upload store, python-pptx builder with
+  named templates (built-in "idupi", owner templates in
+  idupi-server/data/presentation-templates/), `idupi-desk present`, delivery
+  through Entregas. python-pptx 1.0.2 installed for the PC user. Merged;
+  server 1378 tests, 1377 pass, 1 skipped.
+  Follow-up idea: D2 meal photos could reuse the media upload path.
 
 ## Next step
 
