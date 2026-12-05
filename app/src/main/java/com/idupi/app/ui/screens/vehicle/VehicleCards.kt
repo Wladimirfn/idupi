@@ -23,19 +23,16 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,12 +42,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.idupi.app.data.vehicle.IduCarConfig
+import com.idupi.app.data.vehicle.DriveTripSummary
+import com.idupi.app.data.vehicle.IduCarHomeChip
 import com.idupi.app.data.vehicle.MaintenanceRecord
 import com.idupi.app.data.vehicle.MaintenanceReminder
 import com.idupi.app.data.vehicle.MaintenanceStatus
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
 import com.idupi.app.data.vehicle.VehicleProfile
+import com.idupi.app.ui.iducar.IduCarCarDataPolicy
 import com.idupi.app.ui.theme.AccentPurple
 import com.idupi.app.ui.theme.AppShapes
 import com.idupi.app.ui.theme.AppSpacing
@@ -62,12 +61,22 @@ import com.idupi.app.ui.theme.StatusError
 import com.idupi.app.ui.theme.StatusWorking
 import com.idupi.app.ui.theme.TextPrimary
 import com.idupi.app.ui.theme.TextSecondary
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
+/**
+ * R10b: the car summary card. It replaces the old IDUCar hero and shows the
+ * data the owner asked for first: vehicle name, the auto-summed odometer, the
+ * last drive and the next service. The old launch stays as a secondary text
+ * button; maintenance alerts and settings live in their own groups below.
+ */
 @Composable
-internal fun IduCarHeroCard(
+internal fun CarSummaryCard(
     vehicle: VehicleProfile?,
     reminders: List<MaintenanceReminder>,
-    config: IduCarConfig,
+    nextService: IduCarHomeChip?,
+    lastTrip: DriveTripSummary?,
     onLaunch: () -> Unit,
 ) {
     val worstStatus = reminders.maxOfOrNull { it.status } ?: MaintenanceStatus.OK
@@ -80,6 +89,14 @@ internal fun IduCarHeroCard(
         MaintenanceStatus.OK -> if (vehicle == null) "Listo para configurar" else "Mantenciones al día"
         MaintenanceStatus.DUE_SOON -> "${reminders.size} mantención próxima"
         MaintenanceStatus.OVERDUE -> "${reminders.count { it.status == MaintenanceStatus.OVERDUE }} mantención vencida"
+    }
+    val last = lastTrip?.takeIf { it.vehicleId == vehicle?.id }
+    val lastDistance = last?.let { IduCarCarDataPolicy.distanceText(it.distanceKm * 1_000.0) }
+    val lastDetail = last?.let {
+        listOfNotNull(
+            IduCarCarDataPolicy.durationText(it.durationMillis),
+            formatLastTripEnd(it.endedAtMillis),
+        ).joinToString(" · ")
     }
 
     Card(
@@ -131,12 +148,8 @@ internal fun IduCarHeroCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = if (vehicle != null && vehicle.odometerKm > 0) {
-                                "${VehicleMaintenancePolicy.formatKm(vehicle.odometerKm)} km · " +
-                                    "${config.quickApps.size} apps rápidas"
-                            } else {
-                                "Cabina horizontal con voz IDUPI, alertas y accesos rápidos"
-                            },
+                            text = vehicle?.subtitle?.takeIf { it.isNotBlank() }
+                                ?: "Cabina horizontal con voz IDUPI, alertas y accesos rápidos",
                             style = AppTypography.bodySmall,
                             color = TextSecondary,
                         )
@@ -160,25 +173,97 @@ internal fun IduCarHeroCard(
                     Text(text = statusLabel, style = AppTypography.labelSmall, color = statusColor)
                 }
 
-                Button(
-                    onClick = onLaunch,
-                    shape = AppShapes.button,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryIndigo,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
                 ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
+                    SummaryMetric(
+                        modifier = Modifier.weight(1f),
+                        label = "Odómetro",
+                        value = vehicle?.let {
+                            "${VehicleMaintenancePolicy.formatKm(it.odometerKm)} km"
+                        } ?: "—",
+                        detail = "Suma automática",
+                    )
+                    SummaryMetric(
+                        modifier = Modifier.weight(1f),
+                        label = "Último viaje",
+                        value = lastDistance ?: "—",
+                        detail = lastDetail?.takeIf { it.isNotBlank() } ?: "Sin viajes registrados",
+                    )
+                    SummaryMetric(
+                        modifier = Modifier.weight(1f),
+                        label = "Próximo servicio",
+                        value = nextService?.value ?: "Sin programar",
+                        detail = nextService?.label,
+                    )
+                }
+
+                TextButton(
+                    onClick = onLaunch,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                ) {
+                    Icon(
+                        Icons.Default.DirectionsCar,
+                        contentDescription = null,
+                        tint = PrimaryIndigo,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        "Abrir IDUCar (Modo manejo)",
-                        style = AppTypography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                        "Abrir IDUCar en el teléfono",
+                        style = AppTypography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                        color = PrimaryIndigo,
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SummaryMetric(
+    label: String,
+    value: String,
+    detail: String?,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = label,
+            style = AppTypography.labelSmall,
+            color = TextSecondary,
+            maxLines = 1,
+        )
+        Text(
+            text = value,
+            style = AppTypography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!detail.isNullOrBlank()) {
+            Text(
+                text = detail,
+                style = AppTypography.bodySmall,
+                color = TextSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private fun formatLastTripEnd(endedAtMillis: Long): String = if (endedAtMillis <= 0L) {
+    ""
+} else {
+    runCatching {
+        SimpleDateFormat("d MMM HH:mm", Locale.forLanguageTag("es-CL"))
+            .format(Date(endedAtMillis))
+    }.getOrDefault("")
 }
 
 @Composable

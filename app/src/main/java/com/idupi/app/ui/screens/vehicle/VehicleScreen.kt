@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.idupi.app.data.vehicle.IduCarBridgeRole
+import com.idupi.app.data.vehicle.IduCarHomeStatus
 import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.IduCarGlbProblem
 import com.idupi.app.data.vehicle.IduCarModelImportResult
@@ -156,6 +157,12 @@ fun VehicleScreen(
             VehicleMaintenancePolicy.computeReminders(it, activeRecords, todayIso)
         }.orEmpty()
     }
+    val nextService = remember(activeVehicle, activeRecords, todayIso) {
+        activeVehicle?.let {
+            IduCarHomeStatus.nextServiceChip(it, activeRecords, todayIso)
+        }
+    }
+    val lastTrip = state.lastTrip?.takeIf { it.vehicleId == activeVehicle?.id }
 
     var showVehicleDialog by remember { mutableStateOf(false) }
     var editingVehicle by remember { mutableStateOf<VehicleProfile?>(null) }
@@ -311,11 +318,12 @@ fun VehicleScreen(
             contentPadding = PaddingValues(AppSpacing.md),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.md),
         ) {
-            item(key = "iducar-hero") {
-                IduCarHeroCard(
+            item(key = "car-summary") {
+                CarSummaryCard(
                     vehicle = activeVehicle,
                     reminders = reminders,
-                    config = state.iduCarConfig,
+                    nextService = nextService,
+                    lastTrip = lastTrip,
                     onLaunch = { launchIduCar(learnSteeringKey = false) },
                 )
             }
@@ -416,6 +424,22 @@ fun VehicleScreen(
                     MaintenanceRecordCard(
                         record = record,
                         onDelete = { viewModel.deleteMaintenanceRecord(record.id) },
+                    )
+                }
+            }
+
+            item(key = "iducar-settings-header") {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                    Text(
+                        "Ajustes de IDUCar",
+                        style = AppTypography.titleMedium,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        "Pantalla, voz, navegación, cuenta web y puente con el auto. " +
+                            "Cada grupo se abre solo cuando lo necesitas.",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
                     )
                 }
             }

@@ -660,6 +660,21 @@ internal fun IduCarCockpitScreen(
                                     obdEnabled = garage.iduCarConfig.obdEnabled,
                                     obdState = obdState,
                                     onBack = { onSelectTab(CockpitTab.COCKPIT) },
+                                    extraSections = if (vehicle != null) {
+                                        {
+                                            IduCarVehicleDataSection(
+                                                palette = palette,
+                                                compact = compactHeight || compactWidth,
+                                                vehicle = vehicle,
+                                                records = garage.recordsFor(vehicle.id),
+                                                lastTrip = garage.lastTrip,
+                                                todayIso = todayIso,
+                                                trip = trip,
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
                                 )
 
                                 CockpitTab.HOME -> CarHomeControlPanel(

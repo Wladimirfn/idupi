@@ -108,121 +108,123 @@ internal fun VehicleBridgeCard(
             verticalArrangement = Arrangement.spacedBy(AppSpacing.md),
         ) {
             Text(
-                "Launcher del auto y Puente local",
+                "IDUCar en el auto",
                 style = AppTypography.titleMedium,
                 color = TextPrimary,
             )
 
-            // Section 1: Optional Car Launcher Mode
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Modo Launcher del auto (AI Box / Radio Android)",
-                            style = AppTypography.bodyLarge,
-                            color = TextPrimary,
-                        )
-                        Text(
-                            "Actívalo solo en una AI Box o pantalla Android del auto. Conserva todas tus apps de fábrica y YouTube/Waze desde IDUCar.",
-                            style = AppTypography.bodySmall,
-                            color = TextSecondary,
-                        )
-                    }
-                    Switch(
-                        checked = launcherEnabled,
-                        onCheckedChange = onToggleLauncherMode,
-                    )
-                }
-                if (launcherEnabled) {
-                    OutlinedButton(onClick = onOpenHomeSettings, shape = AppShapes.button) {
-                        Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Elegir IDUCar como pantalla de inicio", style = AppTypography.bodySmall)
-                    }
-                }
-            }
-
-            HorizontalDivider(color = SlateBorder)
-
-            // Section 2: Local Bridge Role Selector
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
-                Text(
-                    "Puente local Teléfono ↔ Pantalla del auto",
-                    style = AppTypography.bodyLarge,
-                    color = TextPrimary,
-                )
-                Text(
-                    "Enlaza tu teléfono con una AI Box por Hotspot o Wi-Fi local (sin nube, con emparejamiento HMAC de un solo uso).",
-                    style = AppTypography.bodySmall,
-                    color = TextSecondary,
-                )
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    IduCarBridgeRole.entries.forEach { role ->
-                        val selected = config.bridgeRole == role
-                        Box(
-                            modifier = Modifier
-                                .clip(AppShapes.pill)
-                                .background(
-                                    if (selected) PrimaryIndigo else PrimaryIndigo.copy(alpha = 0.08f)
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (selected) PrimaryIndigo else SlateBorder,
-                                    shape = AppShapes.pill,
-                                )
-                                .clickable { onSelectRole(role) }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                        ) {
+            CollapsibleSettingSection(title = "Puente y launcher") {
+                // Section 1: Optional Car Launcher Mode
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = role.label,
-                                style = AppTypography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else TextPrimary,
+                                "Modo Launcher del auto (AI Box / Radio Android)",
+                                style = AppTypography.bodyLarge,
+                                color = TextPrimary,
                             )
+                            Text(
+                                "Actívalo solo en una AI Box o pantalla Android del auto. Conserva todas tus apps de fábrica y YouTube/Waze desde IDUCar.",
+                                style = AppTypography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = launcherEnabled,
+                            onCheckedChange = onToggleLauncherMode,
+                        )
+                    }
+                    if (launcherEnabled) {
+                        OutlinedButton(onClick = onOpenHomeSettings, shape = AppShapes.button) {
+                            Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Elegir IDUCar como pantalla de inicio", style = AppTypography.bodySmall)
                         }
                     }
                 }
 
-                when (config.bridgeRole) {
-                    IduCarBridgeRole.STANDALONE -> {
-                        Text(
-                            "Modo autónomo: IDUCar usa solo las notificaciones y la IA de este dispositivo.",
-                            style = AppTypography.bodySmall,
-                            color = TextSecondary,
-                        )
+                HorizontalDivider(color = SlateBorder)
+
+                // Section 2: Local Bridge Role Selector
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                    Text(
+                        "Puente local Teléfono ↔ Pantalla del auto",
+                        style = AppTypography.bodyLarge,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        "Enlaza tu teléfono con una AI Box por Hotspot o Wi-Fi local (sin nube, con emparejamiento HMAC de un solo uso).",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        IduCarBridgeRole.entries.forEach { role ->
+                            val selected = config.bridgeRole == role
+                            Box(
+                                modifier = Modifier
+                                    .clip(AppShapes.pill)
+                                    .background(
+                                        if (selected) PrimaryIndigo else PrimaryIndigo.copy(alpha = 0.08f)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (selected) PrimaryIndigo else SlateBorder,
+                                        shape = AppShapes.pill,
+                                    )
+                                    .clickable { onSelectRole(role) }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    text = role.label,
+                                    style = AppTypography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else TextPrimary,
+                                )
+                            }
+                        }
                     }
 
-                    IduCarBridgeRole.PHONE_HOST -> {
-                        PhoneHostSection(
-                            config = config,
-                            serverStatus = serverStatus,
-                            onStartBridge = onStartHostBridge,
-                            onStopBridge = onStopHostBridge,
-                            onRotatePin = onRotatePin,
-                            onRefreshIps = onRefreshIps,
-                        )
-                    }
+                    when (config.bridgeRole) {
+                        IduCarBridgeRole.STANDALONE -> {
+                            Text(
+                                "Modo autónomo: IDUCar usa solo las notificaciones y la IA de este dispositivo.",
+                                style = AppTypography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        }
 
-                    IduCarBridgeRole.CAR_CLIENT -> {
-                        CarClientSection(
-                            hostIp = hostIpInput,
-                            pin = pinInput,
-                            isPaired = IduCarBridgeProtocol.isValidSessionToken(config.bridgeToken),
-                            feedback = bridgeFeedback,
-                            busy = bridgeBusy,
-                            onHostIpChange = { hostIpInput = it },
-                            onPinChange = { pinInput = it.filter { c -> c in '0'..'9' }.take(6) },
-                            onDiscoverPhone = onDiscoverPhone,
-                            onPairAndTest = { onPairAndTestClient(hostIpInput, pinInput) },
-                            onTestPaired = onTestPairedClient,
-                        )
+                        IduCarBridgeRole.PHONE_HOST -> {
+                            PhoneHostSection(
+                                config = config,
+                                serverStatus = serverStatus,
+                                onStartBridge = onStartHostBridge,
+                                onStopBridge = onStopHostBridge,
+                                onRotatePin = onRotatePin,
+                                onRefreshIps = onRefreshIps,
+                            )
+                        }
+
+                        IduCarBridgeRole.CAR_CLIENT -> {
+                            CarClientSection(
+                                hostIp = hostIpInput,
+                                pin = pinInput,
+                                isPaired = IduCarBridgeProtocol.isValidSessionToken(config.bridgeToken),
+                                feedback = bridgeFeedback,
+                                busy = bridgeBusy,
+                                onHostIpChange = { hostIpInput = it },
+                                onPinChange = { pinInput = it.filter { c -> c in '0'..'9' }.take(6) },
+                                onDiscoverPhone = onDiscoverPhone,
+                                onPairAndTest = { onPairAndTestClient(hostIpInput, pinInput) },
+                                onTestPaired = onTestPairedClient,
+                            )
+                        }
                     }
                 }
             }

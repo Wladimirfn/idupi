@@ -655,12 +655,56 @@ works at a glance while driving.
   bigger, more legible text in the car data pile; tapping the pile opens
   the vehicle data view; the focus-mode translucent chip keeps the car data
   rows instead of dropping them.
+  - Implemented on feat/iducar-r10ab-car-data (worktree r10ab-car-data),
+    device verification pending:
+    - `IduCarCarDataPolicy.style` (pure, tested): the wide 800x400 pile keeps
+      all three rows at 11/12 sp (was 9/9); the compact 533x320 pile drops
+      the lowest-priority row (Próx. servicio) and uses 10/11 sp (was 7/8);
+      the focus chip uses 9/10 sp and keeps the odometer and the trip (was
+      speed plus odometer only). The big speed stays 38/32 sp.
+    - Tapping the pile (and the focus chip) opens CockpitTab.DETAIL. The
+      detail tab now ends with a read-only "Vehículo" section: odometer,
+      this drive, last trip (km, duration, end time), next service and open
+      maintenance alerts, in the cockpit's card style.
+    - Focus chip: IduCarMapFocusPolicy `SPEED_HEIGHT_DP` 52 -> 60 and widths
+      200/156 dp so two rows fit without clipping; the R9f tap toggle,
+      follow/recenter and route layers are untouched.
+    - Checks: 2,979 tests (333 suites, 0 failures, 0 errors, 0 skipped),
+      assembleRelease green. Device verification pending (DHU 800x400 and
+      phone 533x320).
 - [ ] R10b odometer auto-sum and a tidy IDUPI "Vehículo" section: each
   drive's trip km is added to the active vehicle's odometer when the drive
   ends (persisted, owner can still correct it); the IDUCar hero card becomes
   a car summary (odometer, last trip, next service) with "Abrir IDUCar en el
   teléfono" as a secondary action; the screen is regrouped (summary,
   maintenance, then IDUCar settings in collapsible groups).
+  - Implemented on feat/iducar-r10ab-car-data (worktree r10ab-car-data),
+    device verification pending:
+    - `IduCarOdometerPolicy` (pure, 11 tests): adds whole kilometres per
+      checkpoint; the session keeps its last cumulative km, so a repeated
+      call never counts twice and the sub-kilometre remainder carries across
+      drives. Trips < 0.1 km are ignored. Settle records the trip summary
+      (km, duration, end time) and is idempotent by session id. A manually
+      edited odometer is preserved (the commit adds to the current value).
+    - `VehicleGarageState` gains `driveSession`, `odometerRemainderKm` and
+      `lastTrip` (old files decode with defaults).
+      `VehicleGarageRepository.checkpointDriveTrip` writes only when a
+      kilometre is crossed; `settleDriveTripInBackground` runs on the
+      repository's own IO scope because the projection releases the host
+      right after `onDestroy`.
+    - `IduCarCockpitHost` credits only the projected surface (the phone
+      cockpit can never count the same drive twice), checkpoints from GPS
+      fixes and settles in `endProjectionSession` (projection `onDestroy`).
+    - Vehículo: `CarSummaryCard` replaces `IduCarHeroCard` (name, auto-summed
+      odometer, last trip, next service, status pill and the secondary
+      "Abrir IDUCar en el teléfono" launch). Garage management, maintenance
+      alerts and records keep their place. `IduCarConfigCard` is five
+      collapsible groups (Pantalla y modelo 3D, Voz y controles, Navegación y
+      Google Places, Cuenta web, Sensores y adaptador OBD2) and
+      `VehicleBridgeCard` is "Puente y launcher"; all start collapsed and
+      keep every existing control.
+    - Checks: 2,979 tests (333 suites, 0 failures, 0 errors, 0 skipped),
+      assembleRelease green. Device verification pending.
 - [ ] R10c vehicle context for the agent: a compact, content-safe vehicle
   summary (model, odometer, last trip, next service, open maintenance
   alerts) reaches the phone and PC agent prompts so the agent can answer
@@ -926,4 +970,17 @@ Review the R4 design worker result on the DHU (day and night, wide and compact),
     elapsedMs=<n>`, and the decision line now carries `via=<ai|fallback>`.
     No words, destinations or model replies are logged or cached.
   - Checks: 2,907 tests (327 suites, 0 failures, 0 errors, 0 skipped),
+    assembleRelease green.
+- 2026-12-05: R10a and R10b implemented on feat/iducar-r10ab-car-data
+  (worktree r10ab-car-data), pending DHU/phone check.
+  - R10a: readable car-data pile (11/12 sp wide, 10/11 sp compact with the
+    service row dropped, 9/10 sp focus chip), the pile and the chip open the
+    detail tab, and the detail tab gained the read-only "Vehículo" section.
+  - R10b: pure odometer policy with whole-km checkpoints, per-session
+    idempotency and a carried remainder; settle on projection onDestroy
+    through the garage repository; last trip persisted and shown in the
+    cockpit and the Vehículo summary. Vehículo is regrouped into the summary
+    card, maintenance, and six collapsed settings groups (five in the config
+    card plus the bridge card).
+  - Checks: 2,979 tests (333 suites, 0 failures, 0 errors, 0 skipped),
     assembleRelease green.

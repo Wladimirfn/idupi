@@ -116,6 +116,44 @@ class VehicleGarageRepository(context: Context) {
         current.copy(vehicles = list) to Unit
     }
 
+    /**
+     * R10b: credits whole kilometres of the running drive to the active
+     * vehicle. Called from GPS fixes; it writes only when a kilometre is
+     * crossed, and a repeated call for the same distance adds nothing.
+     */
+    suspend fun checkpointDriveTrip(
+        vehicleId: String,
+        sessionId: String,
+        cumulativeKm: Double,
+    ) = mutate { current ->
+        IduCarOdometerPolicy.checkpoint(current, vehicleId, sessionId, cumulativeKm) to Unit
+    }
+
+    /**
+     * R10b: ends the drive session and records its summary. The projection
+     * lifecycle calls this from `onDestroy`, where the host scope is already
+     * going away, so the write runs on this repository's own IO scope.
+     */
+    fun settleDriveTripInBackground(
+        vehicleId: String,
+        sessionId: String,
+        cumulativeKm: Double,
+        durationMillis: Long,
+    ) {
+        ioScope.launch {
+            mutate { current ->
+                IduCarOdometerPolicy.settle(
+                    state = current,
+                    vehicleId = vehicleId,
+                    sessionId = sessionId,
+                    cumulativeKm = cumulativeKm,
+                    durationMillis = durationMillis,
+                    endedAtMillis = System.currentTimeMillis(),
+                ) to Unit
+            }
+        }
+    }
+
     suspend fun selectActiveVehicle(vehicleId: String) = mutate { current ->
         if (current.vehicles.none { it.id == vehicleId }) return@mutate current to Unit
         current.copy(activeVehicleId = vehicleId) to Unit

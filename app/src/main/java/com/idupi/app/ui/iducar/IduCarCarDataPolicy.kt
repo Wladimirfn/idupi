@@ -38,12 +38,70 @@ internal data class IduCarCarData(
  * data the app already has: the vehicle odometer, the R9g trip accumulator and
  * the existing maintenance policy. A missing value omits its row instead of
  * showing a placeholder.
+ *
+ * R10a: the pile is read while driving, so [style] holds the type sizes and how
+ * many rows fit at each screen size. The wide cockpit keeps all three rows; the
+ * compact one drops the lowest-priority row (next service) instead of shrinking
+ * the text back to the old unreadable sizes. The focus chip keeps the odometer
+ * and the trip.
  */
 internal object IduCarCarDataPolicy {
 
     const val LABEL_ODOMETER = "Odómetro"
     const val LABEL_TRIP = "Viaje"
     const val LABEL_SERVICE = "Próx. servicio"
+
+    /**
+     * One layout choice for the pile. Sizes are in sp because they feed Compose
+     * `Text` directly; the pure tests pin the readability floor.
+     */
+    data class IduCarCarDataStyle(
+        val labelSp: Float,
+        val valueSp: Float,
+        val speedSp: Float,
+        val unitSp: Float,
+        val rowSpacingDp: Int,
+        val horizontalPaddingDp: Int,
+        val maxRows: Int,
+    )
+
+    /**
+     * R10a sizes. The old pile used 7/8 sp on the compact screen and 9/9 sp on
+     * the wide one; these are visibly larger and still fit the 64 dp pile.
+     */
+    fun style(compact: Boolean, focus: Boolean = false): IduCarCarDataStyle = when {
+        focus -> IduCarCarDataStyle(
+            labelSp = 9f,
+            valueSp = 10f,
+            speedSp = 24f,
+            unitSp = 8f,
+            rowSpacingDp = 1,
+            horizontalPaddingDp = 8,
+            maxRows = 2,
+        )
+        compact -> IduCarCarDataStyle(
+            labelSp = 10f,
+            valueSp = 11f,
+            speedSp = 32f,
+            unitSp = 9f,
+            rowSpacingDp = 1,
+            horizontalPaddingDp = 6,
+            maxRows = 2,
+        )
+        else -> IduCarCarDataStyle(
+            labelSp = 11f,
+            valueSp = 12f,
+            speedSp = 38f,
+            unitSp = 9f,
+            rowSpacingDp = 2,
+            horizontalPaddingDp = 10,
+            maxRows = 3,
+        )
+    }
+
+    /** Rows arrive in priority order (odometer, trip, service). */
+    fun visibleRows(rows: List<IduCarCarDataRow>, maxRows: Int): List<IduCarCarDataRow> =
+        rows.take(maxRows.coerceAtLeast(0))
 
     fun build(
         odometerKm: Int?,

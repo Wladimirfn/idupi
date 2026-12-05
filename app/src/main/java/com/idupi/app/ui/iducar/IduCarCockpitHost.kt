@@ -183,6 +183,10 @@ internal class IduCarCockpitHost(
     // that feed the map and the speed signal.
     private val _driveTrip = MutableStateFlow(IduCarTripPolicy.start(SystemClock.elapsedRealtime()))
     val driveTrip: StateFlow<IduCarTripState> = _driveTrip
+    // R10b: the drive session that credits whole kilometres to the active
+    // vehicle. The id makes the final settle idempotent (endProjectionSession
+    // can race release()).
+    private val driveSessionId = "drive-" + UUID.randomUUID().toString().take(8)
     private var drivingSignals = IduCarDrivingSignals()
 
     // Additive signal layer (A1). DrivingStatePolicy still reads the same
@@ -413,7 +417,23 @@ internal class IduCarCockpitHost(
             point = IduCarMiniMapPoint(latitude, longitude),
             nowElapsedMs = SystemClock.elapsedRealtime(),
         )
+        commitDriveCheckpoint()
         IduCarRouteSession.onLocation(latitude, longitude)
+    }
+
+    /**
+     * R10b: credits the whole kilometres crossed so far to the active vehicle.
+     * Only the projected cockpit owns the odometer, so the phone surface can
+     * never commit the same drive; the repository decides and writes only when
+     * a kilometre is crossed.
+     */
+    private fun commitDriveCheckpoint() {
+        if (!_projectedCarDisplay.value) return
+        val vehicleId = garageRepo.state.value.activeVehicle?.id ?: return
+        val cumulativeKm = _driveTrip.value.distanceMeters / 1_000.0
+        scope.launch {
+            garageRepo.checkpointDriveTrip(vehicleId, driveSessionId, cumulativeKm)
+        }
     }
 
     private fun recomputeDrivingState() {
@@ -496,6 +516,25 @@ internal class IduCarCockpitHost(
         _currentTripId.value = null
         _activeConsent.value = null
         recomputeVideoAccess()
+        commitDriveSessionEnd()
+    }
+
+    /**
+     * R10b: adds the last whole kilometre to the active vehicle's odometer and
+     * records the drive summary. Runs on the repository's own IO scope because
+     * the projection activity releases this host right after calling here.
+     */
+    private fun commitDriveSessionEnd() {
+        if (!_projectedCarDisplay.value) return
+        val vehicleId = garageRepo.state.value.activeVehicle?.id ?: return
+        val trip = _driveTrip.value
+        val durationMillis = IduCarTripPolicy.durationMillis(trip, SystemClock.elapsedRealtime()) ?: 0L
+        garageRepo.settleDriveTripInBackground(
+            vehicleId = vehicleId,
+            sessionId = driveSessionId,
+            cumulativeKm = trip.distanceMeters / 1_000.0,
+            durationMillis = durationMillis,
+        )
     }
 
     // --- Web apps and media (T4c P2/P3) --------------------------------------

@@ -33,12 +33,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.idupi.app.data.vehicle.DriveTripSummary
+import com.idupi.app.data.vehicle.IduCarHomeStatus
 import com.idupi.app.data.vehicle.IduCarSignal
 import com.idupi.app.data.vehicle.IduCarSignalBus
 import com.idupi.app.data.vehicle.IduCarSignalReading
 import com.idupi.app.data.vehicle.IduCarSignalSource
+import com.idupi.app.data.vehicle.MaintenanceRecord
+import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
+import com.idupi.app.data.vehicle.VehicleProfile
 import com.idupi.app.data.vehicle.obd.ObdErrorKind
 import com.idupi.app.data.vehicle.obd.ObdState
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -151,6 +158,115 @@ internal fun IduCarAutoDetailPanel(
         extraSections?.invoke()
     }
 }
+
+/**
+ * R10a: read-only vehicle data shown by the cockpit detail tab, opened by
+ * tapping the speed / car-data pile. It reuses the same odometer, trip,
+ * maintenance and next-service data the pile shows, plus the last drive
+ * committed by R10b's odometer policy.
+ */
+@Composable
+internal fun IduCarVehicleDataSection(
+    palette: CockpitPalette,
+    compact: Boolean,
+    vehicle: VehicleProfile,
+    records: List<MaintenanceRecord>,
+    lastTrip: DriveTripSummary?,
+    todayIso: String,
+    trip: IduCarTripState,
+) {
+    val nextService = remember(vehicle, records, todayIso) {
+        IduCarHomeStatus.nextServiceChip(vehicle, records, todayIso)
+    }
+    val reminders = remember(vehicle, records, todayIso) {
+        VehicleMaintenancePolicy.computeReminders(vehicle, records, todayIso)
+    }
+    val tripDuration = trip.startElapsedMs?.let { start ->
+        (android.os.SystemClock.elapsedRealtime() - start).coerceAtLeast(0L)
+    }
+    val currentTrip = listOfNotNull(
+        IduCarCarDataPolicy.distanceText(trip.distanceMeters.takeIf { trip.startElapsedMs != null }),
+        IduCarCarDataPolicy.durationText(tripDuration),
+    ).joinToString(" · ").ifBlank { "—" }
+    val last = lastTrip?.takeIf { it.vehicleId == vehicle.id }
+    val lastTripText = last?.let {
+        listOfNotNull(
+            IduCarCarDataPolicy.distanceText(it.distanceKm * 1_000.0),
+            IduCarCarDataPolicy.durationText(it.durationMillis),
+            formatTripEnd(it.endedAtMillis),
+        ).joinToString(" · ")
+    } ?: "Sin viajes registrados"
+    val serviceText = nextService?.let { "${it.label} · ${it.value}" } ?: "Sin programar"
+    val alertsText = if (reminders.isEmpty()) {
+        "Sin alertas abiertas"
+    } else {
+        val detail = reminders.take(3).joinToString("; ") { "${it.record.title} (${it.reason})" }
+        "${reminders.size} abiertas: $detail"
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "Vehículo",
+            color = palette.textPrimary,
+            fontSize = if (compact) 13.sp else 14.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(IduCarTokens.chipRadius))
+                .background(palette.surface)
+                .border(1.dp, palette.border, RoundedCornerShape(IduCarTokens.chipRadius))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            VehicleDataRow(
+                label = "Odómetro",
+                value = "${VehicleMaintenancePolicy.formatKm(vehicle.odometerKm)} km",
+                palette = palette,
+            )
+            VehicleDataRow(label = "Viaje actual", value = currentTrip, palette = palette)
+            VehicleDataRow(label = "Último viaje", value = lastTripText, palette = palette)
+            VehicleDataRow(label = "Próximo servicio", value = serviceText, palette = palette)
+            VehicleDataRow(label = "Mantenciones", value = alertsText, palette = palette)
+        }
+    }
+}
+
+@Composable
+private fun VehicleDataRow(
+    label: String,
+    value: String,
+    palette: CockpitPalette,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = label,
+            color = palette.textSecondary,
+            fontSize = 11.sp,
+            modifier = Modifier.weight(0.9f),
+        )
+        Text(
+            text = value,
+            color = palette.textPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1.6f),
+        )
+    }
+}
+
+private fun formatTripEnd(endedAtMillis: Long): String = runCatching {
+    SimpleDateFormat("d MMM HH:mm", Locale.forLanguageTag("es-CL"))
+        .format(Date(endedAtMillis))
+}.getOrDefault("")
 
 @Composable
 private fun DetailGaugeCard(

@@ -50,9 +50,14 @@ internal object IduCarMapFocusPolicy {
     /** Below this home width the projected layout uses the compact sizes. */
     const val COMPACT_HOME_WIDTH_DP = 600
 
-    const val WIDE_SPEED_WIDTH_DP = 180
-    const val COMPACT_SPEED_WIDTH_DP = 136
-    const val SPEED_HEIGHT_DP = 52
+    const val WIDE_SPEED_WIDTH_DP = 200
+    const val COMPACT_SPEED_WIDTH_DP = 156
+
+    /**
+     * R10a: 60 dp (still below the resting pile) fits the speed plus the two
+     * car-data rows without clipping.
+     */
+    const val SPEED_HEIGHT_DP = 60
 
     fun layout(homeWidthDp: Int, homeHeightDp: Int): IduCarMapFocusLayout {
         val compact = homeWidthDp < COMPACT_HOME_WIDTH_DP
