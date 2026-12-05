@@ -466,21 +466,25 @@ func (a *app) postBubbleRedraw() {
 }
 
 // drawBubble must run on the thread that created the bubble window. It copies
-// the newest frame out of the animator before premultiplying it, so a second
-// redraw of the same frame can never premultiply it twice.
+// the newest frame out of the animator under its lock and uploads outside it,
+// so a slow upload never blocks the next raster.
 func (a *app) drawBubble() {
 	sprite := a.sprite.Load()
 	if sprite == nil || a.bubbleHWND == 0 {
 		return
 	}
-	sprite.withReadyFrame(func(frame []byte) {
-		if cap(a.uploadBuf) < len(frame) {
-			a.uploadBuf = make([]byte, len(frame))
+	var frame []byte
+	sprite.withReadyFrame(func(f []byte) {
+		if cap(a.uploadBuf) < len(f) {
+			a.uploadBuf = make([]byte, len(f))
 		}
-		a.uploadBuf = a.uploadBuf[:len(frame)]
-		copy(a.uploadBuf, frame)
-		a.uploadBubble(a.uploadBuf)
+		a.uploadBuf = a.uploadBuf[:len(f)]
+		copy(a.uploadBuf, f)
+		frame = a.uploadBuf
 	})
+	if frame != nil {
+		a.uploadBubble(frame)
+	}
 }
 
 // startBubbleAnimator (re)builds the frame driver for the current DPI size.
