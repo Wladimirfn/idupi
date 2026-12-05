@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.idupi.app.data.vehicle.IduCarCarHealth
 import com.idupi.app.data.vehicle.IduCarConfig
 import com.idupi.app.data.vehicle.IduCarPaint
+import com.idupi.app.data.vehicle.IduCarPaletteChoice
 import com.idupi.app.data.vehicle.VehicleMaintenancePolicy
 import com.idupi.app.data.vehicle.obd.ObdBondedDevice
 import com.idupi.app.data.vehicle.obd.ObdErrorKind
@@ -57,9 +58,11 @@ import com.idupi.app.ui.theme.PrimaryIndigo
 import com.idupi.app.ui.theme.SlateBorder
 import com.idupi.app.ui.theme.SlateCard
 import com.idupi.app.ui.iducar.cockpitPalette
+import com.idupi.app.ui.iducar.IduCarPalettePolicy
 import com.idupi.app.ui.iducar.model.IduCarModelView
 import com.idupi.app.ui.theme.TextPrimary
 import com.idupi.app.ui.theme.TextSecondary
+import com.idupi.app.ui.theme.ThemePalettes
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -99,6 +102,8 @@ internal fun IduCarConfigCard(
     onCarModelCreditChange: (String, String) -> Unit,
     carPaint: IduCarPaint = IduCarPaint.SILVER,
     onCarPaintChange: (IduCarPaint) -> Unit = {},
+    paletteChoice: IduCarPaletteChoice = IduCarPaletteChoice.FOLLOW_IDUPI,
+    onPaletteChoiceChange: (IduCarPaletteChoice) -> Unit = {},
     placesKeyConfigured: Boolean = false,
     onSavePlacesKey: (String) -> Unit = {},
     onClearPlacesKey: () -> Unit = {},
@@ -161,6 +166,38 @@ internal fun IduCarConfigCard(
                                     Text(app.label, style = AppTypography.labelSmall, color = PrimaryIndigo)
                                 }
                             }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = SlateBorder)
+
+                // A3: the cockpit's colours follow IDUPI or a palette picked here.
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                    Text(
+                        "Colores de IDUCar",
+                        style = AppTypography.bodyLarge,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        if (paletteChoice == IduCarPaletteChoice.FOLLOW_IDUPI) {
+                            "El auto usa los mismos colores que IDUPI y cambia contigo."
+                        } else {
+                            "El auto usa ${paletteChoice.label} solo en su pantalla."
+                        },
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        IduCarPaletteChoice.entries.forEach { choice ->
+                            PaletteChoiceChip(
+                                choice = choice,
+                                selected = choice == paletteChoice,
+                                onClick = { onPaletteChoiceChange(choice) },
+                            )
                         }
                     }
                 }
@@ -589,6 +626,41 @@ private fun obdStateText(state: ObdState): String = when (state) {
             "El adaptador responde, pero el auto no. Enciende el contacto."
         ObdErrorKind.CONNECTION_LOST ->
             "Se perdió la conexión. Se reintentará solo."
+    }
+}
+
+/** A3: one palette choice pill with its accent dot; "Igual que IDUPI" first. */
+@Composable
+private fun PaletteChoiceChip(
+    choice: IduCarPaletteChoice,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val preset = IduCarPalettePolicy.presetFor(choice)
+    val dot = preset
+        ?.let { target -> ThemePalettes.presets.first { it.preset == target }.accent }
+        ?: PrimaryIndigo
+    Row(
+        modifier = Modifier
+            .clip(AppShapes.pill)
+            .background(if (selected) PrimaryIndigo.copy(alpha = 0.16f) else SlateCard)
+            .border(1.dp, if (selected) PrimaryIndigo else SlateBorder, AppShapes.pill)
+            .clickable(role = Role.RadioButton, onClickLabel = choice.label) { onClick() }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(12.dp)
+                .clip(CircleShape)
+                .background(dot),
+        )
+        Text(
+            text = choice.label,
+            style = AppTypography.labelSmall,
+            color = if (selected) PrimaryIndigo else TextPrimary,
+        )
     }
 }
 

@@ -80,6 +80,9 @@ internal fun healthSummary(state: HealthSettingsState): String = when {
 /** Fixed copy of the "Ayuda y comandos" hub row. */
 internal const val HELP_CATEGORY_SUMMARY = "Referencia de comandos de la PC"
 
+/** Fixed copy of the "Servidor del PC" hub row (A1). */
+internal const val PC_SERVER_CATEGORY_SUMMARY = "Iniciar o reiniciar el servidor"
+
 /** Fixed copy of the "Acciones y seguridad" hub row. */
 internal const val ACTIONS_CATEGORY_SUMMARY = "Autodiagnóstico y cerrar sesión"
 

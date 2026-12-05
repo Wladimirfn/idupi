@@ -123,6 +123,22 @@ enum class IduCarThemeMode(val label: String) {
 }
 
 /**
+ * A3: which palette paints the IDUCar cockpit (day and night). FOLLOW_IDUPI
+ * mirrors IDUPI's theme; a preset applies that palette to IDUCar only. Missing
+ * in files written before this field existed, so they decode to FOLLOW_IDUPI
+ * and keep the current purple cockpit as the default.
+ */
+@Serializable
+enum class IduCarPaletteChoice(val label: String) {
+    FOLLOW_IDUPI("Igual que IDUPI"),
+    INDIGO("Índigo"),
+    COBALT("Cobalto"),
+    EMERALD("Esmeralda"),
+    AMBER("Ámbar"),
+    CORAL("Coral"),
+}
+
+/**
  * Factory paint colours of the Suzuki Celerio, applied to the imported 3D
  * model's paint material at runtime. [swatch] is the sRGB colour shown in the
  * picker; [baseColor] is linear RGB for the renderer, with a metallic and
@@ -171,6 +187,8 @@ data class IduCarConfig(
     val waterDropSoundEnabled: Boolean = true,
     val enableSteeringDoubleTap: Boolean = true,
     val themeMode: IduCarThemeMode = IduCarThemeMode.AUTO,
+    /** A3: palette source of the cockpit; default follows IDUPI's theme. */
+    val paletteChoice: IduCarPaletteChoice = IduCarPaletteChoice.FOLLOW_IDUPI,
     /** Owner-added web apps for the projected Apps hub. */
     val customWebApps: List<CarWebApp> = emptyList(),
     /** Last chosen Web surface mode: true = full-screen immersive, false = cockpit chrome. */

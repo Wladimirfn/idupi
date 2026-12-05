@@ -9,6 +9,7 @@ package com.idupi.app.ui.screens.settings
  */
 enum class SettingsRoute {
     Hub,
+    PcServer,
     Appearance,
     Alerts,
     FollowedApps,
@@ -36,6 +37,7 @@ enum class SettingsRoute {
  */
 fun parent(route: SettingsRoute): SettingsRoute? = when (route) {
     SettingsRoute.Hub -> null
+    SettingsRoute.PcServer -> SettingsRoute.Hub
     SettingsRoute.Appearance -> SettingsRoute.Hub
     SettingsRoute.Alerts -> SettingsRoute.Hub
     SettingsRoute.FollowedApps -> SettingsRoute.Alerts

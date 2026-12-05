@@ -306,6 +306,11 @@ class VehicleGarageRepository(context: Context) {
         config.copy(themeMode = mode)
     }
 
+    /** A3: persists which palette paints the cockpit; default follows IDUPI. */
+    suspend fun setPaletteChoice(choice: IduCarPaletteChoice) = updateIduCarConfig { config ->
+        config.copy(paletteChoice = choice)
+    }
+
     /** Persists the owner's last Web surface choice (immersive or cockpit chrome). */
     suspend fun setImmersiveWeb(enabled: Boolean) = updateIduCarConfig { config ->
         config.copy(immersiveWeb = enabled)
