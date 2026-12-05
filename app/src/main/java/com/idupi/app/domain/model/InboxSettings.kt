@@ -36,6 +36,32 @@ data class InboxSettings(
      */
     val silencedSince: Map<String, Long> = emptyMap(),
     /**
+     * Apps (preset ids or package names) silenced inside IDUPI (B3). Their
+     * captures are still read for the digest but never alert and leave the
+     * shade while the filter switch is on.
+     */
+    val silencedApps: Set<String> = emptySet(),
+    /**
+     * Notification types silenced inside IDUPI (B3): one of
+     * [com.idupi.app.data.inbox.InboxNotificationType]. A type rule applies to
+     * every app and conversation unless a VIP rule wins.
+     */
+    val silencedTypes: Set<String> = emptySet(),
+    /**
+     * VIP apps and conversations (B5, "Importantes para mí"). A matching
+     * capture always alerts and is never removed from the shade. VIP wins over
+     * every silence rule; a classified promotion still never alerts.
+     */
+    val vipApps: Set<String> = emptySet(),
+    val vipConversations: Set<String> = emptySet(),
+    val vipTypes: Set<String> = emptySet(),
+    /**
+     * B1 owner switch "Ocultar de la barra lo que IDUPI filtra". Missing value
+     * means ON: a filtered capture (silence rule, promotion, digest-only)
+     * leaves the Android shade after IDUPI stores it.
+     */
+    val hideFilteredFromShade: Boolean = true,
+    /**
      * Remove captured notifications from the phone shade (alerts-flow A1).
      * A capture leaves the shade only after the PC accepted the upload, so an
      * offline phone keeps it visible. Default ON: IDUPI's single silent

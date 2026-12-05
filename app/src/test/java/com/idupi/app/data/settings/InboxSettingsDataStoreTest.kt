@@ -235,4 +235,54 @@ class InboxSettingsDataStoreTest {
             settings.silencedSince
         )
     }
+
+    @Test
+    fun `app and type rules default to empty and persist`() = runTest {
+        val defaults = repo.inboxSettings.first()
+        assertEquals(emptySet<String>(), defaults.silencedApps)
+        assertEquals(emptySet<String>(), defaults.silencedTypes)
+        assertEquals(emptySet<String>(), defaults.vipApps)
+        assertEquals(emptySet<String>(), defaults.vipConversations)
+        assertEquals(emptySet<String>(), defaults.vipTypes)
+
+        repo.setInboxSilencedApps(setOf("whatsapp", "com.example.news"))
+        repo.setInboxSilencedTypes(setOf("promotion"))
+        repo.setInboxVipApps(setOf("telegram"))
+        repo.setInboxVipConversations(setOf("whatsapp|Ana"))
+        repo.setInboxVipTypes(setOf("social_group"))
+
+        val reopened = reopen().inboxSettings.first()
+        assertEquals(setOf("whatsapp", "com.example.news"), reopened.silencedApps)
+        assertEquals(setOf("promotion"), reopened.silencedTypes)
+        assertEquals(setOf("telegram"), reopened.vipApps)
+        assertEquals(setOf("whatsapp|Ana"), reopened.vipConversations)
+        assertEquals(setOf("social_group"), reopened.vipTypes)
+    }
+
+    @Test
+    fun `hiding filtered notifications is on by default and persists`() = runTest {
+        assertTrue(repo.inboxSettings.first().hideFilteredFromShade)
+
+        repo.setInboxHideFilteredFromShade(false)
+
+        assertFalse(reopen().inboxSettings.first().hideFilteredFromShade)
+    }
+
+    @Test
+    fun `legacy DataStore without the new keys still loads the silent chats as conversation rules`() = runTest {
+        // Simulates an install written before B3/B5: only the old keys exist.
+        store.edit { prefs ->
+            prefs[DataStoreSettingsRepository.INBOX_SILENCED_CONVERSATIONS_KEY] =
+                setOf("whatsapp|Equipo")
+            prefs[DataStoreSettingsRepository.INBOX_CLEAR_CAPTURED_FROM_SHADE_KEY] = false
+        }
+
+        val settings = reopen().inboxSettings.first()
+
+        assertEquals(setOf("whatsapp|Equipo"), settings.silencedConversations)
+        assertEquals(emptySet<String>(), settings.silencedApps)
+        assertEquals(emptySet<String>(), settings.vipConversations)
+        assertTrue(settings.hideFilteredFromShade)
+        assertFalse(settings.clearCapturedFromShade)
+    }
 }
