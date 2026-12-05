@@ -1,0 +1,118 @@
+# IDUPI life-assistant roadmap (owner feedback 2026-12-05)
+
+## Objective
+
+Turn the owner's 2026-12-05 feedback (after the 2.41 car test) into tracked,
+reviewable work: finish IDUCar polish, fix IDUPI notification filtering, improve
+Hogar devices, and grow health, finance, agent and project features.
+
+## Problem
+
+- IDUCar: the water-drop sound is a synthetic tone the owner finds ugly; IDUCar
+  uses fixed purple colours instead of IDUPI's palette and owner choice; the
+  server restart command is not documented in the app.
+- IDUPI notifications: every notification still reaches the Android shade; the
+  bubble/Alertas show everything; "silence" mutes single messages instead of
+  apps, people or notification types; promotions (e.g. an insurer's "48 horas
+  para contratar seguro") still alert; noisy WhatsApp groups should be digests
+  only; there is no manual VIP list to give "solo importante" context.
+- Hogar: three devices waiting to pair are not shown; TVs cannot be turned on
+  when off; unknown devices show cryptic names (e.g. 192.168.1.9 "XP1GE")
+  instead of a vendor; the TV remote lacks search and phone keyboard input.
+- Health, finance, agent, projects and routines need the features listed below.
+
+## Constraints
+
+- Code, comments, tests and commits in English; UI and spoken copy in neutral
+  Spanish (tú, no voseo). Conventional commits without AI attribution.
+- Content-free logs (no message text, names, amounts, destinations).
+- Builds are serialized through the build lock
+  (`$CLAUDE_JOB_DIR/tmp/gradle-serial.ps1`, global mutex `IDUPI-gradle-build`);
+  the lock runs `gradlew --stop` after every build. 16 GB RAM: at most three
+  writers in parallel, each in its own worktree.
+- Real-car APKs go through KingInstaller; the server restarts only via
+  `idupi-server/scripts/start-server.ps1` (WMI-detached when an agent runs it)
+  after checking `/api/v1/pty`.
+
+## Tasks
+
+### Batch 1 (parallel)
+
+- [ ] A1 Settings → "Servidor del PC": exact restart/start commands with copy
+  buttons and when to use them. (work-3)
+- [ ] A2 Real water-drop sound: find properly licensed real recordings, deliver
+  candidates to the phone for the owner to choose, then replace
+  `idupi_water_drop.wav`. (orchestrator research)
+- [ ] A3 IDUCar colours follow IDUPI's palette and the owner's colour choice;
+  current purple stays the default. (work-3)
+- [ ] B1 Filtered notifications never reach the Android shade (IDUPI cancels or
+  snoozes them after capture); only what passes the filter alerts. (work-1)
+- [ ] B2 Bubble/Alertas show only notifications that pass the filter; the rest
+  go to digests/promotions. (work-1)
+- [ ] B3 Silence by app, by person/conversation (including WhatsApp groups →
+  digest only) and by notification type (promotion, marketing, reminders),
+  replacing per-message silence. (work-1)
+- [ ] B4 Promotion detection: commercial urgency/offer messages (e.g. "quedan
+  48 horas para contratar seguro") are classified as promotion and never
+  alert. (work-1)
+- [ ] B5 Manual VIP list of apps and people the owner always wants; "solo
+  importante" uses it as context. (work-1)
+- [ ] C1 Hogar shows the devices waiting to be paired. (work-2)
+- [ ] C2 Turn TVs on when off (Wake-on-LAN with stored MAC, LG/Android TV
+  specifics). (work-2)
+- [ ] C3 Vendor identification from the MAC OUI (offline table), shown when the
+  device name is cryptic (e.g. .9 "XP1GE"); latency/TTL hints optional. (work-2)
+- [ ] C4 TV remote: search button, phone keyboard when the TV shows its
+  on-screen keyboard, and a clear connected/disconnected indicator. (work-2)
+
+### Batch 2 (after batch 1)
+
+- [ ] D1 Health protagonism: ask for missing data after N days; learn patterns
+  and nudge ("es momento de caminar", "ve por un café").
+- [ ] D2 Food log: photo or short text of what was eaten; the AI gives an
+  approximate summary of the diet.
+- [ ] E1 Finance from bank/finance app notifications (deposits, purchases):
+  ledger, monthly balance and insights (e.g. AI spend vs salary), linked to
+  health/diet advice.
+- [ ] F1 Agent task: build a presentation from WhatsApp images with a named base
+  template and deliver it through Entregas.
+- [ ] F2 Ask the idu-pi project to integrate its delivery mode into IDUPI.
+- [ ] G1 Projects: open a terminal at the selected project's path with the
+  preferred agent (detected list, re-detect).
+- [ ] G2 Bubble: "quiero avanzar en un proyecto" lists projects and agents and
+  opens on phone, PC or both.
+- [ ] G3 Phone terminals: "Continuar en PC" next to "En vivo" opens the session
+  on the PC screen.
+- [ ] G4 PC bubble behaviour (owner note: "la burbuja ahora igual está en la pc,
+  muestra lo del teléfono pero usa la pc") — clarify with the owner.
+- [ ] H1 Routines: learn the owner's routines, prepare things ahead and suggest
+  actions (aperitivo, jugar, retomar un trabajo, alarmas ya programadas).
+
+## Acceptance criteria
+
+Each task: behaviour observed on the phone or DHU by the owner, unit tests for
+pure policies, release build green, content-free logs.
+
+## Checks
+
+`./gradlew.bat :app:testDebugUnitTest :app:assembleRelease` through the build
+lock; `node --test idupi-server/test/*.test.mjs` for server changes.
+
+## TDD
+
+Off (ordinary functional checks); runner JUnit via Gradle, node:test for the
+server.
+
+## Delivery
+
+Work-unit commits per task on feature branches, merged into
+feat/iducar-projection; no push without the owner's request.
+
+## Progress
+
+- 2026-12-05: document created; batch 1 dispatched (work-1 B, work-2 C,
+  work-3 A1+A3; A2 researched by the orchestrator).
+
+## Next step
+
+Batch 1 results → merge, single release build, owner test; then batch 2.
