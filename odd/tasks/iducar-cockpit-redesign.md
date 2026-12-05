@@ -613,6 +613,44 @@ works at a glance while driving.
   - The speed pile has spare room: stack tidy car data next to the speed
     (odometer, this drive's trip distance and time, next service) using only
     data the app already has.
+  - Implemented on feat/iducar-r9g-map-interactive (worktree
+    r9g-map-interactive), pending DHU (800x400) and phone (533x320) check:
+    - Focus map: the transparent tap layer exists only outside focus. In
+      focus the Leaflet page keeps `dragging`, `touchZoom`,
+      `doubleClickZoom` and `scrollWheelZoom` enabled even while moving, so
+      drags and pinches reach the WebView. A Leaflet `click` (suppressed
+      after a drag) calls the `IduCarMapBridge.onTap` JavaScript interface,
+      which runs the same 600 ms debounced toggle on the UI thread; the
+      page's `dragend`/`zoomend` call `onInteraction`.
+    - Follow/recenter: new pure `IduCarMapFollowPolicy` (tested). A manual
+      gesture pauses follow and the auto zoom; the round
+      `Icons.Default.MyLocation` control ("Recentrar", 44 dp) appears
+      top-end only while not following, recenters at zoom 17 while moving
+      (15 otherwise) and resumes follow. Without a gesture, the map
+      recenters after 20 s while moving.
+    - Auto zoom: `IduCarMapZoomPolicy` is unchanged; its street/overview
+      transitions now push `recenterJs`, so zooming in also centres the car.
+      Follow position pushes use `map.setView(point, zoom)`, so zoom 17
+      keeps the car centred; the page tests assert the recenter and zoom
+      strings.
+    - "Abrir mapa" is gone from both variants. The mini map no longer takes
+      `onOpenNavigation`; routes still open Waze through `navigateTo`.
+    - AUTO theme: `IduCarThemePolicy.isNight` is night when
+      `carNight == true` OR the solar window says night (time rule when no
+      location). The DHU's constant `false` can no longer keep 2.36 light at
+      23:43. Tests cover Puerto Montt 23:43 with `carNight=false`,
+      `carNight=true` at noon and `carNight=false` at noon; the settings
+      copy now says "o si ya anocheció".
+    - Car data pile: the big speed stays left with "km/h" underneath. The
+      right side stacks small right-aligned rows from data already present:
+      Odómetro, Viaje (R9g trip accumulator: GPS fixes from projection
+      start, 3 m jitter floor, 15 s gap and 2 km teleport caps; duration
+      from the start; pure and tested) and Próx. servicio (existing
+      `VehicleMaintenancePolicy`/records through `nextServiceChip`, omitted
+      when there is no target). Rows use 7/8 sp at 533x320 and 9/9 sp at
+      800x400; the focus chip keeps speed plus odometer only.
+    - Checks: 2,965 tests (332 suites, 0 failures, 0 errors, 0 skipped),
+      assembleRelease green. Device verification pending.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.
