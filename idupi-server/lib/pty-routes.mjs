@@ -9,6 +9,8 @@
 // (screen-routes.mjs) already carries binary bytes in one direction and small
 // control messages in the other, over the same authenticated port.
 
+import { resolve as resolvePath } from "node:path";
+
 import { MAX_BODY_BYTES } from "./request-limits.mjs";
 
 const PREFIX = "/api/v1/pty";
@@ -98,17 +100,47 @@ async function attachContext(terminals, context) {
     }
 }
 
+function samePath(a, b) {
+    const normalize = (value) => resolvePath(String(value ?? "")).replace(/[\\/]+$/, "");
+    const left = normalize(a);
+    const right = normalize(b);
+    if (process.platform === "win32") return left.toLowerCase() === right.toLowerCase();
+    return left === right;
+}
+
+/**
+ * Containment check for a create request's cwd (G1). Only runs when the route
+ * was built with a project registry: an unregistered cwd is refused instead of
+ * handing the PTY an arbitrary directory. Matching is by resolved path so a
+ * trailing slash or case difference does not reject a real project.
+ */
+function isKnownProjectPath(projects, cwd) {
+    if (!Array.isArray(projects)) return true; // registry not wired: legacy behaviour
+    if (typeof cwd !== "string" || cwd.trim() === "") return false;
+    return projects.some((project) => project && samePath(project.path, cwd));
+}
+
 /**
  * @param {import("./pty-manager.mjs").PtyManager} manager
  * @param {{
  *   maxBufferedBytes?: number,
  *   context?: { get: (terminals: Array<object>) => Promise<Map<string, object>> } | null,
+ *   projects?: (() => Array<{ id?: string, path: string }>) | null,
+ *   resolveAgent?: ((agentId: string) => Promise<{ argv: string[] } | null>) | null,
  * }} [options]
+ *   `projects` (G1) supplies the known project paths for cwd validation;
+ *   `resolveAgent` (G1) maps an agentId to the server-side launch argv. Both
+ *   are optional so the existing PTY harness and tests keep their behaviour.
  * @returns {(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse, pathname: string) => Promise<boolean>}
  */
 export function createPtyRoutes(
     manager,
-    { maxBufferedBytes = DEFAULT_MAX_BUFFERED_BYTES, context = null } = {},
+    {
+        maxBufferedBytes = DEFAULT_MAX_BUFFERED_BYTES,
+        context = null,
+        projects = null,
+        resolveAgent = null,
+    } = {},
 ) {
     return async function handlePtyRoute(req, res, pathname) {
         if (pathname !== PREFIX && !pathname.startsWith(PREFIX + "/")) {
@@ -142,6 +174,40 @@ export function createPtyRoutes(
                     });
                     return true;
                 }
+                // G1: an explicit cwd must be one of the registered project
+                // paths. The registry is only consulted when the route was
+                // built with one, so the plain PTY harness keeps its contract.
+                if (projects && body.cwd !== undefined && body.cwd !== null) {
+                    const known = projects();
+                    if (!isKnownProjectPath(known, body.cwd)) {
+                        sendJson(res, 400, {
+                            status: "error",
+                            message: "cwd is not a registered project path",
+                        });
+                        return true;
+                    }
+                }
+                // G1: agentId selects an agent from the server-side table; the
+                // command is never taken from the request body.
+                let agentArgv = null;
+                if (body.agentId !== undefined && body.agentId !== null) {
+                    if (!resolveAgent) {
+                        sendJson(res, 400, {
+                            status: "error",
+                            message: "agent selection is not enabled",
+                        });
+                        return true;
+                    }
+                    const agent = await resolveAgent(String(body.agentId));
+                    if (!agent) {
+                        sendJson(res, 400, {
+                            status: "error",
+                            message: "unknown or unavailable agent",
+                        });
+                        return true;
+                    }
+                    agentArgv = agent.argv;
+                }
                 try {
                     // Missing cols/rows fall back to the manager defaults; an
                     // invalid value is rejected there with BAD_REQUEST.
@@ -149,6 +215,9 @@ export function createPtyRoutes(
                         cols: body.cols,
                         rows: body.rows,
                         cwd: body.cwd,
+                        // The launch argv comes from the server-side agent
+                        // table, never from a client string.
+                        shell: agentArgv ?? undefined,
                     });
                     sendJson(res, 201, info);
                 } catch (err) {
