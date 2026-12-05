@@ -80,8 +80,53 @@ test("open-project-terminal only accepts a registered project and creates a plai
     assert.equal(result.agentApplied, false);
     assert.equal(result.agentId, null);
     assert.deepEqual(created.length, 1);
-    // TODO(G1): agentId is ignored until agent-aware PTY creation lands.
+    // No agentId and no resolver: a plain shell in the project directory.
     assert.deepEqual(Object.keys(created[0]), ["cwd"]);
+    assert.deepEqual(opened, ["http://127.0.0.1:8788/terminal/"]);
+});
+
+test("open-project-terminal launches the resolved agent and opens it on the PC", async (t) => {
+    const projectDir = await makeDir(t);
+    const created = [];
+    const onPc = [];
+    const opened = [];
+    const opener = createProjectTerminalOpener({
+        projects: () => [{ id: "proj-1", name: "Mi Proyecto", path: projectDir }],
+        createTerminal: async (input) => {
+            created.push(input);
+            return { id: "pty-9", cwd: input.cwd };
+        },
+        resolveAgent: async (id) => (id === "claude" ? { argv: ["cmd.exe", "/k", "claude"] } : null),
+        openOnPc: async (target) => onPc.push(target),
+        openExternal: async (url) => opened.push(url),
+        terminalPageUrl: () => "http://127.0.0.1:8788/terminal/",
+    });
+
+    const result = await opener({ projectId: "proj-1", agentId: "claude" });
+    assert.equal(result.agentApplied, true);
+    assert.equal(result.openedOnPc, true);
+    assert.deepEqual(created[0].shell, ["cmd.exe", "/k", "claude"]);
+    assert.deepEqual(onPc, [{ id: "pty-9", cwd: projectDir }]);
+    assert.deepEqual(opened, []);
+
+    await assert.rejects(
+        opener({ projectId: "proj-1", agentId: "rm -rf" }),
+        (err) => err.code === "UNKNOWN_AGENT",
+    );
+});
+
+test("open-project-terminal falls back to the web page when the PC window fails", async (t) => {
+    const projectDir = await makeDir(t);
+    const opened = [];
+    const opener = createProjectTerminalOpener({
+        projects: () => [{ id: "proj-1", name: "Mi Proyecto", path: projectDir }],
+        createTerminal: async (input) => ({ id: "pty-9", cwd: input.cwd }),
+        openOnPc: async () => { throw new Error("no window"); },
+        openExternal: async (url) => opened.push(url),
+        terminalPageUrl: () => "http://127.0.0.1:8788/terminal/",
+    });
+    const result = await opener({ projectId: "proj-1" });
+    assert.equal(result.openedOnPc, false);
     assert.deepEqual(opened, ["http://127.0.0.1:8788/terminal/"]);
 });
 

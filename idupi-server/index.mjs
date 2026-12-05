@@ -1558,6 +1558,8 @@ const deskOpenExternal = createDefaultAppOpener();
 const deskProjectTerminal = createProjectTerminalOpener({
     projects: () => registeredProjects,
     createTerminal: (input) => ptyManager.create(input),
+    resolveAgent: (agentId) => agentRegistry.commandFor(agentId),
+    openOnPc: (target) => openPtyOnPc(target),
     openExternal: deskOpenExternal,
     terminalPageUrl: () => `http://127.0.0.1:${PORT}/terminal/`,
 });

@@ -854,7 +854,7 @@ export function createDeskRoutes({
             sendJson(res, 200, result);
         } catch (err) {
             const code = err?.code || "ACTION_FAILED";
-            const status = code === "UNKNOWN_PROJECT" ? 404
+            const status = code === "UNKNOWN_PROJECT" || code === "UNKNOWN_AGENT" ? 404
                 : code === "PROJECT_UNAVAILABLE" || code === "ACTION_UNAVAILABLE" ? 503
                     : code === "LIMIT" ? 429
                         : 400;

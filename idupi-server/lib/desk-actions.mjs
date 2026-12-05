@@ -276,18 +276,17 @@ function findProject(projects, projectId) {
 /**
  * Default `openProjectTerminal({ projectId, agentId })` implementation.
  *
- * G1 (agent-aware PTY creation) is landing concurrently on another branch and
- * is NOT part of this worktree. Until it lands, `agentId` is accepted and
- * reported back as not applied, and the terminal is a plain shell in the
- * validated project directory.
- *
- * TODO(G1): once the agent table and agent-aware PTY creation exist, resolve
- * `agentId` to its command line here and pass it to `createTerminal` instead
- * of ignoring it.
+ * `agentId` is resolved through the server-side agent table (G1) to the
+ * launch argv; the command never comes from the agent or the panel. Without a
+ * resolver, or without an agentId, the terminal is a plain shell in the
+ * validated project directory. When `openOnPc` (G3) is wired the terminal
+ * opens in a PC console window; otherwise the web terminal page is opened.
  *
  * @param {{
  *   projects: () => Array<object>,
- *   createTerminal: (input: { cwd: string }) => Promise<object>,
+ *   createTerminal: (input: { cwd: string, shell?: string[] }) => Promise<object>,
+ *   resolveAgent?: ((agentId: string) => Promise<{ argv: string[] } | null>) | null,
+ *   openOnPc?: ((target: { id: string, cwd?: string }) => Promise<object>) | null,
  *   openExternal?: ((url: string) => Promise<void>) | null,
  *   terminalPageUrl?: ((terminal: object) => string) | null,
  * }} options
@@ -295,6 +294,8 @@ function findProject(projects, projectId) {
 export function createProjectTerminalOpener({
     projects,
     createTerminal,
+    resolveAgent = null,
+    openOnPc = null,
     openExternal = null,
     terminalPageUrl = null,
 } = {}) {
@@ -317,12 +318,33 @@ export function createProjectTerminalOpener({
             throw typedError("PROJECT_UNAVAILABLE", "project path is not a directory");
         }
 
-        // TODO(G1): use agentId for the PTY command line (agent table lands on
-        // another branch).
-        const terminal = await createTerminal({ cwd: project.path });
+        const wantedAgent = typeof agentId === "string" && agentId.trim().length > 0
+            ? agentId.trim()
+            : null;
+        let shell;
+        if (wantedAgent && typeof resolveAgent === "function") {
+            const agent = await resolveAgent(wantedAgent);
+            if (!agent || !Array.isArray(agent.argv) || agent.argv.length === 0) {
+                throw typedError("UNKNOWN_AGENT", "unknown or unavailable agent");
+            }
+            shell = agent.argv;
+        }
+        const terminal = await createTerminal(
+            shell ? { cwd: project.path, shell } : { cwd: project.path },
+        );
+
+        let openedOnPc = false;
+        if (typeof openOnPc === "function" && terminal && typeof terminal.id === "string") {
+            try {
+                await openOnPc({ id: terminal.id, cwd: project.path });
+                openedOnPc = true;
+            } catch {
+                // Fall back to the web terminal page below.
+            }
+        }
 
         let openedInBrowser = false;
-        if (typeof openExternal === "function" && typeof terminalPageUrl === "function") {
+        if (!openedOnPc && typeof openExternal === "function" && typeof terminalPageUrl === "function") {
             const url = terminalPageUrl(terminal);
             if (typeof url === "string" && url.length > 0) {
                 try {
@@ -338,10 +360,9 @@ export function createProjectTerminalOpener({
         return {
             project: { id: project.id, name: project.name ?? project.id },
             terminal,
-            agentId: typeof agentId === "string" && agentId.trim().length > 0
-                ? agentId.trim()
-                : null,
-            agentApplied: false,
+            agentId: wantedAgent,
+            agentApplied: Boolean(shell),
+            openedOnPc,
             openedInBrowser,
         };
     };
