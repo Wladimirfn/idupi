@@ -115,6 +115,32 @@ function bearerToken(req) {
 }
 
 /**
+ * The request path without its query or fragment: auth failures are logged
+ * with the PATHNAME only, because a query may carry the token (the desk page
+ * once accepted `#token=`).
+ */
+function requestPathname(url) {
+    const text = String(url ?? "");
+    const cut = text.search(/[?#]/);
+    return cut >= 0 ? text.slice(0, cut) : text;
+}
+
+/**
+ * Builds the log reason with FIXED kind words and lengths only. It never
+ * prints a character of the presented token, of the expected token or of the
+ * Authorization header: the server log is not a secret store.
+ */
+function describeAuthFailure(req, presented, expectedToken) {
+    const header = req.headers["authorization"];
+    if (!header) return "missing_header";
+    if (!presented) {
+        return `malformed_header header_chars=${String(header).length}`;
+    }
+    return `token_mismatch presented_chars=${presented.length}` +
+        ` expected_chars=${expectedToken.length}${describeIntruders(presented)}`;
+}
+
+/**
  * Builds a guard to call as the first statement of an http request handler.
  * Returns true when the request is authenticated and routing should continue;
  * returns false after having already written the rejection response.
@@ -142,14 +168,14 @@ export function createAuthGuard(expectedToken) {
 
         const presented = bearerToken(req);
         if (!presented || !secretsMatch(presented, expectedToken)) {
-            // Say WHY it failed. "Rejected" alone cannot distinguish a missing
-            // header from a wrong value, which are very different bugs.
-            const reason = !req.headers["authorization"]
-                ? "sin header Authorization"
-                : !presented
-                    ? `header presente pero no es 'Bearer <token>': "${String(req.headers["authorization"]).slice(0, 24)}..."`
-                    : `token no coincide (recibido: ${presented.length} chars "${presented.slice(0, 6)}…", esperado: ${expectedToken.length} chars "${expectedToken.slice(0, 6)}…")${describeIntruders(presented)}`;
-            console.warn(`[auth] Rechazado ${req.method} ${req.url} desde ${req.socket.remoteAddress} — ${reason}`);
+            // Say WHY it failed, but only the kind and the lengths: a missing
+            // header, a wrong scheme or a mismatched token are very different
+            // bugs, and none of them requires printing secret characters.
+            const reason = describeAuthFailure(req, presented, expectedToken);
+            console.warn(
+                `[auth] Rechazado ${req.method} ${requestPathname(req.url)}` +
+                ` desde ${req.socket.remoteAddress} — ${reason}`,
+            );
             res.writeHead(401, {
                 "Content-Type": "application/json",
                 "WWW-Authenticate": "Bearer"
