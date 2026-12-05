@@ -80,4 +80,52 @@ class IduCarCarDataPolicyTest {
         )
         assertTrue(data.rows().isEmpty())
     }
+
+    @Test
+    fun `the wide style keeps three bigger rows`() {
+        val style = IduCarCarDataPolicy.style(compact = false)
+
+        assertEquals(3, style.maxRows)
+        assertTrue(style.labelSp > 9f)
+        assertTrue(style.valueSp > 9f)
+        assertEquals(38f, style.speedSp, 0f)
+    }
+
+    @Test
+    fun `the compact style drops the lowest priority row and still grows the type`() {
+        val style = IduCarCarDataPolicy.style(compact = true)
+        val rows = IduCarCarDataPolicy.visibleRows(
+            rows = IduCarCarDataPolicy.build(
+                odometerKm = 24_532,
+                tripDistanceMeters = 12_340.0,
+                tripDurationMillis = 24 * 60_000L,
+                nextServiceText = "en 1.160 km",
+            ).rows(),
+            maxRows = style.maxRows,
+        )
+
+        assertEquals(2, style.maxRows)
+        assertTrue(style.labelSp > 7f)
+        assertTrue(style.valueSp > 8f)
+        assertEquals(listOf("Odómetro", "Viaje"), rows.map { it.label })
+    }
+
+    @Test
+    fun `the focus chip keeps the odometer and the trip`() {
+        val style = IduCarCarDataPolicy.style(compact = true, focus = true)
+        val rows = IduCarCarDataPolicy.visibleRows(
+            rows = IduCarCarDataPolicy.build(
+                odometerKm = 24_532,
+                tripDistanceMeters = 12_340.0,
+                tripDurationMillis = 24 * 60_000L,
+                nextServiceText = "en 1.160 km",
+            ).rows(),
+            maxRows = style.maxRows,
+        )
+
+        assertEquals(listOf("Odómetro", "Viaje"), rows.map { it.label })
+        assertTrue(style.speedSp >= 24f)
+        assertTrue(style.labelSp >= 9f)
+        assertTrue(style.valueSp >= 10f)
+    }
 }

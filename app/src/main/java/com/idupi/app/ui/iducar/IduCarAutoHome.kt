@@ -96,8 +96,8 @@ import kotlin.math.roundToInt
  * restores the normal layout. The map content keeps its composition identity
  * (the WebView is never reloaded) while the container animates.
  *
- * A5 seam: [modelRenderer] replaces the Canvas car. A4 seam: "Ver detalle"
- * opens [CockpitTab.DETAIL], whose panel accepts extra sections.
+ * A5 seam: [modelRenderer] replaces the Canvas car. R10a: tapping the speed /
+ * car-data pile opens [CockpitTab.DETAIL], the read-only vehicle data view.
  */
 @Composable
 internal fun IduCarAutoHome(
@@ -371,6 +371,7 @@ internal fun IduCarAutoHome(
                     speedChip = speedChip,
                     carData = carData,
                     compact = compact,
+                    onClick = { onSelectTab(CockpitTab.DETAIL) },
                 )
             }
         }
@@ -408,6 +409,7 @@ internal fun IduCarAutoHome(
                     compact = true,
                     focus = true,
                     translucent = true,
+                    onClick = { onSelectTab(CockpitTab.DETAIL) },
                 )
             }
             if (agentExpanded) {
@@ -506,9 +508,13 @@ internal fun IduCarAutoHome(
  * without clipping, so the speed stays the largest number on the home.
  *
  * R9g: the big km/h stays on the left and the spare room on the right stacks
- * small, right-aligned rows (odometer, this drive's trip, next service). The
- * focus mode reuses the same composable as a smaller, translucent chip with its
- * own fixed size from [IduCarMapFocusPolicy] and only speed plus odometer.
+ * right-aligned rows (odometer, this drive's trip, next service).
+ *
+ * R10a: labels and values are much larger; the compact home drops the lowest
+ * priority row instead of shrinking the type. The focus mode reuses the same
+ * composable as a smaller, translucent chip with its own fixed size from
+ * [IduCarMapFocusPolicy] and keeps the odometer and the trip rows. Tapping the
+ * pile opens the vehicle data view ([CockpitTab.DETAIL]).
  */
 @Composable
 private fun SpeedPanel(
@@ -519,6 +525,7 @@ private fun SpeedPanel(
     compact: Boolean,
     focus: Boolean = false,
     translucent: Boolean = false,
+    onClick: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(IduCarTokens.largeRadius)
     val background = if (translucent) {
@@ -526,16 +533,24 @@ private fun SpeedPanel(
     } else {
         palette.surface
     }
+    val style = IduCarCarDataPolicy.style(compact = compact, focus = focus)
+    val rows = IduCarCarDataPolicy.visibleRows(carData.rows(), style.maxRows)
     Column(
         modifier = modifier
             .clip(shape)
             .background(background)
-            .padding(
-                horizontal = when {
-                    focus -> 10.dp
-                    compact -> 10.dp
-                    else -> 16.dp
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        onClickLabel = "Abrir datos del vehículo",
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
                 },
+            )
+            .padding(
+                horizontal = style.horizontalPaddingDp.dp,
                 vertical = 2.dp,
             ),
         verticalArrangement = Arrangement.Center,
@@ -544,17 +559,21 @@ private fun SpeedPanel(
             SpeedReadout(
                 palette = palette,
                 speedChip = speedChip,
-                fontSize = 26.sp,
-                unitFontSize = 9.sp,
-                unitBottomPadding = 2.dp,
+                fontSize = style.speedSp.sp,
+                unitFontSize = style.unitSp.sp,
+                unitBottomPadding = 1.dp,
             )
-            Text(
-                text = carData.odometerText ?: "Kilometraje —",
-                color = palette.textSecondary,
-                fontSize = 9.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (rows.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(style.rowSpacingDp.dp),
+                ) {
+                    rows.forEach { row ->
+                        CarDataRow(row = row, palette = palette, style = style)
+                    }
+                }
+            }
         } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -566,14 +585,14 @@ private fun SpeedPanel(
                     Text(
                         text = speedChip.value,
                         color = palette.textPrimary,
-                        fontSize = if (compact) 34.sp else 38.sp,
+                        fontSize = style.speedSp.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                     )
                     Text(
                         text = "km/h",
                         color = palette.textSecondary,
-                        fontSize = 9.sp,
+                        fontSize = style.unitSp.sp,
                         maxLines = 1,
                     )
                 }
@@ -581,10 +600,10 @@ private fun SpeedPanel(
                 Column(
                     modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                    verticalArrangement = Arrangement.spacedBy(style.rowSpacingDp.dp),
                 ) {
-                    carData.rows().forEach { row ->
-                        CarDataRow(row = row, palette = palette, compact = compact)
+                    rows.forEach { row ->
+                        CarDataRow(row = row, palette = palette, style = style)
                     }
                 }
             }
@@ -620,18 +639,18 @@ private fun SpeedReadout(
 }
 
 /**
- * R9g: one small car-data row. The label yields space first (ellipsis) and the
- * value stays right-aligned, so the row never clips vertically inside the
- * 64 dp pile at 533x320.
+ * R9g: one car-data row. The label yields space first (ellipsis) and the value
+ * stays right-aligned, so the row never clips vertically inside the pile.
+ *
+ * R10a: sizes come from [IduCarCarDataPolicy.style]; the old 7/8 sp rows were
+ * unreadable while driving.
  */
 @Composable
 private fun CarDataRow(
     row: IduCarCarDataRow,
     palette: CockpitPalette,
-    compact: Boolean,
+    style: IduCarCarDataPolicy.IduCarCarDataStyle,
 ) {
-    val labelSize = if (compact) 7.sp else 9.sp
-    val valueSize = if (compact) 8.sp else 9.sp
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -639,7 +658,7 @@ private fun CarDataRow(
         Text(
             text = row.label,
             color = palette.textSecondary,
-            fontSize = labelSize,
+            fontSize = style.labelSp.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -648,7 +667,7 @@ private fun CarDataRow(
         Text(
             text = row.value,
             color = palette.textPrimary,
-            fontSize = valueSize,
+            fontSize = style.valueSp.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             softWrap = false,
