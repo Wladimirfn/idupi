@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+    blockedOpenExtension,
     createDeskCommandRunner,
     createProjectTerminalOpener,
     resolveOpenTarget,
@@ -32,6 +33,72 @@ test("http and https URLs are accepted, other schemes are paths", async (t) => {
     );
     assert.equal(resolveOpenTarget({ target: "javascript:alert(1)", cwd: dir }).ok, false);
     assert.equal(resolveOpenTarget({ target: "file:///etc/passwd", cwd: dir }).ok, false);
+});
+
+test("only loopback URLs may carry a query or fragment (H2)", async (t) => {
+    const dir = await makeDir(t);
+    for (const target of [
+        "http://localhost:8788/desk/?token=abc",
+        "http://127.0.0.1:8788/desk/#token=abc",
+        "http://[::1]:8788/terminal/?sid=t#x",
+    ]) {
+        const result = resolveOpenTarget({ target, cwd: dir });
+        assert.equal(result.ok, true, target);
+        assert.equal(result.kind, "url", target);
+    }
+    for (const target of [
+        "https://example.com/search?q=token",
+        "https://example.com/page#secret",
+        "https://example.com/page?a=1#b",
+        `https://example.com/${"ab12".repeat(16)}`,
+        `https://${"c0ffee".repeat(6)}.example.com/`,
+        `https://example.com/x/${"Zm9vYmFy_-".repeat(5)}`,
+    ]) {
+        const result = resolveOpenTarget({ target, cwd: dir });
+        assert.equal(result.ok, false, target);
+        assert.equal(result.code, "NEEDS_APPROVAL", target);
+    }
+    // A remote URL with neither a query nor a fragment stays allowed.
+    assert.equal(
+        resolveOpenTarget({ target: "https://example.com/nota.txt", cwd: dir }).ok,
+        true,
+    );
+});
+
+test("executable, script and shortcut files are refused with BLOCKED_TYPE (H1)", async (t) => {
+    const dir = await makeDir(t);
+    for (const name of ["malo.exe", "trampa.LNK", "script.ps1", "instalar.msi", "app.jar"]) {
+        await writeFile(join(dir, name), "x");
+        const result = resolveOpenTarget({ target: name, cwd: dir });
+        assert.equal(result.ok, false, name);
+        assert.equal(result.code, "BLOCKED_TYPE", name);
+        assert.match(result.reason, /idupi-desk run/, name);
+    }
+
+    // An ordinary document and a folder keep working, even a folder named .exe.
+    await writeFile(join(dir, "nota.txt"), "hola");
+    await mkdir(join(dir, "carpeta.exe"));
+    assert.equal(resolveOpenTarget({ target: "nota.txt", cwd: dir }).ok, true);
+    assert.equal(resolveOpenTarget({ target: "carpeta.exe", cwd: dir }).ok, true);
+});
+
+test("the blocked-extension check ignores case and trailing dots/spaces", () => {
+    assert.equal(blockedOpenExtension("C:\\tmp\\MALO.EXE"), ".exe");
+    assert.equal(blockedOpenExtension("C:\\tmp\\malo.exe."), ".exe");
+    assert.equal(blockedOpenExtension("C:\\tmp\\malo.exe   "), ".exe");
+    assert.equal(blockedOpenExtension("C:\\tmp\\malo.SETTINGCONTENT-MS"), ".settingcontent-ms");
+    assert.equal(blockedOpenExtension("C:\\tmp\\nota.txt"), null);
+    assert.equal(blockedOpenExtension("C:\\tmp\\nota.txt."), null);
+});
+
+test("NTFS alternate-stream syntax is refused beyond the drive letter (H1)", async (t) => {
+    const dir = await makeDir(t);
+    await writeFile(join(dir, "nota.txt"), "hola");
+    const result = resolveOpenTarget({ target: "nota.txt:oculto", cwd: dir });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "BLOCKED_TYPE");
+    // The drive colon of an absolute path is not stream syntax.
+    assert.equal(resolveOpenTarget({ target: join(dir, "nota.txt"), cwd: dir }).ok, true);
 });
 
 test("local files and folders are resolved inside the working directory", async (t) => {

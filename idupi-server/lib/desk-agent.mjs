@@ -41,7 +41,7 @@ import {
 } from "./phone-agent-turns.mjs";
 import { TURN_GRANT_ENV } from "./phone-turn-grants.mjs";
 import { DEFAULT_PHONE_CLI_PATH, selectRecentTurns } from "./phone-agent.mjs";
-import { REPO_ROOT } from "./server-paths.mjs";
+import { REPO_ROOT, SERVER_DIR } from "./server-paths.mjs";
 
 /** Absolute path of the desk helper CLI the agent may run. */
 export const DEFAULT_DESK_CLI_PATH = fileURLToPath(
@@ -122,9 +122,17 @@ function cliCommand(cliPath) {
     return /\s/.test(path) ? `node "${path}"` : `node ${path}`;
 }
 
-function denyReadPattern(absolutePath) {
-    const normalized = normalizePath(absolutePath).replace(/^\/+/, "");
-    return `Read(//${normalized})`;
+/**
+ * Permission patterns every file-reading tool must deny. `Read` alone is not
+ * enough: Grep and Glob can reach the same bytes, so each pattern is emitted
+ * for all three tools.
+ */
+function denyRulesFor(pattern) {
+    return ["Read", "Grep", "Glob"].map((tool) => `${tool}(${pattern})`);
+}
+
+function absolutePattern(absolutePath) {
+    return `//${normalizePath(absolutePath).replace(/^\/+/, "")}`;
 }
 
 /**
@@ -153,6 +161,7 @@ function oneLine(value, maxChars) {
  *   cliPath?: string,
  *   phoneCliPath?: string,
  *   tokenPath?: string,
+ *   dataDir?: string,
  * }} input
  * @returns {{ command: string, args: string[] }}
  */
@@ -164,6 +173,7 @@ export function buildDeskArgv({
     cliPath = DEFAULT_DESK_CLI_PATH,
     phoneCliPath = DEFAULT_PHONE_CLI_PATH,
     tokenPath = join(REPO_ROOT, ".idupi-token"),
+    dataDir = join(SERVER_DIR, "data"),
 } = {}) {
     requireDeskAgent(agent);
     requireModel(model);
@@ -173,12 +183,27 @@ export function buildDeskArgv({
     const deskCommand = cliCommand(cliPath);
     const phoneCommand = cliCommand(phoneCliPath);
 
-    // The settings deny rule is defense in depth behind the prompt rule: even
+    // The settings deny rules are defense in depth behind the prompt rule: even
     // a file full of hostile instructions cannot make the model open the
-    // server token and paste it into a phone message.
+    // server token, a Xiaomi credential or a signing key and paste it into a
+    // phone message. Read, Grep and Glob all reach file bytes, so every pattern
+    // is denied for all three tools.
+    const dataPattern = absolutePattern(dataDir);
     const deny = [
-        denyReadPattern(tokenPath),
-        "Read(//**/.idupi-token)",
+        ...denyRulesFor(absolutePattern(tokenPath)),
+        ...denyRulesFor("//**/.idupi-token"),
+        // Server data dir: the Xiaomi extractor area (it handles the owner's
+        // account credentials) plus any token/key/credentials-shaped file.
+        // Name-scoped on purpose: the desk workspace lives under data/desk and
+        // its attachments must stay readable.
+        ...denyRulesFor(`${dataPattern}/xiaomi/**`),
+        ...denyRulesFor(`${dataPattern}/**/*token*`),
+        ...denyRulesFor(`${dataPattern}/**/*.key`),
+        ...denyRulesFor(`${dataPattern}/**/credentials*`),
+        // Android and release secrets anywhere in a project.
+        ...denyRulesFor("//**/local.properties"),
+        ...denyRulesFor("//**/keystore.properties"),
+        ...denyRulesFor("//**/*.keystore"),
     ];
     const settings = JSON.stringify({ permissions: { deny } });
 
@@ -360,6 +385,7 @@ export function buildDeskPrompt({
         "- `idupi-desk run` asks the owner to approve the command in the desk panel and may be rejected or time out. Wait for its answer. A rejected or timed-out command did nothing: report it and stop that step; never retry it blindly.",
         "- Use `idupi-desk run` for ANY shell command, file write, edit, delete, install, download or process start. Edit and Write are not available to you; a file is changed only through an approved command.",
         "- `open` and `open-terminal` and `copy` are pre-approved visible PC actions. Use them for what the owner asked; never as a way to run something else.",
+        "- `open` never runs code: executable, script and shortcut files are refused (`BLOCKED_TYPE`), and a non-loopback URL with a query string or fragment is refused (`NEEDS_APPROVAL`). For either, use `idupi-desk run` so the owner approves it. Folders, plain documents and localhost URLs are fine.",
         "- When the owner asks you to open a project terminal, use the exact project id from <projects>. `--agent` is reserved for the agent-aware terminals task: omit it.",
         "",
         "Phone rules:",

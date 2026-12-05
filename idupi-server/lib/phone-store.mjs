@@ -1308,14 +1308,17 @@ export function normalizeCommandArgs(type, rawArgs) {
  *
  * The owner wrote the turn, so every gated category is covered inside it
  * EXCEPT money: payments, transfers and banking conversions keep their
- * notification and stay for an explicit decision. Outside an owner turn
- * nothing changes; every category keeps its normal gate.
+ * notification and stay for an explicit decision. A verdict may also opt out
+ * explicitly (`neverAutoApprove`, e.g. `devices adb-shell`): an owner turn is
+ * not enough consent for it. Outside an owner turn nothing changes; every
+ * category keeps its normal gate.
  *
- * @param {{ gated: boolean, category?: string }} verdict
+ * @param {{ gated: boolean, category?: string, neverAutoApprove?: boolean }} verdict
  * @returns {boolean}
  */
 function ownerTurnApproves(verdict) {
     if (!verdict || verdict.gated !== true) return false;
+    if (verdict.neverAutoApprove === true) return false;
     return verdict.category !== "money";
 }
 

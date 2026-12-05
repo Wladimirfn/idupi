@@ -312,7 +312,9 @@ async function postAction(path, body, timeoutMs) {
         return null;
     }
     if (res.status === 409) {
-        fail("Este comando necesita un pedido activo del escritorio.");
+        fail(res.json?.code === "TURN_ENDED"
+            ? "El pedido terminó antes de que la aprobación llegara; no se ejecutó nada."
+            : "Este comando necesita un pedido activo del escritorio.");
         return null;
     }
     return res;
@@ -337,6 +339,15 @@ async function runOpen(parsed) {
     const res = await postAction("/api/v1/desk/actions/open", { target: parsed.target });
     if (!res) return;
     if (res.status !== 200) {
+        const code = res.json?.code;
+        if (code === "BLOCKED_TYPE") {
+            fail("No abro ejecutables, scripts ni accesos directos desde open. Usa `idupi-desk run` (pide aprobación del dueño).");
+            return;
+        }
+        if (code === "NEEDS_APPROVAL") {
+            fail("Esa URL necesita aprobación: usa `idupi-desk run` (pide aprobación del dueño).");
+            return;
+        }
         fail("No pude abrir eso en la PC.");
         return;
     }
@@ -357,7 +368,14 @@ async function runCommand(parsed) {
     const res = await postAction("/api/v1/desk/actions/run", { command: parsed.command }, RUN_TIMEOUT_MS);
     if (!res) return;
     if (res.status !== 200) {
-        fail(res.status === 413 ? "El comando es demasiado largo." : "No pude ejecutar el comando.");
+        const code = res.json?.code;
+        if (code === "HIDDEN_CHARACTERS") {
+            fail("El comando contiene caracteres ocultos; no se ejecutó.");
+        } else if (res.status === 413) {
+            fail("El comando es demasiado largo.");
+        } else {
+            fail("No pude ejecutar el comando.");
+        }
         return;
     }
     const status = res.json?.status;

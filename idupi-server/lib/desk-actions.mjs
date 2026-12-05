@@ -8,8 +8,15 @@
 //
 //   - open-terminal resolves a REGISTERED project id, never a free-form path,
 //     and creates a plain PTY in that project through the existing manager.
-//   - open accepts an http(s) URL or an existing local file/folder; UNC and
-//     device paths are refused like the PTY manager refuses them.
+//   - open accepts an http(s) URL or an existing local file/folder; UNC,
+//     device paths and NTFS alternate-stream syntax are refused like the PTY
+//     manager refuses them. Windows hands files to Explorer, which RUNS
+//     executables, scripts, installers and shortcuts, so files with those
+//     extensions are refused too: the owner must approve them through
+//     `idupi-desk run` instead.
+//   - A URL is pre-approved only when its host is loopback or when it carries
+//     no query and no fragment: a non-local URL with a query can smuggle a
+//     secret into a request the owner never saw.
 //   - copy and the default-app opener spawn a fixed executable with an argv
 //     array.
 //   - run is the ONE deliberate shell execution, and it only happens after the
@@ -17,8 +24,8 @@
 //     scrubbed of every server token first.
 
 import { exec, execFile, spawn } from "node:child_process";
-import { statSync } from "node:fs";
-import { resolve as resolvePath } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { basename, extname, resolve as resolvePath } from "node:path";
 import { TURN_GRANT_ENV } from "./phone-turn-grants.mjs";
 
 // The owner approves the exact command text, so the command never exceeds
@@ -28,10 +35,167 @@ export const MAX_DESK_COMMAND_TIMEOUT_MS = 60_000;
 export const MAX_DESK_COMMAND_OUTPUT_CHARS = 32_000;
 export const MAX_DESK_COPY_CHARS = 100_000;
 
+// Extensions Explorer may EXECUTE (or launch as an installer/shortcut) when it
+// opens a file. `open` is pre-approved, so it must never hand one of these to
+// the default app; `idupi-desk run` exists for that and asks the owner first.
+// The list is the classic Windows blocked-extension set plus the script types
+// Windows associations may run.
+export const BLOCKED_OPEN_EXTENSIONS = Object.freeze([
+    ".ade", ".adp", ".appref-ms", ".application", ".appx", ".appxbundle",
+    ".bat", ".cmd", ".com", ".cpl", ".diagcab", ".exe", ".gadget", ".hta",
+    ".inf", ".ins", ".isp", ".iso", ".jar", ".jnlp", ".js", ".jse",
+    ".library-ms", ".lnk", ".mad", ".maf", ".mag", ".mam", ".maq", ".mar",
+    ".mas", ".mat", ".mau", ".mav", ".maw", ".mcf", ".mda", ".mdb", ".mde",
+    ".mdt", ".mdw", ".mdz", ".msc", ".msi", ".msp", ".mst", ".msix",
+    ".msixbundle", ".ops", ".pcd", ".pif", ".ps1", ".ps1xml", ".ps2",
+    ".ps2xml", ".psc1", ".psc2", ".psm1", ".reg", ".scf", ".scr",
+    ".settingcontent-ms", ".sh", ".shb", ".shs", ".sys", ".url", ".vb",
+    ".vbe", ".vbs", ".vhd", ".vhdx", ".vsmacros", ".vss", ".vst", ".vsw",
+    ".ws", ".wsc", ".wsf", ".wsh",
+]);
+
+// Loopback hosts whose URLs may carry a query/fragment: nothing leaves the PC.
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
+
 function typedError(code, message) {
     const err = new Error(message);
     err.code = code;
     return err;
+}
+
+// Win32 strips trailing dots and spaces from a file name before resolving it,
+// so `evil.exe.` and `evil.exe ` open the real executable: check the effective
+// name, never the literal one.
+function stripTrailingDotsAndSpaces(name) {
+    return String(name ?? "").replace(/[ .]+$/, "");
+}
+
+/**
+ * The blocked extension of `filePath`, or null. Case-insensitive and applied
+ * to the effective (trailing dots/spaces stripped) base name.
+ *
+ * @param {string} filePath
+ * @returns {string | null}
+ */
+export function blockedOpenExtension(filePath) {
+    const effective = stripTrailingDotsAndSpaces(basename(String(filePath ?? "")));
+    if (effective.length === 0) return null;
+    const ext = extname(effective).toLowerCase();
+    return ext.length > 0 && BLOCKED_OPEN_EXTENSIONS.includes(ext) ? ext : null;
+}
+
+// `C:\file.txt:stream` writes an NTFS alternate data stream; Explorer resolves
+// it, so a friendly-looking path can carry a second payload. The drive colon is
+// the only one allowed.
+function hasAlternateStreamSyntax(text) {
+    const withoutDrive = /^[A-Za-z]:/.test(text) ? text.slice(2) : text;
+    return withoutDrive.includes(":");
+}
+
+function urlHostIsLoopback(hostname) {
+    const normalized = String(hostname ?? "").replace(/^\[|\]$/g, "").toLowerCase();
+    return LOOPBACK_HOSTS.has(normalized);
+}
+
+function resolveUrlTarget(text) {
+    if (text.length > 2000) return { ok: false, reason: "url is too long" };
+    let url;
+    try {
+        url = new URL(text);
+    } catch {
+        return { ok: false, reason: "invalid url" };
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+        return { ok: false, reason: "only http and https URLs are allowed" };
+    }
+    if (urlHostIsLoopback(url.hostname)) {
+        // A local page (the desk panel, the terminal) may legitimately carry
+        // the token in its query/fragment.
+        return { ok: true, kind: "url", value: text };
+    }
+    if (url.search.length > 0 || url.hash.length > 0) {
+        return {
+            ok: false,
+            code: "NEEDS_APPROVAL",
+            reason: "a non-local URL with a query string or fragment needs owner approval; use idupi-desk run",
+        };
+    }
+    // A secret can also ride in the path or a subdomain. The server token is
+    // 64 hex chars; any long hex or base64url run in a non-local URL needs the
+    // owner's approval.
+    if (SECRET_LIKE_RUN.test(`${url.hostname}${url.pathname}`)) {
+        return {
+            ok: false,
+            code: "NEEDS_APPROVAL",
+            reason: "a non-local URL carrying a long secret-like value needs owner approval; use idupi-desk run",
+        };
+    }
+    return { ok: true, kind: "url", value: text };
+}
+
+const SECRET_LIKE_RUN = /[0-9a-f]{32,}|[A-Za-z0-9_-]{40,}/i;
+
+/**
+ * Decides whether `target` is a URL or a contained local path.
+ *
+ * Refusals carry an optional `code`:
+ *   - `BLOCKED_TYPE`    an executable/script/shortcut file, or NTFS stream
+ *                       syntax in the target.
+ *   - `NEEDS_APPROVAL`  a non-loopback URL that carries a query or fragment.
+ *
+ * @param {{ target?: unknown, cwd?: string }} input
+ * @returns {{ ok: true, kind: "url", value: string } | { ok: true, kind: "path", value: string } | { ok: false, reason: string, code?: string }}
+ */
+export function resolveOpenTarget({ target, cwd } = {}) {
+    const text = String(target ?? "").trim();
+    if (text.length === 0) return { ok: false, reason: "target is required" };
+    if (/^https?:\/\//i.test(text)) {
+        return resolveUrlTarget(text);
+    }
+    // UNC and device paths name another machine or a device namespace; never
+    // hand those to the opener.
+    if (text.startsWith("\\\\") || text.startsWith("//")) {
+        return { ok: false, reason: "unc paths are not allowed" };
+    }
+    if (hasAlternateStreamSyntax(text)) {
+        return {
+            ok: false,
+            code: "BLOCKED_TYPE",
+            reason: "alternate data stream syntax is not allowed; use idupi-desk run so the owner approves it",
+        };
+    }
+    if (typeof cwd !== "string" || cwd.length === 0) {
+        return { ok: false, reason: "working directory is required" };
+    }
+    const full = resolvePath(cwd, text);
+    let stat;
+    try {
+        stat = statSync(full);
+    } catch {
+        return { ok: false, reason: "target does not exist" };
+    }
+    if (!stat.isFile() && !stat.isDirectory()) {
+        return { ok: false, reason: "target is not a file or folder" };
+    }
+    // Folders stay allowed: opening a folder only shows its contents. Files go
+    // through the executable denylist; a symlink's real target is checked too,
+    // so `nota.txt` cannot point at an .exe.
+    if (stat.isFile()) {
+        let real = full;
+        try {
+            real = realpathSync(full);
+        } catch {
+            // The entry exists (stat succeeded); keep the literal path.
+        }
+        if (blockedOpenExtension(full) || blockedOpenExtension(real)) {
+            return {
+                ok: false,
+                code: "BLOCKED_TYPE",
+                reason: "executable, script and shortcut files cannot be opened with open; use idupi-desk run so the owner approves it",
+            };
+        }
+    }
+    return { ok: true, kind: "path", value: full };
 }
 
 /** Removes every server secret from an env object before a child sees it. */
@@ -43,39 +207,6 @@ export function scrubDeskEnv(env = process.env) {
         }
     }
     return next;
-}
-
-/**
- * Decides whether `target` is a URL or a contained local path.
- *
- * @param {{ target?: unknown, cwd?: string }} input
- * @returns {{ ok: true, kind: "url", value: string } | { ok: true, kind: "path", value: string } | { ok: false, reason: string }}
- */
-export function resolveOpenTarget({ target, cwd } = {}) {
-    const text = String(target ?? "").trim();
-    if (text.length === 0) return { ok: false, reason: "target is required" };
-    if (/^https?:\/\//i.test(text)) {
-        if (text.length > 2000) return { ok: false, reason: "url is too long" };
-        return { ok: true, kind: "url", value: text };
-    }
-    // UNC and device paths name another machine or a device namespace; never
-    // hand those to the opener.
-    if (text.startsWith("\\\\") || text.startsWith("//")) {
-        return { ok: false, reason: "unc paths are not allowed" };
-    }
-    if (typeof cwd !== "string" || cwd.length === 0) {
-        return { ok: false, reason: "working directory is required" };
-    }
-    const full = resolvePath(cwd, text);
-    try {
-        const stat = statSync(full);
-        if (!stat.isFile() && !stat.isDirectory()) {
-            return { ok: false, reason: "target is not a file or folder" };
-        }
-    } catch {
-        return { ok: false, reason: "target does not exist" };
-    }
-    return { ok: true, kind: "path", value: full };
 }
 
 /**

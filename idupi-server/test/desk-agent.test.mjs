@@ -121,6 +121,7 @@ test("desk argv pre-approves read tools and both CLIs, and denies edits", () => 
         cliPath: DESK_CLI,
         phoneCliPath: PHONE_CLI,
         tokenPath: "C:\\repo\\.idupi-token",
+        dataDir: "C:\\repo\\idupi-server\\data",
     });
     assert.equal(built.command, "claude");
     const args = built.args;
@@ -147,8 +148,22 @@ test("desk argv pre-approves read tools and both CLIs, and denies edits", () => 
     }
 
     const settings = JSON.parse(args[args.indexOf("--settings") + 1]);
-    assert.ok(settings.permissions.deny.some((rule) => rule === "Read(//**/.idupi-token)"));
-    assert.ok(settings.permissions.deny.some((rule) => rule === "Read(//C:/repo/.idupi-token)"));
+    const deny = settings.permissions.deny;
+    for (const tool of ["Read", "Grep", "Glob"]) {
+        // The token and its wildcard are denied for every tool that reaches
+        // file bytes: Grep and Glob can read what Read must not.
+        assert.ok(deny.includes(`${tool}(//**/.idupi-token)`), `${tool} wildcard token`);
+        assert.ok(deny.includes(`${tool}(//C:/repo/.idupi-token)`), `${tool} absolute token`);
+        // Server data secrets: Xiaomi extractor area and token/key-shaped files.
+        assert.ok(deny.includes(`${tool}(//C:/repo/idupi-server/data/xiaomi/**)`), `${tool} xiaomi`);
+        assert.ok(deny.includes(`${tool}(//C:/repo/idupi-server/data/**/*token*)`), `${tool} data token`);
+        assert.ok(deny.includes(`${tool}(//C:/repo/idupi-server/data/**/*.key)`), `${tool} data key`);
+        assert.ok(deny.includes(`${tool}(//C:/repo/idupi-server/data/**/credentials*)`), `${tool} credentials`);
+        // Android and release secrets anywhere in a project.
+        assert.ok(deny.includes(`${tool}(//**/local.properties)`), `${tool} local.properties`);
+        assert.ok(deny.includes(`${tool}(//**/keystore.properties)`), `${tool} keystore.properties`);
+        assert.ok(deny.includes(`${tool}(//**/*.keystore)`), `${tool} keystore`);
+    }
 
     // The prompt rides as ONE inert argv element after `--`.
     assert.equal(args[args.length - 2], "--");
@@ -200,6 +215,9 @@ test("desk prompt carries the project, attachments and approval contract", () =>
     assert.match(prompt, /approve/i);
     assert.match(prompt, /Read, Glob and Grep/i);
     assert.match(prompt, /never retry it blindly/i);
+    assert.match(prompt, /BLOCKED_TYPE/);
+    assert.match(prompt, /NEEDS_APPROVAL/);
+    assert.match(prompt, /idupi-desk run/);
     assert.match(prompt, /neutral Latin American Spanish/);
     assert.match(prompt, /<owner_request>\nabre mi proyecto y mira el logo\n<\/owner_request>/);
 });
