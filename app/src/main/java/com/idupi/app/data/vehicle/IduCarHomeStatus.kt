@@ -155,8 +155,9 @@ object IduCarHomeStatus {
      * Next maintenance from the existing policy. Due/overdue reminders win;
      * otherwise the nearest future km or date target is shown, so the owner
      * sees "Aceite · en 1.200 km" even before the 1.000 km due window.
+     * Returns null when the vehicle has no scheduled target at all.
      */
-    fun maintenanceChip(
+    fun nextServiceChip(
         vehicle: VehicleProfile,
         records: List<MaintenanceRecord>,
         todayIso: String,
@@ -215,13 +216,24 @@ object IduCarHomeStatus {
             }
         }
 
-        return IduCarHomeChip(
+        return null
+    }
+
+    /**
+     * Status chip used by the detail views. It keeps the friendly "Al día"
+     * line when [nextServiceChip] finds no scheduled target.
+     */
+    fun maintenanceChip(
+        vehicle: VehicleProfile,
+        records: List<MaintenanceRecord>,
+        todayIso: String,
+    ): IduCarHomeChip? = nextServiceChip(vehicle, records, todayIso)
+        ?: IduCarHomeChip(
             id = "maintenance",
             label = "Mantención",
             value = "Al día",
             tone = IduCarChipTone.OK,
         )
-    }
 
     private fun shortLabel(record: MaintenanceRecord): String = when (record.category) {
         MaintenanceCategory.OIL_CHANGE -> "Aceite"

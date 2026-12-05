@@ -179,6 +179,10 @@ internal class IduCarCockpitHost(
     val carNightMode: StateFlow<Boolean?> = _carNightMode
     private val _lastLocation = MutableStateFlow<IduCarSolarLocation?>(null)
     val lastLocation: StateFlow<IduCarSolarLocation?> = _lastLocation
+    // R9g: this projection session's trip, accumulated from the same GPS fixes
+    // that feed the map and the speed signal.
+    private val _driveTrip = MutableStateFlow(IduCarTripPolicy.start(SystemClock.elapsedRealtime()))
+    val driveTrip: StateFlow<IduCarTripState> = _driveTrip
     private var drivingSignals = IduCarDrivingSignals()
 
     // Additive signal layer (A1). DrivingStatePolicy still reads the same
@@ -404,6 +408,11 @@ internal class IduCarCockpitHost(
     /** Last known position, used by AUTO for sunrise/sunset and by the own route. */
     fun updateLastLocation(latitude: Double, longitude: Double) {
         _lastLocation.value = IduCarSolarLocation(latitude, longitude)
+        _driveTrip.value = IduCarTripPolicy.onFix(
+            state = _driveTrip.value,
+            point = IduCarMiniMapPoint(latitude, longitude),
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+        )
         IduCarRouteSession.onLocation(latitude, longitude)
     }
 
@@ -1901,6 +1910,7 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     val obd by host.obdState.collectAsState()
     val carNight by host.carNightMode.collectAsState()
     val lastLocation by host.lastLocation.collectAsState()
+    val driveTrip by host.driveTrip.collectAsState()
     val videoAccess by host.videoAccess.collectAsState()
     val activeConsent by host.activeConsent.collectAsState()
     val webMediaState by host.webMediaState.collectAsState()
@@ -1947,6 +1957,7 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         projectedCarDisplay = isProjected,
         drivingState = driving,
         signalBus = host.signalBus,
+        trip = driveTrip,
         gpsSpeedPermissionGranted = gpsSpeedGranted,
         obdState = obd.takeIf {
             garage.iduCarConfig.obdEnabled &&

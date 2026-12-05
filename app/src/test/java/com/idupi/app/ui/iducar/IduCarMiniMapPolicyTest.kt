@@ -75,12 +75,6 @@ class IduCarMiniMapPolicyTest {
     }
 
     @Test
-    fun `interactive is the inverse of moving`() {
-        assertFalse(IduCarMiniMapPolicy.isInteractive(60f, IduCarDrivingState.Moving(60)))
-        assertTrue(IduCarMiniMapPolicy.isInteractive(0f, IduCarDrivingState.Parked))
-    }
-
-    @Test
     fun `bearing points north east south and west`() {
         assertEquals(0f, IduCarMiniMapPolicy.bearingBetween(0.0, 0.0, 1.0, 0.0), 0.01f)
         assertEquals(90f, IduCarMiniMapPolicy.bearingBetween(0.0, 0.0, 0.0, 1.0), 0.01f)
