@@ -145,6 +145,17 @@ feat/iducar-projection; no push without the owner's request.
   context (do it with the 2.42 delivery after checking /api/v1/pty).
 - 2026-12-05 C (work-2): first run hit the 100-turn cap after C1 (ed7d2e0)
   and C2 (9450f50); resumed as IDU-20261205151500-work-2-j5xp for C3/C4.
+- 2026-12-05 C3/C4: resumed run committed c452a99 (offline OUI table,
+  locally administered MAC detection) and hit the turn cap again before
+  committing C4; the orchestrator reviewed C4, added `replace: 0` to the
+  webOS insertText payload (same shape as known clients) and committed
+  71a9bac. Merged.
+- 2026-12-05 release 2.42/143 (4cd155e): single locked build, 3163 app tests,
+  0 failures, no java.exe left. Full server suite exposed a B5 regression
+  (vipContext dropped on store reload; the worker only ran 2 server test
+  files) → fixed in ea07d31; server 1263 tests, 1262 pass, 1 skipped.
+  APK pushed to /sdcard/Download/IDUPI-2.42.apk (verified with ls);
+  server restarted via WMI after /api/v1/pty showed no terminals.
 
 ## Next step
 
