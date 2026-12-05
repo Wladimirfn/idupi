@@ -162,6 +162,11 @@ fun InboxAlertsSection(
             onToggle = viewModel::setClearCapturedFromShade
         )
 
+        WaterDropSoundCard(
+            enabled = settings.waterDropNotificationsEnabled,
+            onToggle = viewModel::setWaterDropNotificationsEnabled
+        )
+
         SettingsCategoryRow(
             icon = Icons.Default.Apps,
             title = "Apps a seguir",
@@ -888,6 +893,57 @@ private fun ShadeClearingCard(enabled: Boolean, onToggle: (Boolean) -> Unit) {
             Text(
                 text = "Las notificaciones pasan a Alertas y la bandeja queda limpia. " +
                     "Si la PC no responde, se quedan en la bandeja.",
+                style = AppTypography.bodySmall,
+                color = TextSecondary
+            )
+        }
+    }
+}
+
+/**
+ * R10d: IDUPI's water-drop sound for audible notifications. It is immutable
+ * per Android channel, so the switch selects between the sound and silent
+ * twin channels.
+ */
+@Composable
+private fun WaterDropSoundCard(enabled: Boolean, onToggle: (Boolean) -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+            ) {
+                Text(
+                    text = "Sonido de gota en notificaciones",
+                    style = AppTypography.bodyLarge,
+                    color = TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onToggle,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = PrimaryIndigo,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = SlateBg,
+                        uncheckedBorderColor = SlateBorder
+                    )
+                )
+            }
+            Text(
+                text = "Las notificaciones de IDUPI suenan con una gota de agua. " +
+                    "Apágalo si prefieres que lleguen en silencio.",
                 style = AppTypography.bodySmall,
                 color = TextSecondary
             )

@@ -82,6 +82,7 @@ class DataStoreSettingsRepository(
                     ?: InboxSettings.DEFAULT_ON_DEVICE_AI_MODEL_ID,
                 androidAutoAlertsEnabled = prefs[INBOX_ANDROID_AUTO_ALERTS_ENABLED_KEY] ?: true,
                 androidAutoAssistantCardEnabled = prefs[INBOX_ANDROID_AUTO_ASSISTANT_CARD_ENABLED_KEY] ?: true,
+                waterDropNotificationsEnabled = prefs[INBOX_WATER_DROP_NOTIFICATIONS_ENABLED_KEY] ?: true,
             )
         }
 
@@ -185,6 +186,10 @@ class DataStoreSettingsRepository(
 
     override suspend fun setAndroidAutoAssistantCardEnabled(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[INBOX_ANDROID_AUTO_ASSISTANT_CARD_ENABLED_KEY] = enabled }
+    }
+
+    override suspend fun setInboxWaterDropNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[INBOX_WATER_DROP_NOTIFICATIONS_ENABLED_KEY] = enabled }
     }
 
     // Missing key means ON: status reporting is opt-out, so an upgraded install
@@ -326,6 +331,10 @@ class DataStoreSettingsRepository(
         /** Phase 3: Android Auto quick assistant voice card on connect; default ON. */
         val INBOX_ANDROID_AUTO_ASSISTANT_CARD_ENABLED_KEY: Preferences.Key<Boolean> =
             booleanPreferencesKey("inbox_android_auto_assistant_card_enabled")
+
+        /** R10d: water-drop sound for IDUPI notifications; default ON. */
+        val INBOX_WATER_DROP_NOTIFICATIONS_ENABLED_KEY: Preferences.Key<Boolean> =
+            booleanPreferencesKey("inbox_water_drop_notifications_enabled")
 
         /** phone-agent T2: periodic status reporting to the PC; default ON. */
         val PHONE_STATUS_ENABLED_KEY: Preferences.Key<Boolean> =

@@ -122,6 +122,9 @@ interface SettingsRepository {
     /** Phase 3: show quick "IDUPI Asistente" voice card when connected to Android Auto; default ON. */
     suspend fun setAndroidAutoAssistantCardEnabled(enabled: Boolean)
 
+    /** R10d: water-drop sound for IDUPI notifications; default ON. */
+    suspend fun setInboxWaterDropNotificationsEnabled(enabled: Boolean)
+
     suspend fun setPhoneStatusEnabled(enabled: Boolean)
 
     suspend fun setPhoneControlEnabled(enabled: Boolean)
@@ -255,6 +258,10 @@ class InMemorySettingsRepository(
 
     override suspend fun setAndroidAutoAssistantCardEnabled(enabled: Boolean) {
         _inboxSettings.update { it.copy(androidAutoAssistantCardEnabled = enabled) }
+    }
+
+    override suspend fun setInboxWaterDropNotificationsEnabled(enabled: Boolean) {
+        _inboxSettings.update { it.copy(waterDropNotificationsEnabled = enabled) }
     }
 
     override suspend fun setPhoneStatusEnabled(enabled: Boolean) {

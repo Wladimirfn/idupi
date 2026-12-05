@@ -732,6 +732,30 @@ works at a glance while driving.
   procedurally generated water-like sound (IDUPI's style is the
   transparency and purity of water) for IDUPI notifications and IDUCar
   alerts, with on/off switches in IDUPI settings and in IDUCar settings.
+  - Implemented on feat/iducar-r10cd-agent-sound (worktree r10cd-agent-sound),
+    device verification pending:
+    - `tools/generate_idupi_water_drop.py` reproducibly writes
+      `app/src/main/res/raw/idupi_water_drop.wav`: 0.540 s, 44.1 kHz, mono,
+      16-bit PCM, peak -6.0 dBFS, a rising droplet with a soft partial and a
+      tiny second droplet.
+    - `IduPiWaterDropSound` owns the sound URI and the channel migration:
+      Android freezes a channel's sound, so every audible channel is created
+      as `<base>_v2` (water drop) and `<base>_v2_silent` (no sound), and the
+      pre-R10d `<base>` channel is deleted after the twins exist. Notifications
+      post on the twin that matches the switch; already-posted notifications
+      stay visible. Audible channels migrated: supervisor alerts, deliveries,
+      calendar, IDUCar Bluetooth, Android Auto cards, approvals and the phone
+      shell pairing channel. LOW/foreground channels stay silent as before.
+    - IDUPI switch "Sonido de gota en notificaciones" in Ajustes → Alertas,
+      default ON, persisted in `InboxSettings.waterDropNotificationsEnabled`
+      (DataStore) and cached for synchronous channel selection.
+    - IDUCar switch "Sonido de gota en IDUCar" in Vehículo → Voz y controles,
+      default ON, persisted in `IduCarConfig.waterDropSoundEnabled`.
+    - `IduCarAlertChime` (SoundPool, navigation-guidance usage) plays the drop
+      once before IDUCar speaks an alert summary or a single spoken alert;
+      it is released with the cockpit host.
+    - Checks: 2,993 tests (336 suites, 0 failures, 0 errors, 0 skipped),
+      assembleRelease green. Device verification pending.
 - Backlog (owner, 2026-12-04): run agent providers on the phone itself
   (opencode, Claude and others). The owner chooses, through instructions,
   whether a request goes to the phone's agents or to the PC.

@@ -231,6 +231,9 @@ internal class IduCarCockpitHost(
     private lateinit var voice: IduCarVoiceController
     private var activeVoiceJob: Job? = null
 
+    /** R10d: played once before an alert is spoken, when the owner switch is on. */
+    private var alertChime: IduCarAlertChime? = null
+
     /** R9d: the async offer setup (suggestion drafting) runs here, off the capture stack. */
     private var replyDialogJob: Job? = null
 
@@ -324,8 +327,15 @@ internal class IduCarCockpitHost(
         replyDialogJob = null
         mediaKeyTimeoutJob?.cancel()
         mediaKeyTimeoutJob = null
+        alertChime?.release()
+        alertChime = null
         if (started && ::voice.isInitialized) voice.release()
     }
+
+    /** R10d: lazy chime; the switch is read live so the setting applies at once. */
+    private fun chime(): IduCarAlertChime = alertChime ?: IduCarAlertChime(appContext) {
+        garageRepo.state.value.iduCarConfig.waterDropSoundEnabled
+    }.also { alertChime = it }
 
     fun setStatusBanner(message: String) {
         _statusBanner.value = message
@@ -1674,6 +1684,7 @@ internal class IduCarCockpitHost(
                 }
             }
             _statusBanner.value = script
+            if (script.isNotBlank()) chime().play()
             voice.speak(script)
         }
     }
@@ -1689,6 +1700,7 @@ internal class IduCarCockpitHost(
         // Only a fully completed utterance dismisses the spoken alert. An
         // interruption leaves it in the list (the policy is tested). R9d: a
         // completed read offers the reply dialog instead of dismissing at once.
+        chime().play()
         voice.speak(script, onDone = {
             voiceHostScope.launch { beginReplyDialog(group, dismissOnEnd = true) }
         })

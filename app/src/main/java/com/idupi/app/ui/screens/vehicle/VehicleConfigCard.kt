@@ -74,6 +74,7 @@ internal fun IduCarConfigCard(
     onToggleAutoBluetooth: (Boolean) -> Unit,
     onToggleSpeakHigh: (Boolean) -> Unit,
     onToggleDoubleTap: (Boolean) -> Unit,
+    onToggleWaterDropSound: (Boolean) -> Unit,
     webAccountConnected: Boolean,
     onConnectWebAccount: () -> Unit,
     onSignOutWebAccount: () -> Unit,
@@ -335,6 +336,12 @@ internal fun IduCarConfigCard(
                     subtitle = "Alternativa rápida para activar el micrófono de IDUPI sin tocar la pantalla.",
                     checked = config.enableSteeringDoubleTap,
                     onCheckedChange = onToggleDoubleTap,
+                )
+                ConfigToggleRow(
+                    title = "Sonido de gota en IDUCar",
+                    subtitle = "Suena una gota breve antes de anunciar una alerta en el auto.",
+                    checked = config.waterDropSoundEnabled,
+                    onCheckedChange = onToggleWaterDropSound,
                 )
             }
 

@@ -1,7 +1,6 @@
 package com.idupi.app.data.phone.shell
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -18,6 +17,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.idupi.app.MainActivity
+import com.idupi.app.data.notification.IduPiWaterDropSound
 import com.idupi.app.data.phone.tailscale.TailscaleLink
 import io.github.muntashirakon.adb.android.AdbMdns
 import kotlinx.coroutines.CancellationException
@@ -491,7 +491,10 @@ class PhoneShellService : Service() {
         withCode: Boolean,
         ongoing: Boolean,
     ): Notification {
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(
+            this,
+            IduPiWaterDropSound.channelId(CHANNEL_ID),
+        )
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle(title)
             .setContentText(text)
@@ -542,16 +545,12 @@ class PhoneShellService : Service() {
     }
 
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                "Acceso avanzado del teléfono",
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply {
-                description = "Vinculación con la depuración inalámbrica y puente de shell"
-            }
+        IduPiWaterDropSound.ensureChannels(
+            context = this,
+            baseId = CHANNEL_ID,
+            name = "Acceso avanzado del teléfono",
+            importance = NotificationManager.IMPORTANCE_DEFAULT,
+            description = "Vinculación con la depuración inalámbrica y puente de shell",
         )
     }
 

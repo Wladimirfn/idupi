@@ -26,6 +26,7 @@ import com.idupi.app.data.inbox.chat.RecentConversations
 import com.idupi.app.data.inbox.quiet.QuietChannelController
 import com.idupi.app.data.inbox.quiet.QuietChannelManager
 import com.idupi.app.data.inbox.quiet.QuietChannelState
+import com.idupi.app.data.notification.IduPiWaterDropSound
 import com.idupi.app.data.phone.shell.PhoneShellStage
 import com.idupi.app.data.phone.shell.PhoneShellStatus
 import com.idupi.app.data.settings.SettingsProvider
@@ -563,6 +564,14 @@ class InboxSettingsViewModel(
     fun setAndroidAutoAssistantCardEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setAndroidAutoAssistantCardEnabled(enabled)
+        }
+    }
+
+    /** R10d: persist the notification sound switch and refresh the cached twin. */
+    fun setWaterDropNotificationsEnabled(enabled: Boolean) {
+        IduPiWaterDropSound.setEnabled(enabled)
+        viewModelScope.launch {
+            settingsRepository.setInboxWaterDropNotificationsEnabled(enabled)
         }
     }
 

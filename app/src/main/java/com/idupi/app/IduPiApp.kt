@@ -9,6 +9,7 @@ import com.idupi.app.data.connection.ConnectionStorage
 import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.inbox.InboxLocalNoticesProvider
 import com.idupi.app.data.notification.DeliveryWatcher
+import com.idupi.app.data.notification.IduPiWaterDropSound
 import com.idupi.app.data.phone.control.AccessibilityKick
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.vehicle.VehicleGarageProvider
@@ -17,7 +18,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class IduPiApp : Application() {
@@ -49,6 +52,14 @@ class IduPiApp : Application() {
         // prompt already has the vehicle summary (the repository loads on its
         // own IO scope; this only constructs it early).
         VehicleGarageProvider.get(this)
+        // R10d: notification builders need a synchronous answer for the sound
+        // twin, so the owner switch is cached and refreshed here.
+        appScope.launch {
+            SettingsProvider.repository.inboxSettings
+                .map { it.waterDropNotificationsEnabled }
+                .distinctUntilChanged()
+                .collect { IduPiWaterDropSound.setEnabled(it) }
+        }
         // phone-shell T7b: after an app start the accessibility service may be
         // enabled in Settings but not bound. The request waits a short grace so
         // the system can bind it first, then the kick only runs if it did not.
