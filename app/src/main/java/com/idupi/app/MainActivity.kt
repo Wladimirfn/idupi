@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import com.idupi.app.data.connection.ConnectionStorage
 import com.idupi.app.data.calendar.CalendarNotifier
 import com.idupi.app.data.health.HealthReporting
+import com.idupi.app.data.health.nudge.HealthNudgeNotifier
 import com.idupi.app.data.inbox.InboxCaptureDiagnostics
 import com.idupi.app.data.inbox.InboxNotifier
 import com.idupi.app.data.inbox.isInboxListenerEnabled
@@ -116,6 +117,12 @@ class MainActivity : ComponentActivity() {
             intent?.getBooleanExtra(CalendarNotifier.EXTRA_OPEN_AGENDA, false) == true
         if (openAgenda) {
             AppNavigationIntents.request(Screen.AGENDA)
+            return
+        }
+        val openHealth =
+            intent?.getBooleanExtra(HealthNudgeNotifier.EXTRA_OPEN_HEALTH, false) == true
+        if (openHealth) {
+            AppNavigationIntents.request(Screen.HEALTH)
             return
         }
         // The approvals card lives in Ajustes > Asistente del teléfono.

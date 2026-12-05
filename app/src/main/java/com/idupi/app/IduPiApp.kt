@@ -6,6 +6,7 @@ import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.car.CarConnectionMonitor
 import com.idupi.app.data.car.CarMessagingBridge
 import com.idupi.app.data.connection.ConnectionStorage
+import com.idupi.app.data.health.nudge.HealthNudgeScheduler
 import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.inbox.InboxLocalNoticesProvider
 import com.idupi.app.data.notification.DeliveryWatcher
@@ -64,6 +65,10 @@ class IduPiApp : Application() {
         // enabled in Settings but not bound. The request waits a short grace so
         // the system can bind it first, then the kick only runs if it did not.
         AccessibilityKick.request(this)
+
+        // Task D1: ensure the hourly health-nudge pass is scheduled while the
+        // owner switch stays on (idempotent UPDATE of the unique periodic work).
+        HealthNudgeScheduler.attach(this)
 
         // Phase 3: observe Android Auto projection so voice assistant & alert
         // cards appear only while connected to the car and clean up on unplug.

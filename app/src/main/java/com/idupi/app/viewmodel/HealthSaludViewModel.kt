@@ -7,7 +7,11 @@ import com.idupi.app.data.IduPiClientProvider
 import com.idupi.app.data.health.HealthReporting
 import com.idupi.app.data.health.HealthSalud
 import com.idupi.app.data.health.HealthSaludView
+import com.idupi.app.data.health.nudge.HealthNudgeDecision
+import com.idupi.app.data.health.nudge.HealthNudgePolicy
+import com.idupi.app.data.health.nudge.HealthNudgeState
 import com.idupi.app.data.health.runHealthRefresh
+import com.idupi.app.data.health.scale.HealthWeightWriter
 import com.idupi.app.domain.model.HealthDigest
 import com.idupi.app.domain.model.HealthRefreshJob
 import com.idupi.app.domain.model.HealthSummary
@@ -27,6 +31,11 @@ data class HealthSaludState(
     val isLoading: Boolean = true,
     val view: HealthSaludView = HealthSaludView(),
     val digest: HealthDigest = HealthDigest(),
+    /** The one nudge/missing-data ask shown on the "Hoy" card (task D1). */
+    val nudge: HealthNudgeDecision? = null,
+    /** "Registrar peso" from the nudge card is writing to Health Connect. */
+    val isSavingWeight: Boolean = false,
+    val weightMessage: String? = null,
     /** "Actualizar ahora" is running: the PC reads Huawei Health over ADB. */
     val isRefreshing: Boolean = false,
     val refreshMessage: String? = null,
@@ -61,6 +70,14 @@ class HealthSaludViewModel(
         IduPiClientProvider.client.getHealthRefresh(it)
     },
     private val reportPhoneSide: suspend () -> Boolean = { HealthReporting.reportNow() },
+    private val writeWeight: suspend (Double) -> Boolean = { kg ->
+        val nowSeconds = System.currentTimeMillis() / 1_000L
+        HealthWeightWriter(com.idupi.app.IduPiApp.instance).write(
+            weightKg = kg,
+            timestampSeconds = nowSeconds,
+            clientRecordId = "idupi-nudge-weight-$nowSeconds",
+        )
+    },
     private val zone: ZoneId = ZoneId.systemDefault(),
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val pollDelayMillis: Long = 1_000,
@@ -89,6 +106,13 @@ class HealthSaludViewModel(
 
     private fun mapSummary(summary: HealthSummary): HealthSaludView =
         HealthSalud.map(summary, todayKey(), label())
+
+    /** The "Hoy" card nudge: current missing-data ask, computed locally. */
+    private fun nudgeFor(summary: HealthSummary): HealthNudgeDecision? {
+        val now = Instant.ofEpochMilli(nowMillis()).atZone(zone).toLocalDateTime()
+        val days = HealthNudgePolicy.daysFrom(summary, emptyMap(), now.toLocalDate())
+        return HealthNudgePolicy.decide(days, now, nowMillis(), HealthNudgeState())
+    }
 
     private suspend fun loadAll() {
         val firstLoad = _state.value.view.cards.isEmpty() && _state.value.view.trends.isEmpty()
@@ -119,6 +143,7 @@ class HealthSaludViewModel(
             current.copy(
                 isLoading = false,
                 view = summary?.let(::mapSummary) ?: current.view,
+                nudge = summary?.let(::nudgeFor) ?: current.nudge,
                 digest = digest ?: current.digest,
                 errorMessage = if (summary == null && digest == null) MESSAGE_LOAD_FAILED else null,
             )
@@ -179,6 +204,7 @@ class HealthSaludViewModel(
                     isRefreshing = false,
                     refreshMessage = null,
                     view = summary?.let(::mapSummary) ?: current.view,
+                    nudge = summary?.let(::nudgeFor) ?: current.nudge,
                     digest = digest ?: current.digest,
                     errorMessage = error,
                 )
@@ -222,6 +248,40 @@ class HealthSaludViewModel(
         _state.update { it.copy(digestMessage = null) }
     }
 
+    fun clearWeightMessage() {
+        _state.update { it.copy(weightMessage = null) }
+    }
+
+    /**
+     * "Registrar peso" from the "Hoy" card (task D1): writes one owner-entered
+     * weight through the existing scale writer and reloads the summary.
+     */
+    fun registerWeight(weightKg: Double) {
+        if (_state.value.isSavingWeight) return
+        if (weightKg <= 0.0 || weightKg > MAX_WEIGHT_KG) {
+            _state.update { it.copy(weightMessage = MESSAGE_WEIGHT_INVALID) }
+            return
+        }
+        _state.update { it.copy(isSavingWeight = true, weightMessage = null) }
+        viewModelScope.launch {
+            val saved = try {
+                writeWeight(weightKg)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "weight write failed: ${e.javaClass.simpleName}")
+                false
+            }
+            _state.update {
+                it.copy(
+                    isSavingWeight = false,
+                    weightMessage = if (saved) MESSAGE_WEIGHT_SAVED else MESSAGE_WEIGHT_FAILED,
+                )
+            }
+            if (saved) refresh()
+        }
+    }
+
     companion object {
         private const val TAG = "HealthSaludVM"
 
@@ -234,5 +294,11 @@ class HealthSaludViewModel(
             "La lectura tardó demasiado. Intenta de nuevo en un momento."
         const val MESSAGE_DIGEST_FAILED =
             "No se pudo generar el resumen. Intenta de nuevo."
+        const val MESSAGE_WEIGHT_SAVED = "Peso registrado."
+        const val MESSAGE_WEIGHT_FAILED =
+            "No se pudo guardar el peso. Revisa el permiso de Health Connect."
+        const val MESSAGE_WEIGHT_INVALID = "Ingresa un peso válido en kilos."
+
+        private const val MAX_WEIGHT_KG = 400.0
     }
 }
