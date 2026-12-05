@@ -359,16 +359,28 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
                 category: "device",
             };
         }
-        if (
-            action === "pair" || action === "pin" ||
+        if (action === "pair" || action === "pin" ||
             action === "apply" || action === "revert" ||
-            action === "adb-pair" || action === "adb-connect" || action === "adb-shell"
+            action === "adb-pair" || action === "adb-connect"
         ) {
             return {
                 gated: true,
                 reason: RISK_REASONS.deviceControl,
                 target,
                 category: "device",
+            };
+        }
+        if (action === "adb-shell") {
+            // desk-hardening M3: adb-shell runs an arbitrary command ON the
+            // TV as the TV's (often privileged) shell. An owner turn is not
+            // enough consent for that, so it always waits for an explicit
+            // approval, even inside a bubble or desk turn.
+            return {
+                gated: true,
+                reason: RISK_REASONS.deviceControl,
+                target,
+                category: "device",
+                neverAutoApprove: true,
             };
         }
         return { gated: false, reason: "free" };

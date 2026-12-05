@@ -338,11 +338,13 @@ invalid id/value/port/code/sensor/mode, or a `value` on a no-value action is
 
 Risk: `list`, `scan`, `get`, `set`, `care options|info|updates`, `explain` and
 `do volume_get` are free (they read, rank or label). `pair`, `pin`, any other
-`do`, `care optimize`, `apply`, `revert`, `adb-pair`, `adb-connect` and
-`adb-shell` are the `device` category (`reason: "device_control"`), so they are
-auto-approved inside an owner turn like every non-money category and wait for the
-owner outside one. Every Xiaomi `do` (power, mode, fan_level, brightness,
-target_temperature, action) keeps that same `device` category.
+`do`, `care optimize`, `apply`, `revert`, `adb-pair` and `adb-connect` are the
+`device` category (`reason: "device_control"`), so they are auto-approved inside
+an owner turn like every non-money category and wait for the owner outside one.
+`adb-shell` runs an arbitrary command on the TV, so it is the one exception: it
+is always parked for an explicit owner decision, even inside an owner turn.
+Every Xiaomi `do` (power, mode, fan_level, brightness, target_temperature,
+action) keeps the normal `device` category.
 
 The TV/speaker playbook uses this surface: "apaga la tele", "sube el volumen de
 la TV", "pon YouTube en la tele" or "abre Netflix en el televisor" runs
@@ -393,7 +395,8 @@ unverified; "deshazlo" runs `devices revert <id> <key>`. Google TV options that
 need adb are guided through the one-time Wireless debugging steps and then
 `devices adb-pair <id> <port> <code>` with the port and code the owner reads
 aloud, followed by `devices adb-connect`. `devices adb-shell` is available for
-owner requests on an Android TV, kept minimal, and never targets `launcherx`,
+owner requests on an Android TV, kept minimal, always asks for an explicit
+approval, and never targets `launcherx`,
 `gms` or `setupwraith` without an explicit owner choice after a warning.
 
 Risk and approvals ([`lib/phone-risk.mjs`](../lib/phone-risk.mjs)):
@@ -415,13 +418,15 @@ Risk and approvals ([`lib/phone-risk.mjs`](../lib/phone-risk.mjs)):
   label); `devices pair`, `devices pin`, `devices do`, `devices care optimize`,
   `devices apply`, `devices revert`, `devices adb-pair`, `devices adb-connect`
   and `devices adb-shell` are the `device` category
-  (`reason: "device_control"`).
+  (`reason: "device_control"`). `devices adb-shell` additionally opts out of
+  the owner-turn grant: it always waits for an explicit owner decision.
 - Owner-turn consent (alert-actions T1): inside an active owner turn every gated
-  category is auto-approved EXCEPT money. That covers `message`,
+  category is auto-approved EXCEPT money, and EXCEPT a verdict that opts out
+  (`neverAutoApprove`, currently only `devices adb-shell`). That covers `message`,
   `optimization`, `plan`, `device`, `destructive` (including tap deletes and data
-  wipes) and `confirmation`; money (`pay`, `transfer`, bank or wallet packages) keeps
-  its notification and waits for an explicit decision. Money wins over every
-  other category: while a bank or wallet package is in front, EVERY `tap` /
+  wipes) and `confirmation`; money (`pay`, `transfer`, bank or wallet packages)
+  keeps its notification and waits for an explicit decision. Money wins over
+  every other category: while a bank or wallet package is in front, EVERY `tap` /
   `long_press` (text label, resource id or coordinates, neutral labels included)
   and `type --submit` is `category: "money"`, so an owner turn never
   auto-approves it. Outside an owner turn
@@ -824,8 +829,8 @@ option runs `devices apply <id> <key>` and the agent reports verified/unverified
 honestly; "deshazlo" runs `devices revert`. Google TV adb options are guided
 through Wireless debugging and paired with `devices adb-pair` using the port and
 code the owner reads aloud, then `devices adb-connect`; `devices adb-shell` stays
-minimal and never targets `launcherx`, `gms` or `setupwraith` without an explicit
-owner choice after a warning.
+minimal, always asks for an explicit approval, and never targets `launcherx`,
+`gms` or `setupwraith` without an explicit owner choice after a warning.
 
 The prompt includes the owner's last 3 turns from the previous 15 minutes
 (request text and final answer, clipped to the turn-store caps) inside a
