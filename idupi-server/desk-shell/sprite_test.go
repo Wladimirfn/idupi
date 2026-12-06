@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -94,7 +95,7 @@ func TestRenderBubbleStatusDot(t *testing.T) {
 // ringSample returns the pixel at the middle of the ring band on the left.
 func ringSample(bgra []byte, size int) (r, g, b, a byte) {
 	radius := float64(size) * bubbleRadiusFactor
-	ringWidth := float64(size)*0.013 + 1
+	ringWidth := math.Max(bubbleRimWidthMin, float64(size)*bubbleRimWidthFactor)
 	x := int(float64(size)/2 - (radius - ringWidth/2))
 	return pixelAt(bgra, size, x, size/2)
 }
@@ -272,7 +273,7 @@ func TestFillTargetForState(t *testing.T) {
 }
 
 func BenchmarkRenderFrame(b *testing.B) {
-	const size = 150 // 120 logical px at 125% scaling
+	const size = 75 // 60 logical px at 125% scaling
 	r := newBubbleRenderer(size, bubbleOptions{State: bubbleWorking, Shadow: true})
 	dst := make([]byte, size*size*4)
 	snap := liquidSnapshot{
@@ -291,7 +292,7 @@ func BenchmarkRenderFrame(b *testing.B) {
 }
 
 func BenchmarkRenderFrameIdle(b *testing.B) {
-	const size = 150
+	const size = 75
 	r := newBubbleRenderer(size, bubbleOptions{State: bubbleReady, Shadow: true})
 	dst := make([]byte, size*size*4)
 	snap := liquidSnapshot{
@@ -307,7 +308,7 @@ func BenchmarkRenderFrameIdle(b *testing.B) {
 }
 
 func BenchmarkBuildBase(b *testing.B) {
-	r := newBubbleRenderer(150, bubbleOptions{State: bubbleReady, Shadow: true, Status: serverOffline, Unread: 6})
+	r := newBubbleRenderer(75, bubbleOptions{State: bubbleReady, Shadow: true, Status: serverOffline, Unread: 6})
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -315,9 +316,129 @@ func BenchmarkBuildBase(b *testing.B) {
 	}
 }
 
+func TestRenderBubble60AlphaCoverage(t *testing.T) {
+	const size = 60
+	r := newBubbleRenderer(size, bubbleOptions{State: bubbleReady, Shadow: true, Logo: true})
+	dst := make([]byte, size*size*4)
+	snap := liquidSnapshot{SecondaryPhase: 1.9, AmbientPhase: 0.6, FillLevel: liquidCalmFill}
+	r.renderIntoPremultiplied(dst, snap, 1)
+
+	visible := 0
+	var maxA byte
+	for i := 3; i < len(dst); i += 4 {
+		if dst[i] > 0 {
+			visible++
+		}
+		if dst[i] > maxA {
+			maxA = dst[i]
+		}
+	}
+	t.Logf("60 px ready frame: %d/%d pixels with alpha>0, max alpha=%d", visible, size*size, maxA)
+	// The disc alone covers ~2240 px at this radius; the shadow and the badge
+	// add more, and the whole frame is what UpdateLayeredWindow uploads.
+	if visible < 1800 {
+		t.Errorf("only %d of %d pixels have alpha>0; the 60 px frame would look empty", visible, size*size)
+	}
+	if maxA < 150 {
+		t.Errorf("max alpha = %d; the 60 px frame would be too faint", maxA)
+	}
+	centre := ((size/2)*size + size/2) * 4
+	if dst[centre+3] == 0 {
+		t.Error("centre pixel is fully transparent")
+	}
+}
+
+func TestRenderBubble60LogoIsPresent(t *testing.T) {
+	const size = 60
+	logo := renderBubble(size, bubbleOptions{State: bubbleReady, Shadow: true, Logo: true})
+	plain := renderBubble(size, bubbleOptions{State: bubbleReady, Shadow: true})
+	box := logoBoxSize(size)
+	left, top := (size-box)/2, (size-box)/2
+
+	markPixels := func(bgra []byte) int {
+		count := 0
+		for y := top; y < top+box; y++ {
+			for x := left; x < left+box; x++ {
+				r, g, b, a := pixelAt(bgra, size, x, y)
+				if a > 190 && r > 215 && g > 215 && b > 215 {
+					count++
+				}
+			}
+		}
+		return count
+	}
+	with, without := markPixels(logo), markPixels(plain)
+	if with < 40 {
+		t.Fatalf("logo pixels = %d, want the IDUPI mark drawn", with)
+	}
+	if without >= with/4 {
+		t.Errorf("plain sprite already had %d near-white pixels; the logo is not distinguishable", without)
+	}
+	r, g, b, a := pixelAt(logo, size, size/2, size/2)
+	if a < 150 || r < 200 || g < 200 || b < 200 {
+		t.Errorf("logo centre rgba = (%d,%d,%d,%d), want white mark ink", r, g, b, a)
+	}
+}
+
+func TestRenderBubble60StateRingColours(t *testing.T) {
+	const size = 60
+	ready := renderBubble(size, bubbleOptions{State: bubbleReady, Logo: true})
+	working := renderBubble(size, bubbleOptions{State: bubbleWorking, Logo: true})
+	needsYou := renderBubble(size, bubbleOptions{State: bubbleNeedsYou, Logo: true})
+	unavailable := renderBubble(size, bubbleOptions{State: bubbleUnavailable, Logo: true})
+
+	rr, rg, rb, ra := ringSample(ready, size)
+	if ra < 200 || rb < 150 || rr > 160 || rg > 160 {
+		t.Errorf("60 px ready ring = rgba(%d,%d,%d,%d), want indigo", rr, rg, rb, ra)
+	}
+	wr, wg, wb, _ := ringSample(working, size)
+	if wb < 150 || wr <= rr || wg <= rg {
+		t.Errorf("60 px working ring = rgb(%d,%d,%d), want the lighter #818CF8", wr, wg, wb)
+	}
+	nr, ng, nb, _ := ringSample(needsYou, size)
+	if nr < 200 || ng < 120 || nb > 80 {
+		t.Errorf("60 px needs-you ring = rgb(%d,%d,%d), want amber", nr, ng, nb)
+	}
+	_, _, _, ua := ringSample(unavailable, size)
+	if ua >= 200 {
+		t.Errorf("60 px unavailable ring alpha = %d, want muted", ua)
+	}
+}
+
+func TestDockedBubbleKeepsTheBadgeOnTheVisibleHalf(t *testing.T) {
+	const size = 60
+	reddestX := func(opts bubbleOptions) int {
+		bgra := renderBubble(size, opts)
+		bestX, best := -1, 0.0
+		for y := 0; y < size; y++ {
+			for x := 0; x < size; x++ {
+				r, g, b, a := pixelAt(bgra, size, x, y)
+				if a < 180 {
+					continue
+				}
+				score := float64(r) - float64(g)*0.5 - float64(b)*0.5
+				if score > best {
+					best, bestX = score, x
+				}
+			}
+		}
+		return bestX
+	}
+	normal := reddestX(bubbleOptions{State: bubbleReady, Unread: 3, Logo: true})
+	mirrored := reddestX(bubbleOptions{State: bubbleReady, Unread: 3, Logo: true, DockRight: true})
+	if normal <= size/2 {
+		t.Errorf("undocked badge x = %d, want the right half", normal)
+	}
+	if mirrored >= size/2 {
+		t.Errorf("right-docked badge x = %d, want the visible left half", mirrored)
+	}
+}
+
 // TestRenderPreview writes the sprite frames as PNGs when IDUPI_SPRITE_PREVIEW
 // points at a directory. It is skipped otherwise, so a normal run never touches
-// disk outside t.TempDir. Three frames per state show the liquid moving.
+// disk outside t.TempDir. Both the real 100% size (60 px) and the 125% one
+// (90 px) are dumped, three frames per state, plus a dock sheet that shows the
+// peeking half circle at each edge.
 func TestRenderPreview(t *testing.T) {
 	dir := os.Getenv("IDUPI_SPRITE_PREVIEW")
 	if dir == "" {
@@ -326,37 +447,96 @@ func TestRenderPreview(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	const size = 240
 	specs := []struct {
 		name  string
 		opts  bubbleOptions
 		panel bool
 	}{
-		{"ready", bubbleOptions{State: bubbleReady, Shadow: true}, false},
-		{"ready-hover", bubbleOptions{State: bubbleReady, Shadow: true, Hover: true}, false},
-		{"working", bubbleOptions{State: bubbleWorking, Shadow: true}, false},
-		{"needs-you", bubbleOptions{State: bubbleNeedsYou, Shadow: true, Unread: 3}, false},
-		{"controlling", bubbleOptions{State: bubbleControlling, Shadow: true}, false},
-		{"unavailable", bubbleOptions{State: bubbleUnavailable, Shadow: true, Status: serverOffline}, false},
-		{"trust", bubbleOptions{State: bubbleReady, Shadow: true, Trust: true}, false},
-		{"panel-open", bubbleOptions{State: bubbleReady, Shadow: true}, true},
+		{"ready", bubbleOptions{State: bubbleReady, Shadow: true, Logo: true}, false},
+		{"ready-hover", bubbleOptions{State: bubbleReady, Shadow: true, Logo: true, Hover: true}, false},
+		{"working", bubbleOptions{State: bubbleWorking, Shadow: true, Logo: true}, false},
+		{"needs-you", bubbleOptions{State: bubbleNeedsYou, Shadow: true, Logo: true, Unread: 3}, false},
+		{"controlling", bubbleOptions{State: bubbleControlling, Shadow: true, Logo: true}, false},
+		{"unavailable", bubbleOptions{State: bubbleUnavailable, Shadow: true, Logo: true, Status: serverOffline}, false},
+		{"trust", bubbleOptions{State: bubbleReady, Shadow: true, Logo: true, Trust: true}, false},
+		{"panel-open", bubbleOptions{State: bubbleReady, Shadow: true, Logo: true}, true},
+		{"docked-right", bubbleOptions{State: bubbleNeedsYou, Shadow: true, Logo: true, Unread: 3, DockRight: true}, false},
 	}
-	for _, spec := range specs {
-		r := newBubbleRenderer(size, spec.opts)
-		target := fillTargetForState(spec.opts.State)
-		if spec.panel {
-			target = liquidDrainedFill
-		}
-		physics := newLiquidPhysics(target)
-		for frame := 1; frame <= 3; frame++ {
-			if frame > 1 {
-				physics.step(0.35, calmFactorFor(spec.opts, spec.panel))
+	for _, size := range []int{60, 90} {
+		for _, spec := range specs {
+			r := newBubbleRenderer(size, spec.opts)
+			target := fillTargetForState(spec.opts.State)
+			if spec.panel {
+				target = liquidDrainedFill
 			}
-			path := filepath.Join(dir, fmt.Sprintf("bubble-%s-%d.png", spec.name, frame))
-			writePNG(t, path, size, r.renderFrame(physics.snapshot(), 1))
+			physics := newLiquidPhysics(target)
+			for frame := 1; frame <= 3; frame++ {
+				if frame > 1 {
+					physics.step(0.35, calmFactorFor(spec.opts, spec.panel))
+				}
+				path := filepath.Join(dir, fmt.Sprintf("bubble-%s-%d-%dpx.png", spec.name, frame, size))
+				writePNG(t, path, size, r.renderFrame(physics.snapshot(), 1))
+			}
 		}
 	}
 	writePNG(t, filepath.Join(dir, "icon.png"), 64, renderIcon(64))
+	writeDockSheet(t, filepath.Join(dir, "dock-sheet-60px.png"), 60)
+}
+
+// writeDockSheet composes the four edge situations over a dark strip so the
+// half-visible dock and the badge side can be judged by eye.
+func writeDockSheet(t *testing.T, path string, size int) {
+	t.Helper()
+	const pad = 10
+	rows := 4
+	width := size*2 + pad*2
+	height := rows*size + (rows+1)*pad
+	img := image.NewNRGBA(image.Rect(0, 0, width, height))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 0x14, G: 0x1A, B: 0x2B, A: 255})
+		}
+	}
+	workLeft, workRight := pad, pad+size*2
+	edge := color.NRGBA{R: 0x5A, G: 0x66, B: 0x7A, A: 255}
+	for y := 0; y < height; y++ {
+		for _, x := range []int{workLeft, workRight} {
+			img.SetNRGBA(x, y, edge)
+		}
+	}
+	normal := renderBubble(size, bubbleOptions{State: bubbleNeedsYou, Shadow: true, Logo: true, Unread: 3})
+	docked := renderBubble(size, bubbleOptions{State: bubbleNeedsYou, Shadow: true, Logo: true, Unread: 3, DockRight: true})
+	peek := int(dockPeekFraction * float64(size))
+	blitSprite(img, size, normal, workLeft, pad)
+	blitSprite(img, size, normal, workLeft-peek, pad+size+pad)
+	blitSprite(img, size, docked, workRight-peek, pad+2*(size+pad))
+	blitSprite(img, size, normal, workRight-size, pad+3*(size+pad))
+	writeNRGBA(t, path, img)
+}
+
+func blitSprite(dst *image.NRGBA, size int, bgra []byte, x0, y0 int) {
+	bounds := dst.Bounds()
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			i := (y*size + x) * 4
+			a := float64(bgra[i+3]) / 255
+			if a <= 0 {
+				continue
+			}
+			dx, dy := x0+x, y0+y
+			if dx < 0 || dy < 0 || dx >= bounds.Dx() || dy >= bounds.Dy() {
+				continue
+			}
+			base := dst.NRGBAAt(dx, dy)
+			inv := 1 - a
+			dst.SetNRGBA(dx, dy, color.NRGBA{
+				R: uint8(math.Round(float64(bgra[i+2])*a + float64(base.R)*inv)),
+				G: uint8(math.Round(float64(bgra[i+1])*a + float64(base.G)*inv)),
+				B: uint8(math.Round(float64(bgra[i+0])*a + float64(base.B)*inv)),
+				A: 255,
+			})
+		}
+	}
 }
 
 func writePNG(t *testing.T, path string, size int, bgra []byte) {
@@ -368,6 +548,11 @@ func writePNG(t *testing.T, path string, size int, bgra []byte) {
 			img.SetNRGBA(x, y, color.NRGBA{R: bgra[i+2], G: bgra[i+1], B: bgra[i+0], A: bgra[i+3]})
 		}
 	}
+	writeNRGBA(t, path, img)
+}
+
+func writeNRGBA(t *testing.T, path string, img *image.NRGBA) {
+	t.Helper()
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
 		t.Fatal(err)

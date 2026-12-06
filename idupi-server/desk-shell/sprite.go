@@ -85,6 +85,11 @@ type bubbleOptions struct {
 	Shadow bool
 	State  bubbleState
 	Trust  bool
+	// Logo draws the embedded IDUPI mark over the liquid, like the phone.
+	Logo bool
+	// DockRight mirrors the corner marks to the left half: while the circle is
+	// tucked into the right edge, that is its only visible half.
+	DockRight bool
 }
 
 // Geometry, as fractions of the sprite size. The orb leaves a margin for the
@@ -92,6 +97,13 @@ type bubbleOptions struct {
 const (
 	bubbleRadiusFactor = 0.445
 	bubbleShadowFactor = 0.045
+
+	// The phone's rim is dp(1) on a 56 dp pill (~1.8% of the circle). The
+	// original desktop formula (1.3% + 1 px) drew a 1.78 px rim at 60 px — too
+	// heavy for the smaller sprite — so the rim is now a pure fraction with a
+	// floor that keeps exactly one crisp pixel at 100% DPI.
+	bubbleRimWidthFactor = 0.018
+	bubbleRimWidthMin    = 1.5
 
 	// The phone breathes the orb between 0.97 and 1.0 of its size. The desktop
 	// caches one static layer per quantised step instead of rescaling per frame.
@@ -150,6 +162,9 @@ type bubbleRenderer struct {
 	ring      rgba
 	rowsFront []premulColor
 	bases     [breathSteps]*bubbleBase
+	// mark is the IDUPI logo's coverage mask for this sprite size (nil unless
+	// opts.Logo). It already carries the phone's MARK_ALPHA.
+	mark []float32
 	// work is the reusable premultiplied float frame. Keeping it in float and
 	// premultiplied removes every per-blend byte conversion and division.
 	work []float32
@@ -194,17 +209,20 @@ func newBubbleRenderer(size int, opts bubbleOptions) *bubbleRenderer {
 		fs:        fs,
 		cx:        fs / 2,
 		cy:        fs / 2,
-		ringWidth: fs*0.013 + 1,
+		ringWidth: math.Max(bubbleRimWidthMin, fs*bubbleRimWidthFactor),
 		pal:       newLiquidPalette(glow),
 		ring:      ringColorFor(opts),
 	}
 	if opts.Hover {
-		r.ringWidth = fs*0.02 + 1
+		r.ringWidth += math.Max(0.5, fs*0.004)
 	}
 	if opts.State == bubbleControlling {
 		// A distinct ring while the agent drives the PC: visible at a glance,
 		// and the tray tooltip says it in words too.
-		r.ringWidth += fs * 0.005
+		r.ringWidth += math.Max(0.35, fs*0.004)
+	}
+	if opts.Logo {
+		r.mark = markMaskFor(logoBoxSize(size))
 	}
 	r.rowsFront = make([]premulColor, size)
 	for y := 0; y < size; y++ {
@@ -375,11 +393,21 @@ func (r *bubbleRenderer) buildBase(scale float64) *bubbleBase {
 	return base
 }
 
+// markFrac mirrors a decoration's x fraction into the visible half while the
+// circle is docked on the right edge. The phone does the same with
+// badgeGravity/updateBadgePlacement so the badge never hides off-screen.
+func (r *bubbleRenderer) markFrac(frac float64) float64 {
+	if r.opts.DockRight {
+		return 1 - frac
+	}
+	return frac
+}
+
 // drawBadge paints the unread badge: white disc, red core, then the digits.
 func (r *bubbleRenderer) drawBadge(base *bubbleBase) {
 	badgeR := r.fs * 0.150
 	innerR := badgeR - math.Max(1.5, r.fs*0.02)
-	cx, cy := r.fs*0.775, r.fs*0.225
+	cx, cy := r.fs*r.markFrac(0.775), r.fs*0.225
 	for y := int(cy - badgeR - 1); y <= int(cy+badgeR+1); y++ {
 		for x := int(cx - badgeR - 1); x <= int(cx+badgeR+1); x++ {
 			if x < 0 || y < 0 || x >= r.size || y >= r.size {
@@ -397,8 +425,8 @@ func (r *bubbleRenderer) drawBadge(base *bubbleBase) {
 // drawStatusDot keeps the existing offline/unauthorized cue: a dark disc with a
 // coloured centre.
 func (r *bubbleRenderer) drawStatusDot(base *bubbleBase) {
-	dotR := r.fs * 0.055
-	cx, cy := r.fs*0.775, r.fs*0.775
+	dotR := r.fs * 0.062
+	cx, cy := r.fs*r.markFrac(0.775), r.fs*0.775
 	dotColor := colAmber
 	if r.opts.Status == serverUnauthorized {
 		dotColor = colRed
@@ -433,7 +461,7 @@ var trustPolygon = [][2]float64{
 // drawTrustMark shows a small amber bolt so the owner sees approvals are off.
 // It is supersampled 3x3 inside its own bounding box only.
 func (r *bubbleRenderer) drawTrustMark(base *bubbleBase) {
-	cx, cy := r.fs*0.30, r.fs*0.70
+	cx, cy := r.fs*r.markFrac(0.30), r.fs*0.70
 	w, h := r.fs*0.15, r.fs*0.21
 	x0, x1 := int(cx-w/2-1), int(cx+w/2+1)
 	y0, y1 := int(cy-h/2-1), int(cy+h/2+1)
@@ -485,6 +513,9 @@ func (r *bubbleRenderer) renderIntoPremultiplied(dst []byte, snap liquidSnapshot
 	r.fillWater(buf, base, snap)
 	r.drawMicroBubbles(buf, base, snap)
 	r.drawMeniscus(buf, base, snap)
+	if len(r.mark) > 0 {
+		r.drawLogo(buf)
+	}
 	compositeOverlay(buf, base.over)
 	writePremultipliedBytes(dst, buf)
 }
@@ -602,6 +633,42 @@ func (r *bubbleRenderer) drawMeniscus(buf []float32, base *bubbleBase, snap liqu
 			if cov := overlapSpan(float64(y), float64(y)+1, lo, hi); cov > 0 {
 				blendFloat(buf, (y*r.size+x)*4, color, float32(cov))
 			}
+		}
+	}
+}
+
+// logoBoxSize is the square the mark is fitted into. The phone insets the mark
+// 13 dp inside its 56 dp pill (a 30 dp box, ~54%); half the desktop sprite
+// keeps that visual weight and stays legible at the 60 px bubble.
+func logoBoxSize(size int) int {
+	box := int(math.Round(float64(size) * 0.5))
+	if box < 4 {
+		box = 4
+	}
+	if box > size {
+		box = size
+	}
+	return box
+}
+
+// drawLogo composites the IDUPI mark over the animated liquid and under the
+// glass overlay (dome, rim, badge), so the badge and the specular stay crisp on
+// top of it. The mask is white coverage, so the premultiplied source is
+// (a, a, a, a): no straight-alpha conversion happens here.
+func (r *bubbleRenderer) drawLogo(buf []float32) {
+	box := logoBoxSize(r.size)
+	if len(r.mark) != box*box {
+		return
+	}
+	left := (r.size - box) / 2
+	top := (r.size - box) / 2
+	for y := 0; y < box; y++ {
+		for x := 0; x < box; x++ {
+			a := r.mark[y*box+x]
+			if a <= 0 {
+				continue
+			}
+			blendFloat(buf, ((top+y)*r.size+left+x)*4, premulColor{r: a, g: a, b: a, a: a}, 1)
 		}
 	}
 }
