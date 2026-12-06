@@ -55,6 +55,9 @@ type app struct {
 	// callback while the window thread uploads frames.
 	sprite    atomic.Pointer[bubbleAnimator]
 	uploadBuf []byte
+	// ulwFailureLogged bounds the UpdateLayeredWindow failure log to a single
+	// line. The window thread is the only reader and writer.
+	ulwFailureLogged bool
 
 	ctx     context.Context
 	cancel  context.CancelFunc

@@ -61,9 +61,16 @@ func (a *app) createBubble() error {
 	a.bubbleHWND = hwnd
 	procDragAcceptFiles.Call(hwnd, 1)
 	a.startBubbleAnimator()
-	a.drawBubble()
+	// Show first, then upload. The animator is parked while the window is
+	// hidden, so the very first pixels must come from the frame it primed in
+	// its constructor; uploading only after the window is visible keeps that
+	// frame from being lost on a window that has not been shown yet.
 	setWindowPos(hwnd, hWndTopMost, rect{X: state.Bubble.X, Y: state.Bubble.Y, W: size, H: size}, swpNoActivate|swpShowWindow)
 	showWindow(hwnd, swShowNoActivate)
+	a.drawBubble()
+	// Wake the animator now that the window is visible: its next tick renders
+	// and uploads a live frame without waiting for the hidden poll interval.
+	a.requestRedraw()
 	return nil
 }
 
@@ -110,13 +117,24 @@ func (a *app) uploadBubble(bgra []byte) {
 
 	ptDst := point32{X: a.bubbleOriginX(), Y: a.bubbleOriginY()}
 	sz := size32{CX: int32(size), CY: int32(size)}
+	// pptSrc names the origin of the source surface inside the bitmap. The
+	// header marks it optional, but Windows 11 26H2 (build 26300) silently
+	// accepts the call with NULL and composites nothing: every update returns
+	// success and the window stays invisible. Always pass a real point.
+	ptSrc := point32{X: 0, Y: 0}
 	blend := blendFunction{BlendOp: acSrcOver, SourceConstantAlpha: 255, AlphaFormat: acSrcAlpha}
-	procUpdateLayeredWindow.Call(
+	ret, _, callErr := procUpdateLayeredWindow.Call(
 		hwnd, hdcScreen,
 		uintptr(unsafe.Pointer(&ptDst)), uintptr(unsafe.Pointer(&sz)),
-		hdcMem, 0, 0,
+		hdcMem, uintptr(unsafe.Pointer(&ptSrc)), 0,
 		uintptr(unsafe.Pointer(&blend)), ulwAlpha,
 	)
+	if ret == 0 && !a.ulwFailureLogged {
+		// One line is enough to tell an operator the bubble never reached the
+		// screen; the redraw loop would otherwise repeat it every frame.
+		a.ulwFailureLogged = true
+		a.logf("burbuja: UpdateLayeredWindow falló (%v)", callErr)
+	}
 }
 
 // bubbleOriginX/Y keeps the window where it is while the sprite changes. The
