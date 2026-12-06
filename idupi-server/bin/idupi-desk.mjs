@@ -159,7 +159,8 @@ export function parseDeskArgs(argv = []) {
         if (command.length > MAX_DESK_COMMAND_CHARS) {
             return { command: "error", error: "El comando es demasiado largo." };
         }
-        return { command: "run", command };
+        // `command` names the action; the shell text travels in its own field.
+        return { command: "run", shellCommand: command };
     }
 
     if (head === "present") return parsePresentArgs(rest);
@@ -564,7 +565,7 @@ async function runCopy(parsed) {
 }
 
 async function runCommand(parsed) {
-    const res = await postAction("/api/v1/desk/actions/run", { command: parsed.command }, RUN_TIMEOUT_MS);
+    const res = await postAction("/api/v1/desk/actions/run", { command: parsed.shellCommand }, RUN_TIMEOUT_MS);
     if (!res) return;
     if (res.status !== 200) {
         const code = res.json?.code;

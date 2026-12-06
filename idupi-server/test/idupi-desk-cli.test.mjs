@@ -42,7 +42,7 @@ test("open keeps the whole path or URL", () => {
 
 test("copy and run join their text arguments", () => {
     assert.deepEqual(parseDeskArgs(["copy", "hola", "mundo"]), { command: "copy", text: "hola mundo" });
-    assert.deepEqual(parseDeskArgs(["run", "dir", "/s"]), { command: "run", command: "dir /s" });
+    assert.deepEqual(parseDeskArgs(["run", "dir", "/s"]), { command: "run", shellCommand: "dir /s" });
     assert.equal(parseDeskArgs(["copy"]).command, "error");
     assert.equal(parseDeskArgs(["run", "   "]).command, "error");
 });
