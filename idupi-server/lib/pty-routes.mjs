@@ -12,6 +12,13 @@
 import { resolve as resolvePath } from "node:path";
 
 import { MAX_BODY_BYTES } from "./request-limits.mjs";
+import { decorateTerminals } from "./pty-view.mjs";
+import {
+    formatSseEvent,
+    splitRawLines,
+    stripAnsi,
+    tailLines,
+} from "./pty-text.mjs";
 
 const PREFIX = "/api/v1/pty";
 const MAX_INPUT_BYTES = 256 * 1024;
@@ -19,6 +26,13 @@ const MAX_INPUT_BYTES = 256 * 1024;
 // without bound: once one stream response has this many bytes queued unsent,
 // the response is ended and the client reconnects to the ring replay.
 const DEFAULT_MAX_BUFFERED_BYTES = 1024 * 1024;
+// Round 2 text stream: at most this many lines on connect, live lines batched
+// every <=250 ms, and a partial line is capped so a prompt with no newline
+// cannot grow forever.
+const TEXT_TAIL_LINES = 200;
+const TEXT_BATCH_MS = 250;
+const MAX_TEXT_PENDING = 64 * 1024;
+const TEXT_KEEPALIVE_MS = 15_000;
 
 function typedError(code, message) {
     const err = new Error(message);
@@ -79,25 +93,13 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
 
 /**
  * Resolves the live context (cwd, project, branch, running agent) of every
- * listed terminal. It is informational: a sampler failure must never turn a
- * working terminal list into an error, so every item keeps the field and it
- * stays null when unknown. Existing item fields are untouched.
+ * listed terminal and adds the round 2 view (state, lastActivityAt, title).
+ * It is informational: a sampler failure must never turn a working terminal
+ * list into an error, so every item keeps the field and it stays null when
+ * unknown. Existing item fields are untouched.
  */
 async function attachContext(terminals, context) {
-    let contexts = null;
-    if (context && typeof context.get === "function") {
-        try {
-            contexts = await context.get(terminals);
-        } catch {
-            contexts = null;
-        }
-    }
-    for (const item of terminals) {
-        const value = contexts && typeof contexts.get === "function"
-            ? contexts.get(item.id)
-            : null;
-        item.context = value ?? null;
-    }
+    return decorateTerminals(terminals, context);
 }
 
 function samePath(a, b) {
@@ -291,6 +293,159 @@ export function createPtyRoutes(
             // just now never took effect, so run it here to drop the
             // subscriber that subscribe registered after the replay.
             if (closed) unsubscribe();
+            return true;
+        }
+
+        // Round 2 text view: SSE with the last <=200 complete lines on connect,
+        // then new complete lines batched every <=250 ms and a final exit.
+        // ANSI is stripped and CR/LF normalized, so the app never renders raw
+        // escape sequences. Binary input stays POST /input.
+        if (action === "text" && req.method === "GET") {
+            if (!manager.get(id)) {
+                notFound(res);
+                return true;
+            }
+            res.writeHead(200, {
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-cache, no-store",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            });
+            res.write(": idupi pty text\n\n");
+
+            let inReplay = true;
+            let replayRaw = "";
+            let pendingRaw = "";
+            let batchTimer = null;
+            let keepalive = null;
+            let queued = [];
+            let closed = false;
+            let exited = false;
+
+            let unsubscribe = () => {};
+            const cleanup = () => {
+                if (closed) return;
+                closed = true;
+                if (batchTimer) {
+                    clearTimeout(batchTimer);
+                    batchTimer = null;
+                }
+                if (keepalive) {
+                    clearInterval(keepalive);
+                    keepalive = null;
+                }
+                try {
+                    unsubscribe();
+                } catch {
+                    /* subscriber already gone */
+                }
+            };
+
+            const write = (frame) => {
+                if (closed || res.writableEnded || res.destroyed) return;
+                try {
+                    res.write(frame);
+                } catch {
+                    cleanup();
+                }
+            };
+
+            const flushLines = () => {
+                if (batchTimer) {
+                    clearTimeout(batchTimer);
+                    batchTimer = null;
+                }
+                if (queued.length === 0) return;
+                const lines = queued;
+                queued = [];
+                write(formatSseEvent("lines", { lines }));
+            };
+
+            const scheduleFlush = () => {
+                if (batchTimer) return;
+                batchTimer = setTimeout(() => {
+                    batchTimer = null;
+                    flushLines();
+                }, TEXT_BATCH_MS);
+                batchTimer.unref?.();
+            };
+
+            const consume = (text) => {
+                if (!text) return;
+                pendingRaw += text;
+                if (pendingRaw.length > MAX_TEXT_PENDING) {
+                    // A prompt with no newline must not grow the heap forever.
+                    pendingRaw = pendingRaw.slice(-MAX_TEXT_PENDING);
+                }
+                const { lines, pending } = splitRawLines(pendingRaw);
+                pendingRaw = pending;
+                if (lines.length === 0) return;
+                for (const line of lines) queued.push(stripAnsi(line));
+                scheduleFlush();
+            };
+
+            const emitExit = (exitCode) => {
+                if (exited) return;
+                exited = true;
+                if (pendingRaw.length > 0) {
+                    const last = stripAnsi(pendingRaw).trimEnd();
+                    pendingRaw = "";
+                    if (last.length > 0) queued.push(last);
+                }
+                flushLines();
+                write(formatSseEvent("exit", { exitCode: exitCode ?? null }));
+                cleanup();
+                if (!res.writableEnded && !res.destroyed) res.end();
+            };
+
+            req.on("close", cleanup);
+            res.on("close", cleanup);
+            res.on("error", cleanup);
+
+            try {
+                unsubscribe = manager.subscribe(
+                    id,
+                    (chunk) => {
+                        if (closed) return;
+                        const text = Buffer.isBuffer(chunk)
+                            ? chunk.toString("utf8")
+                            : String(chunk ?? "");
+                        if (inReplay) {
+                            replayRaw += text;
+                            return;
+                        }
+                        consume(text);
+                    },
+                    (exitCode) => emitExit(exitCode),
+                );
+            } catch {
+                cleanup();
+                if (!res.writableEnded && !res.destroyed) res.end();
+                return true;
+            }
+            inReplay = false;
+
+            // The replay arrived synchronously inside subscribe(), so it is
+            // exactly the ring tail: emit it once, before any live line.
+            const tail = tailLines(replayRaw, TEXT_TAIL_LINES);
+            const replaySplit = splitRawLines(replayRaw);
+            pendingRaw = replaySplit.pending;
+            replayRaw = "";
+            write(formatSseEvent("tail", { lines: tail }));
+
+            keepalive = setInterval(() => {
+                if (closed || res.writableEnded || res.destroyed) return;
+                try {
+                    res.write(": ping\n\n");
+                } catch {
+                    cleanup();
+                }
+            }, TEXT_KEEPALIVE_MS);
+            keepalive.unref?.();
+
+            // A terminal that already exited delivered its replay and exit
+            // through subscribe; nothing else will arrive.
+            if (manager.get(id)?.alive !== true) emitExit(manager.get(id)?.exitCode ?? null);
             return true;
         }
 
