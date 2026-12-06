@@ -48,7 +48,11 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       action row (same style as Responder / Abrir / Pedir).
 - [ ] R8 Chat model per terminal agent: providers with active keys and live
       model/effort catalogs per agent CLI (opencode/codex/pi/claude), auto
-      refresh; chat turns run on the chosen agent. Needs mapping first.
+      refresh; chat turns run on the chosen agent. Mapped (work-1 k2ww): T1 catalog API
+      (GET /api/v1/agent-catalog[/{agent}], keyActive providers, per-model
+      efforts, TTL + mtime watchers + SSE), T0 OpenCode allowlist spike (gate),
+      T2 runners, T3 desk UI, T4 phone UI. Codex/Pi stay terminal-only (no
+      enforceable command allowlist).
 - [ ] R9 Comet window was blocked by classifyBlockedWindow on first try (bug pass).
 - [x] R5 Phone (work-3 cf04; 3398 tests 0 fail; merged for 2.45): one selector; terminals lights + follow-in-chat view;
       notices delete one/all via server; create project; release APK.
