@@ -75,6 +75,48 @@ class TerminalAgentPickerTest {
     }
 
     @Test
+    fun `the server terminal agent replaces the local global default`() {
+        val prefs = TerminalAgentPreferences(defaultAgentId = "opencode")
+        assertEquals(
+            "claude",
+            TerminalAgentPicker.resolve(
+                prefs,
+                "p9",
+                listOf(claude, opencode),
+                serverDefaultAgentId = "claude",
+            )
+        )
+    }
+
+    @Test
+    fun `a per-project agent still wins over the server terminal agent`() {
+        val prefs = TerminalAgentPreferences(perProject = mapOf("p1" to "opencode"))
+        assertEquals(
+            "opencode",
+            TerminalAgentPicker.resolve(
+                prefs,
+                "p1",
+                listOf(claude, opencode),
+                serverDefaultAgentId = "claude",
+            )
+        )
+    }
+
+    @Test
+    fun `an unavailable server terminal agent falls back to the local default`() {
+        val prefs = TerminalAgentPreferences(defaultAgentId = "opencode")
+        assertEquals(
+            "opencode",
+            TerminalAgentPicker.resolve(
+                prefs,
+                "p1",
+                listOf(claude, opencode),
+                serverDefaultAgentId = "codex",
+            )
+        )
+    }
+
+    @Test
     fun `withProject sets and clears one override without touching the default`() {
         val prefs = TerminalAgentPreferences(defaultAgentId = "opencode")
             .withProject("p1", "claude")

@@ -56,9 +56,11 @@ data class TerminalAgentPreferences(
  * preferences and the currently detected agents, which agent should be
  * selected/opened.
  *
- * Precedence: the project's own agent, then the global default, then the first
- * detected agent. A remembered id that is no longer detected falls through to
- * the next rule, so an uninstalled agent never leaves the picker empty-handed.
+ * Precedence: the project's own agent, then the server's `terminalAgentId`
+ * (P3 — it replaces the local global default), then the local global default,
+ * then the first detected agent. A remembered id that is no longer detected
+ * falls through to the next rule, so an uninstalled agent never leaves the
+ * picker empty-handed.
  */
 object TerminalAgentPicker {
 
@@ -67,17 +69,24 @@ object TerminalAgentPicker {
     /**
      * The id that should be preselected for [projectId], or null when the PC
      * reports no available agent at all.
+     *
+     * [serverDefaultAgentId] is the shared setting's `terminalAgentId`; when it
+     * names an available agent it wins over the phone's remembered global
+     * default, while a per-project override still wins over both.
      */
     fun resolve(
         preferences: TerminalAgentPreferences,
         projectId: String,
-        agents: List<AgentInfo>
+        agents: List<AgentInfo>,
+        serverDefaultAgentId: String? = null,
     ): String? {
         val available = detected(agents)
         if (available.isEmpty()) return null
         val ids = available.map { it.id }.toSet()
         val forProject = preferences.forProject(projectId)
         if (forProject.isNotEmpty() && forProject in ids) return forProject
+        val serverDefault = serverDefaultAgentId?.takeIf { it.isNotEmpty() && it in ids }
+        if (serverDefault != null) return serverDefault
         val global = preferences.defaultAgentId
         if (global.isNotEmpty() && global in ids) return global
         return available.first().id

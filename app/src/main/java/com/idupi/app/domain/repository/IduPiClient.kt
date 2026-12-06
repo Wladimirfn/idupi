@@ -108,6 +108,14 @@ interface IduPiClient {
     fun connectChat(): Flow<ChatEvent>
     suspend fun sendMessage(message: String)
 
+    // Shared app settings (desk-phone parity P3): one server-side source of
+    // truth for the theme and the agent. [appSettingsFlow] is the SSE stream;
+    // its first frame is the current body and every accepted PUT publishes one
+    // more, so the phone follows a change made on the desk.
+    suspend fun getAppSettings(): AppSettings
+    suspend fun putAppSettings(partial: AppSettingsPartial, baseRevision: Int? = null): AppSettings
+    fun appSettingsFlow(): Flow<AppSettings>
+
     /**
      * POST [requestId]'s answer back to the server. The body is the structured
      * JSON `{ value, token, sessionId }` -- NOT a stringified boolean, which is

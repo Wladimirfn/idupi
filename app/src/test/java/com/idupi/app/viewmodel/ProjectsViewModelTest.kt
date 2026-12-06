@@ -179,6 +179,20 @@ class ProjectsViewModelTest {
     }
 
     @Test
+    fun `the server terminal default is preselected over the local global default`() = runTest {
+        fake.agentsToReturn = listOf(claude, opencode)
+        val settings = InMemorySettingsRepository(
+            initialTerminalAgentPreferences = TerminalAgentPreferences(defaultAgentId = "opencode")
+        )
+        val viewModel = ProjectsViewModel(FakeClientSource(fake), settings) { "claude" }
+        advanceUntilIdle()
+        viewModel.detectAgents()
+        advanceUntilIdle()
+
+        assertEquals("claude", viewModel.preferredAgentFor("p1"))
+    }
+
+    @Test
     fun `openTerminal creates the pty in the project path with the chosen agent and navigates`() = runTest {
         fake.agentsToReturn = listOf(claude, opencode)
         fake.ptyCreateResult = fake.ptyCreateResult.copy(id = "pty-abc")
