@@ -75,6 +75,8 @@ var (
 	procGetClientRect       = user32.NewProc("GetClientRect")
 	procGetWindow           = user32.NewProc("GetWindow")
 	procSetClassLongPtrW    = user32.NewProc("SetClassLongPtrW")
+	procRedrawWindow        = user32.NewProc("RedrawWindow")
+	procFillRect            = user32.NewProc("FillRect")
 
 	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC           = gdi32.NewProc("DeleteDC")
@@ -82,6 +84,7 @@ var (
 	procSelectObject       = gdi32.NewProc("SelectObject")
 	procDeleteObject       = gdi32.NewProc("DeleteObject")
 	procCreateBitmap       = gdi32.NewProc("CreateBitmap")
+	procGetStockObject     = gdi32.NewProc("GetStockObject")
 
 	procGetModuleHandleW  = kernel32.NewProc("GetModuleHandleW")
 	procCreateMutexW      = kernel32.NewProc("CreateMutexW")
@@ -106,6 +109,7 @@ const (
 	wmDestroy          = 0x0002
 	wmClose            = 0x0010
 	wmPaint            = 0x000F
+	wmEraseBkgnd       = 0x0014
 	wmSize             = 0x0005
 	wmGetMinMaxInfo    = 0x0024
 	wmWindowPosChanged = 0x0047
@@ -175,6 +179,17 @@ const (
 	swpNoActivate   = 0x0010
 	swpFrameChanged = 0x0020
 	swpShowWindow   = 0x0040
+
+	// RedrawWindow flags: invalidate the whole window (not just the newly
+	// exposed band), erase it, and repaint the DWM frame.
+	rdwInvalidate = 0x0001
+	rdwErase      = 0x0004
+	rdwFrame      = 0x0400
+
+	// blackBrush is the GDI stock BLACK_BRUSH index. A black fill is the DWM
+	// extended-frame glass key: it clears the preserved surface without
+	// painting an opaque colour over Mica.
+	blackBrush = 4
 
 	gwlpWndProc       int32 = -4
 	gwlpOwner         int32 = -8 // GWLP_HWNDPARENT: the owner of a top-level window

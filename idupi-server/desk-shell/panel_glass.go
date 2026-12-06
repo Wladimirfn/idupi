@@ -204,21 +204,18 @@ const (
 	panelMessageHide
 	panelMessageDrag
 	panelMessageMaximize
-	panelMessageDrawerOpen
-	panelMessageDrawerClosed
 	panelMessageReady
 )
 
 // panelMessageDetails is one parsed host message: the kind plus the ready
-// handshake's server boot id (empty for the title-bar/drawer vocabulary).
+// handshake's server boot id (empty for the title-bar vocabulary).
 type panelMessageDetails struct {
 	kind panelMessage
 	boot string
 }
 
-// parsePanelMessage accepts the native title-bar and terminal-dock vocabulary.
-// Drawer messages must carry a boolean open field; unknown types, non-objects,
-// malformed JSON and oversized payloads are ignored.
+// parsePanelMessage accepts the native title-bar vocabulary. Unknown types,
+// non-objects, malformed JSON and oversized payloads are ignored.
 func parsePanelMessage(raw string) panelMessage {
 	return parsePanelMessageDetails(raw).kind
 }
@@ -233,7 +230,6 @@ func parsePanelMessageDetails(raw string) panelMessageDetails {
 	}
 	var msg struct {
 		Type string `json:"type"`
-		Open *bool  `json:"open"`
 		Boot string `json:"boot"`
 	}
 	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
@@ -252,26 +248,9 @@ func parsePanelMessageDetails(raw string) panelMessageDetails {
 		return panelMessageDetails{kind: panelMessageDrag}
 	case "maximize":
 		return panelMessageDetails{kind: panelMessageMaximize}
-	case "drawer":
-		if msg.Open == nil {
-			return panelMessageDetails{}
-		}
-		if *msg.Open {
-			return panelMessageDetails{kind: panelMessageDrawerOpen}
-		}
-		return panelMessageDetails{kind: panelMessageDrawerClosed}
 	default:
 		return panelMessageDetails{}
 	}
-}
-
-// panelDrawerScript emits the page's existing window message contract. It is
-// constant apart from the native boolean, so no page or server text is evaluated.
-func panelDrawerScript(open bool) string {
-	if open {
-		return `window.postMessage({type:"drawer",open:true},location.origin);`
-	}
-	return `window.postMessage({type:"drawer",open:false},location.origin);`
 }
 
 // panelChromeOutcome records which best-effort DWM/uxtheme calls succeeded.
