@@ -128,6 +128,9 @@ import { createDeskAgentRunner } from "./lib/desk-agent.mjs";
 import { createDeskAttachmentStore, MAX_DESK_ATTACHMENT_BYTES } from "./lib/desk-workspace.mjs";
 import { createProjectTerminalOpener, createDefaultAppOpener } from "./lib/desk-actions.mjs";
 import { createDeskRoutes, DESK_TURN_ID_PATTERN } from "./lib/desk-routes.mjs";
+// Project registration (P1/P2): one core behind the projects route the phone
+// and the desk form use, and behind the desk action the chat agent calls.
+import { registerProject } from "./lib/project-register.mjs";
 import {
     ensureDeskComputerReady,
     getDeskComputerHelper,
@@ -4587,41 +4590,26 @@ const handleRequest = async (req, res) => {
         req.on("end", () => {
             try {
                 const parsed = JSON.parse(body);
-                const { name, path } = parsed;
-
-                if (!name || !path) {
+                const result = registerProject(parsed, {
+                    projects: () => registeredProjects,
+                    save: saveProjects,
+                });
+                // Privacy: the log carries the outcome kind only; paths and
+                // names never reach it.
+                console.log(`[Projects Add] outcome=${result.ok ? "ok" : result.kind}`);
+                if (!result.ok) {
+                    const message = result.kind === "missing_path"
+                        ? "Escribe o elige una carpeta."
+                        : result.kind === "not_directory"
+                            ? "La ruta no es una carpeta"
+                            : "La ruta no existe en tu PC";
                     res.writeHead(400, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Nombre y Ruta son obligatorios" }));
+                    res.end(JSON.stringify({ error: message }));
                     return;
                 }
 
-                if (!existsSync(path)) {
-                    res.writeHead(400, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: `La ruta '${path}' no existe en tu PC` }));
-                    return;
-                }
-
-                const slugId = name.toLowerCase().trim().replace(/[^a-z0-9]/g, "_");
-                const existingIdx = registeredProjects.findIndex(p => p.id === slugId || p.path.toLowerCase() === path.toLowerCase());
-
-                const newProject = {
-                    id: existingIdx >= 0 ? registeredProjects[existingIdx].id : slugId,
-                    name: name.trim(),
-                    path: path.trim(),
-                    isActive: false,
-                    status: "Disponible",
-                    lastActivity: "Recién agregado"
-                };
-
-                if (existingIdx >= 0) {
-                    registeredProjects[existingIdx] = newProject;
-                } else {
-                    registeredProjects.push(newProject);
-                }
-
-                saveProjects();
                 res.writeHead(200, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ status: "ok", project: newProject }));
+                res.end(JSON.stringify({ status: "ok", project: result.project }));
             } catch (err) {
                 console.error(`[IDUPI 500] ${req.method} ${pathname}`, err);
                 res.writeHead(500, { "Content-Type": "application/json" });
