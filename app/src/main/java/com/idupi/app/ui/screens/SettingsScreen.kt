@@ -174,7 +174,6 @@ fun SettingsScreen(
                 settings = appSettings,
                 offline = appSettingsOffline,
                 error = appSettingsError,
-                onAgentSelect = mainViewModel::setAgent,
                 onProviderSelect = mainViewModel::setAgentProvider,
                 onModelSelect = mainViewModel::setAgentModel,
                 onEffortSelect = mainViewModel::setAgentEffort,
