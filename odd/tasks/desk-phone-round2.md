@@ -1,0 +1,54 @@
+# Desk + phone round 2 (owner feedback 2026-12-06)
+
+## Objective
+Fix PC control, simplify agent settings, add a terminal dock with live states,
+mirrored notice deletion, project creation, and remove the approvals tab.
+
+## Problem / why
+- Desk agent could not open Brave: open-app reads only Get-StartApps; Brave is
+  only in App Paths. `key win` is rejected pre-flight and the CLI hides the
+  error ("No pude completar la acción en la PC"). Screenshots cover both
+  monitors at 1280x360, too small to read.
+- Phone bubble is phone-only by construction (phone-agent.mjs allows one
+  CLI with no PC route), so "abre Brave en mi computador" is refused.
+- "Agente" and "Terminal y «Continuar»" look like the same choice.
+- Owner wants: open terminals visible from the desk (side tab outside the
+  panel, state lights) and phone, follow a terminal in chat, delete notices
+  one/all mirrored phone<->desk, add/create projects, no approvals tab, a
+  maximize button, slightly more translucency, fewer filler headings.
+
+## Constraints
+- Neutral Spanish UI copy (tú); English code/commits; no AI attribution.
+- Privacy: logs carry kinds/counts only (no app names, text, paths).
+- Forwarded phone text is untrusted unless it is the owner's direct request.
+- Max 3 parallel writers. Full server suite fail=0 before merging server code.
+- TDD: off (source: project/session config). Runners: node --test (server),
+  go test (desk-shell), :app:testDebugUnitTest via build lock (phone).
+
+## Contract
+See scratchpad contract copied to each worktree as .brief/round2-contract.md.
+
+## Tasks
+- [ ] R1 PC control (work-1, server): App Paths catalog, modifier-only key
+      taps, typed CLI errors, per-monitor screenshot default, phone `desk ask`
+      forwarder with provenance wrapping.
+- [ ] R2 Server APIs (work-3): PTY state/lastActivityAt + text stream +
+      desk `terminals` event; inbox delete one/all; derive turn agent from
+      terminalAgentId; POST /api/v1/projects/create.
+- [ ] R3 Desk web (design-2): one "Agente de terminal" selector; maximize
+      button message; terminal drawer + follow-in-chat; notice delete one/all;
+      add/create project; remove Approvals tab (inline approval card in
+      chat); remove filler headings; more translucency; "sin uso" copy.
+- [ ] R4 Desk shell Go: native tab glued outside the panel's left edge at
+      chat height with aggregate light; click expands panel into the drawer;
+      maximize/restore.
+- [ ] R5 Phone: one selector; terminals lights + follow-in-chat view;
+      notices delete one/all via server; create project; release APK.
+
+## Acceptance
+- "abre Brave" from desk and from phone bubble opens Brave on the PC.
+- Terminal opened on phone appears in the desk tab with the right light and
+  can be followed in chat; deleting notices on one side clears the other.
+
+## Progress
+- 2026-12-06: mapping done (work-1 rpa6, work-3 todk). Doc created.
