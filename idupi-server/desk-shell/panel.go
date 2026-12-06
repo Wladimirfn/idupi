@@ -220,11 +220,9 @@ func (p *panel) installChrome(hwnd uintptr) {
 		procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, icon)
 	}
 
-	r := p.app.stateSnapshot().Panel
-	work := workAreaFor(point32{X: r.X + r.W/2, Y: r.Y + r.H/2})
-	if work.W > 0 {
-		r = clampRect(r, work)
-	}
+	// The panel's persisted size is reused, but its position comes from the
+	// bubble anchor: the persisted position never decides where it opens.
+	r := p.app.panelInitialRect(hwnd)
 	setWindowPos(hwnd, 0, r, swpNoZOrder|swpNoActivate|swpFrameChanged)
 
 	// Best-effort glass: an attribute the running build does not know about
@@ -366,6 +364,9 @@ func (p *panel) show() {
 	if hwnd == 0 {
 		return
 	}
+	// Open FROM the bubble: place (or re-place) the window every time it is
+	// shown, so a moved bubble never leaves the panel centred or behind.
+	p.app.placePanel(hwnd)
 	showWindow(hwnd, swShowNormal)
 	procSetForegroundWindow.Call(hwnd)
 }
@@ -408,14 +409,24 @@ func (p *panel) reflow() {
 	if hwnd == 0 {
 		return
 	}
-	r := p.app.stateSnapshot().Panel
-	work := workAreaFor(point32{X: r.X + r.W/2, Y: r.Y + r.H/2})
-	if work.W <= 0 {
+	if visible {
+		// Follow the bubble/display; the anchor already clamps to the new work
+		// area with its margin.
+		p.app.placePanel(hwnd)
 		return
 	}
-	r = clampRect(r, work)
-	if visible {
-		setWindowPos(hwnd, 0, r, swpNoZOrder|swpNoActivate)
+	// Hidden: re-seat it so the next show starts from a valid geometry.
+	setWindowPos(hwnd, 0, p.app.panelInitialRect(hwnd), swpNoZOrder|swpNoActivate)
+}
+
+// anchorIfVisible re-glues the panel to the bubble after the bubble moved.
+func (p *panel) anchorIfVisible() {
+	p.mu.Lock()
+	hwnd := p.hwnd
+	visible := p.visible
+	p.mu.Unlock()
+	if hwnd != 0 && visible {
+		p.app.placePanel(hwnd)
 	}
 }
 
