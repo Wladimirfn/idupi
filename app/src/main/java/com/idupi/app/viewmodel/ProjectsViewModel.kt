@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idupi.app.data.IduPiClientProvider
+import com.idupi.app.data.remote.IduPiHttpException
 import com.idupi.app.data.settings.AppSettingsProvider
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
@@ -118,6 +119,57 @@ class ProjectsViewModel(
                 _addProjectError.value = "No se pudo agregar el proyecto: ${e.localizedMessage}"
             }
         }
+    }
+
+    // --- Create a project folder (round 2) ---------------------------------
+
+    private val _createProjectError = MutableStateFlow<String?>(null)
+    val createProjectError = _createProjectError.asStateFlow()
+
+    private val _isCreatingProject = MutableStateFlow(false)
+    val isCreatingProject = _isCreatingProject.asStateFlow()
+
+    fun clearCreateProjectError() {
+        _createProjectError.value = null
+    }
+
+    /**
+     * Creates a folder under the PC's projects root (`POST /projects/create`).
+     * 409 (exists) and 400 (invalid name) are shown inline instead of as a raw
+     * exception, so the dialog can keep the typed name for a fix.
+     */
+    fun createProject(name: String, onSuccess: () -> Unit) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) {
+            _createProjectError.value = "Escribe un nombre para el proyecto."
+            return
+        }
+        if (_isCreatingProject.value) return
+        viewModelScope.launch {
+            _isCreatingProject.value = true
+            _createProjectError.value = null
+            try {
+                client.createProject(trimmed)
+                _isCreatingProject.value = false
+                refreshProjects()
+                onSuccess()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to create project", e)
+                _isCreatingProject.value = false
+                _createProjectError.value = createProjectErrorText(e)
+            }
+        }
+    }
+
+    private fun createProjectErrorText(error: Exception): String = when {
+        error is IduPiHttpException && error.statusCode == 409 ->
+            "Ya existe una carpeta con ese nombre."
+        error is IduPiHttpException && error.statusCode == 400 ->
+            "Nombre no válido. Usa entre 1 y 64 caracteres, sin barras."
+        else ->
+            "No se pudo crear el proyecto: ${error.localizedMessage}"
     }
 
     // Multi-selection & Project Deletion states

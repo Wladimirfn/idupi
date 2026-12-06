@@ -48,6 +48,11 @@ fun ProjectsScreen(
     val isAddingProject by viewModel.isAddingProject.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
 
+    // Round 2: create a project folder (name only).
+    val createProjectError by viewModel.createProjectError.collectAsState()
+    val isCreatingProject by viewModel.isCreatingProject.collectAsState()
+    var showCreateDialog by remember { mutableStateOf(false) }
+
     // G1: agent picker for "Abrir terminal".
     val terminalPickerProject by viewModel.terminalPickerProject.collectAsState()
     val openTerminalId by viewModel.openTerminalId.collectAsState()
@@ -98,6 +103,22 @@ fun ProjectsScreen(
             onConfirm = { name, path ->
                 viewModel.addNewProject(name, path) {
                     showAddDialog = false
+                }
+            }
+        )
+    }
+
+    if (showCreateDialog) {
+        CreateProjectDialog(
+            isCreating = isCreatingProject,
+            errorMessage = createProjectError,
+            onDismiss = {
+                showCreateDialog = false
+                viewModel.clearCreateProjectError()
+            },
+            onConfirm = { name ->
+                viewModel.createProject(name) {
+                    showCreateDialog = false
                 }
             }
         )
@@ -217,15 +238,38 @@ fun ProjectsScreen(
                     Text("PROYECTOS CONFIGURADOS", style = AppTypography.titleSmall, color = TextSecondary)
 
                     if (!isSelectionMode) {
-                        Button(
-                            onClick = { showAddDialog = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
-                            contentPadding = PaddingValues(horizontal = AppSpacing.md, vertical = AppSpacing.xs),
-                            shape = AppShapes.small
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = TextPrimary)
-                            Spacer(modifier = Modifier.width(AppSpacing.xs))
-                            Text("Agregar Ruta", style = AppTypography.labelSmall, color = TextPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                            OutlinedButton(
+                                onClick = { showCreateDialog = true },
+                                contentPadding = PaddingValues(
+                                    horizontal = AppSpacing.md,
+                                    vertical = AppSpacing.xs
+                                ),
+                                shape = AppShapes.small,
+                                border = BorderStroke(1.dp, PrimaryIndigo)
+                            ) {
+                                Icon(
+                                    Icons.Default.CreateNewFolder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = PrimaryIndigo
+                                )
+                                Spacer(modifier = Modifier.width(AppSpacing.xs))
+                                Text("Crear proyecto", style = AppTypography.labelSmall, color = PrimaryIndigo)
+                            }
+                            Button(
+                                onClick = { showAddDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
+                                contentPadding = PaddingValues(
+                                    horizontal = AppSpacing.md,
+                                    vertical = AppSpacing.xs
+                                ),
+                                shape = AppShapes.small
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = TextPrimary)
+                                Spacer(modifier = Modifier.width(AppSpacing.xs))
+                                Text("Agregar Ruta", style = AppTypography.labelSmall, color = TextPrimary)
+                            }
                         }
                     }
                 }
@@ -725,6 +769,93 @@ fun AddProjectDialog(
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(AppSpacing.xs))
                     Text("Registrar Proyecto", style = AppTypography.labelSmall)
+                }
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("Cancelar", style = AppTypography.labelSmall, color = TextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+fun CreateProjectDialog(
+    isCreating: Boolean,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (name: String) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SlateCard,
+        modifier = Modifier.fillMaxWidth(0.95f),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = PrimaryIndigo)
+                Spacer(modifier = Modifier.width(AppSpacing.sm))
+                Text("Crear proyecto", style = AppTypography.titleMedium, color = TextPrimary)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+            ) {
+                Text(
+                    "Se creará una carpeta nueva en el PC con este nombre.",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Nombre del proyecto") },
+                    placeholder = { Text("ej. Mi Web") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedBorderColor = PrimaryIndigo,
+                        unfocusedBorderColor = SlateBorder
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (errorMessage != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(AppShapes.small)
+                            .background(StatusError.copy(alpha = 0.15f))
+                            .border(1.dp, StatusError.copy(alpha = 0.4f), AppShapes.small)
+                            .padding(AppSpacing.xs)
+                    ) {
+                        Text(errorMessage, style = AppTypography.labelSmall, color = StatusError)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(name.trim()) },
+                enabled = name.isNotBlank() && !isCreating,
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo)
+            ) {
+                if (isCreating) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = TextPrimary,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(AppSpacing.xs))
+                    Text("Creando...", style = AppTypography.labelSmall)
+                } else {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(AppSpacing.xs))
+                    Text("Crear", style = AppTypography.labelSmall)
                 }
             }
         },

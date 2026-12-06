@@ -3,6 +3,7 @@ package com.idupi.app.viewmodel
 import com.idupi.app.FakeClientSource
 import com.idupi.app.FakeIduPiClient
 import com.idupi.app.MainDispatcherRule
+import com.idupi.app.data.remote.IduPiHttpException
 import com.idupi.app.data.settings.InMemorySettingsRepository
 import com.idupi.app.domain.model.AgentInfo
 import com.idupi.app.domain.model.Project
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -262,5 +264,58 @@ class ProjectsViewModelTest {
 
         assertNotNull(viewModel.errorMessage.value)
         assertNull(viewModel.openTerminalId.value)
+    }
+
+    @Test
+    fun `createProject trims the name, calls the client and refreshes`() = runTest {
+        val viewModel = ProjectsViewModel(FakeClientSource(fake), InMemorySettingsRepository())
+        advanceUntilIdle()
+        var succeeded = false
+
+        viewModel.createProject("  Nueva App  ") { succeeded = true }
+        advanceUntilIdle()
+
+        assertEquals("Nueva App", fake.createdProjectName)
+        assertTrue(succeeded)
+        assertNull(viewModel.createProjectError.value)
+        assertFalse(viewModel.isCreatingProject.value)
+    }
+
+    @Test
+    fun `createProject 409 shows the exists message inline`() = runTest {
+        val viewModel = ProjectsViewModel(FakeClientSource(fake), InMemorySettingsRepository())
+        advanceUntilIdle()
+        fake.failCreateProjectWith = IduPiHttpException(409, "fake://create", "EXISTS")
+        var succeeded = false
+
+        viewModel.createProject("Duplicado") { succeeded = true }
+        advanceUntilIdle()
+
+        assertFalse(succeeded)
+        assertEquals("Ya existe una carpeta con ese nombre.", viewModel.createProjectError.value)
+    }
+
+    @Test
+    fun `createProject 400 shows the invalid-name message inline`() = runTest {
+        val viewModel = ProjectsViewModel(FakeClientSource(fake), InMemorySettingsRepository())
+        advanceUntilIdle()
+        fake.failCreateProjectWith = IduPiHttpException(400, "fake://create", "INVALID_NAME")
+
+        viewModel.createProject("a/b") {}
+        advanceUntilIdle()
+
+        assertTrue(viewModel.createProjectError.value!!.startsWith("Nombre no válido"))
+    }
+
+    @Test
+    fun `createProject with a blank name never reaches the client`() = runTest {
+        val viewModel = ProjectsViewModel(FakeClientSource(fake), InMemorySettingsRepository())
+        advanceUntilIdle()
+
+        viewModel.createProject("   ") {}
+        advanceUntilIdle()
+
+        assertNull(fake.createdProjectName)
+        assertEquals("Escribe un nombre para el proyecto.", viewModel.createProjectError.value)
     }
 }
