@@ -1,13 +1,51 @@
 // Pure UI decisions shared by the thin Desk client and node:test.
+// Kept for compatibility with older consumers; the rendered panel uses PANEL_TABS.
 export const DESK_TABS = Object.freeze(["chat", "notices", "approvals", "projects", "settings"]);
+export const PANEL_TABS = Object.freeze(["chat", "notices", "projects", "settings"]);
 
 export function normalizeTab(value) {
     return DESK_TABS.includes(value) ? value : "chat";
 }
 
+export function normalizePanelTab(value) {
+    return PANEL_TABS.includes(value) ? value : "chat";
+}
+
 export function adjacentTab(current, direction) {
     const index = Math.max(0, DESK_TABS.indexOf(normalizeTab(current)));
     return DESK_TABS[(index + direction + DESK_TABS.length) % DESK_TABS.length];
+}
+
+export function adjacentPanelTab(current, direction) {
+    const index = Math.max(0, PANEL_TABS.indexOf(normalizePanelTab(current)));
+    return PANEL_TABS[(index + direction + PANEL_TABS.length) % PANEL_TABS.length];
+}
+
+export function terminalState(terminal, now = Date.now()) {
+    if (["working", "idle", "finished", "crashed"].includes(terminal?.state)) return terminal.state;
+    if (terminal?.alive === false) {
+        return terminal.error || (terminal.exitCode !== 0 && terminal.exitCode !== null) ? "crashed" : "finished";
+    }
+    const activity = Date.parse(terminal?.lastActivityAt || "");
+    return Number.isFinite(activity) && now - activity < 8000 ? "working" : "idle";
+}
+
+export function relativeTimeLabel(value, now = Date.now()) {
+    const timestamp = Date.parse(value || "");
+    if (!Number.isFinite(timestamp)) return "sin actividad";
+    const elapsed = Math.max(0, now - timestamp);
+    if (elapsed < 60000) return "ahora";
+    const minutes = Math.floor(elapsed / 60000);
+    if (minutes < 60) return `hace ${minutes} min`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `hace ${hours} h`;
+    return `hace ${Math.floor(hours / 24)} d`;
+}
+
+export function mergeTerminalLines(current, incoming, replace = false) {
+    const base = replace ? [] : (Array.isArray(current) ? current : []);
+    const added = Array.isArray(incoming) ? incoming : [];
+    return base.concat(added.map((line) => String(line ?? ""))).slice(-2000);
 }
 
 function isActiveTurn(turn) {

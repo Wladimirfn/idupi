@@ -81,7 +81,8 @@ test("body and card text keep WCAG AA on pink and dark wallpaper composites", ()
         for (const mode of ["DARK", "LIGHT"]) {
             for (const preset of THEME_PRESETS) {
                 const colors = resolveTheme({ mode, preset });
-                const body = composite(colors.bg, wallpaper, 0.58);
+                const bodyTint = composite(colors.bg, wallpaper, 0.46);
+                const body = composite(colors.bg, bodyTint, 0.12);
                 const card = composite(colors.card, body, 0.68);
                 assert.ok(contrastRatio(colors.textPrimary, body) >= 4.5,
                     `${mode}/${preset} body on ${wallpaper}: ${contrastRatio(colors.textPrimary, body)}`);
