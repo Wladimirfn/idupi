@@ -53,6 +53,9 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       efforts, TTL + mtime watchers + SSE), T0 OpenCode allowlist spike (gate),
       T2 runners, T3 desk UI, T4 phone UI. Codex/Pi stay terminal-only (no
       enforceable command allowlist).
+      T0 spike PASS 15/15 (merged a4e203f, docs/r8-runner-security.md): OpenCode
+      chat allowed with --standalone, pinned --agent, deny-all + exact allow,
+      never --auto, env scrub, NDJSON tool budget.
 - [ ] R10 Auto-retract (owner 2026-12-06): when the agent starts using the
       screen (computer session active) the panel merges back into the bubble
       (cell close) and reopens when the session/turn ends, only if it was open;
@@ -65,7 +68,7 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       Fix: server marks `seeded:false` until a client writes; on first sync a
       client with a non-default local theme pushes it instead of pulling; never
       overwrite local custom colours with the default block. Owner re-sets
-      colours once.
+      colours once. Dispatched work-3 hhdc (phone-theme-seed).
 - [ ] R9 Comet window was blocked by classifyBlockedWindow on first try (bug pass).
 - [x] R5 Phone (work-3 cf04; 3398 tests 0 fail; merged for 2.45): one selector; terminals lights + follow-in-chat view;
       notices delete one/all via server; create project; release APK.
