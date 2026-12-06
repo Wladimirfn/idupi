@@ -119,16 +119,19 @@ func dockedDecorationsRight(x, size int32, work rect) bool {
 	return !snapsLeft(x, size, work)
 }
 
-// anchoredPanelRect places the floating panel right where the bubble sits so it
-// opens from the bubble instead of jumping to the screen centre (port of
-// BubbleOverlayPosition.anchoredPanel).
+// anchoredPanelRect places the floating panel next to the bubble, never over
+// it. The phone encloses the bubble inside the expanded window because the
+// bubble becomes the window; on the desktop the circle stays visible, so the
+// panel has to step aside.
 //
-// Horizontally it clings to the bubble's side (left edge if the bubble is on
-// the left half, its right edge if on the right half); vertically it
-// interpolates from top-aligned to bottom-aligned so the bubble circle always
-// stays enclosed or adjacent. The result is clamped into the work area with the
-// given margin, which the caller scales from 12 dp.
-func anchoredPanelRect(bubble rect, panelW, panelH int32, work rect, margin int32) (int32, int32) {
+// Horizontally it opens on the side away from the nearest edge: a right-half
+// bubble puts the panel's right edge at bubble.left-gap, a left-half bubble its
+// left edge at bubble.right+gap. Vertically it interpolates from top-aligned to
+// bottom-aligned (like the phone) and clamps into the work area with the given
+// margin. When the panel does not fit beside the bubble, it goes below or above
+// it, still leaving the gap. The returned rect never intersects the bubble
+// unless the panel is larger than the free space itself.
+func anchoredPanelRect(bubble rect, panelW, panelH int32, work rect, margin, gap int32) (int32, int32) {
 	if panelW < 1 {
 		panelW = 1
 	}
@@ -137,6 +140,9 @@ func anchoredPanelRect(bubble rect, panelW, panelH int32, work rect, margin int3
 	}
 	if margin < 0 {
 		margin = 0
+	}
+	if gap < 0 {
+		gap = 0
 	}
 
 	maxLeft := work.X + work.W - panelW - margin
@@ -147,26 +153,6 @@ func anchoredPanelRect(bubble rect, panelW, panelH int32, work rect, margin int3
 	if minLeft > maxLeft {
 		minLeft = maxLeft
 	}
-	var rawX int32
-	if snapsLeft(bubble.X, bubble.W, work) {
-		rawX = bubble.X
-		if rawX < minLeft {
-			rawX = minLeft
-		}
-	} else {
-		rawX = bubble.X + bubble.W - panelW
-		if rawX > maxLeft {
-			rawX = maxLeft
-		}
-	}
-	x := clampInt32(rawX, minLeft, maxLeft)
-
-	maxBubbleY := work.H - bubble.H
-	if maxBubbleY < 1 {
-		maxBubbleY = 1
-	}
-	ratio := clamp01(float64(bubble.Y-work.Y) / float64(maxBubbleY))
-	rawY := bubble.Y + int32(math.Round(float64(bubble.H-panelH)*ratio))
 	maxTop := work.Y + work.H - panelH - margin
 	if maxTop < work.Y {
 		maxTop = work.Y
@@ -175,7 +161,100 @@ func anchoredPanelRect(bubble rect, panelW, panelH int32, work rect, margin int3
 	if minTop > maxTop {
 		minTop = maxTop
 	}
-	return x, clampInt32(rawY, minTop, maxTop)
+
+	leftHalf := snapsLeft(bubble.X, bubble.W, work)
+	y := anchoredPanelY(bubble, panelH, work, minTop, maxTop)
+
+	// Preferred side: away from the nearest vertical edge. "Beside" only
+	// counts when the whole panel fits, margin included.
+	var besideX int32
+	var beside bool
+	if leftHalf {
+		besideX = bubble.X + bubble.W + gap
+		beside = besideX <= maxLeft
+	} else {
+		besideX = bubble.X - gap - panelW
+		beside = besideX >= minLeft
+	}
+	if beside {
+		return clampInt32(besideX, minLeft, maxLeft), y
+	}
+
+	// No room beside: place it below or above, whichever side the bubble is
+	// not sitting on, and whose full height fits.
+	belowY := bubble.Y + bubble.H + gap
+	aboveY := bubble.Y - gap - panelH
+	fitsBelow := belowY <= maxTop
+	fitsAbove := aboveY >= minTop
+	belowFirst := bubble.Y+bubble.H/2 <= work.Y+work.H/2
+	var stackedY int32
+	switch {
+	case fitsBelow && (belowFirst || !fitsAbove):
+		stackedY = belowY
+	case fitsAbove:
+		stackedY = aboveY
+	case fitsBelow:
+		stackedY = belowY
+	default:
+		// Neither stacking direction fits (a very small work area). Try the
+		// opposite horizontal side before falling back to a clamped edge.
+		var altX int32
+		var altFits bool
+		if leftHalf {
+			altX = bubble.X - gap - panelW
+			altFits = altX >= minLeft
+		} else {
+			altX = bubble.X + bubble.W + gap
+			altFits = altX <= maxLeft
+		}
+		if altFits {
+			return clampInt32(altX, minLeft, maxLeft), y
+		}
+		// No side has room: try the work-area extremes so even a narrow
+		// screen keeps the bubble clear whenever a free band exists.
+		x := clampInt32(panelBesideX(bubble, panelW, leftHalf, minLeft, maxLeft), minLeft, maxLeft)
+		for _, candidate := range [][2]int32{{x, maxTop}, {x, minTop}, {minLeft, y}, {maxLeft, y}} {
+			if !rectsOverlap(rect{X: candidate[0], Y: candidate[1], W: panelW, H: panelH}, bubble) {
+				return candidate[0], candidate[1]
+			}
+		}
+		return x, y
+	}
+	return clampInt32(panelBesideX(bubble, panelW, leftHalf, minLeft, maxLeft), minLeft, maxLeft), stackedY
+}
+
+// anchoredPanelY interpolates the panel top from the bubble top to its bottom
+// while the bubble scrolls through the work area, exactly like the phone, then
+// clamps to the usable band.
+func anchoredPanelY(bubble rect, panelH int32, work rect, minTop, maxTop int32) int32 {
+	maxBubbleY := work.H - bubble.H
+	if maxBubbleY < 1 {
+		maxBubbleY = 1
+	}
+	ratio := clamp01(float64(bubble.Y-work.Y) / float64(maxBubbleY))
+	rawY := bubble.Y + int32(math.Round(float64(bubble.H-panelH)*ratio))
+	return clampInt32(rawY, minTop, maxTop)
+}
+
+// panelBesideX aligns a below/above panel with the bubble's edge away from the
+// nearest screen edge, so the stack stays on the same side as the bubble.
+func panelBesideX(bubble rect, panelW int32, leftHalf bool, minLeft, maxLeft int32) int32 {
+	var x int32
+	if leftHalf {
+		x = bubble.X
+	} else {
+		x = bubble.X + bubble.W - panelW
+	}
+	return clampInt32(x, minLeft, maxLeft)
+}
+
+// rectsOverlap reports whether two screen rectangles intersect. Invalid rects
+// never intersect anything.
+func rectsOverlap(a, b rect) bool {
+	if !a.valid() || !b.valid() {
+		return false
+	}
+	return a.X < b.X+b.W && b.X < a.X+a.W && a.Y < b.Y+b.H && b.Y < a.Y+a.H
 }
 
 func clampInt32(v, lo, hi int32) int32 {

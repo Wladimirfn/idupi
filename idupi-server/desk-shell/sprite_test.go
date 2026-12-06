@@ -113,7 +113,7 @@ func TestRenderBubbleStateRingColours(t *testing.T) {
 	}
 	wr, wg, wb, _ := ringSample(working, size)
 	if wb < 150 || wr <= rr || wg <= rg {
-		t.Errorf("working ring = rgb(%d,%d,%d), want the lighter #818CF8", wr, wg, wb)
+		t.Errorf("working ring = rgb(%d,%d,%d), want the accent's light tone", wr, wg, wb)
 	}
 	nr, ng, nb, _ := ringSample(needsYou, size)
 	if nr < 200 || ng < 120 || nb > 80 {
@@ -122,6 +122,45 @@ func TestRenderBubbleStateRingColours(t *testing.T) {
 	_, _, _, ua := ringSample(unavailable, size)
 	if ua >= 200 {
 		t.Errorf("unavailable ring alpha = %d, want a muted ring", ua)
+	}
+}
+
+func TestRingFollowsTheThemeAccent(t *testing.T) {
+	cobalt := presetAccents["COBALT"]
+	want := ringColorFor(bubbleOptions{State: bubbleReady, Accent: cobalt})
+	if want != cobalt {
+		t.Errorf("ready ring = %+v, want the theme accent %+v", want, cobalt)
+	}
+	work := ringColorFor(bubbleOptions{State: bubbleWorking, Accent: cobalt})
+	if work != accentLightFor(cobalt) {
+		t.Errorf("working ring = %+v, want the accent light %+v", work, accentLightFor(cobalt))
+	}
+	// The semantic state inks do not follow the theme.
+	if got := ringColorFor(bubbleOptions{State: bubbleNeedsYou, Accent: cobalt}); got != colAmber {
+		t.Errorf("needs-you ring = %+v, want amber", got)
+	}
+	if got := ringColorFor(bubbleOptions{State: bubbleControlling, Accent: cobalt}); got != colControl {
+		t.Errorf("controlling ring = %+v, want sky", got)
+	}
+}
+
+func TestReadyWaterTakesTheThemeAccent(t *testing.T) {
+	const size = 120
+	coral := presetAccents["CORAL"]
+	themed := renderBubble(size, bubbleOptions{State: bubbleReady, Accent: coral})
+	indigo := renderBubble(size, bubbleOptions{State: bubbleReady})
+	// Deep inside the water the body is the accent-led fill: coral is red-led,
+	// indigo is blue-led.
+	tr, _, tb, _ := pixelAt(themed, size, size/2, size*3/4)
+	ir, _, ib, _ := pixelAt(indigo, size, size/2, size*3/4)
+	if tr <= tb {
+		t.Errorf("coral water = r:%d b:%d, want a red-led body", tr, tb)
+	}
+	if ib <= ir {
+		t.Errorf("default water = r:%d b:%d, want the indigo body", ir, ib)
+	}
+	if palette := newLiquidPalette(1, coral); palette.frontDeep == newLiquidPalette(1, colIndigo).frontDeep {
+		t.Error("the water palette ignored the theme accent")
 	}
 }
 

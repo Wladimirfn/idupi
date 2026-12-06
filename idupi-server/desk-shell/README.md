@@ -8,9 +8,9 @@ the bubble only hosts the page, uploads dropped files and counts notifications.
 
 The bubble is the phone bubble's desktop twin: half its former size, the IDUPI
 mark embedded inside the glass, snap-to-edge on release, an idle dock that
-leaves half the circle peeking, a panel that opens from the bubble and follows
-it, and a liquid cell-division transition that splits the bubble's water into
-the panel and merges it back.
+leaves half the circle peeking, a panel that opens beside the bubble and
+follows it, and a liquid cell-division transition that splits the bubble's
+water into the panel and merges it back.
 
 ## Build and launch
 
@@ -198,14 +198,17 @@ page that reads the fragment keeps working unchanged.
   window (no taskbar/Alt-Tab), minimum 380×520 logical px; its size is
   remembered, but the position is always anchored to the bubble. The close path
   still hides it (WebView2 stays warm) instead of destroying it.
-  - **Opens from the bubble** — a port of the phone's
-    `BubbleOverlayPosition.anchoredPanel`: horizontally the panel clings to the
-    bubble's side (its left edge on the left half, its right edge on the right
-    half); vertically it interpolates from top-aligned to bottom-aligned so the
-    bubble stays enclosed or adjacent, clamped into the bubble's monitor work
-    area with a 12 dp margin. It is placed every time the panel is shown and
-    re-anchored while the bubble is dragged; the persisted panel position never
-    overrides this (opening the panel also undocks a docked circle first).
+  - **Opens beside the bubble** — unlike the phone (where the bubble becomes
+    the window), the desktop circle stays visible, so the panel never covers it.
+    Horizontally it opens on the side away from the nearest edge: a right-half
+    bubble puts the panel's right edge at `bubble.left - gap`, a left-half
+    bubble its left edge at `bubble.right + gap`, with an 8 dp gap scaled by the
+    monitor DPI. Vertically it interpolates from top-aligned to bottom-aligned
+    (the phone's rule) and clamps into the work area with a 12 dp margin. When
+    the panel does not fit beside the circle it stacks below/above it, still
+    leaving the gap. It is placed every time the panel is shown and re-anchored
+    while the bubble is dragged; the persisted panel position never overrides
+    this (opening the panel also undocks a docked circle first).
   - **Cell-division transition** — the panel is split out of the bubble's water
     instead of appearing instantly. On open the water bulges toward the
     anchored rect; a metaball neck (the smooth union of the bubble's water disc
@@ -216,9 +219,11 @@ page that reads the fragment keeps working unchanged.
     (`drainForOpen`) and wobbles from the recoil. Close reverses it: the panel
     hides instantly behind a blob in its exact rect, the blob shrinks and
     rounds back, a neck reconnects and the water merges while the bubble level
-    rises with a ripple (`absorb`). The water uses the bubble's current state
-    colour (indigo `#6366F1` when calm, the working/needs-you/controlling inks
-    otherwise) with a bright glass rim and a soft inner gradient. It runs for
+    rises with a ripple (`absorb`). The water uses the shared theme accent
+    (indigo `#6366F1` by default; the preset accents or `custom.accentArgb`
+    otherwise) and keeps the fixed amber/sky/muted state inks for the ring and
+    the needs-you/controlling/unavailable signals, with a bright glass rim and
+    a soft inner gradient. It runs for
     ~380 ms open and ~320 ms close at 16 ms per frame in a transient topmost,
     layered, click-through window
     (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) sized to the
@@ -278,6 +283,7 @@ replies, file names, or notification content. Balloons report counts only.
 | `liquid.go` | pure liquid physics ported from the phone (`step`, `splash`, `drain`, `absorb`) |
 | `logo.go` | embedded IDUPI mark: decode once, box-filtered coverage mask |
 | `signals.go` | turn/approval/trust signal parsing and the two read endpoints |
+| `theme.go` | shared app-settings theme: preset/custom accent parsing, desk-stream `settings`/`snapshot` classification, GET client |
 | `sprite.go` | pure-Go glass orb raster (static layer cache + per-frame water) |
 | `assets/idupi_mark.png` | the phone's mark, embedded into the exe with `go:embed` |
 | `tray_windows.go` | tray icon, menu, global hotkey |
@@ -306,7 +312,9 @@ controlling ring, water level, badge, status dot, trust bolt, unpremultiply),
 the 60 px renderer (alpha coverage, the embedded logo pixels, state rings, the
 docked badge on the visible half), the dock model (snap, dock/undock with a 0.5
 peek, the 2.5 s idle rule with hover/panel/drag, the decelerating and spring
-slide, anchored panels on every corner and on a negative-origin monitor), the
+slide, the no-overlap beside/stacked anchor on every corner, both monitors and
+the undock-first case), the shared theme mapping (preset/custom accents, the
+`settings` and `snapshot` stream frames, the indigo fallback), the
 logo mask (decoded once, aspect kept, cached per size), the animation cadence,
 the signal classifier and its HTTP client, hotkey parsing, state persistence
 (including legacy/partial JSON), rectangle clamping, SSE parsing plus

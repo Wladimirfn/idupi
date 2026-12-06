@@ -9,14 +9,14 @@ import (
 	"testing"
 )
 
-// testCellSpec is the realistic anchored geometry: a 60 px bubble at the left
-// side of a 460×720 panel, vertically enclosed, as anchoredPanelRect places it
-// on a 1920×1080 work area.
+// testCellSpec is the realistic desktop geometry: a 60 px bubble at the left
+// side of a 1920×1080 work area with the 460×720 panel beside it, exactly as
+// anchoredPanelRect places it (8 px gap, interpolated top).
 func testCellSpec(dir cellDirection) cellSpec {
 	return cellSpec{
 		Direction: dir,
 		Bubble:    rect{X: 400, Y: 300, W: 60, H: 60},
-		Panel:     rect{X: 400, Y: 106, W: 460, H: 720},
+		Panel:     rect{X: 468, Y: 106, W: 460, H: 720},
 		DPI:       96,
 	}
 }
@@ -312,7 +312,7 @@ func TestCellAccentFollowsTheBubbleState(t *testing.T) {
 		want  rgba
 	}{
 		{bubbleReady, colIndigo},
-		{bubbleWorking, colIndigoLight},
+		{bubbleWorking, accentLightFor(colIndigo)},
 		{bubbleNeedsYou, colAmber},
 		{bubbleControlling, colControl},
 	}
@@ -324,6 +324,33 @@ func TestCellAccentFollowsTheBubbleState(t *testing.T) {
 		if !near(got.r, tc.want.r, 1e-9) || !near(got.g, tc.want.g, 1e-9) || !near(got.b, tc.want.b, 1e-9) {
 			t.Errorf("state %d accent = %+v, want %+v", tc.state, got, tc.want)
 		}
+	}
+	// The shared theme accent replaces the ready ink; the state inks still win.
+	coral := presetAccents["CORAL"]
+	if got := cellAccentFor(bubbleOptions{State: bubbleReady, Accent: coral}); got != coral {
+		t.Errorf("themed ready accent = %+v, want coral", got)
+	}
+	if got := cellAccentFor(bubbleOptions{State: bubbleNeedsYou, Accent: coral}); got != colAmber {
+		t.Errorf("themed needs-you accent = %+v, want amber", got)
+	}
+}
+
+// The droplet must travel from the bubble to the beside panel: the final blob
+// sits on the panel rect and the first detached frame moved toward it.
+func TestCellSplitTravelsToTheBesidePanel(t *testing.T) {
+	spec := testCellSpec(cellSplit)
+	if rectsOverlap(spec.Panel, spec.Bubble) {
+		t.Fatalf("test geometry already overlaps: panel %+v bubble %+v", spec.Panel, spec.Bubble)
+	}
+	start := cellFrameAt(spec, 0)
+	if start.Blob.X <= start.Circle.X {
+		t.Errorf("bulge x = %v, want right of the circle %v", start.Blob.X, start.Circle.X)
+	}
+	end := cellFrameAt(spec, 1)
+	wantX := float64(spec.Panel.X) + float64(spec.Panel.W)/2
+	wantY := float64(spec.Panel.Y) + float64(spec.Panel.H)/2
+	if end.Blob.X != wantX || end.Blob.Y != wantY {
+		t.Errorf("final blob = (%v,%v), want the panel centre (%v,%v)", end.Blob.X, end.Blob.Y, wantX, wantY)
 	}
 }
 

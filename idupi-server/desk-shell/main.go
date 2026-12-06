@@ -87,6 +87,9 @@ func run() error {
 
 	go a.runProbe()
 	go a.runSSE()
+	// The theme is fetched once at startup; the stream keeps it live and the
+	// reconnect path re-fetches it.
+	go a.syncTheme()
 	go a.watchInstanceEvent()
 
 	a.messageLoop()
