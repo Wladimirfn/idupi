@@ -22,7 +22,8 @@ export function filterModels(models, query) {
 
 export function modelEffort(model, currentEffort) {
     const choices = [...new Set((Array.isArray(model && model.efforts) ? model.efforts : [])
-        .filter((effort) => typeof effort === "string" && effort.length > 0))];
+        .filter((effort) => typeof effort === "string" && effort.trim().length > 0)
+        .map((effort) => effort.trim()))];
     if (choices.includes(currentEffort)) return currentEffort;
     if (choices.length === 0) return "";
     if (choices.includes("high")) return "high";
