@@ -162,6 +162,7 @@ async function writeHandoffFile({ dataDir, project, brief, request, conversation
  *   dataDir: string,
  *   manager: { create: Function, subscribe: Function, write: Function },
  *   resolveAgent: (agentId: string) => Promise<{ id: string, command: string, argv: string[] } | null>,
+ *   defaultAgentId?: (() => string | null) | null,
  *   openOnPc?: ((target: { id: string, cwd: string }) => Promise<object>) | null,
  *   onHandoff?: ((input: { ptyId: string, project: object }) => void) | null,
  *   waitMs?: number,
@@ -175,6 +176,7 @@ export function createProjectRoutes({
     dataDir,
     manager,
     resolveAgent,
+    defaultAgentId = null,
     openOnPc = null,
     onHandoff = null,
     waitMs = HANDOFF_WAIT_MS,
@@ -211,7 +213,17 @@ export function createProjectRoutes({
             return;
         }
 
-        const agentId = typeof body.agentId === "string" ? body.agentId.trim() : "";
+        let agentId = typeof body.agentId === "string" ? body.agentId.trim() : "";
+        // The shared settings own the default project agent ("Continuar" with
+        // no picker choice); an explicit body agentId still wins.
+        if (!agentId && typeof defaultAgentId === "function") {
+            try {
+                const fallback = defaultAgentId();
+                agentId = typeof fallback === "string" ? fallback.trim() : "";
+            } catch {
+                agentId = "";
+            }
+        }
         if (!agentId) {
             sendJson(res, 400, { status: "error", message: "agentId is required" });
             return;
