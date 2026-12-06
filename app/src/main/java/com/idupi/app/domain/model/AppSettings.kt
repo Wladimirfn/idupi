@@ -13,6 +13,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class AppSettings(
     val revision: Int = 0,
+    val catalogRevision: Int? = null,
     val theme: AppTheme = AppTheme(),
     val agent: AppAgentSettings = AppAgentSettings(),
     val options: AppSettingsOptions = AppSettingsOptions(),
@@ -55,6 +56,14 @@ data class AppAgentSettings(
     val model: String = "claude-sonnet-5-5",
     val effort: String = "medium",
     val terminalAgentId: String = "claude",
+    val bindings: Map<String, AppAgentBinding> = emptyMap(),
+)
+
+@Serializable
+data class AppAgentBinding(
+    val provider: String = "",
+    val model: String = "",
+    val effort: String = "",
 )
 
 @Serializable
@@ -63,6 +72,7 @@ data class AppSettingsOptions(
     val terminalAgents: List<AppTerminalAgentOption> = emptyList(),
     val providers: Map<String, List<String>> = emptyMap(),
     val models: Map<String, List<String>> = emptyMap(),
+    val agentCatalogs: Map<String, AppAgentCatalog> = emptyMap(),
     val efforts: List<String> = emptyList(),
     val modes: List<String> = emptyList(),
     val presets: List<String> = emptyList(),
@@ -73,6 +83,7 @@ data class AppAgentOption(
     val id: String,
     val label: String,
     val turnSupported: Boolean = false,
+    val turnSupportedBySurface: AppTurnSupport? = null,
 )
 
 @Serializable
@@ -108,6 +119,14 @@ data class AppAgentPartial(
     val model: String? = null,
     val effort: String? = null,
     val terminalAgentId: String? = null,
+    val bindings: Map<String, AppAgentBindingPartial>? = null,
+)
+
+@Serializable
+data class AppAgentBindingPartial(
+    val provider: String? = null,
+    val model: String? = null,
+    val effort: String? = null,
 )
 
 // --- wire <-> phone mappings -------------------------------------------------
@@ -157,7 +176,25 @@ fun AppAgentSettings.mergedWith(patch: AppAgentPartial?): AppAgentSettings {
         model = patch.model ?: model,
         effort = patch.effort ?: effort,
         terminalAgentId = patch.terminalAgentId ?: terminalAgentId,
+        bindings = bindings.mergedWith(patch.bindings),
     )
+}
+
+/** Merges one agent's fields without dropping bindings owned by other agents. */
+private fun Map<String, AppAgentBinding>.mergedWith(
+    patch: Map<String, AppAgentBindingPartial>?,
+): Map<String, AppAgentBinding> {
+    if (patch == null) return this
+    val merged = toMutableMap()
+    patch.forEach { (agentId, binding) ->
+        val current = merged[agentId] ?: AppAgentBinding()
+        merged[agentId] = current.copy(
+            provider = binding.provider ?: current.provider,
+            model = binding.model ?: current.model,
+            effort = binding.effort ?: current.effort,
+        )
+    }
+    return merged
 }
 
 private const val UNSIGNED_INT_MASK: Long = 0xFFFFFFFFL

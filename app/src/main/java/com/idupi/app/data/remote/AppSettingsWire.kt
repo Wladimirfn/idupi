@@ -52,6 +52,17 @@ internal fun appSettingsPatchJson(
             agent.model?.let { put("model", it) }
             agent.effort?.let { put("effort", it) }
             agent.terminalAgentId?.let { put("terminalAgentId", it) }
+            agent.bindings?.let { bindings ->
+                putJsonObject("bindings") {
+                    bindings.forEach { (agentId, binding) ->
+                        putJsonObject(agentId) {
+                            binding.provider?.let { put("provider", it) }
+                            binding.model?.let { put("model", it) }
+                            binding.effort?.let { put("effort", it) }
+                        }
+                    }
+                }
+            }
         }
     }
     (baseRevision ?: partial.baseRevision)?.let { put("baseRevision", it) }
