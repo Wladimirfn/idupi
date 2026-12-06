@@ -12,18 +12,6 @@
   <div class="ambient ambient-one" aria-hidden="true"></div>
   <div class="ambient ambient-two" aria-hidden="true"></div>
 
-  <button id="drawer-toggle" class="drawer-toggle" type="button" aria-label="Mostrar terminales" title="Mostrar terminales" hidden>
-    <i data-icon="terminal"></i><span id="drawer-toggle-light" class="terminal-dot" data-state="idle" aria-hidden="true"></span>
-  </button>
-  <aside id="terminal-drawer" class="terminal-drawer glass" aria-label="Terminales" hidden>
-    <div class="terminal-drawer-head">
-      <div><span class="eyebrow">EN TU PC</span><h2>Terminales</h2></div>
-      <button id="drawer-close" class="icon-button" type="button" aria-label="Ocultar terminales" title="Ocultar terminales"><i data-icon="close"></i></button>
-    </div>
-    <p id="terminals-empty" class="terminal-empty">No hay terminales abiertas.</p>
-    <div id="terminals" class="terminal-list"></div>
-  </aside>
-
   <section id="token-view" class="token-view" hidden>
     <form id="token-form" class="token-card glass" autocomplete="off">
       <span class="water-orb token-orb" aria-hidden="true">
@@ -41,191 +29,206 @@
     </form>
   </section>
 
-  <main id="app-view" class="app glass" data-state="unavailable" data-current-tab="chat" hidden>
-    <header class="water-header">
-      <div class="titlebar">
+  <main id="app-view" class="app glass" data-state="unavailable" data-current-view="chat" hidden>
+    <p id="presence-title" class="sr-only" aria-live="polite">La conexión está en pausa.</p>
+    <header class="desk-header">
+      <div class="header-leading">
+        <span id="connection" class="connection header-connection" role="status" aria-label="Conexión: Sin conexión" title="Sin conexión" data-state="unavailable"><span class="status-dot" aria-hidden="true"></span><span class="sr-only">Sin conexión</span></span>
         <div class="identity">
           <img class="brand-mark" src="idupi-mark.png" alt="">
-          <h1>IDUPI <span>Desk</span></h1>
+          <h1>IDUPI</h1>
         </div>
+      </div>
+      <div class="header-secondary">
+        <nav class="header-nav" aria-label="Secciones del panel">
+          <button id="view-notices" class="header-action" type="button" data-view="notices" aria-controls="panel-notices" aria-pressed="false" aria-label="Avisos" title="Avisos"><i data-icon="bell"></i><b id="notices-badge" class="badge" aria-hidden="true" hidden></b></button>
+          <button id="view-projects" class="header-action" type="button" data-view="projects" aria-controls="panel-projects" aria-pressed="false" aria-label="Proyectos" title="Proyectos"><i data-icon="folder"></i></button>
+          <button id="view-terminals" class="header-action" type="button" data-view="terminals" aria-controls="panel-terminals" aria-pressed="false" aria-label="Terminales" title="Terminales"><i data-icon="terminal"></i><span id="drawer-toggle-light" class="terminal-dot header-terminal-light" data-state="idle" aria-hidden="true"></span></button>
+          <button id="view-settings" class="header-action" type="button" data-view="settings" aria-controls="panel-settings" aria-pressed="false" aria-label="Ajustes" title="Ajustes"><i data-icon="sliders"></i></button>
+        </nav>
         <div class="window-actions">
           <button id="minimize" class="window-button" type="button" aria-label="Minimizar" title="Minimizar"><i data-icon="minus"></i></button>
           <button id="maximize" class="window-button" type="button" aria-label="Maximizar o restaurar" title="Maximizar o restaurar" hidden><i data-icon="maximize"></i></button>
           <button id="close-window" class="window-button close" type="button" aria-label="Cerrar panel" title="Cerrar panel"><i data-icon="close"></i></button>
         </div>
       </div>
-      <div class="presence">
-        <div class="presence-copy">
-          <p id="presence-title" class="sr-only" aria-live="polite">La conexión está en pausa.</p>
-          <span id="connection" class="connection" data-state="unavailable"><span class="status-dot" aria-hidden="true"></span>Sin conexión</span>
-        </div>
-        <div class="water-orb" aria-hidden="true">
-          <span class="orb-shine"></span><span class="orb-water"></span><span class="orb-meniscus"></span><span class="orb-bubble"></span>
-          <img class="orb-logo" src="idupi-mark.png" alt="">
-        </div>
-      </div>
-      <div class="water" aria-hidden="true"><canvas id="water-canvas" class="water-canvas"></canvas></div>
     </header>
 
-    <nav class="tabbar" aria-label="Secciones del panel">
-      <div class="tabs" role="tablist" aria-label="Panel IDUPI">
-        <button id="tab-chat" class="tab" role="tab" type="button" data-tab="chat" aria-controls="panel-chat" aria-selected="true"><i data-icon="chat"></i><span>Chat</span></button>
-        <button id="tab-notices" class="tab" role="tab" type="button" data-tab="notices" aria-controls="panel-notices" aria-selected="false" tabindex="-1"><i data-icon="bell"></i><span>Avisos</span><b id="notices-badge" class="badge" aria-hidden="true" hidden></b></button>
-        <button id="tab-projects" class="tab" role="tab" type="button" data-tab="projects" aria-controls="panel-projects" aria-selected="false" tabindex="-1"><i data-icon="folder"></i><span>Proyectos</span></button>
-        <button id="tab-settings" class="tab" role="tab" type="button" data-tab="settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1"><i data-icon="sliders"></i><span>Ajustes</span></button>
-      </div>
-    </nav>
-
-    <section id="computer" class="computer" data-active="false" aria-live="polite" hidden>
-      <span class="status-dot" aria-hidden="true"></span><span id="computer-label">Control del PC: inactivo</span>
-      <button id="computer-stop" class="text-button" type="button">Detener</button>
-    </section>
-
-    <div class="content">
-      <section id="panel-chat" class="tab-panel chat" role="tabpanel" aria-labelledby="tab-chat" tabindex="0">
-        <div id="terminal-follow-bar" class="terminal-follow-bar" hidden>
-          <button id="terminal-return" class="text-button terminal-return" type="button"><i data-icon="back"></i>Volver al chat</button>
-          <div class="terminal-follow-identity"><span id="terminal-follow-dot" class="terminal-dot" data-state="idle" aria-hidden="true"></span><strong id="terminal-follow-title"></strong></div>
-        </div>
-        <div id="terminal-follow-view" class="terminal-follow-view" hidden>
-          <pre id="terminal-output" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Salida de la terminal"></pre>
-          <p id="terminal-exit" class="terminal-exit" role="status" hidden></p>
-        </div>
-        <div id="messages" class="messages" aria-label="Conversación" aria-live="polite" aria-relevant="text" aria-atomic="false"></div>
-        <div id="chat-empty" class="empty-state">
-          <div class="empty-mark" aria-hidden="true">
-            <span class="water-orb empty-orb"><span class="orb-shine"></span><span class="orb-water"></span><span class="orb-meniscus"></span><span class="orb-bubble"></span><img class="orb-logo" src="idupi-mark.png" alt=""></span>
-          </div>
-          <h2>¿En qué trabajamos?</h2>
-          <p>Cuéntame qué necesitas. Yo me ocupo del resto.</p>
-          <div class="prompts">
-            <button class="suggestion" type="button" data-prompt="¿Qué puedes hacer por mí?">Explorar lo que puedo hacer<i data-icon="arrow"></i></button>
-            <button class="suggestion" type="button" data-prompt="Revisa el estado de mis proyectos">Revisar mis proyectos<i data-icon="arrow"></i></button>
-          </div>
-        </div>
-        <button id="jump-latest" class="jump-latest glass" type="button" aria-label="Ir a lo más reciente" title="Ir a lo más reciente" hidden>
-          <i data-icon="down"></i><span id="jump-latest-badge" class="jump-latest-badge" aria-hidden="true" hidden></span>
-        </button>
+    <div class="desk-column">
+      <section id="computer" class="computer" data-active="false" aria-live="polite" hidden>
+        <span class="status-dot" aria-hidden="true"></span><span id="computer-label">Control del PC: inactivo</span>
+        <button id="computer-stop" class="text-button" type="button">Detener</button>
       </section>
 
-      <section id="panel-notices" class="tab-panel scroll-panel" role="tabpanel" aria-labelledby="tab-notices" tabindex="0" hidden>
-        <div class="section-heading"><div class="section-actions"><span id="notices-count" class="count-label"></span><button id="notifications-clear" class="text-button destructive-chip" type="button" hidden><i data-icon="trash"></i>Borrar todos</button></div></div>
-        <div id="notifications-clear-confirm" class="inline-confirm" role="group" aria-label="Confirmar borrado de avisos" hidden>
-          <span>¿Borrar todos los avisos?</span><div><button id="notifications-clear-confirm-button" class="reject" type="button">Borrar</button><button id="notifications-clear-cancel" class="text-button" type="button">Cancelar</button></div>
-        </div>
-        <p id="notifications-empty" class="empty-state compact">Todo al día. No hay avisos importantes.</p>
-        <div id="notifications" class="feed"></div>
-      </section>
-
-      <section id="panel-projects" class="tab-panel scroll-panel" role="tabpanel" aria-labelledby="tab-projects" tabindex="0" hidden>
-        <section class="project-adder" aria-labelledby="project-add-title">
-          <div class="project-adder-head"><h2 id="project-add-title">Agregar proyecto</h2><span id="projects-count" class="count-label"></span></div>
-          <div class="project-add-options" role="group" aria-label="Formas de agregar un proyecto">
-            <button id="project-existing-toggle" class="secondary-button" type="button" aria-expanded="false" aria-controls="project-existing-form"><i data-icon="folder"></i>Carpeta existente</button>
-            <button id="project-create-toggle" class="secondary-button" type="button" aria-expanded="false" aria-controls="project-create-form"><i data-icon="plus"></i>Crear nuevo</button>
+      <div class="content">
+        <section id="panel-chat" class="tab-panel chat" data-panel="chat" role="region" aria-label="Chat" tabindex="0">
+          <div id="terminal-follow-bar" class="terminal-follow-bar" hidden>
+            <button id="terminal-return" class="text-button terminal-return" type="button"><i data-icon="back"></i>Volver al chat</button>
+            <div class="terminal-follow-identity"><span id="terminal-follow-dot" class="terminal-dot" data-state="idle" aria-hidden="true"></span><strong id="terminal-follow-title"></strong></div>
           </div>
-          <form id="project-existing-form" class="project-add-form" autocomplete="off" hidden>
-            <label for="project-path">Carpeta en tu PC</label>
-            <div class="project-path-row"><input id="project-path" type="text" placeholder="C:\Proyectos\Mi proyecto" spellcheck="false"><button id="project-browse-toggle" class="text-button" type="button" aria-expanded="false" aria-controls="project-browser">Explorar</button></div>
-            <div id="project-browser" class="project-browser" hidden>
-              <div class="project-browser-actions"><button id="project-browser-up" class="text-button" type="button">Subir</button><button id="project-browser-use" class="text-button" type="button">Usar esta carpeta</button></div>
-              <p id="project-browser-path" class="project-browser-path">Unidades disponibles</p>
-              <div id="project-browser-list" class="project-browser-list"></div>
+          <div id="terminal-follow-view" class="terminal-follow-view" hidden>
+            <pre id="terminal-output" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Salida de la terminal"></pre>
+            <p id="terminal-exit" class="terminal-exit" role="status" hidden></p>
+          </div>
+          <div id="messages" class="messages" aria-label="Conversación" aria-live="polite" aria-relevant="text" aria-atomic="false"></div>
+          <div id="chat-empty" class="empty-state">
+            <div class="empty-water" aria-hidden="true"><canvas id="water-canvas" class="water-canvas"></canvas></div>
+            <div class="empty-mark" aria-hidden="true">
+              <span class="water-orb empty-orb"><span class="orb-shine"></span><span class="orb-water"></span><span class="orb-meniscus"></span><span class="orb-bubble"></span><img class="orb-logo" src="idupi-mark.png" alt=""></span>
             </div>
-            <p id="project-existing-error" class="form-error" role="alert" hidden></p>
-            <button class="primary-button" type="submit">Agregar carpeta</button>
-          </form>
-          <form id="project-create-form" class="project-add-form" autocomplete="off" hidden>
-            <label for="project-name">Nombre del proyecto</label>
-            <input id="project-name" type="text" maxlength="64" placeholder="Mi proyecto">
-            <p id="project-create-error" class="form-error" role="alert" hidden></p>
-            <button class="primary-button" type="submit">Crear proyecto</button>
-          </form>
+            <h2>¿En qué trabajamos?</h2>
+            <p>Cuéntame qué necesitas. Yo me ocupo del resto.</p>
+            <div class="prompts">
+              <button class="suggestion" type="button" data-prompt="¿Qué puedes hacer por mí?">Explorar lo que puedo hacer<i data-icon="arrow"></i></button>
+              <button class="suggestion" type="button" data-prompt="Revisa el estado de mis proyectos">Revisar mis proyectos<i data-icon="arrow"></i></button>
+            </div>
+          </div>
+          <button id="jump-latest" class="jump-latest glass" type="button" aria-label="Ir a lo más reciente" title="Ir a lo más reciente" hidden>
+            <i data-icon="down"></i><span id="jump-latest-badge" class="jump-latest-badge" aria-hidden="true" hidden></span>
+          </button>
         </section>
-        <p id="projects-empty" class="empty-state compact">Todavía no hay proyectos registrados.</p>
-        <div id="projects" class="projects-list"></div>
-        <p class="hint">Continuar abre una terminal con la memoria del proyecto.</p>
-      </section>
 
-      <section id="panel-settings" class="tab-panel scroll-panel" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
-        <section class="settings-card" id="terminal-agent-settings">
-          <div class="card-title"><i data-icon="terminal"></i><h3>Terminal</h3><span id="settings-revision" class="count-label"></span></div>
-          <p>Elige qué agente abre tus proyectos y terminales.</p>
-          <label class="select-field wide" for="agent-terminal"><span>Agente de terminal</span><select id="agent-terminal" data-agent-field="terminalAgentId"></select></label>
+        <section id="panel-notices" class="tab-panel scroll-panel" data-panel="notices" role="region" aria-label="Avisos" tabindex="0" hidden>
+          <div class="section-heading view-heading">
+            <button class="icon-button view-back" type="button" data-back-chat aria-label="Volver al chat" title="Volver al chat"><i data-icon="back"></i></button>
+            <div class="view-title"><span class="eyebrow">IDUPI</span><h2>Avisos</h2></div>
+            <div class="section-actions"><span id="notices-count" class="count-label"></span><button id="notifications-clear" class="text-button destructive-chip" type="button" hidden><i data-icon="trash"></i>Borrar todos</button></div>
+          </div>
+          <div id="notifications-clear-confirm" class="inline-confirm" role="group" aria-label="Confirmar borrado de avisos" hidden>
+            <span>¿Borrar todos los avisos?</span><div><button id="notifications-clear-confirm-button" class="reject" type="button">Borrar</button><button id="notifications-clear-cancel" class="text-button" type="button">Cancelar</button></div>
+          </div>
+          <p id="notifications-empty" class="empty-state compact">Todo al día. No hay avisos importantes.</p>
+          <div id="notifications" class="feed"></div>
         </section>
-        <section class="settings-card" id="agent-settings">
-          <div class="card-title"><i data-icon="sliders"></i><h3>Modelo del chat</h3></div>
-          <p>Elige el proveedor, el modelo y el esfuerzo para tus conversaciones.</p>
-          <p id="agent-terminal-note" class="agent-terminal-note" hidden></p>
-          <div id="agent-catalog-skeleton" class="catalog-skeleton" role="status" aria-label="Cargando modelos" hidden>
-            <span></span><span></span><span></span>
+
+        <section id="panel-projects" class="tab-panel scroll-panel" data-panel="projects" role="region" aria-label="Proyectos" tabindex="0" hidden>
+          <div class="section-heading view-heading">
+            <button class="icon-button view-back" type="button" data-back-chat aria-label="Volver al chat" title="Volver al chat"><i data-icon="back"></i></button>
+            <div class="view-title"><span class="eyebrow">IDUPI</span><h2>Proyectos</h2></div>
+            <span id="projects-count" class="count-label"></span>
           </div>
-          <div id="agent-catalog-warning" class="catalog-warning" role="status" hidden>
-            <span id="agent-catalog-warning-text"></span>
-            <button id="agent-catalog-retry" class="text-button" type="button">Reintentar</button>
-          </div>
-          <div id="agent-catalog-fields" class="settings-grid">
-            <label class="select-field" for="agent-provider"><span>Proveedor</span><select id="agent-provider" data-agent-field="provider"></select></label>
-            <div class="select-field model-picker" id="agent-model-picker">
-              <span id="agent-model-label">Modelo</span>
-              <button id="agent-model" class="model-picker-toggle" type="button" data-agent-field="model"
-                      aria-labelledby="agent-model-label agent-model-value" aria-haspopup="listbox"
-                      aria-expanded="false" aria-controls="agent-model-menu">
-                <span id="agent-model-value"></span><i data-icon="down" aria-hidden="true"></i>
-              </button>
-              <div id="agent-model-menu" class="model-picker-menu" hidden>
-                <label class="model-picker-search" for="agent-model-filter">
-                  <span class="sr-only">Filtrar modelos</span>
-                  <input id="agent-model-filter" type="search" placeholder="Filtrar modelos" autocomplete="off" spellcheck="false">
-                </label>
-                <div id="agent-model-list" class="model-picker-list" role="listbox" aria-labelledby="agent-model-label"></div>
-                <p id="agent-model-empty" class="model-picker-empty" hidden>Sin resultados.</p>
+          <section class="project-adder" aria-labelledby="project-add-title">
+            <div class="project-adder-head"><h2 id="project-add-title">Agregar proyecto</h2></div>
+            <div class="project-add-options" role="group" aria-label="Formas de agregar un proyecto">
+              <button id="project-existing-toggle" class="secondary-button" type="button" aria-expanded="false" aria-controls="project-existing-form"><i data-icon="folder"></i>Carpeta existente</button>
+              <button id="project-create-toggle" class="secondary-button" type="button" aria-expanded="false" aria-controls="project-create-form"><i data-icon="plus"></i>Crear nuevo</button>
+            </div>
+            <form id="project-existing-form" class="project-add-form" autocomplete="off" hidden>
+              <label for="project-path">Carpeta en tu PC</label>
+              <div class="project-path-row"><input id="project-path" type="text" placeholder="C:\Proyectos\Mi proyecto" spellcheck="false"><button id="project-browse-toggle" class="text-button" type="button" aria-expanded="false" aria-controls="project-browser">Explorar</button></div>
+              <div id="project-browser" class="project-browser" hidden>
+                <div class="project-browser-actions"><button id="project-browser-up" class="text-button" type="button">Subir</button><button id="project-browser-use" class="text-button" type="button">Usar esta carpeta</button></div>
+                <p id="project-browser-path" class="project-browser-path">Unidades disponibles</p>
+                <div id="project-browser-list" class="project-browser-list"></div>
               </div>
-            </div>
-            <label class="select-field" id="agent-effort-field" for="agent-effort"><span>Esfuerzo</span><select id="agent-effort" data-agent-field="effort"></select></label>
-            <p id="agent-effort-empty" class="agent-effort-empty" hidden>Este modelo no usa niveles de esfuerzo</p>
-          </div>
+              <p id="project-existing-error" class="form-error" role="alert" hidden></p>
+              <button class="primary-button" type="submit">Agregar carpeta</button>
+            </form>
+            <form id="project-create-form" class="project-add-form" autocomplete="off" hidden>
+              <label for="project-name">Nombre del proyecto</label>
+              <input id="project-name" type="text" maxlength="64" placeholder="Mi proyecto">
+              <p id="project-create-error" class="form-error" role="alert" hidden></p>
+              <button class="primary-button" type="submit">Crear proyecto</button>
+            </form>
+          </section>
+          <p id="projects-empty" class="empty-state compact">Todavía no hay proyectos registrados.</p>
+          <div id="projects" class="projects-list"></div>
+          <p class="hint">Continuar abre una terminal con la memoria del proyecto.</p>
         </section>
-        <section class="settings-card" id="theme-settings">
-          <div class="card-title"><i data-icon="monitor"></i><h3>Tema</h3></div>
-          <p>Usa el mismo tema en el teléfono y en el escritorio.</p>
-          <div class="settings-grid">
-            <label class="select-field" for="theme-mode"><span>Modo</span><select id="theme-mode" data-theme-field="mode"></select></label>
-            <label class="select-field" for="theme-preset"><span>Paleta</span><select id="theme-preset" data-theme-field="preset"></select></label>
-          </div>
-        </section>
-        <section class="settings-card"><h3>Modo confianza</h3><p>El agente actúa sin pedir permiso cada vez.</p>
-          <label class="setting-row" for="trust-toggle"><span>Activar confianza</span><span class="switch"><input id="trust-toggle" type="checkbox"><span class="switch-track" aria-hidden="true"></span></span></label>
-          <label class="setting-row secondary" for="trust-forever"><span>Siempre <small id="trust-until"></small></span><span class="switch"><input id="trust-forever" type="checkbox"><span class="switch-track" aria-hidden="true"></span></span></label>
-        </section>
-        <section class="settings-card" id="computer-settings"><div class="card-title"><i data-icon="monitor"></i><h3>Control del PC</h3><span id="computer-status" class="count-label">sin uso</span><button id="computer-stop-settings" class="text-button" type="button" disabled>Detener</button></div>
-          <p>IDUPI puede ver tu pantalla y usar el teclado y el ratón.</p>
-          <p id="computer-trust" class="computer-trust" hidden>Modo confianza: activo (siempre)</p>
-          <label class="setting-row secondary" for="computer-keep"><span>Conservar capturas</span><span class="switch"><input id="computer-keep" type="checkbox"><span class="switch-track" aria-hidden="true"></span></span></label>
-        </section>
-        <div class="account-row"><span id="settings-connection" class="connection" data-state="unavailable"><span class="status-dot" aria-hidden="true"></span>Sin conexión</span><button id="logout" class="text-button logout" type="button"><i data-icon="logout"></i>Salir</button></div>
-      </section>
-    </div>
 
-    <div id="approvals" class="chat-approvals feed" aria-label="Aprobaciones pendientes" hidden></div>
-    <form id="composer" class="composer glass" autocomplete="off" data-mode="chat">
-      <div id="terminal-composer-context" class="terminal-composer-context" hidden><span id="terminal-composer-dot" class="terminal-dot" data-state="idle" aria-hidden="true"></span><span id="terminal-composer-title"></span></div>
-      <div id="selection" class="selection" hidden><span><i data-icon="folder"></i><strong id="selection-name"></strong></span><button id="selection-clear" type="button" class="icon-button" aria-label="Quitar proyecto"><i data-icon="close"></i></button></div>
-      <div id="attachments" class="attachments"></div>
-      <div class="composer-context">
-        <button id="agent-shortcut" class="agent-chip" type="button" title="Cambiar agente y tema" aria-label="Cambiar agente en Ajustes">
-          <i data-icon="sliders"></i><span id="agent-chip-model">claude-sonnet-5-5 · medium</span><span class="agent-chip-separator" aria-hidden="true">·</span><span id="agent-chip-terminal">Terminal: Claude Code</span>
-        </button>
+        <section id="panel-terminals" class="tab-panel scroll-panel terminal-panel" data-panel="terminals" role="region" aria-label="Terminales" tabindex="0" hidden>
+          <div class="section-heading view-heading">
+            <button class="icon-button view-back" type="button" data-back-chat aria-label="Volver al chat" title="Volver al chat"><i data-icon="back"></i></button>
+            <div class="view-title"><span class="eyebrow">EN TU PC</span><h2>Terminales</h2></div>
+          </div>
+          <p id="terminals-empty" class="empty-state compact terminal-empty">No hay terminales abiertas. Cuando inicies una, aparecerá aquí.</p>
+          <div id="terminals" class="terminal-list"></div>
+        </section>
+
+        <section id="panel-settings" class="tab-panel scroll-panel" data-panel="settings" role="region" aria-label="Ajustes" tabindex="0" hidden>
+          <div class="section-heading view-heading">
+            <button class="icon-button view-back" type="button" data-back-chat aria-label="Volver al chat" title="Volver al chat"><i data-icon="back"></i></button>
+            <div class="view-title"><span class="eyebrow">IDUPI</span><h2>Ajustes</h2></div>
+          </div>
+          <section class="settings-card" id="terminal-agent-settings">
+            <div class="card-title"><i data-icon="terminal"></i><h3>Terminal</h3><span id="settings-revision" class="count-label"></span></div>
+            <p>Elige qué agente abre tus proyectos y terminales.</p>
+            <label class="select-field wide" for="agent-terminal"><span>Agente de terminal</span><select id="agent-terminal" data-agent-field="terminalAgentId"></select></label>
+          </section>
+          <section class="settings-card" id="agent-settings">
+            <div class="card-title"><i data-icon="sliders"></i><h3>Modelo del chat</h3></div>
+            <p>Elige el proveedor, el modelo y el esfuerzo para tus conversaciones.</p>
+            <p id="agent-terminal-note" class="agent-terminal-note" hidden></p>
+            <div id="agent-catalog-skeleton" class="catalog-skeleton" role="status" aria-label="Cargando modelos" hidden>
+              <span></span><span></span><span></span>
+            </div>
+            <div id="agent-catalog-warning" class="catalog-warning" role="status" hidden>
+              <span id="agent-catalog-warning-text"></span>
+              <button id="agent-catalog-retry" class="text-button" type="button">Reintentar</button>
+            </div>
+            <div id="agent-catalog-fields" class="settings-grid">
+              <label class="select-field" for="agent-provider"><span>Proveedor</span><select id="agent-provider" data-agent-field="provider"></select></label>
+              <div class="select-field model-picker" id="agent-model-picker">
+                <span id="agent-model-label">Modelo</span>
+                <button id="agent-model" class="model-picker-toggle" type="button" data-agent-field="model"
+                        aria-labelledby="agent-model-label agent-model-value" aria-haspopup="listbox"
+                        aria-expanded="false" aria-controls="agent-model-menu">
+                  <span id="agent-model-value"></span><i data-icon="down" aria-hidden="true"></i>
+                </button>
+                <div id="agent-model-menu" class="model-picker-menu" hidden>
+                  <label class="model-picker-search" for="agent-model-filter">
+                    <span class="sr-only">Filtrar modelos</span>
+                    <input id="agent-model-filter" type="search" placeholder="Filtrar modelos" autocomplete="off" spellcheck="false">
+                  </label>
+                  <div id="agent-model-list" class="model-picker-list" role="listbox" aria-labelledby="agent-model-label"></div>
+                  <p id="agent-model-empty" class="model-picker-empty" hidden>Sin resultados.</p>
+                </div>
+              </div>
+              <label class="select-field" id="agent-effort-field" for="agent-effort"><span>Esfuerzo</span><select id="agent-effort" data-agent-field="effort"></select></label>
+              <p id="agent-effort-empty" class="agent-effort-empty" hidden>Este modelo no usa niveles de esfuerzo</p>
+            </div>
+          </section>
+          <section class="settings-card" id="theme-settings">
+            <div class="card-title"><i data-icon="monitor"></i><h3>Tema</h3></div>
+            <p>Usa el mismo tema en el teléfono y en el escritorio.</p>
+            <div class="settings-grid">
+              <label class="select-field" for="theme-mode"><span>Modo</span><select id="theme-mode" data-theme-field="mode"></select></label>
+              <label class="select-field" for="theme-preset"><span>Paleta</span><select id="theme-preset" data-theme-field="preset"></select></label>
+            </div>
+          </section>
+          <section class="settings-card"><h3>Modo confianza</h3><p>El agente actúa sin pedir permiso cada vez.</p>
+            <label class="setting-row" for="trust-toggle"><span>Activar confianza</span><span class="switch"><input id="trust-toggle" type="checkbox"><span class="switch-track" aria-hidden="true"></span></span></label>
+            <label class="setting-row secondary" for="trust-forever"><span>Siempre <small id="trust-until"></small></span><span class="switch"><input id="trust-forever" type="checkbox"><span class="switch-track" aria-hidden="true"></span></span></label>
+          </section>
+          <section class="settings-card" id="computer-settings"><div class="card-title"><i data-icon="monitor"></i><h3>Control del PC</h3><span id="computer-status" class="count-label">sin uso</span><button id="computer-stop-settings" class="text-button" type="button" disabled>Detener</button></div>
+            <p>IDUPI puede ver tu pantalla y usar el teclado y el ratón.</p>
+            <p id="computer-trust" class="computer-trust" hidden>Modo confianza: activo (siempre)</p>
+            <label class="setting-row secondary" for="computer-keep"><span>Conservar capturas</span><span class="switch"><input id="computer-keep" type="checkbox"><span class="switch-track" aria-hidden="true"></span></span></label>
+          </section>
+          <div class="account-row"><span id="settings-connection" class="connection" data-state="unavailable"><span class="status-dot" aria-hidden="true"></span>Sin conexión</span><button id="logout" class="text-button logout" type="button"><i data-icon="logout"></i>Salir</button></div>
+        </section>
       </div>
-      <div class="composer-row">
-        <label class="attach-button" title="Adjuntar archivos"><i data-icon="paperclip"></i><span class="sr-only">Adjuntar archivos</span><input id="file-input" type="file" multiple aria-label="Adjuntar archivos"></label>
-        <textarea id="input" rows="1" placeholder="¿Qué necesitas?" aria-label="Mensaje"></textarea>
-        <button id="send" class="send-button" type="submit" aria-label="Enviar mensaje"><i data-icon="send"></i></button>
-      </div>
-      <div class="composer-foot"><span>Enter para enviar · Shift + Enter para una línea</span><span>Arrastra o pega archivos</span></div>
-    </form>
-    <div id="dropzone" class="dropzone" hidden><i data-icon="paperclip"></i><span>Suelta los archivos aquí</span></div>
-    <span id="notice" class="notice glass" role="status" aria-live="polite" hidden></span>
+
+      <div id="approvals" class="chat-approvals feed" aria-label="Aprobaciones pendientes" hidden></div>
+      <form id="composer" class="composer glass" autocomplete="off" data-mode="chat">
+        <div id="terminal-composer-context" class="terminal-composer-context" hidden><span id="terminal-composer-dot" class="terminal-dot" data-state="idle" aria-hidden="true"></span><span id="terminal-composer-title"></span></div>
+        <div id="selection" class="selection" hidden><span><i data-icon="folder"></i><strong id="selection-name"></strong></span><button id="selection-clear" type="button" class="icon-button" aria-label="Quitar proyecto"><i data-icon="close"></i></button></div>
+        <div id="attachments" class="attachments"></div>
+        <div class="composer-context">
+          <button id="agent-shortcut" class="agent-chip" type="button" title="Cambiar agente y tema" aria-label="Cambiar agente en Ajustes">
+            <i data-icon="sliders"></i><span id="agent-chip-model">claude-sonnet-5-5 · medium</span><span class="agent-chip-separator" aria-hidden="true">·</span><span id="agent-chip-terminal">Terminal: Claude Code</span>
+          </button>
+        </div>
+        <div class="composer-row">
+          <label class="attach-button" title="Adjuntar archivos"><i data-icon="paperclip"></i><span class="sr-only">Adjuntar archivos</span><input id="file-input" type="file" multiple aria-label="Adjuntar archivos"></label>
+          <textarea id="input" rows="1" placeholder="¿Qué necesitas?" aria-label="Mensaje"></textarea>
+          <button id="send" class="send-button" type="submit" aria-label="Enviar mensaje"><i data-icon="send"></i></button>
+        </div>
+        <div class="composer-foot"><span>Enter para enviar · Shift + Enter para una línea</span><span>Arrastra o pega archivos</span></div>
+      </form>
+      <div id="dropzone" class="dropzone" hidden><i data-icon="paperclip"></i><span>Suelta los archivos aquí</span></div>
+      <span id="notice" class="notice glass" role="status" aria-live="polite" hidden></span>
+    </div>
   </main>
 
   <script type="module" src="app.js"></script>

@@ -1,7 +1,7 @@
 // Pure UI decisions shared by the thin Desk client and node:test.
-// Kept for compatibility with older consumers; the rendered panel uses PANEL_TABS.
+// Kept for compatibility with older consumers; rendered views use PANEL_TABS.
 export const DESK_TABS = Object.freeze(["chat", "notices", "approvals", "projects", "settings"]);
-export const PANEL_TABS = Object.freeze(["chat", "notices", "projects", "settings"]);
+export const PANEL_TABS = Object.freeze(["chat", "notices", "projects", "terminals", "settings"]);
 
 export function normalizeTab(value) {
     return DESK_TABS.includes(value) ? value : "chat";
@@ -71,8 +71,8 @@ function isActiveTurn(turn) {
 }
 
 /**
- * The water header is the panel's only ambient signal. One state at a time,
- * in priority order: no connection wins over everything, then the special
+ * The status dot and empty-chat water share one ambient signal. One state at a
+ * time, in priority order: no connection wins over everything, then the special
  * PC-control mode, then a pending human decision, then work in progress.
  */
 export function visualState({ connected = false, approvals = [], notifications = [], turns = [], computer = false } = {}) {
