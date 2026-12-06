@@ -29,7 +29,7 @@ mirrored notice deletion, project creation, and remove the approvals tab.
 See scratchpad contract copied to each worktree as .brief/round2-contract.md.
 
 ## Tasks
-- [ ] R1 PC control (work-1, server): App Paths catalog, modifier-only key
+- [x] R1 PC control (work-1, server; merged 4189c6d, suite 1575/0, forwarder reviewed): App Paths catalog, modifier-only key
       taps, typed CLI errors, per-monitor screenshot default, phone `desk ask`
       forwarder with provenance wrapping.
 - [x] R2 Server APIs (work-3; merged 25e9341, suite 1544/0): PTY state/lastActivityAt + text stream +
@@ -53,6 +53,7 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
   can be followed in chat; deleting notices on one side clears the other.
 
 ## Progress
+- 2026-12-06: R1 merged; server + desk shell restarted (0 PTYs). Owner to test "abre Brave" from desk and phone.
 - 2026-12-06: R3 merged + server restarted (0 PTYs) + desk shell restarted; live panel shows maximize, no approvals tab, notice delete. R4 dispatched (design-2 xu08, worktree desk-shell-dock).
 - 2026-12-06: R2 merged 25e9341. R5 phone dispatched (work-3 cf04, worktree phone-round2). Engram mirror pending (multi-session save conflict).
 - 2026-12-06: mapping done (work-1 rpa6, work-3 todk). Doc created.
