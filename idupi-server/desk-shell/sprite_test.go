@@ -166,6 +166,38 @@ func TestRenderBubbleTrustMark(t *testing.T) {
 	}
 }
 
+func TestReadyFrameHasAlphaCoverage(t *testing.T) {
+	const size = 120
+	r := newBubbleRenderer(size, bubbleOptions{State: bubbleReady, Shadow: true})
+	dst := make([]byte, size*size*4)
+	snap := liquidSnapshot{SecondaryPhase: 1.9, AmbientPhase: 0.6, FillLevel: liquidCalmFill}
+	r.renderIntoPremultiplied(dst, snap, 1)
+
+	visible := 0
+	var maxA byte
+	for i := 3; i < len(dst); i += 4 {
+		if dst[i] > 0 {
+			visible++
+		}
+		if dst[i] > maxA {
+			maxA = dst[i]
+		}
+	}
+	t.Logf("ready frame: %d/%d pixels with alpha>0, max alpha=%d", visible, size*size, maxA)
+	// The upload path hands these exact bytes to UpdateLayeredWindow; a frame
+	// with little or no coverage would leave the layered window empty.
+	if visible < 6000 {
+		t.Errorf("only %d of %d pixels have alpha>0; the ready frame would be invisible", visible, size*size)
+	}
+	if maxA < 150 {
+		t.Errorf("max alpha = %d; the frame would be too faint to see", maxA)
+	}
+	centre := ((size/2)*size + size/2) * 4
+	if dst[centre+3] == 0 {
+		t.Error("centre pixel is fully transparent")
+	}
+}
+
 func TestUnpremultiplyBGRA(t *testing.T) {
 	px := []byte{100, 50, 25, 128, 255, 255, 255, 0, 10, 20, 30, 255}
 	unpremultiplyBGRA(px)

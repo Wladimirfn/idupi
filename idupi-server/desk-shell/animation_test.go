@@ -92,6 +92,48 @@ func TestAnimatorTickCadence(t *testing.T) {
 	}
 }
 
+func TestAnimatorPublishesOnStartAndResumesAfterHidden(t *testing.T) {
+	visible := true
+	posts := 0
+	state := bubbleFrameState{opts: bubbleOptions{State: bubbleReady}}
+	an := newBubbleAnimator(32, func() { posts++ }, func() bool { return visible }, func() bubbleFrameState { return state })
+
+	// The constructor primes the frame the first upload consumes.
+	if !an.hasFrame {
+		t.Fatal("constructor did not prime a frame")
+	}
+	if got := an.tick(0.016); got != bubbleIdleInterval {
+		t.Errorf("first tick interval = %v, want %v", got, bubbleIdleInterval)
+	}
+	if posts != 1 {
+		t.Fatalf("posts after the first visible tick = %d, want 1", posts)
+	}
+
+	// Hidden: poll only, but keep the frame so the upload after ShowWindow
+	// always has content.
+	visible = false
+	if got := an.tick(0.016); got != bubbleHiddenInterval {
+		t.Errorf("hidden interval = %v, want %v", got, bubbleHiddenInterval)
+	}
+	if posts != 1 {
+		t.Errorf("hidden tick posted a frame (%d posts)", posts)
+	}
+	if !an.withReadyFrame(func([]byte) {}) {
+		t.Fatal("animator lost its frame while hidden")
+	}
+
+	// Becoming visible must publish even when a stale redraw is still pending.
+	visible = true
+	an.pending.Store(true)
+	an.tick(0.016)
+	if posts != 2 {
+		t.Fatalf("posts after resume = %d, want 2", posts)
+	}
+	if !an.withReadyFrame(func([]byte) {}) {
+		t.Fatal("no frame available after resume")
+	}
+}
+
 func TestAnimatorCommands(t *testing.T) {
 	an := newBubbleAnimator(32, nil, nil, nil)
 	an.applyCommand(animCommand{kind: animPanelOpened})

@@ -55,11 +55,12 @@ type bubbleAnimator struct {
 	hasFrame bool
 
 	// Owned by the animation goroutine.
-	renderer  *bubbleRenderer
-	physics   *liquidPhysics
-	breath    float64
-	lastState bubbleFrameState
-	haveLast  bool
+	renderer   *bubbleRenderer
+	physics    *liquidPhysics
+	breath     float64
+	lastState  bubbleFrameState
+	haveLast   bool
+	wasVisible bool
 
 	pending atomic.Bool
 
@@ -218,11 +219,18 @@ func (an *bubbleAnimator) run() {
 	}
 }
 
-// tick advances one frame and returns the delay until the next one.
+// tick advances one frame and returns the delay until the next one. While the
+// window is hidden it only polls; the primed frame stays available so the first
+// upload after ShowWindow always has content. The first visible tick after a
+// pause (startup while hidden, a display change, a re-shown window) always asks
+// for an upload, even if a stale pending redraw is still queued.
 func (an *bubbleAnimator) tick(dt float64) time.Duration {
 	if an.visible != nil && !an.visible() {
+		an.wasVisible = false
 		return bubbleHiddenInterval
 	}
+	resuming := !an.wasVisible
+	an.wasVisible = true
 	state := an.state()
 	if !an.haveLast || state != an.lastState {
 		an.lastState = state
@@ -236,7 +244,10 @@ func (an *bubbleAnimator) tick(dt float64) time.Duration {
 	an.physics.setTargetFill(target)
 	snap := an.physics.step(dt, calmFactorFor(state.opts, state.panelOpen))
 	an.renderFrameInto(snap, an.advanceBreath(dt, state.opts))
-	if an.pending.CompareAndSwap(false, true) && an.post != nil {
+	if resuming && an.post != nil {
+		an.pending.Store(true)
+		an.post()
+	} else if an.pending.CompareAndSwap(false, true) && an.post != nil {
 		an.post()
 	}
 	return frameInterval(state, snap, target)
