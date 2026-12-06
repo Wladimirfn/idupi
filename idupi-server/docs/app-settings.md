@@ -4,6 +4,9 @@ One server-owned settings document for the phone and the desk. The Android app
 keeps a DataStore copy as an offline cache; the server file is the source of
 truth.
 
+The provider/model/effort data that fills `options` comes from the agent
+catalog: see [agent-catalog.md](agent-catalog.md).
+
 ## Storage
 
 `idupi-server/data/app-settings.json` (gitignored):
@@ -31,10 +34,48 @@ All of them sit behind the same bearer token as every other `/api/v1` route.
 | PUT | `/api/v1/app-settings` | Partial merge of `theme` and/or `agent`. |
 | GET | `/api/v1/app-settings/stream` | SSE: first `settings` frame, then one per accepted PUT. |
 
-`options` is read-only catalog data: `agents` (with `turnSupported`),
-`terminalAgents` (with `available`), `providers`, `models`, `efforts`, `modes`
-and `presets`. Only harnesses whose turn runner exists today report
-`turnSupported: true` (`claude`).
+`options` is read-only catalog data: `agents` (with `turnSupported` and
+`turnSupportedBySurface`), `terminalAgents` (with `available`), `providers`,
+`models`, `agentCatalogs`, `efforts`, `modes` and `presets`. Only harnesses
+whose turn runner exists today report `turnSupported: true` (`claude`); the
+per-surface object keeps the phone/desk truth separate.
+
+`providers` and `models` are derived from the active agent catalog
+(`GET /api/v1/agent-catalog`): models are already filtered to providers whose
+key is active, and `agentCatalogs` carries the full entry (providers with
+`keyActive`, models with per-model `efforts`). Without catalog data (boot
+before the first probe) the historical Claude static list is the fallback.
+
+The settings body also carries a top-level `catalogRevision`. It changes when
+the catalog's provider/model data changes, without changing the settings
+`revision`.
+
+### Agent bindings
+
+Every terminal agent has a persisted binding:
+
+```json
+"agent": {
+  "agent": "claude",
+  "provider": "anthropic",
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "terminalAgentId": "opencode",
+  "bindings": {
+    "claude": { "provider": "anthropic", "model": "claude-sonnet-5-5", "effort": "medium" },
+    "opencode": { "provider": "openai", "model": "openai/gpt-5.4", "effort": "high" }
+  }
+}
+```
+
+- `terminalAgentId` selects the catalog shown in Ajustes.
+- `agent.agent` remains the actual turn runner (claude until the OpenCode chat
+  spike passes). It may differ from `terminalAgentId`.
+- `agent.provider/model/effort` mirror the runner's binding for old clients.
+  A PUT that carries these legacy fields edits the runner's binding.
+- A model that disappears from the catalog falls back to the first active
+  model (with its provider and a valid effort); the settings file is rewritten,
+  the settings `revision` increases and the `settings` SSE frame is emitted.
 
 ### PUT validation
 
@@ -47,14 +88,21 @@ against `options`:
   equals `terminalAgentId` when that agent is also a turn agent, otherwise
   `"claude"`. A PUT that carries `agent.agent` is still accepted for
   compatibility, but ignored when it disagrees with this derivation.
-- `agent.provider`, `agent.model` and `agent.effort` must exist for the derived
-  turn agent. A non-turn agent may still be the terminal agent; it may not run
-  bubble/desk turns.
+- `agent.bindings[agentId]` accepts a partial or full `{provider, model,
+  effort}` merge. The provider must be active and the model must exist in that
+  agent's catalog; effort must be offered by that model (or by the legacy
+  global list when the model declares no per-model efforts). An agent whose
+  catalog is still empty keeps an empty placeholder binding, so unrelated PUTs
+  never fail while a CLI probe is running.
+- `agent.provider`, `agent.model` and `agent.effort` are the legacy form of the
+  runner's binding; valid values are persisted into
+  `agent.bindings[agent.agent]`.
 - `baseRevision`, when present, must match the stored revision; otherwise the
   answer is `409 STALE_REVISION`.
 
 Bad input answers `400` with `code: "INVALID_SETTINGS"` and the dotted `field`
-name. The rejected value is never echoed or logged.
+name (for a binding, e.g. `agent.bindings.opencode.model`). The rejected value
+is never echoed or logged.
 
 ## Change notification
 
@@ -62,14 +110,20 @@ name. The rejected value is never echoed or logged.
   `settings` event with the full body whenever any PUT is accepted.
 - `GET /api/v1/app-settings/stream` is the phone-friendly equivalent; it uses
   `: ping` keepalives and closes with the client.
+- Both streams also emit a `settings` frame when the agent catalog changes.
+  The frame carries the new `catalogRevision` (and the repaired bindings, when
+  a model disappeared), so clients refetch options without a settings PUT.
 
 ## Consumers
 
 - Phone bubble turns and desk turns call the settings getter at turn start, so
   a PUT applies to the next turn without a server restart.
+- The agent catalog (`docs/agent-catalog.md`) feeds `options.agentCatalogs`,
+  `options.providers`, `options.models` and the binding repair.
 - Renderer: theme edits apply to CSS variables; the "Agente de terminal"
   selector edits `agent.terminalAgentId`, and the server derives `agent.agent`
-  from it. "Modelo del chat" edits `agent.model` (provider/effort stay).
+  from it. "Modelo del chat" edits the runner's binding (legacy
+  `agent.model`).
 - Project terminal and project handoff use `agent.terminalAgentId` when the
   request does not name an agent.
 - Desk shell (Go) reads the theme on startup and again on `settings`.

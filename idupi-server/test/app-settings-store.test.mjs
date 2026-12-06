@@ -21,8 +21,8 @@ const silentLog = { info() {}, warn() {}, error() {} };
 
 const OPTIONS = {
     agents: [
-        { id: "claude", label: "Claude Code", turnSupported: true },
-        { id: "opencode", label: "OpenCode", turnSupported: false },
+        { id: "claude", label: "Claude Code", turnSupported: true, turnSupportedBySurface: { phone: true, desk: true } },
+        { id: "opencode", label: "OpenCode", turnSupported: false, turnSupportedBySurface: { phone: false, desk: false } },
     ],
     terminalAgents: [
         { id: "claude", label: "Claude Code", available: true },
@@ -38,6 +38,7 @@ const OPTIONS = {
             "claude-fable-5-2",
         ],
     },
+    agentCatalogs: {},
     efforts: ["low", "medium", "high", "max"],
     modes: ["DARK", "LIGHT", "CUSTOM"],
     presets: ["INDIGO", "COBALT", "EMERALD", "AMBER", "CORAL"],
@@ -77,6 +78,12 @@ test("a missing file starts on the contract defaults at revision 0", async (t) =
         model: "claude-sonnet-5-5",
         effort: "medium",
         terminalAgentId: "claude",
+        bindings: {
+            claude: { provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" },
+            // Terminal agents without catalog data keep an empty placeholder.
+            opencode: { provider: "", model: "", effort: "medium" },
+            codex: { provider: "", model: "", effort: "medium" },
+        },
     });
     assert.deepEqual(body.options, OPTIONS);
 });
@@ -90,9 +97,9 @@ test("every invalid field is reported by name and never by value", async (t) => 
         [{ theme: { custom: { accentArgb: "not-a-color" } } }, "theme.custom.accentArgb"],
         [{ theme: { custom: { cardArgb: 1.5 } } }, "theme.custom.cardArgb"],
         [{ theme: { wat: true } }, "theme.wat"],
-        [{ agent: { provider: "openai" } }, "agent.provider"],
-        [{ agent: { model: "no-such-model" } }, "agent.model"],
-        [{ agent: { effort: "extreme" } }, "agent.effort"],
+        [{ agent: { provider: "openai" } }, "agent.bindings.claude.provider"],
+        [{ agent: { model: "no-such-model" } }, "agent.bindings.claude.model"],
+        [{ agent: { effort: "extreme" } }, "agent.bindings.claude.effort"],
         [{ agent: { terminalAgentId: "codex" } }, "agent.terminalAgentId"],
         [{ agent: { terminalAgentId: "nope" } }, "agent.terminalAgentId"],
         [{ wat: 1 }, "wat"],

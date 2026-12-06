@@ -85,30 +85,97 @@ function formatSseEvent(event, data) {
     return `event: ${name}\ndata: ${payload.replace(/\r?\n/g, "\ndata: ")}\n\n`;
 }
 
+function clone(value) {
+    return JSON.parse(JSON.stringify(value));
+}
+
+function catalogSnapshot(catalog) {
+    if (!catalog) return null;
+    try {
+        const raw = typeof catalog === "function" ? catalog() : catalog;
+        if (raw && typeof raw.getSnapshot === "function") return raw.getSnapshot();
+        return raw && typeof raw === "object" ? raw : null;
+    } catch {
+        return null;
+    }
+}
+
 /**
  * The catalog the settings UI shows. `terminalAgents` comes from the existing
- * agent discovery table plus its live availability; only harnesses whose turn
- * runner exists today may be a turn agent (`turnSupported`).
+ * agent discovery table plus its live availability. `turnSupported` is the
+ * intersection of the phone and desk turn runners; `turnSupportedBySurface`
+ * keeps the per-surface truth for clients that can show it.
  *
- * @param {{ availability?: (id: string) => boolean }} [options]
+ * When an agent catalog is available, `providers`/`models` are derived from
+ * it (models are already filtered to keyActive providers) and the full
+ * entries travel as `agentCatalogs`. Without a catalog (older tests, boot
+ * before the first probe) the Claude static contract remains the fallback.
+ *
+ * @param {{
+ *   availability?: (id: string) => boolean,
+ *   catalog?: object | (() => object) | null,
+ * }} [options]
  */
-export function createAppSettingsOptions({ availability = () => true } = {}) {
-    const turnAgents = new Set([...PHONE_TURN_AGENTS, ...DESK_TURN_AGENTS]);
+export function createAppSettingsOptions({ availability = () => true, catalog = null } = {}) {
+    const phoneTurnAgents = new Set(PHONE_TURN_AGENTS);
+    const deskTurnAgents = new Set(DESK_TURN_AGENTS);
     let isAvailable = () => true;
     if (typeof availability === "function") isAvailable = availability;
-    return {
-        agents: AGENT_CATALOG.map(({ id, label }) => ({
+
+    const snapshot = catalogSnapshot(catalog);
+    const catalogEntries = new Map();
+    for (const entry of Array.isArray(snapshot?.agents) ? snapshot.agents : []) {
+        if (entry && typeof entry.id === "string") catalogEntries.set(entry.id, entry);
+    }
+
+    const providers = {};
+    const models = {};
+    const agentCatalogs = {};
+    const agents = AGENT_CATALOG.map(({ id, label }) => {
+        const entry = catalogEntries.get(id);
+        if (entry) {
+            providers[id] = (Array.isArray(entry.providers) ? entry.providers : [])
+                .filter((provider) => provider && provider.keyActive === true)
+                .map((provider) => provider.id);
+            models[id] = (Array.isArray(entry.models) ? entry.models : [])
+                .map((model) => model && model.id)
+                .filter((modelId) => typeof modelId === "string");
+            agentCatalogs[id] = {
+                id: entry.id,
+                label: entry.label ?? label,
+                status: entry.status ?? "ok",
+                stale: entry.stale === true,
+                refreshedAt: entry.refreshedAt ?? null,
+                providers: clone(Array.isArray(entry.providers) ? entry.providers : []),
+                models: clone(Array.isArray(entry.models) ? entry.models : []),
+            };
+        } else {
+            // Boot before the first catalog probe (or a caller without a
+            // catalog): keep the historical Claude contract usable.
+            providers[id] = id === "claude" ? [...CLAUDE_PROVIDERS] : [];
+            models[id] = id === "claude" ? [...CLAUDE_MODELS] : [];
+        }
+
+        const phone = phoneTurnAgents.has(id);
+        const desk = deskTurnAgents.has(id);
+        return {
             id,
             label,
-            turnSupported: turnAgents.has(id),
-        })),
+            turnSupported: phone && desk,
+            turnSupportedBySurface: { phone, desk },
+        };
+    });
+
+    return {
+        agents,
         terminalAgents: AGENT_CATALOG.map(({ id, label }) => ({
             id,
             label,
             available: isAvailable(id) === true,
         })),
-        providers: { claude: [...CLAUDE_PROVIDERS] },
-        models: { claude: [...CLAUDE_MODELS] },
+        providers,
+        models,
+        agentCatalogs,
         efforts: [...EFFORTS],
         modes: [...THEME_MODES],
         presets: [...THEME_PRESETS],
