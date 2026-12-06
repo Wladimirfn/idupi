@@ -73,7 +73,7 @@ func (a *app) bubbleDockRight() bool {
 // bubbleMonitorWorkArea returns the work area of the monitor holding the
 // bubble, falling back to the primary one if Win32 reports nothing.
 func (a *app) bubbleMonitorWorkArea() rect {
-	r := windowRectOf(a.bubbleHWND)
+	r := windowRectOf(a.bubbleHWND.Load())
 	if !r.valid() {
 		return primaryWorkArea()
 	}
@@ -91,7 +91,7 @@ func (a *app) beginDockSlide(hwnd uintptr, dockTarget bool) {
 	if hwnd == 0 {
 		return
 	}
-	size := int32(a.bubbleSize)
+	size := int32(a.bubbleSize.Load())
 	if size < 8 {
 		return
 	}
@@ -140,8 +140,8 @@ func (a *app) beginDockSlide(hwnd uintptr, dockTarget bool) {
 // move happens under the dock lock, so a slide frame from the window thread can
 // never write the docked x after this call.
 func (a *app) undockNow() {
-	hwnd := a.bubbleHWND
-	size := int32(a.bubbleSize)
+	hwnd := a.bubbleHWND.Load()
+	size := int32(a.bubbleSize.Load())
 	if hwnd == 0 || size < 8 {
 		return
 	}
@@ -174,11 +174,11 @@ func (a *app) undockNow() {
 // bubblePersistRect is the rect saved to disk: the circle's resting position
 // without the dock offset, so a restart never restores a half-hidden bubble.
 func (a *app) bubblePersistRect() rect {
-	r := windowRectOf(a.bubbleHWND)
+	r := windowRectOf(a.bubbleHWND.Load())
 	if !r.valid() {
 		return r
 	}
-	size := int32(a.bubbleSize)
+	size := int32(a.bubbleSize.Load())
 	a.dock.mu.Lock()
 	offset := a.dock.docked || a.dock.animActive
 	work := a.dock.work
@@ -207,7 +207,7 @@ func (a *app) tickDock(hwnd uintptr) {
 		return
 	}
 	now := time.Now()
-	size := int32(a.bubbleSize)
+	size := int32(a.bubbleSize.Load())
 
 	a.dock.mu.Lock()
 	if a.dock.animActive {
@@ -250,6 +250,28 @@ func (a *app) tickDock(hwnd uintptr) {
 	if shouldDock(now.UnixMilli(), lastTouch.UnixMilli(), dragging, a.panelOpenNow(), a.getHover()) {
 		a.beginDockSlide(hwnd, true)
 	}
+}
+
+// pressBubble handles the press-time slide rule: an in-flight UNDOCK lands
+// fully visible at once, so a press can never leave the circle half-hidden and
+// no slide frame can fight the drag that follows. An in-flight DOCK is left to
+// the caller's undock, which reverses it smoothly from the current x.
+func (a *app) pressBubble(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	size := int32(a.bubbleSize.Load())
+	a.dock.mu.Lock()
+	if a.dock.animActive && !a.dock.animTargetDocked {
+		x, y := a.dock.animTo, a.dock.animY
+		a.dock.animActive = false
+		setWindowPos(hwnd, 0, rect{X: x, Y: y, W: size, H: size}, swpNoSize|swpNoZOrder|swpNoActivate)
+		a.dock.mu.Unlock()
+		procSetTimer.Call(hwnd, bubbleTimerID, bubbleDockPollMillis, 0)
+		a.requestRedraw()
+		return
+	}
+	a.dock.mu.Unlock()
 }
 
 // snapBubbleToEdge pins a released circle to its monitor's nearest vertical
@@ -295,8 +317,8 @@ func (a *app) resetDockForDisplay() {
 	a.dock.right = false
 	a.dock.work = rect{}
 	a.dock.mu.Unlock()
-	if a.bubbleHWND != 0 {
-		procSetTimer.Call(a.bubbleHWND, bubbleTimerID, bubbleDockPollMillis, 0)
+	if hwnd := a.bubbleHWND.Load(); hwnd != 0 {
+		procSetTimer.Call(hwnd, bubbleTimerID, bubbleDockPollMillis, 0)
 	}
 }
 

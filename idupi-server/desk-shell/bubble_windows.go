@@ -42,7 +42,7 @@ func (a *app) createBubble() error {
 	}
 
 	state := a.stateSnapshot()
-	size := a.bubbleSize
+	size := a.bubbleSize.Load()
 	exStyle := uintptr(wsExLayered | wsExTopmost | wsExToolWindow | wsExNoActivate)
 	hwnd, _, err := procCreateWindowExW.Call(
 		exStyle,
@@ -58,7 +58,7 @@ func (a *app) createBubble() error {
 	if hwnd == 0 {
 		return fmt.Errorf("CreateWindowExW devolvió 0 (%v)", err)
 	}
-	a.bubbleHWND = hwnd
+	a.bubbleHWND.Store(hwnd)
 	procDragAcceptFiles.Call(hwnd, 1)
 	a.startDockTimer(hwnd)
 	a.startBubbleAnimator()
@@ -79,8 +79,8 @@ func (a *app) createBubble() error {
 // animator produces premultiplied frames directly, so no conversion happens on
 // the window thread.
 func (a *app) uploadBubble(bgra []byte) {
-	hwnd := a.bubbleHWND
-	size := int(a.bubbleSize)
+	hwnd := a.bubbleHWND.Load()
+	size := int(a.bubbleSize.Load())
 	if hwnd == 0 || size < 8 {
 		return
 	}
@@ -141,12 +141,12 @@ func (a *app) uploadBubble(bgra []byte) {
 // bubbleOriginX/Y keeps the window where it is while the sprite changes. The
 // position is read fresh instead of cached so a drag in flight is never fought.
 func (a *app) bubbleOriginX() int32 {
-	r := windowRectOf(a.bubbleHWND)
+	r := windowRectOf(a.bubbleHWND.Load())
 	return r.X
 }
 
 func (a *app) bubbleOriginY() int32 {
-	r := windowRectOf(a.bubbleHWND)
+	r := windowRectOf(a.bubbleHWND.Load())
 	return r.Y
 }
 
@@ -172,6 +172,9 @@ func bubbleWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case wmLButtonDown:
 		a.markBubbleActivity()
+		// An in-flight undock lands fully visible before anything else, so the
+		// press owns a settled window.
+		a.pressBubble(hwnd)
 		// Pressing a docked circle brings it fully back before anything else,
 		// matching ACTION_DOWN calling undock(true) on the phone.
 		if a.bubbleDocked() {
@@ -200,21 +203,32 @@ func bubbleWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		a.setHover(true)
 		if mouseDown {
-			pt := getCursorPos()
-			dx, dy := pt.X-dragStartCursor.X, pt.Y-dragStartCursor.Y
-			if !mouseMoved && (abs32(dx)+abs32(dy) > 4) {
-				mouseMoved = true
-				a.setDockDragging(true)
+			if !mouseMoved {
+				pt := getCursorPos()
+				if abs32(pt.X-dragStartCursor.X)+abs32(pt.Y-dragStartCursor.Y) > 4 {
+					mouseMoved = true
+					a.setDockDragging(true)
+					// Land any undock slide first: the drag owns the window from
+					// the position the owner actually grabbed.
+					a.pressBubble(hwnd)
+					r := windowRectOf(hwnd)
+					dragStartWindow = point32{X: r.X, Y: r.Y}
+					dragStartCursor = pt
+					dragLastCursor = pt
+					dragLastAt = time.Now()
+				}
 			}
 			if mouseMoved {
+				pt := getCursorPos()
+				dx, dy := pt.X-dragStartCursor.X, pt.Y-dragStartCursor.Y
 				now := time.Now()
 				a.dragBubble(float64(pt.X-dragLastCursor.X), float64(pt.Y-dragLastCursor.Y), now.Sub(dragLastAt).Seconds())
 				dragLastCursor, dragLastAt = pt, now
 				setWindowPos(hwnd, 0, rect{
 					X: dragStartWindow.X + dx,
 					Y: dragStartWindow.Y + dy,
-					W: a.bubbleSize,
-					H: a.bubbleSize,
+					W: a.bubbleSize.Load(),
+					H: a.bubbleSize.Load(),
 				}, swpNoSize|swpNoZOrder|swpNoActivate)
 				// An open panel follows the circle instead of staying behind.
 				a.anchorPanelIfVisible()
