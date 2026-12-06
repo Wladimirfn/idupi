@@ -291,7 +291,7 @@ export function createDeskRoutes({
 
     let queueTail = Promise.resolve();
     const controllers = new Map();
-    /** @type {Map<string, { cwd: string, project: object | null, attachments: Array<object> }>} */
+    /** @type {Map<string, { cwd: string, project: object | null, attachments: Array<object>, relayedFrom?: string | null }>} */
     const turnContexts = new Map();
 
     // --- live panel ---------------------------------------------------------
@@ -658,6 +658,7 @@ export function createDeskRoutes({
                     grant,
                     recentTurns: store.list({ limit: 20 }),
                     currentTurnId: id,
+                    relayedFrom: context.relayedFrom ?? null,
                     signal: controller.signal,
                     onDelta: (delta) => {
                         publish("turn_delta", { turnId: id, text: delta });
@@ -712,7 +713,7 @@ export function createDeskRoutes({
         }
     }
 
-    function beginTurn({ text, attachmentIds = [], projectId = null } = {}) {
+    function beginTurn({ text, attachmentIds = [], projectId = null, relayedFrom = null } = {}) {
         const normalized = typeof text === "string" ? text.trim() : "";
         if (normalized.length === 0) {
             throw typedError("INVALID_TEXT", "text is required");
@@ -720,6 +721,7 @@ export function createDeskRoutes({
         if (normalized.length > MAX_TURN_TEXT_CHARS) {
             throw typedError("INVALID_TEXT", `text exceeds ${MAX_TURN_TEXT_CHARS} characters`);
         }
+        const origin = relayedFrom === "phone" ? "phone" : null;
 
         const config = runnerConfig();
         if (!runnerSupports(config)) {
@@ -785,6 +787,7 @@ export function createDeskRoutes({
             text: normalized,
             agent: String(config.agent ?? ""),
             conversationId: "desk",
+            ...(origin ? { origin } : {}),
         });
         turnGrants?.issue?.(turn.id);
         turnContexts.set(turn.id, {
@@ -793,6 +796,7 @@ export function createDeskRoutes({
                 ? { id: project.id, name: project.name, path: project.path }
                 : null,
             attachments: attachmentList,
+            relayedFrom: origin,
         });
         enqueueTurn(turn.id);
         log?.info?.(`[desk] turn ${turn.id} created`);
@@ -855,11 +859,17 @@ export function createDeskRoutes({
             sendError(res, 400, "text must be a string", "INVALID_TEXT");
             return;
         }
+        const relayedFrom = body.relayedFrom === undefined ? null : body.relayedFrom;
+        if (relayedFrom !== null && relayedFrom !== "phone") {
+            sendError(res, 400, "relayedFrom must be \"phone\"", "INVALID_RELAY");
+            return;
+        }
         try {
             const turn = beginTurn({
                 text: body.text,
                 attachmentIds: body.attachmentIds,
                 projectId: typeof body.projectId === "string" ? body.projectId : null,
+                relayedFrom,
             });
             sendJson(res, 202, { turn });
         } catch (err) {

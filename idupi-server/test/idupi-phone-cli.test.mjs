@@ -12,6 +12,7 @@ import { join } from "node:path";
 
 import {
     actionFor,
+    deskForwardRefusal,
     failureMessage,
     formatApprovals,
     formatApprovalWait,
@@ -21,6 +22,7 @@ import {
     formatCalendarProposals,
     formatCommandList,
     formatCommandResult,
+    formatDeskForwardResult,
     formatDeviceList,
     formatDuration,
     formatHealthAdb,
@@ -36,6 +38,7 @@ import {
     formatXiaomiLink,
     parseArgs,
     turnGrantHeader,
+    waitForDeskTurn,
     xiaomiLinkInstructions,
 } from "../bin/idupi-phone.mjs";
 
@@ -131,6 +134,35 @@ test("parseArgs handles type, scroll, global shortcuts, open and wait", () => {
     assert.equal(parseArgs(["wait", "10001"]).command, "help");
     assert.equal(parseArgs(["wait", "-1"]).command, "help");
     assert.equal(parseArgs(["wait"]).command, "help");
+});
+
+test("parseArgs accepts only the desk ask forwarder", () => {
+    assert.deepEqual(parseArgs(["desk", "ask", "abre", "Brave", "en", "mi", "computador"]), {
+        command: "desk",
+        action: "ask",
+        text: "abre Brave en mi computador",
+    });
+    assert.deepEqual(parseArgs(["desk", "ask", "  hola  "]), {
+        command: "desk",
+        action: "ask",
+        text: "hola",
+    });
+    assert.equal(parseArgs(["desk"]).command, "help");
+    assert.equal(parseArgs(["desk", "abrir"]).command, "help");
+    assert.equal(parseArgs(["desk", "ask"]).command, "help");
+    assert.equal(parseArgs(["desk", "ask", "   "]).command, "help");
+    assert.equal(parseArgs(["desk", "ask", "x".repeat(2001)]).command, "help");
+    // The forwarder never enters the phone command queue.
+    assert.equal(actionFor(parseArgs(["desk", "ask", "hola"])), null);
+});
+
+test("desk ask refuses to run inside a desk turn", () => {
+    assert.equal(deskForwardRefusal({}), null);
+    assert.equal(deskForwardRefusal({ IDUPI_DESK_TURN_ID: "" }), null);
+    assert.match(
+        deskForwardRefusal({ IDUPI_DESK_TURN_ID: "dst-0123456789ab" }),
+        /pedido del escritorio/,
+    );
 });
 
 test("parseArgs handles the settings screens (T7)", () => {
@@ -1156,6 +1188,79 @@ test("formatPhoneStatus handles missing data and offline phones", () => {
     assert.match(offline, /^Red: datos móviles$/m);
     assert.doesNotMatch(offline, /Señal:/);
     assert.doesNotMatch(offline, /Memoria:/);
+});
+
+test("desk ask polls a forwarded turn and reports each terminal state", async () => {
+    let polls = 0;
+    const done = await waitForDeskTurn({
+        id: "dst-0123456789ab",
+        budgetMs: 10_000,
+        now: () => 0,
+        sleep: async () => {},
+        getTurn: async () => {
+            polls += 1;
+            if (polls < 3) return { status: 200, json: { turn: { status: "running" } } };
+            return { status: 200, json: { turn: { status: "done", answer: "Abierto." } } };
+        },
+    });
+    assert.equal(done.state, "done");
+    assert.equal(polls, 3);
+
+    const failed = await waitForDeskTurn({
+        id: "dst-0123456789ab",
+        budgetMs: 10_000,
+        now: () => 0,
+        sleep: async () => {},
+        getTurn: async () => ({ status: 200, json: { turn: { status: "failed", error: "falló" } } }),
+    });
+    assert.equal(failed.state, "failed");
+
+    const cancelled = await waitForDeskTurn({
+        id: "dst-0123456789ab",
+        budgetMs: 10_000,
+        now: () => 0,
+        sleep: async () => {},
+        getTurn: async () => ({ status: 200, json: { turn: { status: "cancelled" } } }),
+    });
+    assert.equal(cancelled.state, "cancelled");
+
+    let clock = 0;
+    const timedOut = await waitForDeskTurn({
+        id: "dst-0123456789ab",
+        budgetMs: 5_000,
+        now: () => {
+            const value = clock;
+            clock += 2_000;
+            return value;
+        },
+        sleep: async () => {},
+        getTurn: async () => ({ status: 200, json: { turn: { status: "running" } } }),
+    });
+    assert.equal(timedOut.state, "timeout");
+});
+
+test("desk ask formats honest outcomes, including the timeout line", async () => {
+    assert.equal(
+        formatDeskForwardResult({ state: "done", turn: { answer: "  Listo.  " } }),
+        "Listo.",
+    );
+    assert.match(
+        formatDeskForwardResult({ state: "done", turn: { answer: "" } }),
+        /sin respuesta/,
+    );
+    assert.match(
+        formatDeskForwardResult({ state: "failed", turn: { error: "x" } }),
+        /falló en el escritorio/,
+    );
+    assert.equal(
+        formatDeskForwardResult({ state: "cancelled" }),
+        "El pedido se canceló en el escritorio.",
+    );
+    assert.equal(
+        formatDeskForwardResult({ state: "timeout" }),
+        "Enviado. Sigue en el panel del escritorio.",
+    );
+    assert.match(formatDeskForwardResult({ state: "lost" }), /ya no está disponible/);
 });
 
 test("formatCommandResult reports each terminal state", () => {

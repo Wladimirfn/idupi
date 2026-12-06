@@ -68,6 +68,16 @@ function normalizeConversationId(value) {
     return trimmed.length > 0 ? trimmed : null;
 }
 
+// Optional provenance marker ("phone" today): who relayed this turn. A short
+// lowercase word, never free text and never the request body.
+const ORIGIN_PATTERN = /^[a-z][a-z0-9-]{1,15}$/;
+
+function normalizeOrigin(value) {
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim().toLowerCase();
+    return ORIGIN_PATTERN.test(trimmed) ? trimmed : null;
+}
+
 function toIso(value, fallback) {
     if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString();
     if (typeof value === "number") {
@@ -253,6 +263,7 @@ export function createPhoneAgentTurnStore({
                 : 0,
             agent: clip(raw.agent, MAX_TURN_AGENT_CHARS).trim(),
             conversationId: normalizeConversationId(raw.conversationId),
+            origin: normalizeOrigin(raw.origin),
         };
     }
 
@@ -291,8 +302,15 @@ export function createPhoneAgentTurnStore({
         return turns.find((turn) => turn.id === id) ?? null;
     }
 
-    function create({ text, agent, conversationId = null } = {}) {
+    function create({ text, agent, conversationId = null, origin = null } = {}) {
         const ownerText = requireOwnerText(text);
+        let turnOrigin = null;
+        if (origin !== null && origin !== undefined) {
+            turnOrigin = normalizeOrigin(origin);
+            if (turnOrigin === null) {
+                throw typedError("INVALID_ORIGIN", "origin must be a short lowercase word");
+            }
+        }
         const stamp = nowIso();
         const turn = {
             id: `${idPrefix}-${randomBytes(6).toString("hex")}`,
@@ -307,6 +325,8 @@ export function createPhoneAgentTurnStore({
             activity: 0,
             agent: clip(agent, MAX_TURN_AGENT_CHARS).trim(),
             conversationId: normalizeConversationId(conversationId),
+            // Provenance only; the text itself stays untouched.
+            origin: turnOrigin,
         };
         turns.push(turn);
         prune();

@@ -69,6 +69,8 @@ import {
     isValidPackageName,
 } from "../lib/phone-store.mjs";
 import { TURN_GRANT_ENV, TURN_GRANT_HEADER } from "../lib/phone-turn-grants.mjs";
+import { MAX_TURN_TEXT_CHARS } from "../lib/phone-agent-turns.mjs";
+import { DESK_TURN_ID_ENV } from "../lib/desk-agent.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 // Same layout as bin/idupi-term.mjs and bin/idupi-push.mjs: the token file
@@ -115,6 +117,8 @@ Uso:
   idupi-phone media list [--app whatsapp|camera|all] [--since <30m|2h|minutos>] [--limit N]
                                         Lista las imágenes recientes del teléfono
   idupi-phone media pull <ids...>       Sube esas imágenes a la PC y devuelve sus rutas
+  idupi-phone desk ask "<texto>"        Reenvía el pedido al escritorio IDUPI de la PC
+                                        y espera la respuesta (si tarda, queda en el panel)
   idupi-phone shell info <storage|memory|battery|packages|processes>
                                         Lee el estado del dispositivo con la shell del teléfono
   idupi-phone shell scan                Analiza apps, caché, uso y candidatas a limpiar
@@ -280,6 +284,24 @@ function parseTargetCommand(type, rest) {
     return { command: type, target: { text: words.join(" ") } };
 }
 
+const DESK_USAGE = 'Uso: idupi-phone desk ask "<texto>"';
+const DESK_ASK_TIMEOUT_MESSAGE = "Enviado. Sigue en el panel del escritorio.";
+const DESK_ASK_BUDGET_MS = 90_000;
+const DESK_ASK_POLL_WAIT_SECONDS = 20;
+
+/** Parses the single forwarding verb the phone bubble may use. */
+function parseDeskArgs(rest) {
+    const args = Array.isArray(rest) ? rest : [];
+    const [action, ...words] = args;
+    if (action !== "ask") return { command: "help", error: DESK_USAGE };
+    const text = words.join(" ").trim();
+    if (text.length === 0) return { command: "help", error: DESK_USAGE };
+    if (text.length > MAX_TURN_TEXT_CHARS) {
+        return { command: "help", error: `El pedido supera ${MAX_TURN_TEXT_CHARS} caracteres.` };
+    }
+    return { command: "desk", action: "ask", text };
+}
+
 /**
  * Parses the command line. `argv` excludes `node` and the script path.
  *
@@ -362,6 +384,7 @@ export function parseArgs(argv = []) {
     if (head === "message") return parseMessageArgs(rest);
     if (head === "contacts") return parseContactsArgs(rest);
     if (head === "media") return parseMediaArgs(rest);
+    if (head === "desk") return parseDeskArgs(rest);
 
     if (head === "wait") {
         if (rest.length !== 1 || !/^\d+$/.test(rest[0])) {
@@ -2429,6 +2452,125 @@ async function waitForCommand(id, budgetMs = DEADLINE_MS) {
     }
 }
 
+/**
+ * Refuses the forwarder when this CLI is running inside a desk turn: the desk
+ * agent must never bounce its own request back into the desk.
+ */
+export function deskForwardRefusal(env = process.env) {
+    const turnId = env && typeof env === "object" ? env[DESK_TURN_ID_ENV] : undefined;
+    if (typeof turnId === "string" && turnId.trim().length > 0) {
+        return "No puedo reenviar al escritorio desde un pedido del escritorio.";
+    }
+    return null;
+}
+
+/**
+ * Polls a forwarded desk turn with a bounded budget. Long polls (wait=N) keep
+ * the loop cheap; the moment the budget runs out the caller says the honest
+ * "sent, follow it in the panel" line instead of pretending it finished.
+ *
+ * @param {{
+ *   id: string,
+ *   getTurn: (id: string, waitSeconds: number) => Promise<{ status: number, json?: object }>,
+ *   budgetMs?: number,
+ *   now?: () => number,
+ *   sleep?: (ms: number) => Promise<void>,
+ * }} options
+ */
+export async function waitForDeskTurn({
+    id,
+    getTurn,
+    budgetMs = DESK_ASK_BUDGET_MS,
+    now = Date.now,
+    sleep: sleepFn = sleep,
+} = {}) {
+    const deadline = now() + Math.max(1, Number(budgetMs) || DESK_ASK_BUDGET_MS);
+    for (;;) {
+        const remaining = deadline - now();
+        if (remaining <= 0) return { state: "timeout" };
+        const wait = Math.max(1, Math.min(DESK_ASK_POLL_WAIT_SECONDS, Math.ceil(remaining / 1000)));
+        let res;
+        try {
+            res = await getTurn(id, wait);
+        } catch {
+            return { state: "lost" };
+        }
+        if (res?.status === 401) return { state: "unauthorized" };
+        if (!res || res.status !== 200 || !res.json?.turn) {
+            return { state: "lost" };
+        }
+        const turn = res.json.turn;
+        if (turn.status === "done") return { state: "done", turn };
+        if (turn.status === "failed") return { state: "failed", turn };
+        if (turn.status === "cancelled") return { state: "cancelled", turn };
+        await sleepFn(200);
+    }
+}
+
+/** Owner-facing text for one forwarded-turn outcome. */
+export function formatDeskForwardResult(result) {
+    switch (result?.state) {
+        case "done": {
+            const answer = typeof result.turn?.answer === "string" ? result.turn.answer.trim() : "";
+            return answer.length > 0 ? answer : "El escritorio terminó el pedido sin respuesta.";
+        }
+        case "failed": {
+            const error = typeof result.turn?.error === "string" ? result.turn.error.trim() : "";
+            return error.length > 0
+                ? `El pedido falló en el escritorio: ${error}`
+                : "El pedido falló en el escritorio.";
+        }
+        case "cancelled":
+            return "El pedido se canceló en el escritorio.";
+        case "unauthorized":
+            return TOKEN_REJECTED;
+        case "lost":
+            return "El pedido se envió al escritorio, pero ya no está disponible.";
+        case "timeout":
+            return DESK_ASK_TIMEOUT_MESSAGE;
+        default:
+            return "El pedido se envió al escritorio, pero no pude leer la respuesta.";
+    }
+}
+
+async function runDeskAsk(parsed) {
+    const refusal = deskForwardRefusal(process.env);
+    if (refusal) {
+        fail(refusal);
+        return;
+    }
+    let res;
+    try {
+        res = await apiRequest(
+            "POST",
+            "/api/v1/desk/turns",
+            { text: parsed.text, relayedFrom: "phone" },
+        );
+    } catch {
+        fail(serverUnreachable());
+        return;
+    }
+    if (res.status === 401) fail(TOKEN_REJECTED);
+    if (res.status === 503) {
+        fail("IDUPI Desk no está disponible en este equipo; activa el agente del escritorio en la PC.");
+    }
+    if (res.status !== 202 || typeof res.json?.turn?.id !== "string") {
+        const detail = res.json && typeof res.json.error === "string" ? `: ${res.json.error}` : "";
+        fail(`No pude enviar el pedido al escritorio (HTTP ${res.status})${detail}.`);
+    }
+    const id = res.json.turn.id;
+    const result = await waitForDeskTurn({
+        id,
+        getTurn: (turnId, wait) => apiRequest(
+            "GET",
+            `/api/v1/desk/turns/${encodeURIComponent(turnId)}?wait=${wait}`,
+            undefined,
+            HTTP_TIMEOUT_MS,
+        ),
+    });
+    writeOut(formatDeskForwardResult(result) + "\n");
+}
+
 function requireFinished(command) {
     if (!command) fail(NO_RESPONSE);
     if (command.state === "expired") fail(EXPIRED);
@@ -2893,6 +3035,11 @@ async function main() {
 
     if (parsed.command === "xiaomi") {
         await runXiaomi(parsed);
+        return;
+    }
+
+    if (parsed.command === "desk") {
+        await runDeskAsk(parsed);
         return;
     }
 

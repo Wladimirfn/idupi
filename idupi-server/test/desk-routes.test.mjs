@@ -320,6 +320,45 @@ test("a turn runs in the desk workspace and streams deltas and its answer", asyn
     assert.equal(listed.turns[0].answer, "Listo, hecho.");
 });
 
+test("a phone-relayed turn is marked and reaches the runner as relayed", async (t) => {
+    const runner = controlledRunner();
+    const h = await startHarness(t, { runner });
+    const res = await postJson(h.base, "/api/v1/desk/turns", {
+        text: "abre Brave en mi computador",
+        relayedFrom: "phone",
+    });
+    assert.equal(res.status, 202);
+    const { turn } = await res.json();
+    assert.equal(turn.origin, "phone");
+    assert.equal(turn.text, "abre Brave en mi computador");
+
+    await waitFor(() => runner.calls.length === 1);
+    assert.equal(runner.calls[0].input.relayedFrom, "phone");
+
+    const listed = await (await fetch(h.base + "/api/v1/desk/turns?limit=5")).json();
+    assert.equal(listed.turns[0].origin, "phone");
+    runner.calls[0].resolve("Listo.");
+});
+
+test("a normal turn has no origin and an unknown relay source is refused", async (t) => {
+    const runner = controlledRunner();
+    const h = await startHarness(t, { runner });
+    const bad = await postJson(h.base, "/api/v1/desk/turns", {
+        text: "hola",
+        relayedFrom: "watch",
+    });
+    assert.equal(bad.status, 400);
+    assert.equal((await bad.json()).code, "INVALID_RELAY");
+
+    const ok = await postJson(h.base, "/api/v1/desk/turns", { text: "hola" });
+    assert.equal(ok.status, 202);
+    const { turn } = await ok.json();
+    assert.equal(turn.origin, null);
+    await waitFor(() => runner.calls.length === 1);
+    assert.equal(runner.calls[0].input.relayedFrom, null);
+    runner.calls[0].resolve("Listo.");
+});
+
 test("a project turn uses the project path and resolves attachments", async (t) => {
     const runner = controlledRunner();
     const h = await startHarness(t, { runner });
