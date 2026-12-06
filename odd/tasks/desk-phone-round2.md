@@ -42,7 +42,7 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
 - [x] R4 Desk shell Go (merged 56d9130; tab + drawer verified on real screen): native tab glued outside the panel's left edge at
       chat height with aggregate light; click expands panel into the drawer;
       maximize/restore.
-- [ ] R6 Desk shell reloads the WebView when the server restarts (today a
+- [x] R6 (merged 78f2117: ready handshake + load watchdog + boot-id reload + draft kept; live: server-only restart reloaded the panel in 2 s. Real cause of the black panel after the 2026-12-06 reboot: start-server.ps1 launched the shell with -WindowStyle Hidden; reproduced and fixed by dropping it) Desk shell reloads the WebView when the server restarts (today a
       server restart leaves the old page until the shell restarts).
 - [x] R7 Desk web (merged; suite 1580/0): jump-to-latest button in chat; notice delete as a chip in the
       action row (same style as Responder / Abrir / Pedir).
