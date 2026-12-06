@@ -99,6 +99,30 @@ function argb(value) {
     return Number.isInteger(value) && value >= 0 && value <= MAX_ARGB;
 }
 
+/**
+ * Round 2: the visible selector is the terminal agent, so the turn agent is
+ * derived from it. `agent.agent` follows `terminalAgentId` when that id is a
+ * turn agent; otherwise it falls back to "claude" (DEFAULT_AGENT).
+ *
+ * @param {string} terminalAgentId
+ * @param {object} opts catalog options ({ agents: [{id, turnSupported}] })
+ * @returns {string}
+ */
+export function deriveTurnAgent(terminalAgentId, opts = {}) {
+    const agents = Array.isArray(opts.agents) ? opts.agents : [];
+    const wanted = typeof terminalAgentId === "string" ? terminalAgentId : "";
+    const match = agents.find(
+        (entry) => entry && entry.id === wanted && entry.turnSupported === true,
+    );
+    if (match) return match.id;
+    const fallback = agents.find(
+        (entry) => entry && entry.id === DEFAULT_AGENT && entry.turnSupported === true,
+    );
+    if (fallback) return fallback.id;
+    const anyTurn = agents.find((entry) => entry && entry.turnSupported === true);
+    return anyTurn ? anyTurn.id : DEFAULT_AGENT;
+}
+
 function defaultModelFromEnv() {
     const desk = process.env.IDUPI_DESK_AGENT_MODEL?.trim();
     const phone = process.env.IDUPI_PHONE_AGENT_MODEL?.trim();
@@ -218,12 +242,19 @@ export function createAppSettingsStore({
         }
 
         const storedAgent = parsed?.agent;
-        const turnAgent = typeof storedAgent?.agent === "string"
-            ? (opts.agents ?? []).find(
-                (entry) => entry.id === storedAgent.agent && entry.turnSupported === true,
-            )
-            : null;
-        if (turnAgent) next.agent.agent = turnAgent.id;
+        const terminals = opts.terminalAgents ?? [];
+        if (
+            typeof storedAgent?.terminalAgentId === "string" &&
+            terminals.some((entry) => entry.id === storedAgent.terminalAgentId)
+        ) {
+            next.agent.terminalAgentId = storedAgent.terminalAgentId;
+        } else if (terminals.length > 0) {
+            next.agent.terminalAgentId = terminals[0].id;
+        }
+        // The turn agent is derived from the terminal agent; a stored value
+        // that disagrees with the derivation is ignored (round 2).
+        next.agent.agent = deriveTurnAgent(next.agent.terminalAgentId, opts);
+
         const providers = opts.providers?.[next.agent.agent];
         if (Array.isArray(providers) && providers.includes(storedAgent?.provider)) {
             next.agent.provider = storedAgent.provider;
@@ -238,15 +269,6 @@ export function createAppSettingsStore({
         }
         if ((opts.efforts ?? EFFORTS).includes(storedAgent?.effort)) {
             next.agent.effort = storedAgent.effort;
-        }
-        const terminals = opts.terminalAgents ?? [];
-        if (
-            typeof storedAgent?.terminalAgentId === "string" &&
-            terminals.some((entry) => entry.id === storedAgent.terminalAgentId)
-        ) {
-            next.agent.terminalAgentId = storedAgent.terminalAgentId;
-        } else if (terminals.length > 0) {
-            next.agent.terminalAgentId = terminals[0].id;
         }
         return next;
     }
@@ -425,6 +447,21 @@ export function createAppSettingsStore({
         const nextTheme = mergeTheme(state.theme, patch.theme ?? {});
         const nextAgent = { ...state.agent, ...(patch.agent ?? {}) };
         for (const key of AGENT_KEYS) nextAgent[key] = String(nextAgent[key]).trim();
+
+        // Round 2: the terminal agent drives the turn agent. A PUT that also
+        // carries agent.agent is accepted for compatibility but ignored when it
+        // disagrees with this derivation.
+        nextAgent.agent = deriveTurnAgent(nextAgent.terminalAgentId, opts);
+        if (nextAgent.agent !== state.agent.agent) {
+            const providers = opts.providers?.[nextAgent.agent];
+            if (Array.isArray(providers) && providers.length > 0 && !providers.includes(nextAgent.provider)) {
+                nextAgent.provider = providers[0];
+            }
+            const models = opts.models?.[nextAgent.agent];
+            if (Array.isArray(models) && models.length > 0 && !models.includes(nextAgent.model)) {
+                nextAgent.model = models[0];
+            }
+        }
 
         validateTheme(nextTheme, opts);
         validateAgent(nextAgent, opts, {
