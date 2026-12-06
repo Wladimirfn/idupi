@@ -3,6 +3,7 @@ package com.idupi.app.viewmodel
 import com.idupi.app.FakeClientSource
 import com.idupi.app.FakeIduPiClient
 import com.idupi.app.MainDispatcherRule
+import com.idupi.app.data.settings.AppSettingsSync
 import com.idupi.app.data.settings.InMemorySettingsRepository
 import com.idupi.app.domain.model.ServerStatus
 import com.idupi.app.domain.model.ThemeMode
@@ -83,5 +84,36 @@ class MainViewModelTest {
         assertEquals(ThemeMode.LIGHT, viewModel.themeSettings.value.mode)
         assertEquals(ThemePreset.AMBER, viewModel.themeSettings.value.preset)
         assertEquals(ThemeMode.LIGHT, settings.themeSettings.first().mode)
+    }
+
+    @Test
+    fun `theme setter pushes through AppSettingsSync when it is installed`() = runTest {
+        val settings = InMemorySettingsRepository()
+        val sync = AppSettingsSync(FakeClientSource(fake), settings)
+        val viewModel = MainViewModel(FakeClientSource(fake), settings, sync)
+        advanceUntilIdle()
+
+        viewModel.setThemeMode(ThemeMode.LIGHT)
+        advanceUntilIdle()
+
+        assertEquals("LIGHT", fake.appSettingsPuts.last().theme?.mode)
+        assertEquals(ThemeMode.LIGHT, settings.themeSettings.first().mode)
+    }
+
+    @Test
+    fun `agent setters push the shared agent fields`() = runTest {
+        val settings = InMemorySettingsRepository()
+        val sync = AppSettingsSync(FakeClientSource(fake), settings)
+        val viewModel = MainViewModel(FakeClientSource(fake), settings, sync)
+        advanceUntilIdle()
+
+        viewModel.setAgentModel("claude-opus-5-5")
+        viewModel.setAgentEffort("high")
+        viewModel.setTerminalAgent("opencode")
+        advanceUntilIdle()
+
+        assertEquals("claude-opus-5-5", fake.appSettingsPuts[0].agent?.model)
+        assertEquals("high", fake.appSettingsPuts[1].agent?.effort)
+        assertEquals("opencode", fake.appSettingsPuts[2].agent?.terminalAgentId)
     }
 }

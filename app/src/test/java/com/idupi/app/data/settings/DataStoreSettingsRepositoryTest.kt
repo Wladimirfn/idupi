@@ -157,4 +157,25 @@ class DataStoreSettingsRepositoryTest {
 
         assertEquals(TerminalAgentPreferences(), repo.terminalAgentPreferences.first())
     }
+
+    @Test
+    fun `setThemeSettings writes every theme key in one transaction`() = runTest {
+        val next = ThemeSettings(
+            mode = ThemeMode.LIGHT,
+            preset = ThemePreset.CORAL,
+            custom = ThemeColors(accentArgb = 0xFFEF4444.toInt()),
+        )
+
+        repo.setThemeSettings(next)
+
+        assertEquals(next, repo.themeSettings.first())
+    }
+
+    @Test
+    fun `the app settings cache persists across a new repository instance`() = runTest {
+        val body = """{"revision":3,"theme":{"mode":"DARK"}}"""
+        repo.setAppSettingsCache(body)
+
+        assertEquals(body, reopen().appSettingsCache.first())
+    }
 }

@@ -39,7 +39,7 @@ settings sync (app/, Kotlin) where shared settings require it.
       panel anchored to the bubble (port `anchoredPanel`). Merged ea9e739; real screen: 60 px with mark, half-docked at the right edge.
 - [x] P2 Shared settings map: phone theme + agent selection storage, server
       endpoints, sync events. Done: theme is phone-local, turn model/effort hardcoded server-side; contract written.
-- [ ] P3 Shared settings (P3a server merged c198bf0, live; P3b phone running): one server-side source of truth for model / provider /
+- [x] P3 Shared settings (P3a server merged c198bf0, live; P3b phone merged 4db0c65, 3368 tests 0 fail): one server-side source of truth for model / provider /
       terminal / effort and theme; GET/PUT + SSE; phone and desk read/write it.
 - [x] P4 Panel visual pass: compact header without the "Tu asistente personal"
       copy, real IDUPI logo centered in the title bar with − / ✕ centered,

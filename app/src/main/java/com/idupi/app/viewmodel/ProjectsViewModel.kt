@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idupi.app.data.IduPiClientProvider
+import com.idupi.app.data.settings.AppSettingsProvider
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
 import com.idupi.app.domain.model.AgentInfo
@@ -22,6 +23,8 @@ import kotlinx.coroutines.launch
 class ProjectsViewModel(
     private val clientSource: IduPiClientSource = IduPiClientProvider,
     private val settingsRepository: SettingsRepository = SettingsProvider.repository,
+    /** P3: shared terminal agent; replaces the phone's global default. */
+    private val serverTerminalAgentId: () -> String? = { AppSettingsProvider.terminalAgentId() },
 ) : ViewModel() {
 
     private val client get() = clientSource.client
@@ -283,11 +286,16 @@ class ProjectsViewModel(
 
     /**
      * Preselected agent for a project: its own remembered agent, else the
-     * global default, else the first detected one. Null when the PC reports no
-     * available agent.
+     * server's shared terminal agent, else the local global default, else the
+     * first detected one. Null when the PC reports no available agent.
      */
     fun preferredAgentFor(projectId: String): String? =
-        TerminalAgentPicker.resolve(_agentPreferences.value, projectId, _agents.value)
+        TerminalAgentPicker.resolve(
+            _agentPreferences.value,
+            projectId,
+            _agents.value,
+            serverDefaultAgentId = serverTerminalAgentId(),
+        )
 
     /** Opens the picker and refreshes the detected agents once. */
     fun openTerminalPicker(project: Project) {

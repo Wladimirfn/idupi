@@ -122,6 +122,17 @@ class DataStoreSettingsRepository(
         }
     }
 
+    override suspend fun setThemeSettings(settings: ThemeSettings) {
+        dataStore.edit { prefs ->
+            prefs[THEME_MODE_KEY] = settings.mode.name
+            prefs[THEME_PRESET_KEY] = settings.preset.name
+            prefs[THEME_CUSTOM_ACCENT_KEY] = settings.custom.accentArgb
+            prefs[THEME_CUSTOM_BACKGROUND_KEY] = settings.custom.backgroundArgb
+            prefs[THEME_CUSTOM_CARD_KEY] = settings.custom.cardArgb
+            prefs[THEME_CUSTOM_TEXT_KEY] = settings.custom.textArgb
+        }
+    }
+
     override suspend fun setInboxFollowedApps(apps: Set<String>) {
         dataStore.edit { prefs -> prefs[INBOX_FOLLOWED_APPS_KEY] = apps }
     }
@@ -325,6 +336,13 @@ class DataStoreSettingsRepository(
         }
     }
 
+    override val appSettingsCache: Flow<String> =
+        dataStore.data.map { prefs -> prefs[APP_SETTINGS_CACHE_KEY].orEmpty() }
+
+    override suspend fun setAppSettingsCache(raw: String) {
+        dataStore.edit { prefs -> prefs[APP_SETTINGS_CACHE_KEY] = raw }
+    }
+
     private inline fun <reified T : Enum<T>> enumValue(raw: String?, fallback: T): T =
         raw?.let { stored -> enumValues<T>().firstOrNull { it.name == stored } } ?: fallback
 
@@ -476,6 +494,10 @@ class DataStoreSettingsRepository(
          */
         val TERMINAL_AGENT_PREFERENCES_KEY: Preferences.Key<String> =
             stringPreferencesKey("terminal_agent_preferences")
+
+        /** P3: last server `/api/v1/app-settings` body; empty until first sync. */
+        val APP_SETTINGS_CACHE_KEY: Preferences.Key<String> =
+            stringPreferencesKey("app_settings_cache")
 
         private val DEFAULT_VIEW_MODE = CalendarViewMode.DEFAULT.storageValue
     }

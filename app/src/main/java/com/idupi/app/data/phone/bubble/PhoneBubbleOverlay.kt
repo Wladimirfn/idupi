@@ -103,6 +103,7 @@ import com.idupi.app.data.phone.offline.OfflineAssistantPolicy
 import com.idupi.app.data.phone.offline.OfflineVoiceRecorder
 import com.idupi.app.data.phone.project.ProjectOpenStep
 import com.idupi.app.data.phone.project.ProjectTarget
+import com.idupi.app.data.settings.AppSettingsProvider
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
 import com.idupi.app.domain.model.InboxApp
@@ -208,6 +209,7 @@ class PhoneBubbleOverlay(
     private var voiceJob: Job? = null
     private var permissionJob: Job? = null
     private var themeJob: Job? = null
+    private var agentSettingsJob: Job? = null
     private var dockJob: Job? = null
     private var recordingJob: Job? = null
 
@@ -307,6 +309,7 @@ class PhoneBubbleOverlay(
     private var messagesScroll: ScrollView? = null
     /** Pick list of the G2 project flow, above the input. */
     private var projectPromptRow: LinearLayout? = null
+    private var agentIndicator: TextView? = null
     private var statusLine: TextView? = null
     private var approvalBanner: View? = null
     private var recordingBanner: View? = null
@@ -1997,6 +2000,7 @@ class PhoneBubbleOverlay(
         messagesContainer = null
         messagesScroll = null
         speakingMessageButtons.clear()
+        agentIndicator = null
         statusLine = null
         approvalBanner = null
         retryButton = null
@@ -2071,6 +2075,16 @@ class PhoneBubbleOverlay(
                 hideSuggestionWindows()
                 cancelIdleAnimation()
                 rebuildContent()
+            }
+        }
+        agentSettingsJob?.cancel()
+        agentSettingsJob = scope.launch {
+            // P3: the shared "<model> · <effort> · <terminal>" line follows the
+            // server setting live, including a change made on the desk.
+            AppSettingsProvider.getOrNull()?.settings?.collect { shared ->
+                val label = shared.compactAgentLabel()
+                agentIndicator?.text = label
+                agentIndicator?.visibility = if (label.isBlank()) View.GONE else View.VISIBLE
             }
         }
         recordingJob?.cancel()
@@ -2172,6 +2186,7 @@ class PhoneBubbleOverlay(
         messagesContainer = null
         messagesScroll = null
         speakingMessageButtons.clear()
+        agentIndicator = null
         statusLine = null
         approvalBanner = null
         retryButton = null
@@ -2273,6 +2288,7 @@ class PhoneBubbleOverlay(
         card.addView(body)
         body.addView(buildApprovalBanner())
         body.addView(buildRecordingBanner())
+        body.addView(buildAgentIndicator())
 
         val scroll = ScrollView(service).apply {
             isFillViewport = true
@@ -2583,6 +2599,28 @@ class PhoneBubbleOverlay(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }.also { statusLine = it }
+
+    /**
+     * P3 compact indicator: "<model> · <effort> · <terminal>" right under the
+     * panel header. Small and single-line; hidden until a settings body exists.
+     */
+    private fun buildAgentIndicator(): View =
+        TextView(service).apply {
+            setTextColor(style.textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, dp(2))
+            text = currentAgentLabel()
+            visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }.also { agentIndicator = it }
+
+    private fun currentAgentLabel(): String =
+        AppSettingsProvider.getOrNull()?.settings?.value?.compactAgentLabel().orEmpty()
 
     /**
      * The read-back line of the spoken loop (T21/T23): the same sentence
@@ -4934,6 +4972,7 @@ class PhoneBubbleOverlay(
             projectAgentPreferences = {
                 SettingsProvider.repository.terminalAgentPreferences.first()
             },
+            serverTerminalAgentId = { AppSettingsProvider.terminalAgentId() },
             projectTargetMemory = { readProjectTarget(context) },
             rememberProjectTarget = { target -> writeProjectTarget(context, target) },
             openPhoneTerminal = { id -> openProjectTerminal(context, id) },

@@ -13,6 +13,7 @@ import com.idupi.app.data.notification.DeliveryWatcher
 import com.idupi.app.data.notification.IduPiWaterDropSound
 import com.idupi.app.data.phone.control.AccessibilityKick
 import com.idupi.app.data.routines.RoutineSuggestionScheduler
+import com.idupi.app.data.settings.AppSettingsProvider
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.vehicle.VehicleGarageProvider
 import kotlinx.coroutines.CancellationException
@@ -35,6 +36,10 @@ class IduPiApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // P3: shared theme/agent settings. Starting here keeps the cache warm and
+        // lets the bubble service read the server default even when MainActivity
+        // never ran; the stream reconnects once the saved host is applied.
+        AppSettingsProvider.start(appScope)
         appScope.launch {
             val notices = InboxLocalNoticesProvider.notices
             try {

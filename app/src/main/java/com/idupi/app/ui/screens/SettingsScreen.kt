@@ -40,6 +40,7 @@ import com.idupi.app.data.connection.ConnectionStorage
 import com.idupi.app.data.inbox.isInboxListenerEnabled
 import com.idupi.app.data.phone.shell.phoneShellStatusLabel
 import com.idupi.app.domain.model.MIN_READABLE_CONTRAST_RATIO
+import com.idupi.app.domain.model.AppSettings
 import com.idupi.app.domain.model.ThemeColors
 import com.idupi.app.domain.model.ThemeMode
 import com.idupi.app.domain.model.ThemePreset
@@ -50,6 +51,7 @@ import com.idupi.app.domain.model.relativeLuminance
 import com.idupi.app.ui.screens.settings.ACTIONS_CATEGORY_SUMMARY
 import com.idupi.app.ui.screens.settings.AccountProviderKind
 import com.idupi.app.ui.screens.settings.AccountsSection
+import com.idupi.app.ui.screens.settings.AgentSettingsSection
 import com.idupi.app.ui.screens.settings.COLORS_EXPANDED_ON_ENTRY
 import com.idupi.app.ui.screens.settings.HELP_CATEGORY_SUMMARY
 import com.idupi.app.ui.screens.settings.PC_SERVER_CATEGORY_SUMMARY
@@ -58,6 +60,7 @@ import com.idupi.app.ui.screens.settings.SettingsCategoryRow
 import com.idupi.app.ui.screens.settings.SettingsRoute
 import com.idupi.app.ui.screens.settings.SettingsSubScreen
 import com.idupi.app.ui.screens.settings.accountsHubRows
+import com.idupi.app.ui.screens.settings.agentSettingsSummary
 import com.idupi.app.ui.screens.settings.accountsHubSummary
 import com.idupi.app.ui.screens.settings.alertsSummary
 import com.idupi.app.ui.screens.settings.appearanceSummary
@@ -110,6 +113,9 @@ fun SettingsScreen(
     onNavigateToHome: () -> Unit
 ) {
     val themeSettings by mainViewModel.themeSettings.collectAsState()
+    val appSettings by mainViewModel.appSettings.collectAsState()
+    val appSettingsOffline by mainViewModel.appSettingsOffline.collectAsState()
+    val appSettingsError by mainViewModel.appSettingsError.collectAsState()
     val xiaomiState by xiaomiViewModel.state.collectAsState()
 
     val context = LocalContext.current
@@ -137,6 +143,7 @@ fun SettingsScreen(
     when (route) {
         SettingsRoute.Hub -> SettingsHub(
             themeSettings = themeSettings,
+            appSettings = appSettings,
             savedProfileName = savedProfile?.name,
             savedProfileHost = savedProfile?.let { "${it.host}:${it.port}" },
             inboxViewModel = inboxViewModel,
@@ -160,6 +167,18 @@ fun SettingsScreen(
                 onModeSelect = { mainViewModel.setThemeMode(it) },
                 onPresetSelect = { mainViewModel.setThemePreset(it) },
                 onCustomColorsChange = { mainViewModel.setCustomThemeColors(it) }
+            )
+        }
+        SettingsRoute.Agent -> SettingsSubScreen("Agente", onBack = goBack) {
+            AgentSettingsSection(
+                settings = appSettings,
+                offline = appSettingsOffline,
+                error = appSettingsError,
+                onAgentSelect = mainViewModel::setAgent,
+                onProviderSelect = mainViewModel::setAgentProvider,
+                onModelSelect = mainViewModel::setAgentModel,
+                onEffortSelect = mainViewModel::setAgentEffort,
+                onTerminalSelect = mainViewModel::setTerminalAgent,
             )
         }
         SettingsRoute.Alerts -> SettingsSubScreen(
@@ -258,6 +277,7 @@ fun SettingsScreen(
 @Composable
 private fun SettingsHub(
     themeSettings: ThemeSettings,
+    appSettings: AppSettings,
     savedProfileName: String?,
     savedProfileHost: String?,
     inboxViewModel: InboxSettingsViewModel,
@@ -328,6 +348,13 @@ private fun SettingsHub(
                 title = "Apariencia",
                 summary = appearanceSummary(themeSettings),
                 onClick = { onOpenRoute(SettingsRoute.Appearance) },
+            )
+
+            SettingsCategoryRow(
+                icon = IdupiIcons.PhoneAssistant,
+                title = "Agente",
+                summary = agentSettingsSummary(appSettings),
+                onClick = { onOpenRoute(SettingsRoute.Agent) },
             )
 
             SettingsCategoryRow(

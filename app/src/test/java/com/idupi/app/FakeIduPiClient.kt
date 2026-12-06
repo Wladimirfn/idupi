@@ -1,7 +1,10 @@
 package com.idupi.app
 
 import com.idupi.app.domain.model.ChatEvent
+import com.idupi.app.domain.model.AppSettings
+import com.idupi.app.domain.model.AppSettingsPartial
 import com.idupi.app.domain.model.FileNode
+import com.idupi.app.domain.model.mergedWith
 import com.idupi.app.domain.model.InboxConfig
 import com.idupi.app.domain.model.InboxConversationStateResult
 import com.idupi.app.domain.model.InboxDigest
@@ -1218,6 +1221,49 @@ class FakeIduPiClient : IduPiClient {
         maybeFail()
         screenQualityChanges.add(sid to quality)
     }
+
+    // --- Shared app settings (P3) ------------------------------------------
+
+    /** Body returned by GET and used as the base of every PUT merge. */
+    var appSettingsToReturn: AppSettings = AppSettings()
+
+    /** Every PUT body, in order, with the baseRevision the client stamped. */
+    val appSettingsPuts: MutableList<AppSettingsPartial> = mutableListOf()
+
+    /** When non-empty, each [putAppSettings] call throws the first exception. */
+    val appSettingsPutFailures: ArrayDeque<Exception> = ArrayDeque()
+
+    private val appSettingsEvents =
+        MutableSharedFlow<AppSettings>(replay = 0, extraBufferCapacity = 16)
+
+    /** Test hook to push one `settings` frame through [appSettingsFlow]. */
+    suspend fun emitAppSettings(settings: AppSettings) {
+        appSettingsEvents.emit(settings)
+    }
+
+    override suspend fun getAppSettings(): AppSettings {
+        maybeFail()
+        return appSettingsToReturn
+    }
+
+    override suspend fun putAppSettings(
+        partial: AppSettingsPartial,
+        baseRevision: Int?,
+    ): AppSettings {
+        appSettingsPuts += partial.copy(baseRevision = baseRevision)
+        maybeFail()
+        if (appSettingsPutFailures.isNotEmpty()) throw appSettingsPutFailures.removeFirst()
+        val current = appSettingsToReturn
+        val next = current.copy(
+            revision = current.revision + 1,
+            theme = current.theme.mergedWith(partial.theme),
+            agent = current.agent.mergedWith(partial.agent),
+        )
+        appSettingsToReturn = next
+        return next
+    }
+
+    override fun appSettingsFlow(): Flow<AppSettings> = appSettingsEvents.asSharedFlow()
 }
 
 /** A single recorded [getSessions] request, for asserting engine/cursor/limit history. */

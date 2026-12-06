@@ -84,11 +84,22 @@ interface SettingsRepository {
      */
     val terminalAgentPreferences: Flow<TerminalAgentPreferences>
 
+    /**
+     * Raw JSON of the last `/api/v1/app-settings` body (P3). Empty when the
+     * phone never reached the server. The sync layer reads it to keep the agent
+     * options and the last revision available offline; the theme itself lives
+     * in the typed keys above so the UI keeps working without parsing JSON.
+     */
+    val appSettingsCache: Flow<String>
+
     suspend fun setThemeMode(mode: ThemeMode)
 
     suspend fun setThemePreset(preset: ThemePreset)
 
     suspend fun setCustomColors(colors: ThemeColors)
+
+    /** Writes the three theme keys in one transaction (theme sync apply). */
+    suspend fun setThemeSettings(settings: ThemeSettings)
 
     /**
      * [apps] are followed app ids: a [com.idupi.app.domain.model.InboxApp.id]
@@ -180,6 +191,9 @@ interface SettingsRepository {
 
     /** G1: stores the whole remembered-agent record (default + overrides). */
     suspend fun setTerminalAgentPreferences(preferences: TerminalAgentPreferences)
+
+    /** P3: caches the last server body so options survive an offline launch. */
+    suspend fun setAppSettingsCache(raw: String)
 }
 
 /** In-memory [SettingsRepository] backed by [MutableStateFlow]s. */
@@ -195,6 +209,7 @@ class InMemorySettingsRepository(
     initialCalendarViewMode: String = CalendarViewMode.DEFAULT.storageValue,
     initialCalendarAutoAccept: Boolean = false,
     initialTerminalAgentPreferences: TerminalAgentPreferences = TerminalAgentPreferences(),
+    initialAppSettingsCache: String = "",
 ) : SettingsRepository {
 
     private val _themeSettings = MutableStateFlow(initial)
@@ -208,6 +223,7 @@ class InMemorySettingsRepository(
     private val _calendarViewMode = MutableStateFlow(initialCalendarViewMode)
     private val _calendarAutoAccept = MutableStateFlow(initialCalendarAutoAccept)
     private val _terminalAgentPreferences = MutableStateFlow(initialTerminalAgentPreferences)
+    private val _appSettingsCache = MutableStateFlow(initialAppSettingsCache)
 
     override val themeSettings: Flow<ThemeSettings> = _themeSettings.asStateFlow()
 
@@ -232,6 +248,8 @@ class InMemorySettingsRepository(
     override val terminalAgentPreferences: Flow<TerminalAgentPreferences> =
         _terminalAgentPreferences.asStateFlow()
 
+    override val appSettingsCache: Flow<String> = _appSettingsCache.asStateFlow()
+
     override suspend fun setThemeMode(mode: ThemeMode) {
         _themeSettings.update { it.copy(mode = mode) }
     }
@@ -242,6 +260,10 @@ class InMemorySettingsRepository(
 
     override suspend fun setCustomColors(colors: ThemeColors) {
         _themeSettings.update { it.copy(custom = colors) }
+    }
+
+    override suspend fun setThemeSettings(settings: ThemeSettings) {
+        _themeSettings.value = settings
     }
 
     override suspend fun setInboxFollowedApps(apps: Set<String>) {
@@ -383,5 +405,9 @@ class InMemorySettingsRepository(
 
     override suspend fun setTerminalAgentPreferences(preferences: TerminalAgentPreferences) {
         _terminalAgentPreferences.value = preferences
+    }
+
+    override suspend fun setAppSettingsCache(raw: String) {
+        _appSettingsCache.value = raw
     }
 }

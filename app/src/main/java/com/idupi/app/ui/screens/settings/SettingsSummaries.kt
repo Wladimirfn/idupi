@@ -3,6 +3,7 @@ package com.idupi.app.ui.screens.settings
 import com.idupi.app.data.calendar.CalendarPermissionState
 import com.idupi.app.data.health.HealthConnectAvailability
 import com.idupi.app.data.inbox.InboxCaptureState
+import com.idupi.app.domain.model.AppSettings
 import com.idupi.app.domain.model.InboxSettings
 import com.idupi.app.domain.model.ThemeMode
 import com.idupi.app.domain.model.ThemeSettings
@@ -29,6 +30,10 @@ internal fun appearanceSummary(settings: ThemeSettings): String = when (settings
     ThemeMode.LIGHT -> "Claro · ${ThemePalettes.labelFor(settings.preset)}"
     ThemeMode.CUSTOM -> "Personalizado"
 }
+
+/** P3 hub summary: the compact "<model> · <effort> · <terminal>" line. */
+internal fun agentSettingsSummary(settings: AppSettings): String =
+    settings.compactAgentLabel().ifBlank { "Sin configurar" }
 
 internal fun alertsSummary(settings: InboxSettings, notificationAccessEnabled: Boolean): String {
     if (!notificationAccessEnabled) return "Sin acceso a notificaciones"

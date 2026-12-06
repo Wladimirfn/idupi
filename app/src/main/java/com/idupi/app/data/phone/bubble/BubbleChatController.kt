@@ -104,6 +104,8 @@ class BubbleChatController(
     private val localInstantResponder: (suspend (String) -> String?)? = null,
     private val memoryRepository: PhoneMemoryRepository? = null,
     private val projectAgentPreferences: suspend () -> TerminalAgentPreferences = { TerminalAgentPreferences() },
+    /** P3: server terminal default; replaces the local global when available. */
+    private val serverTerminalAgentId: suspend () -> String? = { null },
     private val projectTargetMemory: () -> ProjectTarget? = { null },
     private val rememberProjectTarget: (ProjectTarget) -> Unit = {},
     private val openPhoneTerminal: (String) -> Unit = {},
@@ -779,12 +781,24 @@ class BubbleChatController(
         }
     }
 
-    private suspend fun readProjectPreferences(): TerminalAgentPreferences = try {
-        projectAgentPreferences()
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        TerminalAgentPreferences()
+    private suspend fun readProjectPreferences(): TerminalAgentPreferences {
+        val stored = try {
+            projectAgentPreferences()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            TerminalAgentPreferences()
+        }
+        val shared = try {
+            serverTerminalAgentId()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        // The shared terminal agent replaces the phone's global default, but
+        // ProjectOpenFlow still checks the per-project override first.
+        return if (!shared.isNullOrBlank()) stored.copy(defaultAgentId = shared) else stored
     }
 
     /**

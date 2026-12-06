@@ -595,6 +595,89 @@ class RealIduPiClient : IduPiClient {
             setBody(event)
         }
     }
+    // --- Shared app settings (desk-phone parity P3) -----------------------
+
+    override suspend fun getAppSettings(): AppSettings =
+        send(HttpMethod.Get, "/api/v1/app-settings") {
+            timeout {
+                requestTimeoutMillis = 15_000
+                connectTimeoutMillis = 8_000
+                socketTimeoutMillis = 15_000
+            }
+        }.body()
+
+    override suspend fun putAppSettings(
+        partial: AppSettingsPartial,
+        baseRevision: Int?,
+    ): AppSettings = send(HttpMethod.Put, "/api/v1/app-settings") {
+        contentType(ContentType.Application.Json)
+        setBody(appSettingsPatchJson(partial, baseRevision))
+        // Bounded so an unreachable PC cannot keep the sync mutex busy for the
+        // client's 5-minute default; the caller queues the change instead.
+        timeout {
+            requestTimeoutMillis = 15_000
+            connectTimeoutMillis = 8_000
+            socketTimeoutMillis = 15_000
+        }
+    }.body()
+
+    /**
+     * Streams `/api/v1/app-settings/stream`. The reconnect policy mirrors
+     * [sseChatFlow]: a dropped socket retries with the same bounded exponential
+     * backoff, while a server rejection (bad token, wrong route) ends instead of
+     * looping forever. The server publishes `settings` only, and every value is
+     * decoded by [parseAppSettingsFrame]; nothing here logs a setting value.
+     */
+    override fun appSettingsFlow(): Flow<AppSettings> = flow {
+        var attempt = 0
+        while (true) {
+            try {
+                streamAppSettingsOnce(this)
+                attempt = 0
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IduPiHttpException) {
+                Log.w(TAG, "App settings stream rejected (${e.statusCode}), not retrying")
+                return@flow
+            } catch (e: Exception) {
+                Log.w(TAG, "App settings stream connection lost, reconnecting", e)
+            }
+            val backoffMillis = (1000L shl attempt.coerceAtMost(4)).coerceAtMost(15_000L)
+            attempt++
+            delay(backoffMillis)
+        }
+    }
+
+    private suspend fun streamAppSettingsOnce(collector: FlowCollector<AppSettings>) {
+        val url = "$baseUrl/api/v1/app-settings/stream"
+        client.prepareGet(url) {
+            authorize()
+            timeout {
+                // Long-lived by design; 45 s is the server's keepalive (15 s)
+                // plus room, so a half-dead socket fails instead of hanging.
+                requestTimeoutMillis = HttpTimeout.INFINITE_TIMEOUT_MS
+                socketTimeoutMillis = 45_000
+            }
+        }.execute { response ->
+            if (!response.status.isSuccess()) {
+                Log.w(TAG, "GET /api/v1/app-settings/stream -> ${response.status.value}")
+                throw IduPiHttpException(
+                    response.status.value,
+                    url,
+                    describeHttpFailure(response.status.value),
+                )
+            }
+            val channel = response.bodyAsChannel()
+            val parser = SseFrameParser()
+            while (!channel.isClosedForRead) {
+                val line = channel.readUTF8Line() ?: break
+                val frame = parser.feedLine(line) ?: continue
+                val settings = parseAppSettingsFrame(json, frame) ?: continue
+                collector.emit(settings)
+            }
+        }
+    }
+
     override fun connectChat(): Flow<ChatEvent> = merge(chatEventFlow.asSharedFlow(), sseChatFlow())
 
     private fun sseChatFlow(): Flow<ChatEvent> = flow {

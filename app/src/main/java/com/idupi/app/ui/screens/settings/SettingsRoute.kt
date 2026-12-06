@@ -11,6 +11,7 @@ enum class SettingsRoute {
     Hub,
     PcServer,
     Appearance,
+    Agent,
     Alerts,
     FollowedApps,
     SilencedChats,
@@ -40,6 +41,7 @@ fun parent(route: SettingsRoute): SettingsRoute? = when (route) {
     SettingsRoute.Hub -> null
     SettingsRoute.PcServer -> SettingsRoute.Hub
     SettingsRoute.Appearance -> SettingsRoute.Hub
+    SettingsRoute.Agent -> SettingsRoute.Hub
     SettingsRoute.Alerts -> SettingsRoute.Hub
     SettingsRoute.FollowedApps -> SettingsRoute.Alerts
     SettingsRoute.SilencedChats -> SettingsRoute.Alerts
