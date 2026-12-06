@@ -1746,6 +1746,12 @@ const deskProjectTerminal = createProjectTerminalOpener({
     openExternal: deskOpenExternal,
     terminalPageUrl: () => `http://127.0.0.1:${PORT}/terminal/`,
 });
+// P2: the chat agent registers an existing folder by path through the same
+// core the projects route uses.
+const deskRegisterProject = (input) => registerProject(input, {
+    projects: () => registeredProjects,
+    save: saveProjects,
+});
 // Computer use (G5a): one long-lived screen helper instance, driven through
 // the same Go binary the phone remote screen uses. Everything else (session
 // grant, blocklist, risk cards, rate limit, panic stop, cleanup) lives in
@@ -1807,6 +1813,7 @@ const handleDeskRoute = createDeskRoutes({
     },
     workspaceRoot: DESK_WORKSPACE_ROOT,
     openProjectTerminal: deskProjectTerminal,
+    registerProject: deskRegisterProject,
     openExternal: deskOpenExternal,
     trustFile: join(DESK_DATA_DIR, "desk-trust.json"),
     computer: {

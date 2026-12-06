@@ -240,6 +240,7 @@ function findProjectRecord(projects, projectId) {
  *   phoneCommands?: { create: Function } | null,
  *   workspaceRoot: string,
  *   openProjectTerminal?: Function | null,
+ *   registerProject?: Function | null,
  *   openExternal?: Function | null,
  *   copyText?: Function | null,
  *   runCommand?: Function | null,
@@ -268,6 +269,7 @@ export function createDeskRoutes({
     // reconnects and reloads a page that kept the previous server's JS.
     bootId = "",
     openProjectTerminal = null,
+    registerProject = null,
     openExternal = null,
     copyText = null,
     runCommand = null,
@@ -1073,6 +1075,64 @@ export function createDeskRoutes({
         }
     }
 
+    async function postAddProject(req, res) {
+        let body;
+        try {
+            body = await readJsonBody(req, maxJsonBytes);
+        } catch (err) {
+            sendError(res, err?.code === "TOO_LARGE" ? 413 : 400, (err && err.message) || "invalid body", err?.code || "BAD_REQUEST");
+            return;
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+            sendError(res, 400, "body must be a JSON object", "INVALID_BODY");
+            return;
+        }
+        if (typeof registerProject !== "function") {
+            sendError(res, 503, "add-project is not available", "ACTION_UNAVAILABLE");
+            return;
+        }
+        let result;
+        try {
+            result = await registerProject({
+                name: typeof body.name === "string" ? body.name : "",
+                path: typeof body.path === "string" ? body.path : "",
+            });
+        } catch {
+            // Privacy: the outcome kind only; the path, the name and the
+            // owner's words never reach the log.
+            log?.warn?.("[desk-actions] add-project outcome=internal");
+            sendError(res, 500, "no se pudo registrar el proyecto", "REGISTER_FAILED");
+            return;
+        }
+        if (!result || result.ok !== true) {
+            const kind = result && typeof result.kind === "string" ? result.kind : "internal";
+            log?.info?.(`[desk-actions] add-project outcome=${kind}`);
+            if (kind === "missing_path") {
+                sendError(res, 400, "Escribe o elige una carpeta.", "MISSING_PATH");
+                return;
+            }
+            if (kind === "not_directory") {
+                sendError(res, 400, "La ruta no es una carpeta", "NOT_DIRECTORY");
+                return;
+            }
+            if (kind === "not_found") {
+                sendError(res, 400, "La ruta no existe en tu PC", "NOT_FOUND");
+                return;
+            }
+            sendError(res, 500, "no se pudo registrar el proyecto", "REGISTER_FAILED");
+            return;
+        }
+        log?.info?.("[desk-actions] add-project outcome=ok");
+        sendJson(res, 200, {
+            status: "ok",
+            project: result.project,
+            created: result.created === true,
+        });
+        // The panel's Proyectos list comes from the stream snapshot; publishing
+        // one right away makes the new project appear without reloading.
+        publish("snapshot", await snapshotPayload());
+    }
+
     async function postOpen(req, res) {
         let body;
         try {
@@ -1595,6 +1655,10 @@ export function createDeskRoutes({
             }
             if (parts[1] === "open-terminal") {
                 await postOpenTerminal(req, res);
+                return true;
+            }
+            if (parts[1] === "add-project") {
+                await postAddProject(req, res);
                 return true;
             }
             if (parts[1] === "open") {
