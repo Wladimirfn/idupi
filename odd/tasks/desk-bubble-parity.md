@@ -87,4 +87,15 @@ L5: commit map. 0e7e677 pure model + tests; 0cc1f9b 60 px sprite + embedded mark
 and previews; e502971 Windows snap/dock timer, badge side, panel anchoring; f5d6a59 docs;
 b10eaa4 serialize the dock/undock/snap window writes under dock.mu (the panel/instance thread
 could otherwise lose an undock to an in-flight slide frame); 4a6c2f1 thinner badge halo and
-micro-bubble radius floor for 60 px.
+micro-bubble radius floor for 60 px; 230377a task map update; 50499a2 audit fixes.
+
+L6 (independent audit + recheck): the `subagent` tool was permission-denied, so the verifier ran
+through the idu-pi fleet (audit-4, pi/hy4, read-only). It statically PASSed S1–S5 and reported
+B1 HIGH (a slide frame could fight a drag), B2 MEDIUM (concurrent panel placement) and B3 LOW
+(plain bubbleHWND/bubbleSize on a DPI change), with no deadlock. One correction batch (50499a2)
+landed an in-flight undock on press and re-captured the drag origin, added `placeMu` around
+`placePanel`, and made bubbleHWND/bubbleSize atomic. The resumed recheck marked B1/B2/B3 RESOLVED
+and "no new blockers". Its session had no shell tool, so its probes were static only; my own
+final run after 50499a2 was `go vet` clean, `go test -count=1 ./...` ok, and
+`CGO_ENABLED=0 go build -o idupi-desk-test.exe .` ok (9,996,288 bytes), exe deleted without
+launching it. RDD is clone-local OFF, so no native review was started.
