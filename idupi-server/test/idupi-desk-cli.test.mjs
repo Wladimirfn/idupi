@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { USAGE, deskTurnHeader, parseDeskArgs } from "../bin/idupi-desk.mjs";
+import { USAGE, deskTurnHeader, parseDeskArgs, screenErrorText } from "../bin/idupi-desk.mjs";
 
 const run = promisify(execFile);
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "idupi-desk.mjs");
@@ -88,6 +88,27 @@ test("direct invocation prints usage and exits without a server", async () => {
     );
 });
 
+test("screen typed errors surface the code and the server message", () => {
+    const codes = [
+        "INVALID_KEY",
+        "INVALID_TEXT",
+        "INVALID_POINT",
+        "INVALID_APP",
+        "INVALID_BATCH",
+        "INPUT_FAILED",
+        "APP_FAILED",
+        "APP_NOT_FOUND",
+    ];
+    for (const code of codes) {
+        assert.equal(screenErrorText(code, "mensaje fijo del servidor"), `${code}: mensaje fijo del servidor`);
+        const fallback = screenErrorText(code, "");
+        assert.match(fallback, new RegExp(`^${code}: \\S`));
+    }
+    assert.equal(screenErrorText("COMPUTER_DENIED", "x"), null);
+    assert.equal(screenErrorText("", "x"), null);
+    assert.equal(screenErrorText(null, "x"), null);
+});
+
 test("present takes a template, a title, optional subtitle and one or more images", () => {
     assert.deepEqual(
         parseDeskArgs([
@@ -148,11 +169,19 @@ test("present takes a template, a title, optional subtitle and one or more image
 test("screen parses screenshot, pointer, keyboard and app commands", () => {
     assert.deepEqual(
         parseDeskArgs(["screen", "screenshot"]),
-        { command: "screen", action: "screenshot", window: false },
+        { command: "screen", action: "screenshot", window: false, desktop: false },
     );
     assert.deepEqual(
         parseDeskArgs(["screen", "screenshot", "--window"]),
-        { command: "screen", action: "screenshot", window: true },
+        { command: "screen", action: "screenshot", window: true, desktop: false },
+    );
+    assert.deepEqual(
+        parseDeskArgs(["screen", "screenshot", "--desktop"]),
+        { command: "screen", action: "screenshot", window: false, desktop: true },
+    );
+    assert.deepEqual(
+        parseDeskArgs(["screen", "screenshot", "--monitor", "1"]),
+        { command: "screen", action: "screenshot", window: false, desktop: false, monitor: 1 },
     );
     assert.deepEqual(
         parseDeskArgs(["screen", "click", "640", "360", "--right", "--double"]),
@@ -200,6 +229,11 @@ test("screen refuses malformed coordinates, empty text and inline newlines", () 
     const bad = [
         ["screen"],
         ["screen", "screenshot", "--fake"],
+        ["screen", "screenshot", "--monitor"],
+        ["screen", "screenshot", "--monitor", "-1"],
+        ["screen", "screenshot", "--monitor", "a"],
+        ["screen", "screenshot", "--window", "--desktop"],
+        ["screen", "screenshot", "--desktop", "--monitor", "0"],
         ["screen", "click", "1"],
         ["screen", "click", "-1", "2"],
         ["screen", "click", "a", "2"],

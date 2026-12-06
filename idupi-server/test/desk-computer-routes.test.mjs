@@ -31,22 +31,34 @@ async function waitFor(predicate, { timeoutMs = 3000 } = {}) {
     throw new Error("condition was not met in time");
 }
 
-function fakeHelper() {
+function fakeHelper({ monitors = [
+    { id: 0, name: "primary", primary: true, x: 0, y: 0, width: 2560, height: 1440, scaleFactor: 1.5 },
+], screenshot = null } = {}) {
+    const calls = [];
     return {
-        monitors: async () => [
-            { id: 0, name: "primary", primary: true, x: 0, y: 0, width: 2560, height: 1440, scaleFactor: 1.5 },
-        ],
-        window: async () => ({
-            window: { title: "Calculadora", process: "CalculatorApp.exe", pid: 1 },
-            foreground: { title: "Calculadora", process: "CalculatorApp.exe", pid: 1 },
-        }),
-        input: async () => ({ ok: true }),
-        screenshot: async () => ({
-            ok: true,
-            width: 1280,
-            height: 720,
-            source: { x: 0, y: 0, width: 2560, height: 1440 },
-        }),
+        calls,
+        monitors: async () => monitors,
+        window: async (options = {}) => {
+            calls.push({ kind: "window", options });
+            return {
+                window: { title: "Calculadora", process: "CalculatorApp.exe", pid: 1 },
+                foreground: { title: "Calculadora", process: "CalculatorApp.exe", pid: 1 },
+            };
+        },
+        input: async (payload) => {
+            calls.push({ kind: "input", payload });
+            return { ok: true };
+        },
+        screenshot: async (options) => {
+            calls.push({ kind: "screenshot", options });
+            if (typeof screenshot === "function") return screenshot(options);
+            return {
+                ok: true,
+                width: 1280,
+                height: 720,
+                source: { x: 0, y: 0, width: 2560, height: 1440 },
+            };
+        },
     };
 }
 
@@ -153,6 +165,61 @@ test("the first screenshot parks the owner grant and answers after approval", as
     assert.equal(body.width, 1280);
     assert.match(body.path, /computer[\\/]captura-/);
     assert.equal(body.screen.width, 2560);
+});
+
+test("the screenshot route forwards --desktop and --monitor to the helper", async (t) => {
+    const helper = fakeHelper({
+        monitors: [
+            { id: 0, name: "primary", primary: true, x: 0, y: 0, width: 2560, height: 1440, scaleFactor: 1.5 },
+            { id: 1, name: "right", primary: false, x: 2560, y: 0, width: 1920, height: 1080, scaleFactor: 1 },
+        ],
+        screenshot: (options) => ({
+            ok: true,
+            width: 1280,
+            height: 720,
+            source: options.mode === "monitor"
+                ? { x: 2560, y: 0, width: 1920, height: 1080 }
+                : { x: 0, y: 0, width: 4480, height: 1440 },
+        }),
+    });
+    const h = await startHarness(t, { computer: { helper } });
+    const turn = await runningTurn(h);
+    const headers = { [DESK_TURN_HEADER]: turn.id };
+
+    const desktopPending = postJson(h.base, "/api/v1/desk/computer/screenshot", { desktop: true }, headers);
+    let approvals = [];
+    await waitFor(async () => {
+        const list = await fetch(h.base + "/api/v1/desk/approvals").then((r) => r.json());
+        approvals = list.approvals;
+        return approvals.length === 1;
+    });
+    await postJson(h.base, `/api/v1/desk/approvals/${approvals[0].id}`, { decision: "approve" });
+    assert.equal((await desktopPending).status, 200);
+    let call = helper.calls.filter((entry) => entry.kind === "screenshot").at(-1);
+    assert.equal(call.options.mode, "desktop");
+
+    const monitorRes = await postJson(
+        h.base,
+        "/api/v1/desk/computer/screenshot",
+        { monitor: 1 },
+        headers,
+    );
+    assert.equal(monitorRes.status, 200);
+    const body = await monitorRes.json();
+    assert.equal(body.mode, "monitor");
+    assert.equal(body.monitor, 1);
+    call = helper.calls.filter((entry) => entry.kind === "screenshot").at(-1);
+    assert.equal(call.options.mode, "monitor");
+    assert.equal(call.options.monitor, 1);
+
+    const bad = await postJson(
+        h.base,
+        "/api/v1/desk/computer/screenshot",
+        { monitor: 9 },
+        headers,
+    );
+    assert.equal(bad.status, 400);
+    assert.equal((await bad.json()).code, "INVALID_MONITOR");
 });
 
 test("an action without a prior screenshot is refused after the grant", async (t) => {

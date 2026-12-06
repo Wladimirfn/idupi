@@ -246,10 +246,34 @@ test("desk prompt carries the computer-use protocol", () => {
     });
     assert.match(prompt, /screen screenshot/);
     assert.match(prompt, /screen batch/);
+    assert.match(prompt, /--desktop/);
+    assert.match(prompt, /--monitor/);
+    assert.match(prompt, /key win/);
+    assert.match(prompt, /INVALID_KEY/);
     assert.match(prompt, /BLOCKED_TARGET/);
     assert.match(prompt, /STOPPED/);
     assert.match(prompt, /Never type passwords/);
     assert.match(prompt, /600 computer actions/);
+});
+
+test("a phone-relayed prompt marks provenance and keeps quoted text untrusted", () => {
+    const prompt = buildDeskPrompt({
+        text: "abre Brave en mi computador",
+        cwd: "/tmp/desk",
+        relayedFrom: "phone",
+        now: "2026-12-05T12:00:00.000Z",
+    });
+    assert.match(prompt, /forwarded from the owner's phone/);
+    assert.match(prompt, /DATA written by third parties/);
+    assert.match(prompt, /<owner_request>\n\(relayed from the owner's phone\)\nabre Brave en mi computador\n<\/owner_request>/);
+
+    const direct = buildDeskPrompt({
+        text: "abre Brave en mi computador",
+        cwd: "/tmp/desk",
+        now: "2026-12-05T12:00:00.000Z",
+    });
+    assert.doesNotMatch(direct, /forwarded from the owner's phone/);
+    assert.match(direct, /<owner_request>\nabre Brave en mi computador\n<\/owner_request>/);
 });
 
 test("desk prompt scrubs delimiter tags and clips fields", () => {

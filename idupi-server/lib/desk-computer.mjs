@@ -305,7 +305,17 @@ export function parseKeyCombo(combo) {
         vk = code;
         key = token;
     }
-    if (vk === null) return { ok: false, error: "La combinación no tiene una tecla final." };
+    if (vk === null) {
+        // A lone modifier is a legitimate key tap: "win" opens Start, "ctrl"
+        // on its own is a real key. It goes out as ONE atomic keyvk (the
+        // helper presses and releases it in a single SendInput call). Two or
+        // more modifiers without a final key ("ctrl+alt") stay invalid: there
+        // is nothing to press.
+        if (parts.length === 1 && modifiers.length === 1) {
+            return { ok: true, vk: modifiers[0], modifiers: [], isEnter: false, key: parts[0] };
+        }
+        return { ok: false, error: "La combinación no tiene una tecla final." };
+    }
     return { ok: true, vk, modifiers, isEnter: vk === 0x0d, key };
 }
 
@@ -403,6 +413,51 @@ export function virtualBounds(monitors) {
         maxY = Math.max(maxY, m.y + m.height);
     }
     return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+function rectOverlapArea(monitor, rect) {
+    const left = Math.max(monitor.x, rect.x);
+    const top = Math.max(monitor.y, rect.y);
+    const right = Math.min(monitor.x + monitor.width, rect.x + rect.width);
+    const bottom = Math.min(monitor.y + monitor.height, rect.y + rect.height);
+    if (right <= left || bottom <= top) return 0;
+    return (right - left) * (bottom - top);
+}
+
+/**
+ * Monitor that holds most of `win` (the foreground window rect). A window
+ * straddling two screens belongs to the one with the largest visible area;
+ * no usable window falls back to the primary monitor, then the first one.
+ *
+ * @param {{ x?: number, y?: number, width?: number, height?: number } | null} win
+ * @param {Array<{ x: number, y: number, width: number, height: number, primary?: boolean }>} monitors
+ */
+export function monitorForWindow(win, monitors) {
+    const list = Array.isArray(monitors) ? monitors.filter((m) => m && m.width > 0 && m.height > 0) : [];
+    if (list.length === 0) return null;
+    const primary = list.find((m) => m.primary === true) ?? list[0];
+    const rect = win && typeof win === "object"
+        ? {
+            x: Number(win.x),
+            y: Number(win.y),
+            width: Number(win.width),
+            height: Number(win.height),
+        }
+        : null;
+    if (!rect || !Number.isFinite(rect.x) || !Number.isFinite(rect.y) ||
+        !(rect.width > 0) || !(rect.height > 0)) {
+        return primary;
+    }
+    let best = null;
+    let bestArea = 0;
+    for (const monitor of list) {
+        const area = rectOverlapArea(monitor, rect);
+        if (area > bestArea) {
+            best = monitor;
+            bestArea = area;
+        }
+    }
+    return best ?? primary;
 }
 
 // --- rate limit ------------------------------------------------------------
@@ -568,6 +623,13 @@ export function validateComputerStep(step) {
             if (/[\u0000-\u001f]/.test(name)) {
                 return { ok: false, code: "INVALID_APP", error: "El nombre de la app tiene caracteres inválidos." };
             }
+            if (/[\\/]/.test(name)) {
+                return {
+                    ok: false,
+                    code: "INVALID_APP",
+                    error: "open-app usa el nombre de la app, no una ruta.",
+                };
+            }
             return { ok: true, params: { action, name } };
         }
         default:
@@ -592,23 +654,110 @@ export function validateBatchSteps(steps) {
     return { ok: true, steps: params };
 }
 
-// --- app lookup (Start menu / AppsFolder) ----------------------------------
+// --- app lookup (Start menu + registered App Paths) ------------------------
 
 /**
- * Default Start-menu lookup: `Get-StartApps` returns every Start-menu entry
- * with its AppsFolder AppID, including UWP apps.
+ * Launchable registered executable: an absolute .exe path without quotes or
+ * control characters. App Paths entries come from the registry, never from the
+ * model; this check is the last gate before the path reaches Start-Process.
+ */
+export function isLaunchableExePath(path) {
+    if (typeof path !== "string") return false;
+    const trimmed = path.trim();
+    if (trimmed.length === 0 || trimmed.length > 1024) return false;
+    if (/[\u0000-\u001f"]/.test(trimmed)) return false;
+    if (!/^[a-zA-Z]:\\/.test(trimmed) && !/^\\\\/.test(trimmed)) return false;
+    return /\.exe$/i.test(trimmed);
+}
+
+/**
+ * One PowerShell pass lists both sources:
+ *   - Get-StartApps: every Start-menu entry with its AppsFolder AppID;
+ *   - App Paths: the exe name registered under HKLM, HKLM\WOW6432Node and
+ *     HKCU, with the registered path. Brave, for example, has no Start-menu
+ *     entry but IS in HKLM App Paths.
+ * Entries keep their source so the launch path never guesses: AppID entries
+ * launch by shell:AppsFolder, App Paths entries launch their validated exe.
+ */
+const APP_CATALOG_SCRIPT = [
+    "$apps = @();",
+    "try { $apps = @(Get-StartApps | Select-Object Name,AppID) } catch {}",
+    "$roots = @(",
+    "  'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths',",
+    "  'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths',",
+    "  'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths'",
+    ");",
+    "$paths = @();",
+    "foreach ($root in $roots) {",
+    "  try {",
+    "    foreach ($key in Get-ChildItem -LiteralPath $root -ErrorAction Stop) {",
+    "      $exe = [string]$key.PSChildName;",
+    "      $path = [string]$key.GetValue('');",
+    "      if ($path) { $path = [Environment]::ExpandEnvironmentVariables($path.Trim('\"')) }",
+    "      if ($exe -match '\\.exe$' -and $path -and (Test-Path -LiteralPath $path -PathType Leaf)) {",
+    "        $paths += [pscustomobject]@{ Name = [System.IO.Path]::GetFileNameWithoutExtension($exe); AppID = $null; ExePath = $path }",
+    "      }",
+    "    }",
+    "  } catch {}",
+    "}",
+    "$all = @();",
+    "foreach ($app in $apps) { $all += [pscustomobject]@{ Name = [string]$app.Name; AppID = [string]$app.AppID; ExePath = $null } }",
+    "$all += $paths;",
+    "if ($all.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject @($all) -Compress }",
+].join(" ");
+
+/**
+ * Parses the catalog JSON into `{ name, appId, exePath, kind }` entries.
+ * Start-menu rows keep their AppID; App Paths rows must carry a launchable
+ * absolute .exe and are deduplicated by name (HKLM wins over WOW6432Node and
+ * HKCU because it is read first).
+ *
+ * @param {string} raw
+ * @returns {Array<{ name: string, appId: string | null, exePath: string | null, kind: "start" | "app-path" }>}
+ */
+export function parseAppCatalogJson(raw) {
+    let parsed;
+    try {
+        const text = String(raw ?? "").trim();
+        parsed = JSON.parse(text.length > 0 ? text : "[]");
+    } catch {
+        return [];
+    }
+    const rows = Array.isArray(parsed) ? parsed : [parsed];
+    const apps = [];
+    const seenAppPaths = new Set();
+    for (const row of rows) {
+        if (!row || typeof row !== "object") continue;
+        const name = typeof row.Name === "string" ? row.Name.trim() : "";
+        if (name.length === 0) continue;
+        const appId = typeof row.AppID === "string" ? row.AppID.trim() : "";
+        if (appId.length > 0) {
+            apps.push({ name, appId, exePath: null, kind: "start" });
+            continue;
+        }
+        const exePath = typeof row.ExePath === "string" ? row.ExePath.trim() : "";
+        if (!isLaunchableExePath(exePath)) continue;
+        const key = name.toLowerCase();
+        if (seenAppPaths.has(key)) continue;
+        seenAppPaths.add(key);
+        apps.push({ name, appId: null, exePath, kind: "app-path" });
+    }
+    return apps;
+}
+
+/**
+ * Default app catalog: one union list plus the two launch shapes it needs.
+ * `launch(entry)` accepts the catalog entry itself (never a path typed by the
+ * model) and is also kept string-compatible for older callers.
  */
 export function createDefaultAppCatalog() {
     return {
         list: () => new Promise((resolve) => {
-            const script =
-                "$apps = Get-StartApps | Select-Object Name,AppID; " +
-                "if ($apps -eq $null) { '[]' } else { ConvertTo-Json -InputObject @($apps) -Compress }";
             const child = spawnProcess("powershell.exe", [
                 "-NoProfile",
                 "-NonInteractive",
                 "-ExecutionPolicy", "Bypass",
-                "-Command", script,
+                "-Command", APP_CATALOG_SCRIPT,
             ]);
             let stdout = "";
             let settled = false;
@@ -631,61 +780,80 @@ export function createDefaultAppCatalog() {
                 if (stdout.length < 512 * 1024) stdout += String(chunk);
             });
             child.stderr?.on("data", () => {
-                // The Start-menu list is best effort; stderr is never surfaced.
+                // The catalog is best effort; stderr is never surfaced.
             });
             child.on?.("error", () => finish([]));
-            child.on?.("close", () => {
-                try {
-                    const parsed = JSON.parse(stdout.trim() || "[]");
-                    const list = Array.isArray(parsed) ? parsed : [parsed];
-                    finish(list
-                        .filter((item) => item && typeof item.Name === "string" && typeof item.AppID === "string")
-                        .map((item) => ({ name: item.Name, appId: item.AppID })));
-                } catch {
-                    finish([]);
-                }
-            });
+            child.on?.("close", () => finish(parseAppCatalogJson(stdout)));
         }),
-        launch: (appId) => new Promise((resolve, reject) => {
-            const id = String(appId ?? "");
-            if (id.length === 0) {
-                reject(new Error("app id is required"));
-                return;
+        launch: (entry) => {
+            if (typeof entry === "string") return launchStartApp(entry);
+            if (entry && typeof entry === "object" && typeof entry.exePath === "string") {
+                return launchExe(entry.exePath);
             }
-            const script = "Start-Process ('shell:AppsFolder\\' + $env:IDUPI_APP_ID)";
-            const child = spawnProcess(
-                "powershell.exe",
-                ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-                { IDUPI_APP_ID: id },
-            );
-            let stderr = "";
-            let settled = false;
-            const finish = (err) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                if (err) reject(err);
-                else resolve();
-            };
-            const timer = setTimeout(() => {
-                try {
-                    child.kill?.();
-                } catch {
-                    // Already gone.
-                }
-                finish(new Error("Start-Process timed out"));
-            }, 20_000);
-            timer.unref?.();
-            child.stderr?.on("data", (chunk) => {
-                if (stderr.length < 4096) stderr += String(chunk);
-            });
-            child.on?.("error", (err) => finish(err));
-            child.on?.("close", (code) => {
-                if (code === 0) finish(null);
-                else finish(new Error(`Start-Process exited with ${code}: ${stderr.slice(0, 200)}`));
-            });
-        }),
+            return launchStartApp(String(entry?.appId ?? ""));
+        },
     };
+}
+
+function runStartProcess(script, extraEnv = null, timeoutMs = 20_000) {
+    return new Promise((resolve, reject) => {
+        const child = spawnProcess(
+            "powershell.exe",
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+            extraEnv,
+        );
+        let stderr = "";
+        let settled = false;
+        const finish = (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (err) reject(err);
+            else resolve();
+        };
+        const timer = setTimeout(() => {
+            try {
+                child.kill?.();
+            } catch {
+                // Already gone.
+            }
+            finish(new Error("Start-Process timed out"));
+        }, timeoutMs);
+        timer.unref?.();
+        child.stderr?.on("data", (chunk) => {
+            if (stderr.length < 4096) stderr += String(chunk);
+        });
+        child.on?.("error", (err) => finish(err));
+        child.on?.("close", (code) => {
+            if (code === 0) finish(null);
+            else finish(new Error(`Start-Process exited with ${code}: ${stderr.slice(0, 200)}`));
+        });
+    });
+}
+
+/** Start-menu / UWP app: the AppID is the only thing the shell needs. */
+function launchStartApp(appId) {
+    const id = String(appId ?? "");
+    if (id.length === 0) return Promise.reject(new Error("app id is required"));
+    return runStartProcess(
+        "Start-Process ('shell:AppsFolder\\' + $env:IDUPI_APP_ID)",
+        { IDUPI_APP_ID: id },
+    );
+}
+
+/**
+ * Registered App Paths exe: the path travels in the environment, never in the
+ * script text, so PowerShell does not parse (or the model influence) anything
+ * but the validated registry value.
+ */
+function launchExe(exePath) {
+    if (!isLaunchableExePath(exePath)) {
+        return Promise.reject(new Error("registered app path is not a launchable exe"));
+    }
+    return runStartProcess(
+        "Start-Process -FilePath $env:IDUPI_APP_EXE",
+        { IDUPI_APP_EXE: exePath },
+    );
 }
 
 // Spawned shell commands are injectable for tests: importing this module in a
@@ -698,8 +866,10 @@ let spawnProcess = (command, args, extraEnv = null) => nodeSpawn(command, args, 
 
 /** Test seam: replace the process spawner used by the app catalog. */
 export function _setAppCatalogSpawnerForTest(fn) {
-    spawnProcess = fn;
+    const previous = spawnProcess;
+    spawnProcess = typeof fn === "function" ? fn : previous;
     createdCatalog = null;
+    return previous;
 }
 
 let createdCatalog = null;
@@ -718,7 +888,7 @@ function appCatalog() {
  */
 export function matchApp(apps, wanted) {
     const list = Array.isArray(apps) ? apps : [];
-    const needle = String(wanted ?? "").trim().toLowerCase();
+    const needle = String(wanted ?? "").trim().toLowerCase().replace(/\.exe$/, "");
     if (needle.length === 0) return null;
     const score = (app) => {
         const name = String(app.name ?? "").toLowerCase();
@@ -1102,11 +1272,57 @@ export function createDeskComputer({
         };
     }
 
-    async function takeScreenshot(turnId, session, { window: windowOnly = false } = {}) {
+    function monitorIndexOf(monitor, monitors) {
+        if (!monitor) return null;
+        const id = monitor.id ?? monitor.index;
+        if (Number.isInteger(id) && id >= 0 && id < monitors.length) return id;
+        const at = monitors.indexOf(monitor);
+        return at >= 0 ? at : null;
+    }
+
+    /**
+     * Captures one PNG. The default is the monitor that holds the foreground
+     * window (a 4K desktop no longer collapses to an unreadable 1280x360);
+     * `desktop: true` keeps the whole virtual desktop, `window: true` keeps the
+     * active window and `monitor: n` picks one screen by index.
+     */
+    async function takeScreenshot(turnId, session, { window: windowOnly = false, desktop = false, monitor = null } = {}) {
+        if (windowOnly && (desktop || monitor !== null)) {
+            throw typedError("INVALID_CAPTURE", "Elige una sola forma de captura: --window, --desktop o --monitor.");
+        }
+        if (desktop && monitor !== null) {
+            throw typedError("INVALID_CAPTURE", "Elige una sola forma de captura: --desktop o --monitor.");
+        }
         await ensureSession(turnId);
         const gate = limiter.allow(turnId);
         if (!gate.ok) throw typedError(gate.code, gate.error);
-        await guardBlocklist();
+        // The foreground window also names the default monitor: the blocklist
+        // query is reused instead of asking the helper twice.
+        const info = await guardBlocklist();
+        const monitors = await monitorList();
+        const virtual = virtualBounds(monitors);
+
+        let mode = "desktop";
+        let monitorIndex = null;
+        if (windowOnly) {
+            mode = "window";
+        } else if (monitor !== null) {
+            if (!Number.isInteger(monitor) || monitor < 0 || monitor >= monitors.length) {
+                throw typedError("INVALID_MONITOR", `No hay un monitor ${monitor}.`);
+            }
+            mode = "monitor";
+            monitorIndex = monitor;
+        } else if (!desktop) {
+            const picked = monitorForWindow(info?.foreground, monitors);
+            const index = monitorIndexOf(picked, monitors);
+            if (index !== null) {
+                mode = "monitor";
+                monitorIndex = index;
+            } else if (!virtual) {
+                throw typedError("SCREEN_UNAVAILABLE", "No pude leer los monitores de la PC.");
+            }
+        }
+
         mkdirSync(computerDir, { recursive: true });
         session.counter += 1;
         const suffix = String(turnId).replace(/^dst-/, "").slice(0, 8) || "turn";
@@ -1119,7 +1335,8 @@ export function createDeskComputer({
             shot = await helper.screenshot({
                 path,
                 maxLongSide: MAX_SCREENSHOT_LONG_SIDE,
-                mode: windowOnly ? "window" : "desktop",
+                mode,
+                ...(monitorIndex !== null ? { monitor: monitorIndex } : {}),
             });
         } catch (err) {
             throw typedError("SCREEN_UNAVAILABLE", "No pude tomar la captura de pantalla.", {
@@ -1129,10 +1346,19 @@ export function createDeskComputer({
         if (!shot || shot.ok === false || !Number.isFinite(Number(shot.width))) {
             throw typedError("SCREEN_UNAVAILABLE", "No pude tomar la captura de pantalla.");
         }
-        const monitors = await monitorList();
-        const virtual = virtualBounds(monitors);
-        const source = shot.source ?? virtual;
-        log?.info?.(`[computer] screenshot ${Number(shot.width)}x${Number(shot.height)}`);
+        const monitorRect = mode === "monitor" && monitors[monitorIndex]
+            ? {
+                x: monitors[monitorIndex].x,
+                y: monitors[monitorIndex].y,
+                width: monitors[monitorIndex].width,
+                height: monitors[monitorIndex].height,
+            }
+            : null;
+        const source = shot.source ?? (mode === "window" ? null : (monitorRect ?? virtual));
+        log?.info?.(
+            `[computer] screenshot ${Number(shot.width)}x${Number(shot.height)} mode=${mode}` +
+            (monitorIndex !== null ? ` monitor=${monitorIndex}` : ""),
+        );
         return {
             ok: true,
             path,
@@ -1142,7 +1368,9 @@ export function createDeskComputer({
                 ? { width: virtual.width, height: virtual.height }
                 : { width: Number(shot.width), height: Number(shot.height) },
             scale: source && source.width > 0 ? Number(shot.width) / Number(source.width) : 1,
-            window: windowOnly,
+            window: mode === "window",
+            mode,
+            monitor: monitorIndex,
             source,
         };
     }
@@ -1198,23 +1426,29 @@ export function createDeskComputer({
 
     async function openApp(turnId, params, session) {
         const listApps = tools?.listApps ?? (() => appCatalog().list());
-        const launchApp = tools?.launchApp ?? ((appId) => appCatalog().launch(appId));
+        const launchApp = tools?.launchApp ?? ((entry) => appCatalog().launch(entry));
         let apps;
         try {
             apps = await listApps();
         } catch {
-            throw typedError("APP_UNAVAILABLE", "No pude leer el menú Inicio.");
+            throw typedError("APP_UNAVAILABLE", "No pude leer las apps instaladas.");
         }
         const match = matchApp(apps, params.name);
         if (!match) {
-            throw typedError("APP_NOT_FOUND", "No encontré esa app en el menú Inicio.");
+            throw typedError(
+                "APP_NOT_FOUND",
+                "No encontré esa app en el menú Inicio ni en las apps instaladas.",
+            );
         }
         try {
-            await launchApp(match.appId);
+            // The catalog entry carries the launch identity: a Start-menu
+            // AppID or the registered App Paths exe. The model's name is
+            // never treated as a path.
+            await launchApp(match);
         } catch {
             throw typedError("APP_FAILED", "No pude abrir esa app.");
         }
-        log?.info?.(`[computer] open-app`);
+        log?.info?.(`[computer] open-app ${match.kind === "app-path" ? "app-path" : "start"}`);
         return { ok: true, action: "open-app", app: match.name };
     }
 
@@ -1347,13 +1581,10 @@ export function createDeskComputer({
     async function screenshotAndRemember(turnId, options = {}) {
         const result = await takeScreenshot(turnId, sessionFor(turnId), options);
         const session = sessionFor(turnId);
-        const monitors = await monitorList();
-        const virtual = virtualBounds(monitors);
-        // Source rect: Go reports exactly what it cut; a desktop shot falls
-        // back to the virtual bounds when the helper omits it.
-        const source = result.source && result.source.width > 0
-            ? result.source
-            : (options.window ? null : virtual);
+        // Source rect: Go reports exactly what it cut. A window shot without
+        // a source cannot be mapped, so it stays null and the next pointer
+        // action is refused instead of clicking somewhere random.
+        const source = result.source && result.source.width > 0 ? result.source : null;
         session.screenshot = source
             ? { shotWidth: result.width, shotHeight: result.height, source }
             : null;

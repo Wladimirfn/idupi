@@ -47,6 +47,24 @@ async function makeStore(t, options = {}) {
     return { dir, clock, store };
 }
 
+test("create keeps a short provenance origin and reload restores it", async (t) => {
+    const { dir, store } = await makeStore(t);
+    const turn = store.create({ text: "abre Brave en mi computador", agent: "claude", origin: "phone" });
+    assert.equal(turn.origin, "phone");
+    assert.equal(turn.text, "abre Brave en mi computador");
+
+    const reopened = createPhoneAgentTurnStore({ dataDir: dir, log: silentLog });
+    assert.equal(reopened.get(turn.id).origin, "phone");
+
+    const direct = store.create({ text: "hola", agent: "claude" });
+    assert.equal(direct.origin, null);
+    assert.equal(store.create({ text: "hola", origin: "desk-remote" }).origin, "desk-remote");
+    assert.throws(
+        () => store.create({ text: "hola", origin: "  " }),
+        (err) => err.code === "INVALID_ORIGIN",
+    );
+});
+
 test("create trims the text, starts queued and persists the turn", async (t) => {
     const { dir, store } = await makeStore(t);
 

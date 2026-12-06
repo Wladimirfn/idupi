@@ -69,6 +69,37 @@ func TestAbsolutePointerRejectsDegenerateBounds(t *testing.T) {
 	}
 }
 
+func TestSelectBoundsPicksOneMonitorIncludingNegativeOrigin(t *testing.T) {
+	all := []Bounds{
+		{X: -1920, Y: 0, W: 1920, H: 1080},
+		{X: 0, Y: 0, W: 2560, H: 1440},
+	}
+	got, idx, ok := SelectBounds(all, 0)
+	if !ok || idx != 0 || got.X != -1920 || got.W != 1920 {
+		t.Fatalf("left monitor: got %+v idx=%d ok=%v", got, idx, ok)
+	}
+	got, idx, ok = SelectBounds(all, 1)
+	if !ok || idx != 1 || got.X != 0 || got.W != 2560 {
+		t.Fatalf("right monitor: got %+v idx=%d ok=%v", got, idx, ok)
+	}
+}
+
+func TestSelectBoundsClampsAndRefusesDegenerateLists(t *testing.T) {
+	all := []Bounds{{X: 0, Y: 0, W: 1920, H: 1080}}
+	if _, idx, ok := SelectBounds(all, 7); !ok || idx != 0 {
+		t.Fatalf("clamp high: idx=%d ok=%v", idx, ok)
+	}
+	if _, idx, ok := SelectBounds(all, -3); !ok || idx != 0 {
+		t.Fatalf("clamp low: idx=%d ok=%v", idx, ok)
+	}
+	if _, _, ok := SelectBounds(nil, 0); ok {
+		t.Fatal("expected failure for an empty monitor list")
+	}
+	if _, _, ok := SelectBounds([]Bounds{{X: 0, Y: 0, W: 0, H: 1080}}, 0); ok {
+		t.Fatal("expected failure for a degenerate monitor")
+	}
+}
+
 func TestShotSizeCapsTheLongSide(t *testing.T) {
 	cases := []struct {
 		w, h, max, wantW, wantH int32
