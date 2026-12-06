@@ -21,9 +21,9 @@ Make the IDUPI Desk panel look and behave well at every size (420×640, ~900×72
 - Out of scope: phone app, server APIs, chat behavior.
 
 ## Tasks
-- [ ] D1 (web, design-2) Compact header with icon buttons (Avisos with badge, Proyectos, Terminales, Ajustes) and window controls; sections open as in-panel views with a back control; chat stays the default surface; terminals become an in-panel view; responsive at 420/900/1920 widths; maximized = centered framed column.
-- [ ] D2 (shell, work-1) Remove the native terminal tab window and the panel-widening drawer dock; keep maximize/restore; fix the ghost paint after maximize/restore/resize.
-- [ ] D3 (parent) Merge, full server suite, Go tests, rebuild desk, verify live at small and maximized sizes with screenshots, commit, report.
+- [x] D1 (web, design-2; 4851a44, merged a110709) Compact header with icon buttons (Avisos with badge, Proyectos, Terminales, Ajustes) and window controls; sections open as in-panel views with a back control; chat stays the default surface; terminals become an in-panel view; responsive at 420/900/1920 widths; maximized = centered framed column.
+- [x] D2 (shell, work-1; ed02c22 + d773535, merged fb9c923; ghost cause: preserved GDI client surface under the translucent page, fixed with WM_ERASEBKGND fill + full RedrawWindow on WM_WINDOWPOSCHANGED) Remove the native terminal tab window and the panel-widening drawer dock; keep maximize/restore; fix the ghost paint after maximize/restore/resize.
+- [x] D3 (parent; full suite 1636/0 fail, go test ok, desk rebuilt; live: normal, maximized, terminals view, restore all clean, no window outside the panel; empty terminals card fix in the follow-up commit) Merge, full server suite, Go tests, rebuild desk, verify live at small and maximized sizes with screenshots, commit, report.
 
 ## Acceptance
 - At 420×640: one-row header ≤ 56 px, no wrapped nav, no element covering messages, composer + model chip fully visible.
@@ -40,3 +40,4 @@ TDD: off (no project TDD setting); functional checks above. Runner: node --test,
 
 ## Progress
 - 2026-12-06: diagnosis and reference captured; worktrees feat/desk-redesign-web and feat/desk-redesign-shell created from 9fb57eb.
+- 2026-12-06 18:25: D1-D3 done and verified live.
