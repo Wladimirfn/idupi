@@ -31,7 +31,7 @@ Source: [`lib/desk-routes.mjs`](../lib/desk-routes.mjs).
 | GET | `/api/v1/desk/turns?limit=20` | recent turns, newest first |
 | GET | `/api/v1/desk/turns/{id}?wait=0..30` | one turn; holds until it changes or `wait` elapses |
 | POST | `/api/v1/desk/turns/{id}/cancel` | cancel a queued/running turn |
-| GET | `/api/v1/desk/stream` | SSE: `snapshot`, `turn`, `turn_delta`, `turn_finished`, `approval`, `approval_resolved`, `notification`, `notification_removed`, `trust`, `computer` |
+| GET | `/api/v1/desk/stream` | SSE: `snapshot`, `turn`, `turn_delta`, `turn_finished`, `approval`, `approval_resolved`, `notification`, `notification_removed`, `trust`, `computer`, `settings`, `terminals` |
 | POST | `/api/v1/desk/attachments?name=<file>` | raw body upload (≤ 50 MB), answers `201 { attachment }` |
 | GET | `/api/v1/desk/approvals` | pending command approvals |
 | POST | `/api/v1/desk/approvals/{id}` | `{ decision: "approve" \| "reject" }` |
