@@ -51,6 +51,7 @@ import {
     COMPUTER_ACTIONS,
     createDeskComputer,
 } from "./desk-computer.mjs";
+import { decorateTerminals } from "./pty-view.mjs";
 
 export const DESK_PREFIX = "/api/v1/desk";
 export const DESK_TURN_ID_PATTERN = /^dst-[0-9a-f]{12}$/;
@@ -64,6 +65,9 @@ const MAX_NOTIFICATION_POLL_MS = 60_000;
 const MAX_ERROR_CHARS = 300;
 const MAX_TURN_WAIT_SECONDS = 30;
 const SSE_KEEPALIVE_MS = 15_000;
+// Round 2: the desk stream re-publishes terminal items at most once per second
+// when their ids/states change (create, exit, working<->idle).
+const DEFAULT_TERMINALS_POLL_MS = 1_000;
 
 function typedError(code, message) {
     const err = new Error(message);
@@ -240,9 +244,11 @@ function findProjectRecord(projects, projectId) {
  *   copyText?: Function | null,
  *   runCommand?: Function | null,
  *   computer?: { helper: object, keepFile?: string | null, tools?: object | null } | null,
+ *   terminals?: { list: () => Array<object>, context?: object } | (() => Array<object>) | null,
  *   now?: () => Date | number | string,
  *   maxJsonBytes?: number,
  *   notificationPollMs?: number,
+ *   terminalsPollMs?: number,
  *   approvalTimeoutMs?: number,
  *   log?: { info?: Function, warn?: Function },
  * }} options
@@ -263,11 +269,13 @@ export function createDeskRoutes({
     copyText = null,
     runCommand = null,
     computer = null,
+    terminals = null,
     now = () => new Date(),
     // Optional JSON file that keeps "always" trust mode across restarts.
     trustFile = null,
     maxJsonBytes = DEFAULT_MAX_JSON_BYTES,
     notificationPollMs = DEFAULT_NOTIFICATION_POLL_MS,
+    terminalsPollMs = DEFAULT_TERMINALS_POLL_MS,
     approvalTimeoutMs,
     log = console,
 } = {}) {
@@ -298,6 +306,75 @@ export function createDeskRoutes({
 
     /** @type {Set<import("node:http").ServerResponse>} */
     const streamClients = new Set();
+
+    // --- terminals (round 2) ------------------------------------------------
+    const terminalPollMs = Number.isFinite(terminalsPollMs) && terminalsPollMs > 0
+        ? Math.min(Math.floor(terminalsPollMs), 60_000)
+        : DEFAULT_TERMINALS_POLL_MS;
+    let terminalTimer = null;
+    let terminalSignature = null;
+    let terminalPolling = false;
+
+    async function currentTerminalItems() {
+        if (!terminals) return [];
+        const provider = typeof terminals === "function" ? terminals : terminals?.list;
+        let raw = [];
+        try {
+            raw = typeof provider === "function" ? provider() : [];
+        } catch {
+            raw = [];
+        }
+        const items = Array.isArray(raw) ? raw.map((item) => ({ ...item })) : [];
+        const context = terminals && typeof terminals === "object" ? terminals.context : null;
+        return decorateTerminals(items, context, clockMs());
+    }
+
+    function terminalSignatureOf(items) {
+        return items
+            .map((item) => `${item.id}:${item.state}:${item.alive}:${item.exitCode}`)
+            .join("|");
+    }
+
+    async function startTerminalPolling() {
+        if (terminalTimer || !terminals) return;
+        const baseline = terminalSignatureOf(await currentTerminalItems());
+        if (streamClients.size === 0) return;
+        terminalSignature = baseline;
+        terminalTimer = setInterval(() => {
+            void pollTerminals();
+        }, terminalPollMs);
+        terminalTimer.unref?.();
+    }
+
+    function stopTerminalPolling() {
+        if (terminalTimer) {
+            clearInterval(terminalTimer);
+            terminalTimer = null;
+        }
+        terminalSignature = null;
+        terminalPolling = false;
+    }
+
+    async function pollTerminals() {
+        if (terminalPolling) return;
+        if (streamClients.size === 0) {
+            stopTerminalPolling();
+            return;
+        }
+        terminalPolling = true;
+        try {
+            const items = await currentTerminalItems();
+            const signature = terminalSignatureOf(items);
+            if (terminalSignature !== null && signature !== terminalSignature) {
+                terminalSignature = signature;
+                publish("terminals", { terminals: items });
+            } else if (terminalSignature === null) {
+                terminalSignature = signature;
+            }
+        } finally {
+            terminalPolling = false;
+        }
+    }
 
     function clockMs() {
         const value = typeof now === "function" ? now() : now;
@@ -872,7 +949,7 @@ export function createDeskRoutes({
 
     // --- SSE ----------------------------------------------------------------
 
-    function snapshotPayload() {
+    async function snapshotPayload() {
         return {
             trust: trustState(),
             projects: publicProjects(),
@@ -880,12 +957,13 @@ export function createDeskRoutes({
             recentTurns: store.list({ limit: 20 }),
             approvals: approvals.pending(),
             notifications: currentDeskNotifications(),
+            terminals: await currentTerminalItems(),
             computer: computerService ? computerService.status() : { active: false },
             settings: settingsSnapshot(),
         };
     }
 
-    function handleStream(req, res) {
+    async function handleStream(req, res) {
         res.writeHead(200, {
             "Content-Type": "text/event-stream; charset=utf-8",
             "Cache-Control": "no-cache, no-store",
@@ -894,7 +972,7 @@ export function createDeskRoutes({
         });
         res.write(": idupi desk\n\n");
         streamClients.add(res);
-        res.write(formatSseEvent("snapshot", snapshotPayload()));
+        res.write(formatSseEvent("snapshot", await snapshotPayload()));
 
         // The first client seeds the notification baseline from its snapshot;
         // later clients get their own snapshot but never re-emit seen items.
@@ -902,6 +980,7 @@ export function createDeskRoutes({
             stopNotificationPolling();
             knownNotifications = new Map(currentDeskNotifications().map((item) => [item.id, item]));
             startNotificationPolling();
+            await startTerminalPolling();
         }
 
         const keepalive = setInterval(() => {
@@ -920,7 +999,10 @@ export function createDeskRoutes({
             closed = true;
             clearInterval(keepalive);
             streamClients.delete(res);
-            if (streamClients.size === 0) stopNotificationPolling();
+            if (streamClients.size === 0) {
+                stopNotificationPolling();
+                stopTerminalPolling();
+            }
         };
         req.on("close", cleanup);
         res.on("close", cleanup);
@@ -1248,7 +1330,7 @@ export function createDeskRoutes({
                 methodNotAllowed(res, "GET");
                 return true;
             }
-            sendJson(res, 200, snapshotPayload());
+            sendJson(res, 200, await snapshotPayload());
             return true;
         }
 
@@ -1257,7 +1339,7 @@ export function createDeskRoutes({
                 methodNotAllowed(res, "GET");
                 return true;
             }
-            handleStream(req, res);
+            await handleStream(req, res);
             return true;
         }
 
@@ -1542,6 +1624,7 @@ export function createDeskRoutes({
     handleDeskRoute.stop = () => {
         unsubscribeSettings();
         stopNotificationPolling();
+        stopTerminalPolling();
         computerService?.stopAll();
         approvals.cancelAll();
         for (const controller of controllers.values()) {

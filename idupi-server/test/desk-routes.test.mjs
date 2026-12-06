@@ -77,6 +77,8 @@ async function startHarness(t, {
     openExternal,
     copyText,
     notificationPollMs = 20,
+    terminals = null,
+    terminalsPollMs = 20,
     approvalTimeoutMs = 5000,
     trustFile = null,
 } = {}) {
@@ -137,6 +139,8 @@ async function startHarness(t, {
         copyText: typeof copyText === "function" ? copyText : async () => {},
         runCommand: commandRunner,
         notificationPollMs,
+        terminals,
+        terminalsPollMs,
         approvalTimeoutMs,
         trustFile,
         log: silentLog,
@@ -732,6 +736,38 @@ test("only NEW high-importance open notifications reach the stream", async (t) =
     inbox.items[1].state = "handled";
     const removed = await sse.waitFor("notification_removed");
     assert.equal(removed.id, "inb-000000000002");
+});
+
+test("the desk stream carries terminals and emits coalesced changes", async (t) => {
+    const items = [
+        { id: "pty-1", shell: "cmd.exe", alive: true, exitCode: null, lastActivityAt: null },
+    ];
+    const h = await startHarness(t, {
+        terminals: { list: () => items },
+        terminalsPollMs: 20,
+    });
+    const sse = createSseClient(h.base);
+    t.after(() => sse.close());
+
+    const snapshot = await sse.waitFor("snapshot");
+    assert.equal(snapshot.terminals.length, 1);
+    assert.equal(snapshot.terminals[0].id, "pty-1");
+    assert.equal(snapshot.terminals[0].state, "working");
+    assert.equal(snapshot.terminals[0].title, "cmd.exe");
+
+    // Let the first client finish seeding the baseline before mutating.
+    await sleep(60);
+    items.push({ id: "pty-2", shell: "cmd.exe", alive: true, exitCode: null, lastActivityAt: null });
+    const created = await sse.waitFor("terminals");
+    assert.deepEqual(created.terminals.map((item) => item.id), ["pty-1", "pty-2"]);
+
+    items[0].alive = false;
+    items[0].exitCode = 1;
+    const crashed = await sse.waitFor(
+        "terminals",
+        (data) => data.terminals.find((item) => item.id === "pty-1")?.state === "crashed",
+    );
+    assert.equal(crashed.terminals.find((item) => item.id === "pty-1").state, "crashed");
 });
 
 test("Responder and Abrir en el teléfono use the existing phone command queue", async (t) => {
