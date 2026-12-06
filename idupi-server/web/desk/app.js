@@ -1,5 +1,5 @@
 import { createIcon, installIcons } from "./icons.mjs";
-import { adjacentPanelTab, mergeTerminalLines, nextUnreadCount, normalizePanelTab, relativeTimeLabel, resumeSummary, scrollFollowState, sortNotifications, terminalState, visualState } from "./ui-state.mjs";
+import { mergeTerminalLines, nextUnreadCount, normalizePanelTab, relativeTimeLabel, resumeSummary, scrollFollowState, sortNotifications, terminalState, visualState } from "./ui-state.mjs";
 import { applyTheme, DEFAULT_APP_SETTINGS, mergeAppSettings, normalizeAppSettings, PRESET_COLORS } from "./theme.mjs";
 import { filterModels, modelEffort, modelsForProvider, providersWithActiveKeys, shouldRefetchCatalog } from "./agent-catalog.mjs";
 import { createWaterAnimation } from "./water.mjs";
@@ -42,8 +42,6 @@ import { createWaterAnimation } from "./water.mjs";
   var tokenInput = document.getElementById("token-input");
   var tokenError = document.getElementById("token-error");
   var appView = document.getElementById("app-view");
-  var drawerEl = document.getElementById("terminal-drawer");
-  var drawerToggle = document.getElementById("drawer-toggle");
   var drawerToggleLight = document.getElementById("drawer-toggle-light");
   var terminalsEl = document.getElementById("terminals");
   var terminalsEmpty = document.getElementById("terminals-empty");
@@ -114,7 +112,7 @@ import { createWaterAnimation } from "./water.mjs";
   var settingsRevision = document.getElementById("settings-revision");
   var settingsConnection = document.getElementById("settings-connection");
   var noticesBadge = document.getElementById("notices-badge");
-  var noticesTab = document.getElementById("tab-notices");
+  var noticesTab = document.getElementById("view-notices");
   var noticesCount = document.getElementById("notices-count");
   var noticesClear = document.getElementById("notifications-clear");
   var noticesClearConfirm = document.getElementById("notifications-clear-confirm");
@@ -134,8 +132,8 @@ import { createWaterAnimation } from "./water.mjs";
   var projectBrowserList = document.getElementById("project-browser-list");
   var projectBrowserUp = document.getElementById("project-browser-up");
   var fileInput = document.getElementById("file-input");
-  var tabButtons = Array.from(document.querySelectorAll('[role="tab"]'));
-  var panelEls = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+  var viewButtons = Array.from(document.querySelectorAll("[data-view]"));
+  var panelEls = Array.from(document.querySelectorAll("[data-panel]"));
   var TAB_KEY = "idupi.desk.tab";
   var activeTab = "chat";
   var connectionState = "unavailable";
@@ -178,7 +176,6 @@ import { createWaterAnimation } from "./water.mjs";
   var settingsEdit = 0;
   var waterAnimation = null;
   var terminals = [];
-  var drawerOpen = false;
   var followedTerminalId = null;
   var terminalLines = [];
   var chatScroll = { following: true, unread: 0, jumping: false };
@@ -223,7 +220,9 @@ import { createWaterAnimation } from "./water.mjs";
   function setConnection(state, text) {
     connectionState = state;
     connectionEl.dataset.state = state;
-    connectionEl.replaceChildren(el("span", "status-dot"), document.createTextNode(text));
+    connectionEl.replaceChildren(el("span", "status-dot"), el("span", "sr-only", text));
+    connectionEl.setAttribute("aria-label", "Conexión: " + text);
+    connectionEl.title = text;
     settingsConnection.dataset.state = state;
     settingsConnection.replaceChildren(el("span", "status-dot"), document.createTextNode(text));
     updatePresence();
@@ -342,7 +341,7 @@ import { createWaterAnimation } from "./water.mjs";
   window.addEventListener("resize", positionModelMenu);
   document.getElementById("panel-settings").addEventListener("scroll", positionModelMenu, { passive: true });
 
-  // --- accessible tabs and water state ------------------------------------
+  // --- accessible in-panel views and ambient state ------------------------
 
   function storeTab() {
     try { window.localStorage.setItem(TAB_KEY, activeTab); } catch { /* optional */ }
@@ -350,19 +349,18 @@ import { createWaterAnimation } from "./water.mjs";
 
   function selectTab(value, focus) {
     activeTab = normalizePanelTab(value);
-    tabButtons.forEach(function (button) {
-      var active = button.dataset.tab === activeTab;
-      button.setAttribute("aria-selected", String(active));
-      button.tabIndex = active ? 0 : -1;
+    viewButtons.forEach(function (button) {
+      var active = button.dataset.view === activeTab;
+      button.setAttribute("aria-pressed", String(active));
       if (active && focus) button.focus();
     });
     panelEls.forEach(function (panel) {
-      panel.hidden = panel.id !== "panel-" + activeTab;
+      panel.hidden = panel.dataset.panel !== activeTab;
     });
     composer.hidden = activeTab !== "chat";
     updateApprovalVisibility();
     dropzone.hidden = true;
-    appView.dataset.currentTab = activeTab;
+    appView.dataset.currentView = activeTab;
     if (activeTab === "chat") {
       restoreScrollPosition(followedTerminalId ? terminalOutput : messagesEl, followedTerminalId ? terminalScroll : chatScroll, 0, true);
     }
@@ -408,21 +406,46 @@ import { createWaterAnimation } from "./water.mjs";
     inputEl.focus();
   }
 
-  tabButtons.forEach(function (button) {
-    button.addEventListener("click", function () { selectTab(button.dataset.tab); });
+  viewButtons.forEach(function (button, index) {
+    button.addEventListener("click", function () { selectTab(button.dataset.view); });
     button.addEventListener("keydown", function (event) {
-      var destination = null;
-      if (event.key === "ArrowRight") destination = adjacentPanelTab(activeTab, 1);
-      if (event.key === "ArrowLeft") destination = adjacentPanelTab(activeTab, -1);
-      if (event.key === "Home") destination = "chat";
-      if (event.key === "End") destination = "settings";
-      if (destination) { event.preventDefault(); selectTab(destination, true); return; }
-      if (event.key === "ArrowDown") {
+      var destination = -1;
+      if (event.key === "ArrowRight") destination = (index + 1) % viewButtons.length;
+      if (event.key === "ArrowLeft") destination = (index - 1 + viewButtons.length) % viewButtons.length;
+      if (event.key === "Home") destination = 0;
+      if (event.key === "End") destination = viewButtons.length - 1;
+      if (destination >= 0) {
+        event.preventDefault();
+        selectTab(viewButtons[destination].dataset.view, true);
+        return;
+      }
+      if (event.key === "ArrowDown" && activeTab === button.dataset.view) {
         event.preventDefault();
         document.getElementById("panel-" + activeTab).focus();
       }
     });
   });
+
+  document.querySelectorAll("[data-back-chat]").forEach(function (button) {
+    button.addEventListener("click", function () {
+      selectTab("chat");
+      inputEl.focus();
+    });
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape") return;
+    if (modelMenuOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      setModelMenuOpen(false, "toggle");
+      return;
+    }
+    if (activeTab === "chat") return;
+    event.preventDefault();
+    selectTab("chat");
+    inputEl.focus();
+  }, true);
 
   document.querySelectorAll("[data-prompt]").forEach(function (button) {
     button.addEventListener("click", function () {
@@ -495,7 +518,6 @@ import { createWaterAnimation } from "./water.mjs";
     stopTerminalFollow();
     terminals = [];
     renderTerminals();
-    setDrawerOpen(false, false);
     stopStream();
     approvals.clear();
     notifications.clear();
@@ -1751,17 +1773,7 @@ import { createWaterAnimation } from "./water.mjs";
     }
   }
 
-  // --- terminal drawer + follow-in-chat -----------------------------------
-
-  function setDrawerOpen(open, notifyShell) {
-    drawerOpen = open === true;
-    document.documentElement.dataset.drawer = drawerOpen ? "open" : "closed";
-    drawerEl.hidden = !drawerOpen;
-    drawerToggle.hidden = WEBVIEW || drawerOpen;
-    if (notifyShell && WEBVIEW && !drawerOpen) {
-      window.chrome.webview.postMessage({ type: "drawer", open: false });
-    }
-  }
+  // --- terminals view + follow-in-chat ------------------------------------
 
   function followedTerminal() {
     return terminals.find(function (entry) { return entry && entry.id === followedTerminalId; }) || null;
@@ -2013,14 +2025,11 @@ import { createWaterAnimation } from "./water.mjs";
   }
 
   document.getElementById("terminal-return").addEventListener("click", stopTerminalFollow);
-  drawerToggle.addEventListener("click", function () { setDrawerOpen(true, false); });
-  document.getElementById("drawer-close").addEventListener("click", function () { setDrawerOpen(false, true); });
   window.addEventListener("message", function (event) {
     var data = event.data;
-    if (!data || data.type !== "drawer") return;
-    setDrawerOpen(data.open === true, false);
+    if (!data || data.type !== "drawer" || data.open !== true) return;
+    selectTab("terminals");
   });
-  setDrawerOpen(false, false);
 
   // --- rendering: attachments --------------------------------------------
 
