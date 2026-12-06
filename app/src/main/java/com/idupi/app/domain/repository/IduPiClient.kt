@@ -124,6 +124,9 @@ interface IduPiClient {
     suspend fun putAppSettings(partial: AppSettingsPartial, baseRevision: Int? = null): AppSettings
     fun appSettingsFlow(): Flow<AppSettings>
 
+    /** Full provider/model catalog, scoped by the server to its active CLI keys. */
+    suspend fun getAgentCatalog(): AppAgentCatalogResponse
+
     /**
      * POST [requestId]'s answer back to the server. The body is the structured
      * JSON `{ value, token, sessionId }` -- NOT a stringified boolean, which is

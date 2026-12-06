@@ -1,5 +1,6 @@
 package com.idupi.app.data.remote
 
+import com.idupi.app.domain.model.AppAgentBindingPartial
 import com.idupi.app.domain.model.AppAgentPartial
 import com.idupi.app.domain.model.AppSettingsPartial
 import com.idupi.app.domain.model.AppThemeColors
@@ -31,6 +32,7 @@ class AppSettingsWireTest {
     private val fullFrame = """
         {
           "revision": 7,
+          "catalogRevision": 4,
           "theme": {
             "mode": "LIGHT",
             "preset": "EMERALD",
@@ -46,18 +48,31 @@ class AppSettingsWireTest {
             "provider": "anthropic",
             "model": "claude-sonnet-5-5",
             "effort": "medium",
-            "terminalAgentId": "claude"
+            "terminalAgentId": "claude",
+            "bindings": {
+              "claude": { "provider": "anthropic", "model": "claude-sonnet-5-5", "effort": "medium" },
+              "opencode": { "provider": "openai", "model": "openai/gpt-5.4", "effort": "high" }
+            }
           },
           "options": {
             "agents": [
               { "id": "claude", "label": "Claude Code", "turnSupported": true },
-              { "id": "opencode", "label": "OpenCode", "turnSupported": false }
+              { "id": "opencode", "label": "OpenCode", "turnSupported": false, "turnSupportedBySurface": { "phone": false, "desk": true } }
             ],
             "terminalAgents": [
               { "id": "claude", "label": "Claude Code", "available": true }
             ],
             "providers": { "claude": ["anthropic"] },
             "models": { "claude": ["claude-opus-5-5", "claude-sonnet-5-5"] },
+            "agentCatalogs": {
+              "opencode": {
+                "id": "opencode",
+                "label": "OpenCode",
+                "status": "ok",
+                "providers": [{ "id": "openai", "label": "OpenAI", "keyActive": true }],
+                "models": [{ "id": "openai/gpt-5.4", "provider": "openai", "label": "GPT-5.4", "efforts": ["high"] }]
+              }
+            },
             "efforts": ["low", "medium", "high", "max"],
             "modes": ["DARK", "LIGHT", "CUSTOM"],
             "presets": ["INDIGO", "COBALT", "EMERALD", "AMBER", "CORAL"]
@@ -91,6 +106,31 @@ class AppSettingsWireTest {
         assertFalse(parsed.options.agents.first { it.id == "opencode" }.turnSupported)
         assertEquals("claude-sonnet-5-5 · medium · Claude Code", parsed.compactAgentLabel())
         assertEquals("claude", parsed.terminalAgentIdOrNull())
+        assertEquals(4, parsed.catalogRevision)
+        assertEquals("high", parsed.agent.bindings["opencode"]?.effort)
+        assertEquals(false, parsed.options.agents.first { it.id == "opencode" }.turnSupportedBySurface?.phone)
+        assertEquals("openai/gpt-5.4", parsed.options.agentCatalogs["opencode"]?.models?.single()?.id)
+    }
+
+    @Test
+    fun `a binding patch serializes the selected agent and runner mirror fields`() {
+        val body = appSettingsPatchJson(
+            AppSettingsPartial(
+                agent = AppAgentPartial(
+                    provider = "anthropic",
+                    model = "claude-sonnet-5-5",
+                    effort = "high",
+                    bindings = mapOf("claude" to AppAgentBindingPartial(effort = "high")),
+                ),
+            ),
+        )
+
+        assertEquals(
+            Json.parseToJsonElement(
+                """{"agent":{"provider":"anthropic","model":"claude-sonnet-5-5","effort":"high","bindings":{"claude":{"effort":"high"}}}}""",
+            ),
+            body,
+        )
     }
 
     @Test

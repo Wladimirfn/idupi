@@ -3,6 +3,7 @@ package com.idupi.app
 import com.idupi.app.domain.model.ChatEvent
 import com.idupi.app.domain.model.AppSettings
 import com.idupi.app.domain.model.AppSettingsPartial
+import com.idupi.app.domain.model.AppAgentCatalogResponse
 import com.idupi.app.domain.model.FileNode
 import com.idupi.app.domain.model.mergedWith
 import com.idupi.app.domain.model.InboxConfig
@@ -1317,6 +1318,17 @@ class FakeIduPiClient : IduPiClient {
     }
 
     override fun appSettingsFlow(): Flow<AppSettings> = appSettingsEvents.asSharedFlow()
+
+    var agentCatalogToReturn = AppAgentCatalogResponse()
+    val agentCatalogGetFailures: ArrayDeque<Exception> = ArrayDeque()
+    var agentCatalogCalls: Int = 0
+
+    override suspend fun getAgentCatalog(): AppAgentCatalogResponse {
+        agentCatalogCalls++
+        maybeFail()
+        if (agentCatalogGetFailures.isNotEmpty()) throw agentCatalogGetFailures.removeFirst()
+        return agentCatalogToReturn
+    }
 }
 
 /** A single recorded [getSessions] request, for asserting engine/cursor/limit history. */
