@@ -36,8 +36,11 @@ function Start-DeskShell {
         Write-Output "IDUPI Desk no está compilado. Compílalo una vez: cd idupi-server\desk-shell; go build -ldflags -H=windowsgui -o idupi-desk.exe ."
         return
     }
+    # No -WindowStyle Hidden: the exe is built with -H=windowsgui, so it has no
+    # console to hide, and a hidden STARTUPINFO is applied by Windows to the
+    # shell's first shown window, which left the WebView2 panel painting black.
     Start-Process -FilePath $deskExe -ArgumentList "-port", "$Port" `
-        -WorkingDirectory (Split-Path -Parent $deskExe) -WindowStyle Hidden | Out-Null
+        -WorkingDirectory (Split-Path -Parent $deskExe) | Out-Null
     Write-Output "IDUPI Desk iniciado (burbuja flotante)."
 }
 
