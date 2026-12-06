@@ -42,6 +42,9 @@ type app struct {
 
 	panel *panel
 	tray  trayIcon
+	// cell is the transient cell-division overlay; nil when it could not be
+	// created, in which case open/close keep the instant path.
+	cell *cellDivision
 
 	uiMu        sync.Mutex
 	unread      int
@@ -575,6 +578,11 @@ func (a *app) togglePanel() {
 	if a.panel == nil {
 		return
 	}
+	// A transition is already moving the panel; a second toggle within its
+	// ~380 ms would race the reveal/hide half-way through.
+	if a.cellBusy() {
+		return
+	}
 	if !a.panel.active() {
 		// Not ready yet (or failed): showPanel waits for readiness and reports
 		// a real failure with the install hint.
@@ -610,11 +618,19 @@ func (a *app) showPanel() {
 		}()
 		return
 	}
+	if a.cellBusy() {
+		return
+	}
 	wasVisible := a.panel.visibleNow()
 	// Expanding undocks first, like the phone: the panel anchors to a fully
 	// visible circle, never to a half-hidden one.
 	a.undockNow()
 	a.markBubbleActivity()
+	if !wasVisible && a.startCellOpen() {
+		a.setUnread(0)
+		a.updateTrayTip()
+		return
+	}
 	a.panel.show()
 	if !wasVisible {
 		if sprite := a.sprite.Load(); sprite != nil {
@@ -630,7 +646,17 @@ func (a *app) hidePanel() {
 	if a.panel == nil {
 		return
 	}
+	if a.cellBusy() {
+		return
+	}
 	wasVisible := a.panel.visibleNow()
+	if wasVisible && a.startCellClose() {
+		// A fresh idle window starts at close: the circle does not dive back
+		// the instant the panel disappears.
+		a.markBubbleActivity()
+		a.updateTrayTip()
+		return
+	}
 	a.panel.hide()
 	// A fresh idle window starts at close: the circle does not dive back the
 	// instant the panel disappears.
@@ -642,6 +668,87 @@ func (a *app) hidePanel() {
 		}
 	}
 	a.updateTrayTip()
+}
+
+// startCellOpen freezes the split geometry and launches the overlay. It
+// returns false whenever the instant path must be used: overlay unavailable,
+// Windows animations off, or a rect that cannot be trusted.
+func (a *app) startCellOpen() bool {
+	if a.cell == nil || a.panel == nil {
+		return false
+	}
+	hwnd := a.panel.handle()
+	if hwnd == 0 || a.bubbleHWND.Load() == 0 {
+		return false
+	}
+	target, ok := a.panelAnchorRect(hwnd)
+	bubble := windowRectOf(a.bubbleHWND.Load())
+	if !ok || !bubble.valid() || !target.valid() {
+		return false
+	}
+	dpi := getDpiForWindow(hwnd)
+	spec := cellSpec{Direction: cellSplit, Bubble: bubble, Panel: target, DPI: dpi}
+	hooks := cellHooks{
+		Drain: func() {
+			if a.cell != nil {
+				// Hold the drained target until the panel's window is up: the
+				// panel is not "visible" yet during the pinch-to-reveal gap.
+				a.cell.sealed.Store(true)
+			}
+			if sprite := a.sprite.Load(); sprite != nil {
+				// The bubble pours its water into the detached blob.
+				sprite.panelOpened()
+			}
+		},
+		Reveal: func() {
+			// The panel lands exactly on the rect the blob inflated into.
+			a.panel.showAnchored(target)
+			if a.cell != nil {
+				// The window itself now holds the drained level.
+				a.cell.sealed.Store(false)
+			}
+			a.updateTrayTip()
+		},
+	}
+	return a.cell.start(spec, cellBoundsFor(bubble, target, dpi), a.cellAccent(), hooks)
+}
+
+// startCellClose freezes the merge geometry and launches the overlay. The
+// runner hides the panel behind the first blob frame itself.
+func (a *app) startCellClose() bool {
+	if a.cell == nil || a.panel == nil {
+		return false
+	}
+	hwnd := a.panel.handle()
+	if hwnd == 0 || a.bubbleHWND.Load() == 0 {
+		return false
+	}
+	panelRect := windowRectOf(hwnd)
+	bubble := windowRectOf(a.bubbleHWND.Load())
+	if !panelRect.valid() || !bubble.valid() {
+		return false
+	}
+	dpi := getDpiForWindow(hwnd)
+	spec := cellSpec{Direction: cellMerge, Bubble: bubble, Panel: panelRect, DPI: dpi}
+	hooks := cellHooks{
+		HideSource: func() {
+			// The blob covers the exact panel rect before the window drops.
+			a.panel.hide()
+			a.updateTrayTip()
+		},
+		Absorb: func() {
+			if a.cell != nil {
+				// The merge landed: the bubble may rise now, while the blob
+				// is still fading over it.
+				a.cell.sealed.Store(false)
+			}
+			if sprite := a.sprite.Load(); sprite != nil {
+				// The window flows back into the orb with a soft ripple.
+				sprite.panelClosed()
+			}
+		},
+	}
+	return a.cell.start(spec, cellBoundsFor(bubble, panelRect, dpi), a.cellAccent(), hooks)
 }
 
 // anchorPanelIfVisible keeps the open panel glued to the bubble while the owner

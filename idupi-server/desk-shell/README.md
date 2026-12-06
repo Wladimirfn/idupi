@@ -8,8 +8,9 @@ the bubble only hosts the page, uploads dropped files and counts notifications.
 
 The bubble is the phone bubble's desktop twin: half its former size, the IDUPI
 mark embedded inside the glass, snap-to-edge on release, an idle dock that
-leaves half the circle peeking, and a panel that opens from the bubble and
-follows it.
+leaves half the circle peeking, a panel that opens from the bubble and follows
+it, and a liquid cell-division transition that splits the bubble's water into
+the panel and merges it back.
 
 ## Build and launch
 
@@ -166,6 +167,13 @@ page that reads the fragment keeps working unchanged.
   while the window is hidden. `go test -bench BenchmarkRenderFrame` reports the
   per-frame cost; on a Ryzen 5 5600X it is ~68 µs at the 75 px (125% DPI)
   bubble, which is ~0.2 % of a core at 30 fps and ~0.07 % at the idle cadence.
+  The cell-division runner is separate: it rasterises only the shape bounding
+  box on its own goroutine, downscales panel-sized frames to half resolution
+  and bilinearly upscales them, and the window thread only copies the newest
+  frame into a cached DIB and calls `UpdateLayeredWindow`.
+  `go test -bench BenchmarkRenderCellTexture` reports ~6.3 ms per 125 % frame
+  (615×940, half-res render) and ~3.3 ms at 100 % (492×752, full-res) on the
+  same CPU; with a 16 ms cadence that is above 50 fps with headroom.
 - **Panel** — a frameless WebView2 window drawn like a glass panel:
   `WS_POPUP | WS_THICKFRAME` (plus any visibility bit already set) drops the
   caption, system menu and dialog frame while keeping resize, and the style is
@@ -198,6 +206,28 @@ page that reads the fragment keeps working unchanged.
     area with a 12 dp margin. It is placed every time the panel is shown and
     re-anchored while the bubble is dragged; the persisted panel position never
     overrides this (opening the panel also undocks a docked circle first).
+  - **Cell-division transition** — the panel is split out of the bubble's water
+    instead of appearing instantly. On open the water bulges toward the
+    anchored rect; a metaball neck (the smooth union of the bubble's water disc
+    and a growing rounded-rect SDF) forms and thins, pinches off with a small
+    elastic wobble, and the detached droplet flies to the panel centre, blooms
+    into the panel's exact rounded rect (8 dp corners) and fades while the
+    panel window appears underneath it. The bubble drains at the pinch
+    (`drainForOpen`) and wobbles from the recoil. Close reverses it: the panel
+    hides instantly behind a blob in its exact rect, the blob shrinks and
+    rounds back, a neck reconnects and the water merges while the bubble level
+    rises with a ripple (`absorb`). The water uses the bubble's current state
+    colour (indigo `#6366F1` when calm, the working/needs-you/controlling inks
+    otherwise) with a bright glass rim and a soft inner gradient. It runs for
+    ~380 ms open and ~320 ms close at 16 ms per frame in a transient topmost,
+    layered, click-through window
+    (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) sized to the
+    union of both rects plus a margin, uploaded with `UpdateLayeredWindow`
+    (non-NULL `pptSrc`) as premultiplied BGRA. The overlay never takes focus or
+    input; the panel is placed on the frozen rect its blob landed on and
+    accepts input the moment it is revealed. Windows' "show animations in
+    windows" preference off — or any overlay failure — skips the animation and
+    keeps the instant show/hide.
   - **Custom title bar** — the page's close/minimise buttons post
     `{"type":"hide"}` and its `-webkit-app-region: drag` header posts
     `{"type":"drag"}`; the injected init script forwards both to Go. `hide`
@@ -243,6 +273,8 @@ replies, file names, or notification content. Balloons report counts only.
 | `dock.go` | pure snap / dock / undock / idle / anchored-panel model ported from `BubbleOverlayModel.kt` |
 | `dock_windows.go` | idle timer, 250 ms dock slide, badge-side flag, snap on release |
 | `animation.go` | frame driver: physics step, off-thread raster, one redraw at a time |
+| `celldivision.go` | pure split/merge timeline, metaball SDF, eased blob path, raster and glass material (no Win32) |
+| `celldivision_windows.go` | transient click-through layered overlay, off-thread frame runner, ULW surface, reduced-motion gate |
 | `liquid.go` | pure liquid physics ported from the phone (`step`, `splash`, `drain`, `absorb`) |
 | `logo.go` | embedded IDUPI mark: decode once, box-filtered coverage mask |
 | `signals.go` | turn/approval/trust signal parsing and the two read endpoints |
@@ -284,14 +316,24 @@ glass panel decisions: the `hide`/`drag` message parser, the per-build DWM
 attribute plan (dark mode first, corners, Mica/acrylic backdrop,
 caption/border colors), the uxtheme non-client suppression flags, the WebView
 background colors and the frameless window style (with and without visibility
-bits). Set `IDUPI_SPRITE_PREVIEW=<dir>` when running `go test` to dump three PNG
-frames per state at 60 and 90 px, the icon and a dock sheet that shows the
-peeking circle at each edge (`idupi-server/desk-shell/.previews/` is the local,
-git-ignored folder used for the visual review).
+bits). The cell division has its own coverage: the open/close timelines, the
+easing and damped wobble, the metaball neck (a real waist before the pinch, a
+real gap after it), the expansion landing exactly on the panel rect, the union
+bounds on negative-origin monitors, the texture budget, the state-colour
+mapping, and the rasteriser (opaque accent water, rim, premultiplied output,
+an empty final overlay frame). Set `IDUPI_SPRITE_PREVIEW=<dir>` when running
+`go test` to dump three PNG frames per state at 60 and 90 px, the icon and a
+dock sheet that shows the peeking circle at each edge; set
+`IDUPI_CELL_PREVIEW=<dir>` to dump a 12-frame opening + 12-frame closing strip
+(`cell-division-sheet.png`) with the panel rect outlined.
+`idupi-server/desk-shell/.previews/` is the local, git-ignored folder used for
+the visual review.
 
 The benchmark `BenchmarkRenderFrame` is the CPU budget check: it rasterises one
 150 px frame with the water in motion. At 30 fps, `ns/op / 33333333` is the
-fraction of one core the animation uses.
+fraction of one core the animation uses. `BenchmarkRenderCellTexture` covers
+the transition at 100 % and 125 % DPI, including the downscale-then-upscale
+path; at 125 % it must stay under 8 ms per frame to keep 50 fps.
 
 ## Not done here
 

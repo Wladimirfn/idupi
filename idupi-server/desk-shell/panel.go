@@ -371,6 +371,35 @@ func (p *panel) show() {
 	procSetForegroundWindow.Call(hwnd)
 }
 
+// showAnchored reveals the panel at a rect the caller already computed, so the
+// cell-division blob and the window land on exactly the same rounded rect
+// instead of the panel being re-anchored a second time.
+func (p *panel) showAnchored(r rect) {
+	if !r.valid() {
+		p.show()
+		return
+	}
+	status := p.app.getStatus()
+	p.syncContent(status, false)
+	p.mu.Lock()
+	hwnd := p.hwnd
+	p.visible = true
+	p.mu.Unlock()
+	if hwnd == 0 {
+		return
+	}
+	setWindowPos(hwnd, 0, r, swpNoZOrder|swpNoActivate)
+	showWindow(hwnd, swShowNormal)
+	procSetForegroundWindow.Call(hwnd)
+}
+
+// handle returns the panel's window handle (0 while WebView2 is not ready).
+func (p *panel) handle() uintptr {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.hwnd
+}
+
 func (p *panel) hide() {
 	p.mu.Lock()
 	hwnd := p.hwnd

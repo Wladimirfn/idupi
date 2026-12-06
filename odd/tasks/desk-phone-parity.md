@@ -49,9 +49,10 @@ settings sync (app/, Kotlin) where shared settings require it.
 - [ ] P4b Panel must sit beside the bubble without overlapping it (today the
       anchored rect encloses the bubble and the bubble covers − / ✕).
 - [ ] P3c Desk shell recolors the bubble from the shared theme (GET + `settings`).
-- [ ] P5 Cell-division transition: liquid metaball animation in a transient
+- [x] P5 Cell-division transition: liquid metaball animation in a transient
       layered window from the bubble to the panel rect on open, and reverse
-      merge on close; panel fades in/out in sync.
+      merge on close; panel fades in/out in sync. Merged (e8928bd, 6ccd806);
+      frame strip reviewed; 5.6–6.3 ms/frame at 125 % DPI.
 - [ ] P6 Owner bug pass (2.42/2.43 list) and release.
 
 ## Acceptance criteria

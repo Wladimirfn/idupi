@@ -157,10 +157,11 @@ const (
 	wsOverlappedWndow = 0x00CF0000
 	wsVisible         = 0x10000000
 
-	wsExTopmost    = 0x00000008
-	wsExToolWindow = 0x00000080
-	wsExLayered    = 0x00080000
-	wsExNoActivate = 0x08000000
+	wsExTopmost     = 0x00000008
+	wsExTransparent = 0x00000020
+	wsExToolWindow  = 0x00000080
+	wsExLayered     = 0x00080000
+	wsExNoActivate  = 0x08000000
 
 	swHide       = 0
 	swShow       = 5
