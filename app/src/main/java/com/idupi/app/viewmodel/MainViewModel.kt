@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idupi.app.data.IduPiClientProvider
+import com.idupi.app.data.settings.AgentCatalogReadState
 import com.idupi.app.data.settings.AppSettingsProvider
 import com.idupi.app.data.settings.AppSettingsSync
 import com.idupi.app.data.settings.SettingsProvider
@@ -16,6 +17,12 @@ import com.idupi.app.domain.model.ThemeColors
 import com.idupi.app.domain.model.ThemeMode
 import com.idupi.app.domain.model.ThemePreset
 import com.idupi.app.domain.model.ThemeSettings
+import com.idupi.app.domain.model.agentBindingPatch
+import com.idupi.app.domain.model.agentCatalogFor
+import com.idupi.app.domain.model.bindingFor
+import com.idupi.app.domain.model.effortForModelChange
+import com.idupi.app.domain.model.modelsForProvider
+import com.idupi.app.domain.model.providersWithActiveKeys
 import com.idupi.app.domain.model.toAppThemeColors
 import com.idupi.app.domain.repository.IduPiClientSource
 import kotlinx.coroutines.CancellationException
@@ -69,6 +76,17 @@ class MainViewModel(
     val appSettingsError: StateFlow<String?> =
         sync?.error ?: MutableStateFlow(null).asStateFlow()
 
+    val agentCatalogReadState: StateFlow<AgentCatalogReadState> =
+        sync?.catalogReadState ?: MutableStateFlow(AgentCatalogReadState(loading = false)).asStateFlow()
+
+    fun retryAgentCatalog() {
+        sync?.retryAgentCatalog()
+    }
+
+    private fun usesAgentBindings(settings: AppSettings): Boolean =
+        sync?.catalogReadState?.value?.unsupported == false &&
+            settings.options.agentCatalogs.containsKey(settings.agent.terminalAgentId)
+
     fun clearError() {
         _errorMessage.value = null
     }
@@ -110,15 +128,67 @@ class MainViewModel(
     }
 
     fun setAgentProvider(provider: String) {
-        updateAgent(AppAgentPartial(provider = provider))
+        val current = appSettings.value
+        if (!usesAgentBindings(current)) {
+            updateAgent(AppAgentPartial(provider = provider))
+            return
+        }
+        val agentId = current.agent.terminalAgentId
+        val catalog = current.agentCatalogFor(agentId)
+        if (providersWithActiveKeys(catalog).none { it.id == provider }) return
+        val binding = current.agent.bindingFor(agentId)
+        val model = modelsForProvider(catalog, provider).let { models ->
+            models.firstOrNull { it.id == binding.model } ?: models.firstOrNull()
+        }
+        updateAgent(
+            agentBindingPatch(
+                agent = current.agent,
+                agentId = agentId,
+                provider = provider,
+                model = model?.id,
+                effort = model?.let { effortForModelChange(it) }?.takeIf { it.isNotEmpty() },
+            ),
+        )
     }
 
     fun setAgentModel(model: String) {
-        updateAgent(AppAgentPartial(model = model))
+        val current = appSettings.value
+        if (!usesAgentBindings(current)) {
+            updateAgent(AppAgentPartial(model = model))
+            return
+        }
+        val agentId = current.agent.terminalAgentId
+        val catalog = current.agentCatalogFor(agentId)
+        val binding = current.agent.bindingFor(agentId)
+        val activeProviders = providersWithActiveKeys(catalog).map { it.id }
+        val providerId = binding.provider.takeIf { it in activeProviders }
+            ?: activeProviders.firstOrNull()
+            ?: return
+        val selected = modelsForProvider(catalog, providerId).firstOrNull { it.id == model } ?: return
+        updateAgent(
+            agentBindingPatch(
+                agent = current.agent,
+                agentId = agentId,
+                provider = selected.provider,
+                model = selected.id,
+                effort = effortForModelChange(selected).takeIf { it.isNotEmpty() },
+            ),
+        )
     }
 
     fun setAgentEffort(effort: String) {
-        updateAgent(AppAgentPartial(effort = effort))
+        val current = appSettings.value
+        if (!usesAgentBindings(current)) {
+            updateAgent(AppAgentPartial(effort = effort))
+            return
+        }
+        updateAgent(
+            agentBindingPatch(
+                agent = current.agent,
+                agentId = current.agent.terminalAgentId,
+                effort = effort,
+            ),
+        )
     }
 
     fun setTerminalAgent(terminalAgentId: String) {

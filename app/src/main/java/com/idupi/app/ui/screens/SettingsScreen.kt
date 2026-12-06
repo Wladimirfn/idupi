@@ -116,6 +116,7 @@ fun SettingsScreen(
     val appSettings by mainViewModel.appSettings.collectAsState()
     val appSettingsOffline by mainViewModel.appSettingsOffline.collectAsState()
     val appSettingsError by mainViewModel.appSettingsError.collectAsState()
+    val agentCatalogReadState by mainViewModel.agentCatalogReadState.collectAsState()
     val xiaomiState by xiaomiViewModel.state.collectAsState()
 
     val context = LocalContext.current
@@ -174,10 +175,12 @@ fun SettingsScreen(
                 settings = appSettings,
                 offline = appSettingsOffline,
                 error = appSettingsError,
+                catalogReadState = agentCatalogReadState,
                 onProviderSelect = mainViewModel::setAgentProvider,
                 onModelSelect = mainViewModel::setAgentModel,
                 onEffortSelect = mainViewModel::setAgentEffort,
                 onTerminalSelect = mainViewModel::setTerminalAgent,
+                onCatalogRetry = mainViewModel::retryAgentCatalog,
             )
         }
         SettingsRoute.Alerts -> SettingsSubScreen(
