@@ -60,6 +60,13 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       allow idupi-desk (run = any command, trust mode no prompts) + idupi-phone
       + read in ANY folder for the desk; only direct raw shell is routed via
       idupi-desk run. Money stays notification-gated.
+      T1 merged bc50479 (feat 2ceb0fb; 1603 pass 0 fail). Live smoke on the PC:
+      claude 1 provider/4 models, opencode 14 providers/634 models (151 with
+      efforts), pi 13 providers/560 models, codex 1 model. Fixed before merge:
+      pi auth ran before its model list (authNeedsModels), codex login state is
+      on stderr, prewarm deferred past module-scope constants.
+      Dispatched T2 work-1 lr0v (opencode-runner), T3 design-2 tf1k
+      (desk-model-picker). T4 phone UI after T3.
 - [ ] R10 Auto-retract (owner 2026-12-06): when the agent starts using the
       screen (computer session active) the panel merges back into the bubble
       (cell close) and reopens when the session/turn ends, only if it was open;
