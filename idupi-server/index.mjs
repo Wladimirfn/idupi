@@ -74,6 +74,7 @@ import {
 // lib/project-routes.mjs, the brief in lib/project-memory.mjs and the idle
 // notification in lib/project-idle.mjs.
 import { createProjectRoutes } from "./lib/project-routes.mjs";
+import { createProjectCreateRoute } from "./lib/project-create-routes.mjs";
 import { resumeBrief, saveHandoffObservation } from "./lib/project-memory.mjs";
 import { createIdleNotifier, createIdleNotifierRegistry } from "./lib/project-idle.mjs";
 // PC -> phone APK deliveries (T1): register() snapshots each APK into
@@ -1529,6 +1530,14 @@ const handleProjectRoute = createProjectRoutes({
     },
 });
 
+// Round 2: create a project folder under the projects root and register it.
+// The root is IDUPI_PROJECTS_ROOT when set, else %USERPROFILE%\Projects.
+const handleProjectCreateRoute = createProjectCreateRoute({
+    projects: () => registeredProjects,
+    saveProjects,
+    log: console,
+});
+
 // Phone agent: the phone reports status and collects queued commands here; the
 // PC CLI asks for status and enqueues actions. Same data dir as the inbox.
 // Risky commands park as awaiting_approval against the persisted approval
@@ -1689,6 +1698,10 @@ const handleDeskRoute = createDeskRoutes({
     turnGrants: phoneTurnGrants,
     projects: () => registeredProjects,
     attachments: deskAttachments,
+    terminals: {
+        list: () => ptyManager.list(),
+        context: ptyContext,
+    },
     inbox: {
         list: (options) => inboxStore.list(options),
         get: (id) => inboxStore.get(id),
@@ -3846,6 +3859,7 @@ const handleRequest = async (req, res) => {
     // Project doors (G5e): resume and handoff for a registered project
     // (lib/project-routes.mjs). Mounted before the legacy /projects/:id routes
     // so /resume and /handoff never fall through to them.
+    if (await handleProjectCreateRoute(req, res, pathname)) return;
     if (await handleProjectRoute(req, res, pathname)) return;
     // Phone bubble turns: POST a request, long-poll its answer
     // (lib/phone-agent-routes.mjs). Mounted before the phone agent so
