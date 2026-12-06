@@ -15,8 +15,8 @@ func TestParsePanelMessage(t *testing.T) {
 		{"hide", `{"type":"hide"}`, panelMessageHide},
 		{"drag", `{"type":"drag"}`, panelMessageDrag},
 		{"maximize", `{"type":"maximize"}`, panelMessageMaximize},
-		{"drawer open", `{"type":"drawer","open":true}`, panelMessageDrawerOpen},
-		{"drawer closed", `{"type":"drawer","open":false}`, panelMessageDrawerClosed},
+		{"drawer open is ignored", `{"type":"drawer","open":true}`, panelMessageNone},
+		{"drawer closed is ignored", `{"type":"drawer","open":false}`, panelMessageNone},
 		{"whitespace around json", "  { \"type\" : \"hide\" }\n", panelMessageHide},
 		{"drawer missing open", `{"type":"drawer"}`, panelMessageNone},
 		{"drawer non-boolean open", `{"type":"drawer","open":"false"}`, panelMessageNone},
@@ -51,7 +51,7 @@ func TestParsePanelMessageDetailsReady(t *testing.T) {
 		{"ready without boot", `{"type":"ready"}`, panelMessageReady, ""},
 		{"ready boot trimmed", " {\"type\":\"ready\",\"boot\":\" x \"} ", panelMessageReady, "x"},
 		{"ready oversized boot", `{"type":"ready","boot":"` + strings.Repeat("x", panelBootMaxLen+1) + `"}`, panelMessageReady, ""},
-		{"drawer keeps no boot", `{"type":"drawer","open":true}`, panelMessageDrawerOpen, ""},
+		{"drawer keeps no boot", `{"type":"drawer","open":true}`, panelMessageNone, ""},
 		{"ready is case sensitive", `{"type":"Ready","boot":"x"}`, panelMessageNone, ""},
 		{"unknown stays ignored", `{"type":"boot","boot":"x"}`, panelMessageNone, ""},
 	}
@@ -66,12 +66,33 @@ func TestParsePanelMessageDetailsReady(t *testing.T) {
 	}
 }
 
-func TestPanelDrawerScript(t *testing.T) {
-	if got := panelDrawerScript(true); got != `window.postMessage({type:"drawer",open:true},location.origin);` {
-		t.Fatalf("open script = %q", got)
+func TestDrawerMessageNoLongerDocks(t *testing.T) {
+	// The web page now opens terminals as an in-panel view, so a stale
+	// {type:"drawer"} document message must be inert: no panel resize exists
+	// to react to it, and the parser maps it to the ignored kind.
+	for _, raw := range []string{
+		`{"type":"drawer","open":true}`,
+		`{"type":"drawer","open":false}`,
+	} {
+		if got := parsePanelMessage(raw); got != panelMessageNone {
+			t.Fatalf("parsePanelMessage(%q) = %v, want the ignored kind", raw, got)
+		}
 	}
-	if got := panelDrawerScript(false); got != `window.postMessage({type:"drawer",open:false},location.origin);` {
-		t.Fatalf("close script = %q", got)
+	work := rect{X: 0, Y: 0, W: 1920, H: 1040}
+	original := rect{X: 720, Y: 120, W: 460, H: 720}
+	var geometry panelDockGeometry
+	if got := geometry.toggleMaximize(original, work); got != work {
+		t.Fatalf("maximize = %+v, want the work area", got)
+	}
+	if !geometry.maximized || geometry.restoreRect != original {
+		t.Fatalf("maximize state = %+v, want restore rect %+v", geometry, original)
+	}
+	parsePanelMessage(`{"type":"drawer","open":true}`)
+	if !geometry.maximized || geometry.restoreRect != original {
+		t.Fatalf("a drawer message changed the native geometry: %+v", geometry)
+	}
+	if got := geometry.toggleMaximize(work, work); got != original {
+		t.Fatalf("restore = %+v, want %+v", got, original)
 	}
 }
 
@@ -227,10 +248,13 @@ func TestPanelInitScriptMarksGlassShell(t *testing.T) {
 	if strings.Index(script, "in-shell") > strings.Index(script, "__IDUPI_DESK_TOKEN__") {
 		t.Fatal("in-shell must be applied before the token/fetch plumbing")
 	}
-	for _, fragment := range []string{`value.type === "maximize"`, `kind === "drawer"`, `message.open = open === true`} {
+	for _, fragment := range []string{`value.type === "hide"`, `value.type === "drag"`, `value.type === "maximize"`} {
 		if !strings.Contains(script, fragment) {
 			t.Errorf("init script is missing %q", fragment)
 		}
+	}
+	if strings.Contains(script, "drawer") {
+		t.Fatal("init script must no longer forward drawer messages")
 	}
 }
 

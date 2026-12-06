@@ -163,9 +163,8 @@ func (p *panel) run() {
 		p.app.logf("panel: reintento manual")
 		p.app.wakeProbe()
 	})
-	// The frameless title bar and terminal dock talk to the shell through this
-	// one channel: hide/drag, maximize and drawer {open:bool}. Unknown payloads
-	// are ignored and never logged.
+	// The frameless title bar talks to the shell through this one channel:
+	// hide, drag and maximize. Unknown payloads are ignored and never logged.
 	_ = w.Bind("idupiPanelMessage", func(raw string) {
 		msg := parsePanelMessageDetails(raw)
 		switch msg.kind {
@@ -178,10 +177,6 @@ func (p *panel) run() {
 			p.beginDrag()
 		case panelMessageMaximize:
 			p.toggleMaximize()
-		case panelMessageDrawerOpen:
-			p.setDrawer(true)
-		case panelMessageDrawerClosed:
-			p.setDrawer(false)
 		}
 	})
 	w.Init(panelInitScript(p.app.token()))
@@ -317,9 +312,6 @@ func panelWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		p.app.persistPanelRect(hwnd)
 	}
 	r, _, _ := procCallWindowProcW.Call(p.prevProc, hwnd, msg, wp, lp)
-	if msg == wmWindowPosChanged {
-		p.app.syncTerminalTab()
-	}
 	return r
 }
 
@@ -396,7 +388,6 @@ func (p *panel) show() {
 	p.app.placePanel(hwnd)
 	showWindow(hwnd, swShowNormal)
 	procSetForegroundWindow.Call(hwnd)
-	p.app.syncTerminalTab()
 }
 
 // showAnchored reveals the panel at a rect the caller already computed, so the
@@ -419,7 +410,6 @@ func (p *panel) showAnchored(r rect) {
 	setWindowPos(hwnd, 0, r, swpNoZOrder|swpNoActivate)
 	showWindow(hwnd, swShowNormal)
 	procSetForegroundWindow.Call(hwnd)
-	p.app.syncTerminalTab()
 }
 
 // handle returns the panel's window handle (0 while WebView2 is not ready).
@@ -435,12 +425,10 @@ func (p *panel) hide() {
 	p.visible = false
 	p.mu.Unlock()
 	if hwnd == 0 {
-		p.app.syncTerminalTab()
 		return
 	}
 	p.app.persistPanelRect(hwnd)
 	showWindow(hwnd, swHide)
-	p.app.syncTerminalTab()
 }
 
 func (p *panel) persistRect() {
@@ -506,56 +494,6 @@ func panelMonitorWorkArea(panelRect rect) rect {
 	return work
 }
 
-// setDrawer resizes the outer edge and mirrors the authoritative native state
-// into the page. placeMu serializes it with bubble re-anchoring and maximize.
-func (p *panel) setDrawer(open bool) {
-	if p.app.cellBusy() {
-		return
-	}
-	p.app.placeMu.Lock()
-	p.mu.Lock()
-	hwnd, visible := p.hwnd, p.visible
-	p.mu.Unlock()
-	if hwnd == 0 || !visible {
-		p.app.placeMu.Unlock()
-		return
-	}
-	current := windowRectOf(hwnd)
-	if current.valid() {
-		work := panelMonitorWorkArea(current)
-		p.mu.Lock()
-		next := p.geometry.setDrawer(open, current, p.app.panelOnBubbleRight(current), work, getDpiForWindow(hwnd))
-		p.mu.Unlock()
-		if next.valid() {
-			setWindowPos(hwnd, 0, next, swpNoZOrder|swpNoActivate)
-		}
-	}
-	p.app.placeMu.Unlock()
-	p.postDrawer(open)
-	p.app.syncTerminalTab()
-	p.app.persistPanelRect(hwnd)
-}
-
-func (p *panel) toggleDrawer() {
-	p.mu.Lock()
-	open := !p.geometry.drawerOpen
-	p.mu.Unlock()
-	p.setDrawer(open)
-}
-
-// postDrawer uses the WebView binding's Eval API to emit the same window
-// message the page already understands. The boolean comes from native state,
-// never from an interpolated payload.
-func (p *panel) postDrawer(open bool) {
-	p.mu.Lock()
-	w := p.webview
-	p.mu.Unlock()
-	if w == nil {
-		return
-	}
-	w.Dispatch(func() { w.Eval(panelDrawerScript(open)) })
-}
-
 func (p *panel) toggleMaximize() {
 	if p.app.cellBusy() {
 		return
@@ -578,7 +516,6 @@ func (p *panel) toggleMaximize() {
 		}
 	}
 	p.app.placeMu.Unlock()
-	p.app.syncTerminalTab()
 	p.app.persistPanelRect(hwnd)
 }
 
@@ -788,12 +725,11 @@ func (p *panel) onServerStatus(prev, s serverState) {
 // It exposes the token to the page and, as a safety net for pages that call the
 // API with fetch() but do not attach the header themselves, adds the bearer
 // header to same-origin requests. It also wires the frameless title bar and
-// native maximize/drawer dock: the shell's WebView2 binding does not expose
-// Settings9 (native -webkit-app-region support), so the page's postMessage
-// control messages and its CSS drag region are forwarded to one bound Go
-// function instead. The
-// fragment navigation carries the token as well, matching the existing
-// /terminal page contract.
+// native maximize: the shell's WebView2 binding does not expose Settings9
+// (native -webkit-app-region support), so the page's postMessage control
+// messages and its CSS drag region are forwarded to one bound Go function
+// instead. The fragment navigation carries the token as well, matching the
+// existing /terminal page contract.
 func panelInitScript(token string) string {
 	quoted := strconv.Quote(token)
 	return `(function () {
@@ -803,19 +739,16 @@ func panelInitScript(token string) string {
   markInShell();
   try { document.addEventListener("DOMContentLoaded", markInShell); } catch (e) {}
   try {
-    var sendPanel = function (kind, open) {
+    var sendPanel = function (kind) {
       try {
         if (typeof window.idupiPanelMessage === "function") {
-          var message = { type: kind };
-          if (kind === "drawer") message.open = open === true;
-          window.idupiPanelMessage(JSON.stringify(message));
+          window.idupiPanelMessage(JSON.stringify({ type: kind }));
         }
       } catch (e) {}
     };
     var controlKind = function (value) {
       if (!value || typeof value !== "object") return "";
-      if (value.type === "hide" || value.type === "drag" || value.type === "maximize") return value.type;
-      return value.type === "drawer" && typeof value.open === "boolean" ? value.type : "";
+      return value.type === "hide" || value.type === "drag" || value.type === "maximize" ? value.type : "";
     };
     var patchHost = function () {
       try {
@@ -830,13 +763,13 @@ func panelInitScript(token string) string {
               try { parsed = JSON.parse(message); } catch (e) { parsed = null; }
               if (parsed && typeof parsed === "object" && typeof parsed.type === "string") {
                 var kind = controlKind(parsed);
-                if (kind) sendPanel(kind, parsed.open);
+                if (kind) sendPanel(kind);
                 return;
               }
               return original(message);
             }
             var direct = controlKind(message);
-            if (direct) sendPanel(direct, message.open);
+            if (direct) sendPanel(direct);
           } catch (e) {}
         };
         try {
