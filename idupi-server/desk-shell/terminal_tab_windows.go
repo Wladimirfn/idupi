@@ -80,6 +80,10 @@ func (a *app) createTerminalTab() error {
 	}
 	t.hwnd.Store(hwnd)
 	a.logf("terminal-tab: lista")
+	// The panel runs on its own STA thread and may already be visible if the
+	// owner opened it during startup; attach immediately instead of waiting for
+	// the next move or stream event.
+	a.syncTerminalTab()
 	return nil
 }
 
