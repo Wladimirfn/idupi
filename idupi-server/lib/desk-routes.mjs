@@ -264,6 +264,9 @@ export function createDeskRoutes({
     inbox = null,
     phoneCommands = null,
     workspaceRoot,
+    // Random per process start. The desk shell compares it across stream
+    // reconnects and reloads a page that kept the previous server's JS.
+    bootId = "",
     openProjectTerminal = null,
     openExternal = null,
     copyText = null,
@@ -961,6 +964,7 @@ export function createDeskRoutes({
 
     async function snapshotPayload() {
         return {
+            bootId: typeof bootId === "string" ? bootId : "",
             trust: trustState(),
             projects: publicProjects(),
             activeTurn: store.findActive(),

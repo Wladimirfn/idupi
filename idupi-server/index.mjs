@@ -1771,9 +1771,17 @@ const deskComputerHelper = {
     }),
 };
 
+// One boot id per server process. The desk page echoes it in its ready
+// handshake; a different id on a stream reconnect tells the shell its page is
+// running the previous process's JS and must reload.
+const DESK_BOOT_ID = randomUUID();
+
 const handleDeskRoute = createDeskRoutes({
     store: deskTurnStore,
     runner: deskAgentRunner,
+    // The shell reloads a page whose reported boot id no longer matches the
+    // running process.
+    bootId: DESK_BOOT_ID,
     // Read at turn start, so a settings PUT reaches the next turn.
     getConfig: () => turnRunnerConfig(),
     // The panel shows the settings in its snapshot and recolors on `settings`.
