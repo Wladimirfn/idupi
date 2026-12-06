@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
 
 import { createDeskWebRoutes } from "../lib/desk-web-routes.mjs";
 
@@ -86,6 +87,8 @@ test("serves the panel files from loopback with security headers", async (t) => 
         ["/desk/app.css", "text/css; charset=utf-8", "--primary"],
         ["/desk/icons.mjs", "text/javascript; charset=utf-8", "createIcon"],
         ["/desk/ui-state.mjs", "text/javascript; charset=utf-8", "visualState"],
+        ["/desk/theme.mjs", "text/javascript; charset=utf-8", "resolveTheme"],
+        ["/desk/water.mjs", "text/javascript; charset=utf-8", "createWaterAnimation"],
     ];
     for (const [path, contentType, marker] of cases) {
         const res = await fetch(base + path);
@@ -156,6 +159,31 @@ test("the glass shell keeps html and body transparent for the native window", as
     assert.match(css, /\.app\[data-state="unavailable"\]/);
 });
 
+test("serves the real phone logo as a whitelisted PNG", async (t) => {
+    const base = await startServer(t);
+    const res = await fetch(base + "/desk/idupi-mark.png");
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "image/png");
+    const served = Buffer.from(await res.arrayBuffer());
+    const phoneLogo = await readFile(join(SERVER_ROOT, "..", "app", "src", "main", "res", "drawable-nodpi", "idupi_mark.png"));
+    assert.deepEqual(served, phoneLogo, "desk must serve the exact phone asset");
+    assert.deepEqual([...served.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+});
+
+test("compact branded header, shared settings and canvas water are present", async (t) => {
+    const base = await startServer(t);
+    const html = await (await fetch(base + "/desk/")).text();
+    assert.doesNotMatch(html, /TU ASISTENTE PERSONAL|Un momento de calma\.|Hay algo que necesita de ti\./);
+    assert.match(html, /id="presence-title" class="sr-only" aria-live="polite"/);
+    assert.ok((html.match(/class="orb-logo" src="idupi-mark\.png"/g) || []).length >= 2);
+    assert.match(html, /class="brand-mark" src="idupi-mark\.png"/);
+    assert.match(html, /<canvas id="water-canvas"/);
+    assert.doesNotMatch(html, /class="wave wave-|class="meniscus"/);
+    for (const id of ["agent-chip-model", "agent-chip-terminal", "agent-turn", "agent-provider", "agent-model", "agent-effort", "agent-terminal", "theme-mode", "theme-preset"]) {
+        assert.match(html, new RegExp(`id="${id}"`), id);
+    }
+});
+
 test("HEAD returns headers and no body", async (t) => {
     const base = await startServer(t);
     const res = await fetch(base + "/desk/", { method: "HEAD" });
@@ -181,7 +209,7 @@ test("every asset the panel references is served, and app.js imports resolve", a
 
     const appSource = await (await fetch(base + "/desk/app.js")).text();
     const imports = [...appSource.matchAll(/from\s+"(\.[^"]+)"/g)].map((match) => match[1]);
-    assert.deepEqual(imports, ["./icons.mjs", "./ui-state.mjs"]);
+    assert.deepEqual(imports, ["./icons.mjs", "./ui-state.mjs", "./theme.mjs", "./water.mjs"]);
     for (const specifier of imports) {
         const res = await fetch(new URL(specifier, base + "/desk/"));
         assert.equal(res.status, 200, specifier);
@@ -247,7 +275,7 @@ test("the native in-shell mode removes only the duplicate outer frame", async (t
     const bodyAlphas = [...body.matchAll(/rgba\(.*?,\s*(0?\.\d+)\s*\)/g)].map((m) => Number(m[1]));
     assert.ok(bodyAlphas.length > 0, "the in-shell body needs a tint");
     for (const alpha of bodyAlphas) {
-        assert.ok(alpha >= 0.7 && alpha < 1, `in-shell body tint must be dark but translucent: ${alpha}`);
+        assert.ok(alpha >= 0.5 && alpha <= 0.7, `in-shell body tint must stay visibly translucent: ${alpha}`);
     }
     for (const match of app.matchAll(/rgba\(.*?,\s*(0?\.\d+)\s*\)/g)) {
         assert.ok(Number(match[1]) <= 0.35, `inner app tint is too opaque: ${match[0]}`);

@@ -34,6 +34,7 @@ const TEXT_HTML = "text/html; charset=utf-8";
 const TEXT_JAVASCRIPT = "text/javascript; charset=utf-8";
 const TEXT_CSS = "text/css; charset=utf-8";
 const TEXT_PLAIN = "text/plain; charset=utf-8";
+const IMAGE_PNG = "image/png";
 
 function responseHeaders(extra = {}) {
     return {
@@ -61,6 +62,9 @@ export function createDeskWebRoutes({ webRoot, log = console } = {}) {
         ["/desk/app.css", { path: join(webRoot, "app.css"), type: TEXT_CSS }],
         ["/desk/icons.mjs", { path: join(webRoot, "icons.mjs"), type: TEXT_JAVASCRIPT }],
         ["/desk/ui-state.mjs", { path: join(webRoot, "ui-state.mjs"), type: TEXT_JAVASCRIPT }],
+        ["/desk/theme.mjs", { path: join(webRoot, "theme.mjs"), type: TEXT_JAVASCRIPT }],
+        ["/desk/water.mjs", { path: join(webRoot, "water.mjs"), type: TEXT_JAVASCRIPT }],
+        ["/desk/idupi-mark.png", { path: join(webRoot, "idupi-mark.png"), type: IMAGE_PNG }],
     ]);
 
     return async function handleDeskWebRoute(req, res, pathname) {

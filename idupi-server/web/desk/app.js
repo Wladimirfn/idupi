@@ -1,5 +1,7 @@
 import { createIcon, installIcons } from "./icons.mjs";
 import { adjacentTab, normalizeTab, resumeSummary, sortNotifications, visualState } from "./ui-state.mjs";
+import { applyTheme, DEFAULT_APP_SETTINGS, mergeAppSettings, normalizeAppSettings, PRESET_COLORS } from "./theme.mjs";
+import { createWaterAnimation } from "./water.mjs";
 
 /*
  * IDUPI Desk: a thin, streaming client with a liquid-glass shell.
@@ -63,6 +65,16 @@ import { adjacentTab, normalizeTab, resumeSummary, sortNotifications, visualStat
   var computerKeep = document.getElementById("computer-keep");
   var computerStatus = document.getElementById("computer-status");
   var presenceTitle = document.getElementById("presence-title");
+  var agentChipModel = document.getElementById("agent-chip-model");
+  var agentChipTerminal = document.getElementById("agent-chip-terminal");
+  var agentTurn = document.getElementById("agent-turn");
+  var agentProvider = document.getElementById("agent-provider");
+  var agentModel = document.getElementById("agent-model");
+  var agentEffort = document.getElementById("agent-effort");
+  var agentTerminal = document.getElementById("agent-terminal");
+  var themeMode = document.getElementById("theme-mode");
+  var themePreset = document.getElementById("theme-preset");
+  var settingsRevision = document.getElementById("settings-revision");
   var settingsConnection = document.getElementById("settings-connection");
   var noticesBadge = document.getElementById("notices-badge");
   var approvalsBadge = document.getElementById("approvals-badge");
@@ -108,6 +120,10 @@ import { adjacentTab, normalizeTab, resumeSummary, sortNotifications, visualStat
   var noticeTimer = null;
   var stallBase = new Map(); // id -> ms of last observed activity
   var uploading = false;
+  var appSettings = normalizeAppSettings(DEFAULT_APP_SETTINGS);
+  var settingsLoaded = false;
+  var settingsEdit = 0;
+  var waterAnimation = null;
 
   // --- helpers ------------------------------------------------------------
 
@@ -355,6 +371,159 @@ import { adjacentTab, normalizeTab, resumeSummary, sortNotifications, visualStat
       return "";
     }
   }
+
+  // --- shared phone + desk settings --------------------------------------
+
+  function optionLabel(entries, id, fallback) {
+    var list = Array.isArray(entries) ? entries : [];
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i] && list[i].id === id) return list[i].label || list[i].id;
+    }
+    return fallback || id || "";
+  }
+
+  function fillSelect(select, entries, selected) {
+    clear(select);
+    var values = entries.map(function (entry) { return entry.value; });
+    if (selected && !values.includes(selected)) {
+      entries.unshift({ value: selected, label: selected, disabled: false });
+    }
+    entries.forEach(function (entry) {
+      var option = el("option", "", entry.label);
+      option.value = entry.value;
+      option.disabled = entry.disabled === true;
+      select.appendChild(option);
+    });
+    select.value = selected || (entries[0] && entries[0].value) || "";
+    select.disabled = entries.length === 0;
+  }
+
+  function renderAgentSettings() {
+    var agent = appSettings.agent;
+    var options = appSettings.options;
+    fillSelect(agentTurn, options.agents.map(function (entry) {
+      return {
+        value: entry.id,
+        label: entry.label || entry.id,
+        disabled: entry.turnSupported === false
+      };
+    }), agent.agent);
+    var providers = Array.isArray(options.providers[agent.agent]) ? options.providers[agent.agent] : [];
+    fillSelect(agentProvider, providers.map(function (id) {
+      return { value: id, label: id, disabled: false };
+    }), agent.provider);
+    var models = Array.isArray(options.models[agent.agent]) ? options.models[agent.agent] : [];
+    fillSelect(agentModel, models.map(function (id) {
+      return { value: id, label: id, disabled: false };
+    }), agent.model);
+    var effortLabels = { low: "Bajo", medium: "Medio", high: "Alto", max: "Máximo" };
+    fillSelect(agentEffort, options.efforts.map(function (id) {
+      return { value: id, label: effortLabels[id] || id, disabled: false };
+    }), agent.effort);
+    fillSelect(agentTerminal, options.terminalAgents.map(function (entry) {
+      return { value: entry.id, label: entry.label || entry.id, disabled: entry.available === false };
+    }), agent.terminalAgentId);
+    agentChipModel.textContent = agent.model + " · " + agent.effort;
+    agentChipTerminal.textContent = "Terminal: " + optionLabel(options.terminalAgents, agent.terminalAgentId, agent.terminalAgentId);
+    document.getElementById("agent-shortcut").title = agent.model + " · " + agent.effort + " · Terminal: "
+      + optionLabel(options.terminalAgents, agent.terminalAgentId, agent.terminalAgentId);
+    settingsRevision.textContent = appSettings.revision > 0 ? "Rev. " + appSettings.revision : "";
+  }
+
+  function renderThemeSettings() {
+    var modeLabels = { DARK: "Oscuro", LIGHT: "Claro", CUSTOM: "Personalizado" };
+    fillSelect(themeMode, appSettings.options.modes.map(function (mode) {
+      return { value: mode, label: modeLabels[mode] || mode, disabled: false };
+    }), appSettings.theme.mode);
+    fillSelect(themePreset, appSettings.options.presets.map(function (preset) {
+      return { value: preset, label: (PRESET_COLORS[preset] && PRESET_COLORS[preset].label) || preset, disabled: false };
+    }), appSettings.theme.preset);
+  }
+
+  function renderSharedSettings() {
+    applyTheme(appSettings.theme);
+    renderAgentSettings();
+    renderThemeSettings();
+  }
+
+  function applyAppSettings(value, external) {
+    var next = normalizeAppSettings(value);
+    if (external && settingsLoaded && next.revision > 0 && next.revision < appSettings.revision) return;
+    appSettings = next;
+    settingsLoaded = true;
+    if (external) settingsEdit += 1; // an SSE update is newer server truth
+    renderSharedSettings();
+  }
+
+  async function loadAppSettings() {
+    try {
+      var res = await api("/api/v1/app-settings");
+      if (res.status === 404) {
+        // Older servers have no shared endpoint. Keep the phone's default theme
+        // without showing an error or changing any existing desk behaviour.
+        if (!settingsLoaded) applyAppSettings(DEFAULT_APP_SETTINGS, false);
+        return;
+      }
+      if (!res.ok) return;
+      var body = await res.json();
+      applyAppSettings(body, true);
+    } catch {
+      if (!settingsLoaded) applyAppSettings(DEFAULT_APP_SETTINGS, false);
+    }
+  }
+
+  async function saveSharedSettings(section, patch) {
+    var previous = appSettings;
+    var revision = ++settingsEdit;
+    appSettings = mergeAppSettings(appSettings, section, patch);
+    renderSharedSettings(); // optimistic: theme, chip and selects move together
+    try {
+      var request = {};
+      request[section] = patch;
+      if (previous.revision > 0) request.baseRevision = previous.revision;
+      var res = await api("/api/v1/app-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request)
+      });
+      if (!res.ok) throw new Error("settings-not-saved");
+      var body = await res.json();
+      if (revision === settingsEdit) applyAppSettings(body, false);
+    } catch (err) {
+      if (String(err.message) === "unauthorized") return;
+      if (revision === settingsEdit) {
+        appSettings = previous;
+        renderSharedSettings();
+        showNotice("No se pudo guardar el cambio. Se restauró la configuración anterior.", "error");
+      }
+    }
+  }
+
+  document.querySelectorAll("[data-agent-field]").forEach(function (select) {
+    select.addEventListener("change", function () {
+      var field = select.dataset.agentField;
+      var patch = {};
+      patch[field] = select.value;
+      if (field === "agent") {
+        var providers = appSettings.options.providers[select.value] || [];
+        var models = appSettings.options.models[select.value] || [];
+        patch.provider = providers[0] || "";
+        patch.model = models[0] || "";
+      }
+      void saveSharedSettings("agent", patch);
+    });
+  });
+  document.querySelectorAll("[data-theme-field]").forEach(function (select) {
+    select.addEventListener("change", function () {
+      var patch = {};
+      patch[select.dataset.themeField] = select.value;
+      void saveSharedSettings("theme", patch);
+    });
+  });
+  document.getElementById("agent-shortcut").addEventListener("click", function () {
+    selectTab("settings");
+    agentTurn.focus();
+  });
 
   // --- rendering: projects ------------------------------------------------
 
@@ -858,6 +1027,7 @@ import { adjacentTab, normalizeTab, resumeSummary, sortNotifications, visualStat
 
   function applySnapshot(snapshot) {
     var data = snapshot || {};
+    if (data.settings) applyAppSettings(data.settings, true);
     trust = data.trust || { enabled: false, expiresAt: null };
     computer = data.computer && typeof data.computer === "object"
       ? data.computer
@@ -898,6 +1068,10 @@ import { adjacentTab, normalizeTab, resumeSummary, sortNotifications, visualStat
   function handleEvent(event, data) {
     if (event === "snapshot") {
       applySnapshot(data);
+      return;
+    }
+    if (event === "settings" && data) {
+      applyAppSettings(data, true);
       return;
     }
     if (event === "turn" && data && data.turn) {
@@ -1403,11 +1577,18 @@ import { adjacentTab, normalizeTab, resumeSummary, sortNotifications, visualStat
     resumeCache.clear();
     agentsLoaded = false;
     if (connectionState !== "live") setConnection("connecting", "Conectando");
+    void loadAppSettings();
     startStream();
   }
 
   function boot() {
     installIcons();
+    renderSharedSettings();
+    waterAnimation = createWaterAnimation({
+      canvas: document.getElementById("water-canvas"),
+      stateElement: appView,
+      orbs: Array.from(document.querySelectorAll(".water-orb"))
+    });
     try { activeTab = normalizeTab(window.localStorage.getItem(TAB_KEY)); } catch { activeTab = "chat"; }
     selectTab(activeTab);
     var fromHash = tokenFromHash();
