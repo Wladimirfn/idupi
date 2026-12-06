@@ -44,7 +44,7 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       maximize/restore.
 - [ ] R6 Desk shell reloads the WebView when the server restarts (today a
       server restart leaves the old page until the shell restarts).
-- [ ] R7 Desk web: jump-to-latest button in chat; notice delete as a chip in the
+- [x] R7 Desk web (merged; suite 1580/0): jump-to-latest button in chat; notice delete as a chip in the
       action row (same style as Responder / Abrir / Pedir).
 - [ ] R8 Chat model per terminal agent: providers with active keys and live
       model/effort catalogs per agent CLI (opencode/codex/pi/claude), auto
