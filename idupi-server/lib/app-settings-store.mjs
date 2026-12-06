@@ -12,7 +12,7 @@
 // Round 8 (agent catalog): the agent section also carries
 //   agent.bindings[agentId] = { provider, model, effort }
 // for every terminal agent. `agent.agent` remains the actual turn runner
-// (claude until the OpenCode chat spike passes); the legacy
+// (claude or opencode, both support phone and desk turns); the legacy
 // provider/model/effort fields mirror the runner's binding for older clients.
 // When the catalog reports that a binding's model disappeared, the binding
 // falls back to the first active model and the change is persisted/notified.

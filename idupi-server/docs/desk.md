@@ -69,13 +69,22 @@ It is a **second profile**, not a loosened phone profile. The phone profile in
 
 | Concern | Desk profile |
 |---------|--------------|
-| CLI | Claude only (`--output-format stream-json`, partial messages) |
-| Pre-approved | `Read`, `Glob`, `Grep`, `idupi-phone`, `idupi-desk` |
-| Denied | `Edit`, `Write`, `MultiEdit`, `Task`, `WebFetch`, `WebSearch`, every other Bash |
+| CLI | Claude (`--output-format stream-json`, partial messages) or OpenCode v2 (`run --standalone --format json --archived --agent build`) |
+| Pre-approved | Claude: `Read`, `Glob`, `Grep`, `idupi-phone`, `idupi-desk`. OpenCode: read/glob/grep/list and edit/write in any folder, plus both CLIs |
+| Denied | Claude: `Edit`, `Write`, `MultiEdit`, `Task`, `WebFetch`, `WebSearch`, every other Bash. OpenCode: every other shell command (route it through `idupi-desk run`), webfetch, subagents, skills |
 | Working dir | desk workspace (`data/desk`, attachments included) or the named project |
-| Secrets | `IDUPI_*TOKEN*` scrubbed; `Read`/`Grep`/`Glob` deny rules for `.idupi-token`, the server data secrets (Xiaomi extractor area, `*token*`, `*.key`, `credentials*`) and `local.properties`/`keystore.properties`/`*.keystore` |
+| Secrets | `IDUPI_*TOKEN*` scrubbed; token/keystore/data secrets denied for every file tool (`read`, `grep`, `glob`, `edit` on OpenCode) |
 | Liveness | `activity` / `lastActivityAt`, 10 minute cap, 60 s stall in the panel |
 | Output | final answer stored with the phone turn caps (1200 chars) |
+
+The OpenCode branch follows the owner rule of 2026-12-06: inside an owner turn
+nothing the owner can legitimately ask is blocked. File tools and edit/write
+work in any folder, and the two IDUPI CLIs are the only shell commands the
+runner allows. Any other command is refused by the tool runner, and the prompt
+tells the model to run it through `idupi-desk run "<command>"`, which keeps the
+approval card, the panel history and the panic stop in the path. The OpenCode
+permission document travels in `OPENCODE_CONFIG_CONTENT` (deny-all first, then
+the exact allows); `--standalone` is required so the private server reads it.
 
 ### Approvals: the documented choice
 

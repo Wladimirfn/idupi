@@ -22,7 +22,8 @@ back to the defaults without losing the server.
 Defaults are `DARK` / `INDIGO` with the phone ARGB palette
 (`0xFF6366F1`, `0xFF0B0F19`, `0xFF161E2E`, `0xFFF8FAFC`) and a `claude` turn
 agent using `IDUPI_DESK_AGENT_MODEL`, then `IDUPI_PHONE_AGENT_MODEL`, then
-`claude-sonnet-5-5`.
+`claude-sonnet-5-5`. Selecting a terminal agent that is also a turn runner
+(`claude` or `opencode`) moves the turn agent to that harness.
 
 ## Endpoints
 
@@ -36,8 +37,8 @@ All of them sit behind the same bearer token as every other `/api/v1` route.
 
 `options` is read-only catalog data: `agents` (with `turnSupported` and
 `turnSupportedBySurface`), `terminalAgents` (with `available`), `providers`,
-`models`, `agentCatalogs`, `efforts`, `modes` and `presets`. Only harnesses
-whose turn runner exists today report `turnSupported: true` (`claude`); the
+`models`, `agentCatalogs`, `efforts`, `modes` and `presets`. Harnesses whose
+turn runner exists report `turnSupported: true` (`claude` and `opencode`); the
 per-surface object keeps the phone/desk truth separate.
 
 `providers` and `models` are derived from the active agent catalog
@@ -69,8 +70,8 @@ Every terminal agent has a persisted binding:
 ```
 
 - `terminalAgentId` selects the catalog shown in Ajustes.
-- `agent.agent` remains the actual turn runner (claude until the OpenCode chat
-  spike passes). It may differ from `terminalAgentId`.
+- `agent.agent` remains the actual turn runner (`claude` or `opencode`). It may
+  differ from `terminalAgentId` only when that agent cannot run turns.
 - `agent.provider/model/effort` mirror the runner's binding for old clients.
   A PUT that carries these legacy fields edits the runner's binding.
 - A model that disappears from the catalog falls back to the first active
