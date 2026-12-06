@@ -86,9 +86,9 @@ function shortHash(value) {
 /**
  * Validates and registers an existing folder.
  *
- * Same id/dedupe rules as the route it replaces: the id comes from the name's
- * slug, and an entry with that id or the same path (case-insensitive, either
- * separator) is updated in place instead of duplicated.
+ * The id comes from the name's slug. An entry with the same path
+ * (case-insensitive, either separator) is updated in place; a different
+ * folder whose slug is already taken gets a short path-hash suffix.
  *
  * @param {{ name?: unknown, path?: unknown }} [input]
  * @param {{
@@ -128,14 +128,17 @@ export function registerProject(input = {}, {
     const givenName = typeof source.name === "string" ? source.name.trim() : "";
     const displayName = givenName || projectBasename(cleanedPath);
     const key = pathKey(cleanedPath);
-    const slug = projectSlug(displayName) || `project_${shortHash(key)}`;
+    const baseSlug = projectSlug(displayName) || `project_${shortHash(key)}`;
 
+    // The path is the identity: the same folder updates its entry in place. A
+    // different folder whose name slugs to a taken id gets a hashed suffix
+    // instead of overwriting the other project.
     const existingIndex = Array.isArray(list)
-        ? list.findIndex((project) => project && (
-            project.id === slug
-            || (typeof project.path === "string" && pathKey(project.path) === key)
-        ))
+        ? list.findIndex((project) => project
+            && typeof project.path === "string" && pathKey(project.path) === key)
         : -1;
+    const idTaken = Array.isArray(list) && list.some((project) => project && project.id === baseSlug);
+    const slug = idTaken ? `${baseSlug}_${shortHash(key)}` : baseSlug;
 
     const project = {
         id: existingIndex >= 0 ? list[existingIndex].id : slug,

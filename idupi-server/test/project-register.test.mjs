@@ -145,3 +145,19 @@ test("slugs strip accents, collapse spaces and never end up empty", () => {
     const result = h.run({ path: "C:\\proyectos\\###" });
     assert.match(result.project.id, /^project_[0-9a-f]{8}$/);
 });
+
+test("two different folders with the same name keep separate entries", () => {
+    const first = "C:\\work\\app";
+    const second = "D:\\other\\app";
+    const h = harness({ dirs: [first, second] });
+    const a = h.run({ path: first });
+    const b = h.run({ path: second });
+
+    assert.equal(a.ok, true);
+    assert.equal(b.ok, true);
+    assert.equal(b.created, true);
+    assert.equal(a.project.id, "app");
+    assert.match(b.project.id, /^app_[0-9a-f]{8}$/);
+    assert.equal(h.projects.length, 2);
+    assert.equal(h.projects[0].path, first);
+});
