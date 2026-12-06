@@ -67,7 +67,11 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       on stderr, prewarm deferred past module-scope constants.
       Dispatched T2 work-1 lr0v (opencode-runner), T3 design-2 tf1k
       (desk-model-picker). T4 phone UI after T3.
-- [ ] R10 Auto-retract (owner 2026-12-06): when the agent starts using the
+      T3 merged f0398bd (+ c13e685 menu above cards; e0f58c0 fallback to the
+      turn agent catalog when the terminal agent has none, e.g. Command Code;
+      verified live on the desk). T4 merged with phone-model-picker (3414 unit
+      tests 0 fail), shipped in 2.46 (147) with R11. T2 runner pending (work-1 lr0v).
+- [x] R10 Auto-retract (merged 78fe1c0; commits 13e69e7 tab z-order, bff8ebe retract; go test ok, suite 1611/0 + flaky rerun 14/14; live: panel hid 14:49:54 on screenshot, returned 14:50:02, capture had no panel; tab exStyle without WS_EX_TOPMOST) (owner 2026-12-06): when the agent starts using the
       screen (computer session active) the panel merges back into the bubble
       (cell close) and reopens when the session/turn ends, only if it was open;
       never for turns that do not use the screen. First capture must not
