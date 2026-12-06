@@ -50,6 +50,7 @@ test("effort follows the selected model and falls back to high or the middle ent
     assert.equal(modelEffort(CATALOG.models[2], "high"), "low");
     assert.equal(modelEffort(CATALOG.models[1], "high"), "");
     assert.equal(modelEffort({ efforts: ["minimal"] }, "high"), "minimal");
+    assert.equal(modelEffort({ efforts: [" low ", "low", "high"] }, "high"), "high");
     assert.equal(modelEffort(null, "high"), "");
 });
 

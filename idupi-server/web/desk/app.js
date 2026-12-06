@@ -722,7 +722,12 @@ import { createWaterAnimation } from "./water.mjs";
       activeModelId = "";
     }
     modelMenuOpen = open === true;
-    renderAgentSettings();
+    if (modelMenuOpen) {
+      renderAgentSettings();
+    } else {
+      agentModelMenu.hidden = true;
+      agentModel.setAttribute("aria-expanded", "false");
+    }
     if (!modelMenuOpen && focusTarget === "toggle") agentModel.focus();
     if (modelMenuOpen && focusTarget === "filter") agentModelFilter.focus();
     if (modelMenuOpen && focusTarget === "option") focusModelOption(activeModelId);
@@ -941,7 +946,10 @@ import { createWaterAnimation } from "./water.mjs";
       return;
     }
     if (event.key === "Tab") {
+      event.preventDefault();
+      var destination = event.shiftKey ? agentModel : (agentEffortField.hidden ? themeMode : agentEffort);
       setModelMenuOpen(false);
+      destination.focus();
       return;
     }
     if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
