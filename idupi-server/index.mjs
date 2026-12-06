@@ -8,6 +8,7 @@ import http from "node:http";
 import { spawn, execSync, execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { readdirSync, statSync, readFileSync, writeFileSync, existsSync, rmSync, mkdirSync, unlinkSync, openSync, readSync, closeSync } from "node:fs";
+import { readFile as readFileAsync } from "node:fs/promises";
 import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { join, basename, relative, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -69,6 +70,10 @@ import {
     createAppSettingsOptions,
     createAppSettingsRoutes,
 } from "./lib/app-settings-routes.mjs";
+// R8-T1: per-agent provider/model/effort catalog. Probes the installed CLIs
+// and non-auth config files; auth files are watched by mtime only.
+import { createDefaultAgentCatalog } from "./lib/agent-catalog.mjs";
+import { createAgentCatalogRoutes } from "./lib/agent-catalog-routes.mjs";
 // Project doors (G5e): resume a registered project with its Engram memory and
 // hand the work off to that project's agent. The routes live in
 // lib/project-routes.mjs, the brief in lib/project-memory.mjs and the idle
@@ -1402,10 +1407,66 @@ void agentRegistry.list().then((agents) => {
 const isAgentAvailable = (agentId) => (
     agentAvailability ? agentAvailability.get(agentId) === true : true
 );
+// R8-T1: one provider/model/effort catalog for every terminal agent. Probes
+// go through the same no-shell CLI resolver the inbox runner uses, so npm
+// .cmd shims never reach cmd.exe. Adapters parse only names/booleans; raw
+// probe output never reaches the log.
+function runCatalogProcess(agentId, args, { timeoutMs = 5_000 } = {}) {
+    return new Promise((resolve) => {
+        let target;
+        try {
+            target = resolveInboxAgentCommand(agentId);
+        } catch {
+            resolve({ code: 1, stdout: "", stderr: "", spawnError: true });
+            return;
+        }
+        try {
+            execFile(
+                target.command,
+                [...target.prefixArgs, ...args],
+                {
+                    windowsHide: true,
+                    timeout: timeoutMs,
+                    maxBuffer: EXEC_MAX_BUFFER,
+                    encoding: "utf8",
+                },
+                (err, stdout, stderr) => {
+                    const code = !err ? 0 : (Number.isInteger(err.code) ? err.code : 1);
+                    resolve({
+                        code,
+                        stdout: String(stdout ?? ""),
+                        stderr: String(stderr ?? ""),
+                        spawnError: Boolean(err && (err.code === "ENOENT" || err.code === "EACCES")),
+                    });
+                },
+            );
+        } catch {
+            resolve({ code: 1, stdout: "", stderr: "", spawnError: true });
+        }
+    });
+}
+
+const agentCatalog = createDefaultAgentCatalog({
+    runFor: (agentId) => (args, probeOptions = {}) => runCatalogProcess(agentId, args, probeOptions),
+    readText: (path) => readFileAsync(path, "utf8"),
+    isAgentAvailable,
+    log: console,
+});
+// Pre-warm in the background; GET handlers keep stale-while-revalidate.
+// Deferred so module-scope constants used by the probes are initialised.
+setImmediate(() => { void agentCatalog.refresh().catch(() => {}); });
+const handleAgentCatalogRoute = createAgentCatalogRoutes({
+    catalog: agentCatalog,
+    log: console,
+});
 const appSettingsStore = createAppSettingsStore({
     dataDir: APP_SETTINGS_DATA_DIR,
-    options: createAppSettingsOptions({ availability: isAgentAvailable }),
+    options: () => createAppSettingsOptions({
+        availability: isAgentAvailable,
+        catalog: agentCatalog,
+    }),
     isTerminalAgentAvailable: isAgentAvailable,
+    catalog: agentCatalog,
     log: console,
 });
 const handleAppSettingsRoute = createAppSettingsRoutes({
@@ -3831,6 +3892,8 @@ const handleRequest = async (req, res) => {
 
     // Shared app settings (phone + desk): GET/PUT and the change stream.
     if (await handleAppSettingsRoute(req, res, pathname)) return;
+    // Per-agent provider/model/effort catalog (R8-T1); reads are SWR.
+    if (handleAgentCatalogRoute(req, res, pathname)) return;
 
     // IDUPI Desk: turns, SSE, approvals, attachments and PC actions
     // (lib/desk-routes.mjs), behind the same token as everything below.

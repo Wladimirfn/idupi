@@ -215,7 +215,7 @@ test("PUT merges, returns the new revision and 400s a bad field by name", async 
     assert.equal(rejected.status, 400);
     const error = await rejected.json();
     assert.equal(error.code, "INVALID_SETTINGS");
-    assert.equal(error.field, "agent.effort");
+    assert.equal(error.field, "agent.bindings.claude.effort");
     assert.ok(!JSON.stringify(error).includes("extreme"));
 
     const stale = await api(base, "/api/v1/app-settings", {
@@ -284,6 +284,41 @@ test("desk snapshot carries settings and a PUT emits the desk settings event", a
     assert.equal(change.revision, 1);
     assert.equal(change.theme.mode, "LIGHT");
     assert.equal(change.agent.model, "claude-opus-5-5");
+});
+
+test("a catalog change emits a settings frame with the new catalogRevision", async (t) => {
+    const listeners = new Set();
+    const fakeCatalog = {
+        revision: 0,
+        getSnapshot: () => ({ catalogRevision: 0, agents: [] }),
+        getRevision() {
+            return this.revision;
+        },
+        subscribe(listener) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        },
+    };
+    const { store } = await makeStore(t, { catalog: fakeCatalog });
+    t.after(() => store.stop());
+    const { base } = await startServer(t, { store });
+
+    const response = await api(base, "/api/v1/app-settings/stream");
+    const sse = sseReader(response);
+    t.after(() => sse.close());
+
+    const first = await sse.waitFor("settings", 1);
+    assert.equal(first.revision, 0);
+    assert.equal(first.catalogRevision, 0);
+
+    fakeCatalog.revision = 1;
+    for (const listener of [...listeners]) {
+        listener({ catalogRevision: 1, agents: [] });
+    }
+
+    const second = await sse.waitFor("settings", 2);
+    assert.equal(second.revision, 0);
+    assert.equal(second.catalogRevision, 1);
 });
 
 test("a turn config getter reads the store at turn start", async (t) => {
