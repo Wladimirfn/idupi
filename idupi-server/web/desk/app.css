@@ -1294,9 +1294,12 @@ i[data-icon] {
    start; without it, the loopback browser keeps the inset glass shell above. */
 html.in-shell { background: transparent; }
 
+/* The native material can render light (Mica follows the system theme and
+   the wallpaper), so the page lays a dark translucent tint over the whole
+   window: the result reads as dark glass whatever the backdrop delivers. */
 html.in-shell body {
   padding: 0;
-  background: linear-gradient(180deg, rgba(99, 102, 241, 0.12), rgba(9, 13, 22, 0.035) 48%, rgba(9, 13, 22, 0.1));
+  background: linear-gradient(180deg, rgba(22, 24, 48, 0.82), rgba(10, 13, 24, 0.86) 48%, rgba(8, 10, 20, 0.9));
 }
 
 html.in-shell .ambient { display: none; }

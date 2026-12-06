@@ -242,10 +242,15 @@ test("the native in-shell mode removes only the duplicate outer frame", async (t
     ]) {
         assert.match(app, declaration);
     }
-    for (const surface of [body, app]) {
-        for (const match of surface.matchAll(/rgba\(.*?,\s*(0?\.\d+)\s*\)/g)) {
-            assert.ok(Number(match[1]) <= 0.35, `outer tint is too opaque: ${match[0]}`);
-        }
+    // The native material can render light, so the body lays a dark tint over
+    // the whole window; it stays translucent so the glass still shows through.
+    const bodyAlphas = [...body.matchAll(/rgba\(.*?,\s*(0?\.\d+)\s*\)/g)].map((m) => Number(m[1]));
+    assert.ok(bodyAlphas.length > 0, "the in-shell body needs a tint");
+    for (const alpha of bodyAlphas) {
+        assert.ok(alpha >= 0.7 && alpha < 1, `in-shell body tint must be dark but translucent: ${alpha}`);
+    }
+    for (const match of app.matchAll(/rgba\(.*?,\s*(0?\.\d+)\s*\)/g)) {
+        assert.ok(Number(match[1]) <= 0.35, `inner app tint is too opaque: ${match[0]}`);
     }
     assert.match(block("html.in-shell .ambient"), /display:\s*none;/);
     assert.match(css, /html,\s*\n\s*body\s*\{[^}]*background:\s*transparent/);
