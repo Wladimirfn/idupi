@@ -46,9 +46,10 @@ settings sync (app/, Kotlin) where shared settings require it.
       orb with logo, phone theme, translucent glass (replace the opaque tint),
       smooth waves (rAF sine paths, no jumpy CSS loops), agent picker UI.
       Merged (desk-ui-v2, 1d863d4); real screen verified.
-- [ ] P4b Panel must sit beside the bubble without overlapping it (today the
+- [x] P4b Panel must sit beside the bubble without overlapping it (today the
       anchored rect encloses the bubble and the bubble covers − / ✕).
-- [ ] P3c Desk shell recolors the bubble from the shared theme (GET + `settings`).
+      Merged 517be48 (02fa3a9); real screen: panel 1215..1852, bubble 1860..1920.
+- [x] P3c Desk shell recolors the bubble from the shared theme (GET + `settings`).
 - [x] P5 Cell-division transition: liquid metaball animation in a transient
       layered window from the bubble to the panel rect on open, and reverse
       merge on close; panel fades in/out in sync. Merged (e8928bd, 6ccd806);
