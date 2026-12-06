@@ -406,7 +406,9 @@ func (r *bubbleRenderer) markFrac(frac float64) float64 {
 // drawBadge paints the unread badge: white disc, red core, then the digits.
 func (r *bubbleRenderer) drawBadge(base *bubbleBase) {
 	badgeR := r.fs * 0.150
-	innerR := badgeR - math.Max(1.5, r.fs*0.02)
+	// A thinner halo than the 120 px sprite: at 60 px the old 1.5 px white
+	// ring ate a third of the badge radius and the digits got crowded.
+	innerR := badgeR - math.Max(1.2, r.fs*0.018)
 	cx, cy := r.fs*r.markFrac(0.775), r.fs*0.225
 	for y := int(cy - badgeR - 1); y <= int(cy+badgeR+1); y++ {
 		for x := int(cx - badgeR - 1); x <= int(cx+badgeR+1); x++ {
@@ -602,7 +604,7 @@ func (r *bubbleRenderer) drawMicroBubbles(buf []float32, base *bubbleBase, snap 
 		}
 		y := fs - fs*0.05 - cycle*travel
 		fade := clamp01(math.Sin(cycle * math.Pi))
-		radius := fs * (0.018 + float64(index%2)*0.009)
+		radius := math.Max(1.3, fs*(0.018+float64(index%2)*0.009))
 		color := withAlpha(r.pal.microBubble, r.pal.microBubble.a*fade)
 		drawRing(buf, r.size, base.clipR, nx*fs, y, radius, stroke, color)
 	}
