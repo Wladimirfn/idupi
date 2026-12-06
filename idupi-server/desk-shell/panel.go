@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	webview2 "github.com/jchv/go-webview2"
@@ -41,6 +42,14 @@ type panel struct {
 
 	ready     chan struct{}
 	readyOnce sync.Once
+
+	// Load watchdog (R6): the page must report `ready` after every navigation
+	// to /desk; pageBoot is the server boot id the current document reported,
+	// compared against each stream snapshot to detect a server restart.
+	watch      panelLoadWatch
+	watchTimer *time.Timer
+	watchGen   int
+	pageBoot   string
 }
 
 var activePanel *panel
@@ -158,7 +167,10 @@ func (p *panel) run() {
 	// one channel: hide/drag, maximize and drawer {open:bool}. Unknown payloads
 	// are ignored and never logged.
 	_ = w.Bind("idupiPanelMessage", func(raw string) {
-		switch parsePanelMessage(raw) {
+		msg := parsePanelMessageDetails(raw)
+		switch msg.kind {
+		case panelMessageReady:
+			p.notePageReady(msg.boot)
 		case panelMessageHide:
 			p.app.noteOwnerPanel(false)
 			p.app.hidePanel()
@@ -186,6 +198,7 @@ func (p *panel) run() {
 
 	w.Run()
 
+	p.disarmLoadWatch()
 	p.mu.Lock()
 	p.hwnd = 0
 	p.running = false
@@ -367,7 +380,10 @@ func panelChildWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 // show reveals the panel and makes sure it is showing the right document.
 func (p *panel) show() {
 	status := p.app.getStatus()
-	p.syncContent(status, false)
+	// A document still waiting for its ready handshake is re-navigated on
+	// open, so a load that failed while hidden recovers instead of showing a
+	// black page.
+	p.syncContent(status, p.loadPending())
 	p.mu.Lock()
 	hwnd := p.hwnd
 	p.visible = true
@@ -392,7 +408,7 @@ func (p *panel) showAnchored(r rect) {
 		return
 	}
 	status := p.app.getStatus()
-	p.syncContent(status, false)
+	p.syncContent(status, p.loadPending())
 	p.mu.Lock()
 	hwnd := p.hwnd
 	p.visible = true
@@ -566,6 +582,145 @@ func (p *panel) toggleMaximize() {
 	p.app.persistPanelRect(hwnd)
 }
 
+// --- load watchdog ----------------------------------------------------------
+
+// armLoadWatch starts expecting a ready handshake after a navigation to /desk.
+// A normal navigation starts the backoff over; the watchdog keeps its own
+// counter across its retries (see watchTick).
+func (p *panel) armLoadWatch() {
+	p.mu.Lock()
+	p.watch = panelLoadWatch{}
+	// The previous document is being replaced; its reported boot id no longer
+	// describes what is on screen.
+	p.pageBoot = ""
+	wait := p.watch.navigated()
+	p.watchGen++
+	gen := p.watchGen
+	p.scheduleWatchLocked(gen, wait)
+	p.mu.Unlock()
+}
+
+// notePageReady records the page's ready handshake and the server boot id it
+// rendered against. The retry state resets: the current document is healthy.
+func (p *panel) notePageReady(boot string) {
+	p.mu.Lock()
+	p.watch.ready()
+	p.watchGen++
+	p.stopWatchLocked()
+	if boot != "" {
+		p.pageBoot = boot
+	}
+	p.mu.Unlock()
+	p.app.logf("panel: página lista")
+}
+
+// disarmLoadWatch stops waiting without a handshake: the panel is showing the
+// local offline/unauthorized page, where no ready can arrive.
+func (p *panel) disarmLoadWatch() {
+	p.mu.Lock()
+	p.watch.standby()
+	p.watchGen++
+	p.stopWatchLocked()
+	p.mu.Unlock()
+}
+
+// loadPending reports whether the current /desk document still owes a ready.
+func (p *panel) loadPending() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.watch.waiting
+}
+
+// scheduleWatchLocked re-arms the single watchdog timer. The caller holds p.mu.
+func (p *panel) scheduleWatchLocked(gen int, wait time.Duration) {
+	p.stopWatchLocked()
+	if wait <= 0 {
+		wait = time.Millisecond
+	}
+	p.watchTimer = time.AfterFunc(wait, func() { p.watchTick(gen) })
+}
+
+// stopWatchLocked cancels the pending watchdog timer, if any. The caller holds
+// p.mu.
+func (p *panel) stopWatchLocked() {
+	if p.watchTimer != nil {
+		p.watchTimer.Stop()
+		p.watchTimer = nil
+	}
+}
+
+// watchTick fires when a navigation's ready window elapsed. It logs only the
+// retry count and re-navigates while the server is online; a newer navigation
+// or a ready invalidates the generation, so a stale tick does nothing.
+func (p *panel) watchTick(gen int) {
+	p.mu.Lock()
+	if gen != p.watchGen || !p.watch.waiting {
+		p.mu.Unlock()
+		return
+	}
+	if !p.watch.expired(p.app.getStatus() == serverOnline) {
+		// The server went offline mid-wait: no retry now, but keep watching so
+		// the load resumes once it is back.
+		p.watchGen++
+		p.scheduleWatchLocked(p.watchGen, panelReadyWait)
+		p.mu.Unlock()
+		return
+	}
+	wait := p.watch.navigated()
+	attempt := p.watch.attempt
+	p.watchGen++
+	next := p.watchGen
+	p.scheduleWatchLocked(next, wait)
+	p.mu.Unlock()
+	if !p.active() {
+		return
+	}
+	p.app.logf("panel: sin respuesta de la página, reintento n=%d", attempt)
+	p.reloadDesk()
+}
+
+// reloadDesk replaces the document of the already-loaded panel. The window
+// keeps its visibility and position; only the page reloads.
+func (p *panel) reloadDesk() {
+	p.mu.Lock()
+	w := p.webview
+	p.mu.Unlock()
+	if w == nil {
+		return
+	}
+	url := deskNavigationURL(p.app.cfg.DeskURL, p.app.token())
+	p.app.logf("panel: cargando %s", redactURL(url))
+	p.mu.Lock()
+	p.desired = "desk"
+	p.mu.Unlock()
+	w.Dispatch(func() { w.Navigate(url) })
+}
+
+// onServerBoot compares a desk stream snapshot's boot id with the one the
+// loaded page reported. A different id means the page kept the previous
+// process's JS: the shell reloads it. The same id (a brief reconnect) never
+// reloads the chat.
+func (p *panel) onServerBoot(boot string) {
+	if boot == "" || !p.active() {
+		return
+	}
+	p.mu.Lock()
+	reported := p.pageBoot
+	desired := p.desired
+	reload := desired == "desk" && panelBootChanged(reported, boot)
+	if reload {
+		// Await the new document's handshake; a repeated snapshot must not
+		// trigger a second reload.
+		p.pageBoot = ""
+	}
+	p.mu.Unlock()
+	if !reload {
+		return
+	}
+	p.app.logf("panel: servidor reiniciado, recargando")
+	p.syncContent(serverOnline, true)
+}
+
 // syncContent navigates to /desk when the server is reachable, or to the local
 // friendly page when it is not. force re-navigates even when the desired page
 // did not change.
@@ -595,6 +750,7 @@ func (p *panel) syncContent(status serverState, force bool) {
 		p.desired = next
 		p.mu.Unlock()
 		w.Dispatch(func() { w.Navigate(url) })
+		p.armLoadWatch()
 	default:
 		html := offlineHTML(next, p.app.cfg.Port)
 		p.app.logf("panel: estado %s", next)
@@ -602,6 +758,7 @@ func (p *panel) syncContent(status serverState, force bool) {
 		p.desired = next
 		p.mu.Unlock()
 		w.Dispatch(func() { w.SetHtml(html) })
+		p.disarmLoadWatch()
 	}
 }
 

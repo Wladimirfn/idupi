@@ -195,7 +195,8 @@ func panelHitTest(x, y, width, height, edge int32) uintptr {
 }
 
 // panelMessage is the only vocabulary the page may send over the host-message
-// channel. Anything else is ignored by design.
+// channel. Anything else is ignored by design. `ready` is the page's load
+// handshake; older shells that do not know it simply ignore the message.
 type panelMessage int
 
 const (
@@ -205,40 +206,62 @@ const (
 	panelMessageMaximize
 	panelMessageDrawerOpen
 	panelMessageDrawerClosed
+	panelMessageReady
 )
+
+// panelMessageDetails is one parsed host message: the kind plus the ready
+// handshake's server boot id (empty for the title-bar/drawer vocabulary).
+type panelMessageDetails struct {
+	kind panelMessage
+	boot string
+}
 
 // parsePanelMessage accepts the native title-bar and terminal-dock vocabulary.
 // Drawer messages must carry a boolean open field; unknown types, non-objects,
 // malformed JSON and oversized payloads are ignored.
 func parsePanelMessage(raw string) panelMessage {
+	return parsePanelMessageDetails(raw).kind
+}
+
+// parsePanelMessageDetails is the single parser behind parsePanelMessage; it
+// also reads the `boot` field of the page's ready handshake. The boot id is
+// trimmed and bounded, and a malformed one never fails the whole message.
+func parsePanelMessageDetails(raw string) panelMessageDetails {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > 512 {
-		return panelMessageNone
+		return panelMessageDetails{}
 	}
 	var msg struct {
 		Type string `json:"type"`
 		Open *bool  `json:"open"`
+		Boot string `json:"boot"`
 	}
 	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
-		return panelMessageNone
+		return panelMessageDetails{}
 	}
 	switch msg.Type {
+	case "ready":
+		boot := strings.TrimSpace(msg.Boot)
+		if len(boot) > panelBootMaxLen {
+			boot = ""
+		}
+		return panelMessageDetails{kind: panelMessageReady, boot: boot}
 	case "hide":
-		return panelMessageHide
+		return panelMessageDetails{kind: panelMessageHide}
 	case "drag":
-		return panelMessageDrag
+		return panelMessageDetails{kind: panelMessageDrag}
 	case "maximize":
-		return panelMessageMaximize
+		return panelMessageDetails{kind: panelMessageMaximize}
 	case "drawer":
 		if msg.Open == nil {
-			return panelMessageNone
+			return panelMessageDetails{}
 		}
 		if *msg.Open {
-			return panelMessageDrawerOpen
+			return panelMessageDetails{kind: panelMessageDrawerOpen}
 		}
-		return panelMessageDrawerClosed
+		return panelMessageDetails{kind: panelMessageDrawerClosed}
 	default:
-		return panelMessageNone
+		return panelMessageDetails{}
 	}
 }
 

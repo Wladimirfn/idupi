@@ -170,3 +170,29 @@ func TestDeskSignalClientHTTPErrorDoesNotLeakBody(t *testing.T) {
 		t.Errorf("error should carry the status: %v", err)
 	}
 }
+
+
+func TestClassifyBootID(t *testing.T) {
+	cases := []struct {
+		name  string
+		frame sseFrame
+		boot  string
+		ok    bool
+	}{
+		{"snapshot boot", sseFrame{Event: "snapshot", Data: `{"bootId":"boot-1","trust":{}}`}, "boot-1", true},
+		{"snapshot boot trimmed", sseFrame{Event: "snapshot", Data: `{"bootId":"  boot-2  "}`}, "boot-2", true},
+		{"snapshot without boot", sseFrame{Event: "snapshot", Data: `{"trust":{}}`}, "", false},
+		{"snapshot empty boot", sseFrame{Event: "snapshot", Data: `{"bootId":""}`}, "", false},
+		{"snapshot numeric boot", sseFrame{Event: "snapshot", Data: `{"bootId":5}`}, "", false},
+		{"other event carries no boot", sseFrame{Event: "turn", Data: `{"bootId":"boot-1"}`}, "", false},
+		{"snapshot malformed", sseFrame{Event: "snapshot", Data: `{`}, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			boot, ok := classifyBootID(tc.frame)
+			if boot != tc.boot || ok != tc.ok {
+				t.Errorf("classifyBootID(%v) = (%q, %t), want (%q, %t)", tc.frame, boot, ok, tc.boot, tc.ok)
+			}
+		})
+	}
+}

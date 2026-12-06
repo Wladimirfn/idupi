@@ -97,6 +97,22 @@ func decodeObject(data string) map[string]any {
 	return payload
 }
 
+// classifyBootID reads the server process boot id carried by the desk
+// stream's snapshot frame. Other frames and payloads without a usable id report
+// false, so a reconnect that cannot tell anything never reloads the panel.
+func classifyBootID(f sseFrame) (string, bool) {
+	if !strings.EqualFold(strings.TrimSpace(f.Event), "snapshot") {
+		return "", false
+	}
+	payload := decodeObject(f.Data)
+	boot, ok := payload["bootId"].(string)
+	boot = strings.TrimSpace(boot)
+	if !ok || boot == "" || len(boot) > panelBootMaxLen {
+		return "", false
+	}
+	return boot, true
+}
+
 // parseApprovalIDs reads GET /api/v1/desk/approvals: {"approvals":[{"id":...}]}.
 func parseApprovalIDs(body []byte) ([]string, error) {
 	var payload struct {

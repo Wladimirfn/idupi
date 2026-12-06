@@ -40,6 +40,32 @@ func TestParsePanelMessage(t *testing.T) {
 	}
 }
 
+func TestParsePanelMessageDetailsReady(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		kind panelMessage
+		boot string
+	}{
+		{"ready with boot", `{"type":"ready","boot":"6f4a1b2c"}`, panelMessageReady, "6f4a1b2c"},
+		{"ready without boot", `{"type":"ready"}`, panelMessageReady, ""},
+		{"ready boot trimmed", " {\"type\":\"ready\",\"boot\":\" x \"} ", panelMessageReady, "x"},
+		{"ready oversized boot", `{"type":"ready","boot":"` + strings.Repeat("x", panelBootMaxLen+1) + `"}`, panelMessageReady, ""},
+		{"drawer keeps no boot", `{"type":"drawer","open":true}`, panelMessageDrawerOpen, ""},
+		{"ready is case sensitive", `{"type":"Ready","boot":"x"}`, panelMessageNone, ""},
+		{"unknown stays ignored", `{"type":"boot","boot":"x"}`, panelMessageNone, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := parsePanelMessageDetails(tt.raw)
+			if got.kind != tt.kind || got.boot != tt.boot {
+				t.Errorf("parsePanelMessageDetails(%q) = (%v, %q), want (%v, %q)",
+					tt.raw, got.kind, got.boot, tt.kind, tt.boot)
+			}
+		})
+	}
+}
+
 func TestPanelDrawerScript(t *testing.T) {
 	if got := panelDrawerScript(true); got != `window.postMessage({type:"drawer",open:true},location.origin);` {
 		t.Fatalf("open script = %q", got)
