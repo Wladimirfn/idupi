@@ -79,6 +79,11 @@ func run() error {
 	if err := a.createBubble(); err != nil {
 		return fmt.Errorf("no se pudo crear la burbuja: %v", errKind(err))
 	}
+	// The cell-division overlay is optional: when it cannot be created the
+	// panel keeps opening and closing instantly, exactly as before.
+	if err := a.createCellOverlay(); err != nil {
+		a.logf("celldivision: sin animación (%v)", errKind(err))
+	}
 
 	go a.runProbe()
 	go a.runSSE()
@@ -143,6 +148,7 @@ func (a *app) shutdown() {
 			a.panel.persistRect()
 		}
 	}
+	a.stopCellDivision()
 	a.stopBubbleAnimator()
 	a.unregisterHotkey()
 	a.removeTray()

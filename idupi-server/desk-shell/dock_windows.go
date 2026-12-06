@@ -193,11 +193,16 @@ func (a *app) bubblePersistRect() rect {
 	return r
 }
 
-// panelOpenNow is read by the idle rule; the panel pointer is set once at
-// startup, before the bubble exists.
+// panelOpenNow is read by the idle rule and the liquid target. The panel
+// pointer is set once at startup, before the bubble exists. A closing
+// transition still counts as open: the window is already hidden behind the
+// blob, but the bubble's water must stay drained until the merge lands.
 func (a *app) panelOpenNow() bool {
 	p := a.panel
-	return p != nil && p.visibleNow()
+	if p != nil && p.visibleNow() {
+		return true
+	}
+	return a.cell != nil && a.cell.sealed.Load()
 }
 
 // tickDock runs on the bubble window's WM_TIMER: it advances one slide frame,
