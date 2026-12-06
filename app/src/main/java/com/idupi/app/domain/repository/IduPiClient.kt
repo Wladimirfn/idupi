@@ -26,6 +26,8 @@ interface IduPiClient {
     suspend fun getStatus(): ServerStatus
     suspend fun getProjects(): List<Project>
     suspend fun addProject(name: String, path: String): String?
+    /** Round 2: creates a folder under the projects root (`POST /projects/create`). */
+    suspend fun createProject(name: String): Project
     suspend fun selectProject(projectId: String)
     suspend fun getSessions(engine: String = "all", cursor: String? = null, limit: Int = 30, includeAll: Boolean = false): SessionsPage
     suspend fun getSessionCounts(includeAll: Boolean = false): SessionCountsResponse
@@ -60,6 +62,12 @@ interface IduPiClient {
      */
     suspend fun getAgents(redetect: Boolean = false): List<AgentInfo>
     fun ptyStream(id: String): Flow<ByteArray>
+    /**
+     * Round 2 text follow stream (`GET /api/v1/pty/{id}/text`): ANSI-stripped,
+     * CR/LF-normalized lines as [PtyTextEvent.Tail]/[Lines]/[Exit]. Unlike
+     * [ptyStream]'s raw bytes, this is plain SSE and ends when the child exits.
+     */
+    fun ptyTextStream(id: String): Flow<PtyTextEvent>
     suspend fun ptyInput(id: String, data: String)
     suspend fun ptyResize(id: String, cols: Int, rows: Int)
     suspend fun killPty(id: String): Boolean
@@ -158,6 +166,10 @@ interface IduPiClient {
     // [getInboxItems] is how the UI sees status/importance/summary appear.
     suspend fun postInboxMessage(message: InboxMessageRequest): InboxItem
     suspend fun getInboxItems(limit: Int = 50): List<InboxItem>
+    /** Round 2: deletes one notice (`DELETE /api/v1/inbox/{id}`); false on 404. */
+    suspend fun deleteInboxItem(id: String): Boolean
+    /** Round 2: deletes every notice (`DELETE /api/v1/inbox`); returns removed. */
+    suspend fun deleteAllInboxItems(): Int
     suspend fun setInboxItemState(id: String, state: String): InboxItem
     suspend fun retryInboxItem(id: String): InboxItem
 
