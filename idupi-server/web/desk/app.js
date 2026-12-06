@@ -1,5 +1,5 @@
 import { createIcon, installIcons } from "./icons.mjs";
-import { adjacentTab, normalizeTab, resumeSummary, sortNotifications, visualState } from "./ui-state.mjs";
+import { adjacentPanelTab, mergeTerminalLines, normalizePanelTab, relativeTimeLabel, resumeSummary, sortNotifications, terminalState, visualState } from "./ui-state.mjs";
 import { applyTheme, DEFAULT_APP_SETTINGS, mergeAppSettings, normalizeAppSettings, PRESET_COLORS } from "./theme.mjs";
 import { createWaterAnimation } from "./water.mjs";
 
@@ -38,6 +38,12 @@ import { createWaterAnimation } from "./water.mjs";
   var tokenInput = document.getElementById("token-input");
   var tokenError = document.getElementById("token-error");
   var appView = document.getElementById("app-view");
+  var drawerEl = document.getElementById("terminal-drawer");
+  var drawerToggle = document.getElementById("drawer-toggle");
+  var drawerToggleLight = document.getElementById("drawer-toggle-light");
+  var terminalsEl = document.getElementById("terminals");
+  var terminalsEmpty = document.getElementById("terminals-empty");
+  var maximizeButton = document.getElementById("maximize");
   var connectionEl = document.getElementById("connection");
   var trustToggle = document.getElementById("trust-toggle");
   var trustUntil = document.getElementById("trust-until");
@@ -48,6 +54,16 @@ import { createWaterAnimation } from "./water.mjs";
   var projectsEl = document.getElementById("projects");
   var projectsEmpty = document.getElementById("projects-empty");
   var messagesEl = document.getElementById("messages");
+  var chatEmpty = document.getElementById("chat-empty");
+  var followBar = document.getElementById("terminal-follow-bar");
+  var followView = document.getElementById("terminal-follow-view");
+  var followTitle = document.getElementById("terminal-follow-title");
+  var followDot = document.getElementById("terminal-follow-dot");
+  var terminalOutput = document.getElementById("terminal-output");
+  var terminalExit = document.getElementById("terminal-exit");
+  var terminalComposerContext = document.getElementById("terminal-composer-context");
+  var terminalComposerTitle = document.getElementById("terminal-composer-title");
+  var terminalComposerDot = document.getElementById("terminal-composer-dot");
   var approvalsEl = document.getElementById("approvals");
   var selectionEl = document.getElementById("selection");
   var selectionName = document.getElementById("selection-name");
@@ -64,10 +80,10 @@ import { createWaterAnimation } from "./water.mjs";
   var computerStopSettings = document.getElementById("computer-stop-settings");
   var computerKeep = document.getElementById("computer-keep");
   var computerStatus = document.getElementById("computer-status");
+  var computerTrust = document.getElementById("computer-trust");
   var presenceTitle = document.getElementById("presence-title");
   var agentChipModel = document.getElementById("agent-chip-model");
   var agentChipTerminal = document.getElementById("agent-chip-terminal");
-  var agentTurn = document.getElementById("agent-turn");
   var agentProvider = document.getElementById("agent-provider");
   var agentModel = document.getElementById("agent-model");
   var agentEffort = document.getElementById("agent-effort");
@@ -77,13 +93,25 @@ import { createWaterAnimation } from "./water.mjs";
   var settingsRevision = document.getElementById("settings-revision");
   var settingsConnection = document.getElementById("settings-connection");
   var noticesBadge = document.getElementById("notices-badge");
-  var approvalsBadge = document.getElementById("approvals-badge");
   var noticesTab = document.getElementById("tab-notices");
-  var approvalsTab = document.getElementById("tab-approvals");
-  var approvalsEmpty = document.getElementById("approvals-empty");
   var noticesCount = document.getElementById("notices-count");
-  var approvalsCount = document.getElementById("approvals-count");
+  var noticesClear = document.getElementById("notifications-clear");
+  var noticesClearConfirm = document.getElementById("notifications-clear-confirm");
+  var noticesClearConfirmButton = document.getElementById("notifications-clear-confirm-button");
   var projectsCount = document.getElementById("projects-count");
+  var projectExistingToggle = document.getElementById("project-existing-toggle");
+  var projectCreateToggle = document.getElementById("project-create-toggle");
+  var projectExistingForm = document.getElementById("project-existing-form");
+  var projectCreateForm = document.getElementById("project-create-form");
+  var projectPath = document.getElementById("project-path");
+  var projectName = document.getElementById("project-name");
+  var projectExistingError = document.getElementById("project-existing-error");
+  var projectCreateError = document.getElementById("project-create-error");
+  var projectBrowseToggle = document.getElementById("project-browse-toggle");
+  var projectBrowser = document.getElementById("project-browser");
+  var projectBrowserPath = document.getElementById("project-browser-path");
+  var projectBrowserList = document.getElementById("project-browser-list");
+  var projectBrowserUp = document.getElementById("project-browser-up");
   var fileInput = document.getElementById("file-input");
   var tabButtons = Array.from(document.querySelectorAll('[role="tab"]'));
   var panelEls = Array.from(document.querySelectorAll('[role="tabpanel"]'));
@@ -124,6 +152,15 @@ import { createWaterAnimation } from "./water.mjs";
   var settingsLoaded = false;
   var settingsEdit = 0;
   var waterAnimation = null;
+  var terminals = [];
+  var drawerOpen = false;
+  var followedTerminalId = null;
+  var terminalLines = [];
+  var terminalStreamGeneration = 0;
+  var terminalStreamAbort = null;
+  var terminalReconnectTimer = null;
+  var terminalReconnectDelay = RECONNECT_MIN_MS;
+  var browseState = { currentPath: "", parentPath: null };
 
   // --- helpers ------------------------------------------------------------
 
@@ -194,7 +231,7 @@ import { createWaterAnimation } from "./water.mjs";
   }
 
   function selectTab(value, focus) {
-    activeTab = normalizeTab(value);
+    activeTab = normalizePanelTab(value);
     tabButtons.forEach(function (button) {
       var active = button.dataset.tab === activeTab;
       button.setAttribute("aria-selected", String(active));
@@ -205,6 +242,7 @@ import { createWaterAnimation } from "./water.mjs";
       panel.hidden = panel.id !== "panel-" + activeTab;
     });
     composer.hidden = activeTab !== "chat";
+    updateApprovalVisibility();
     dropzone.hidden = true;
     appView.dataset.currentTab = activeTab;
     if (activeTab === "chat") {
@@ -217,9 +255,7 @@ import { createWaterAnimation } from "./water.mjs";
   function badgeValue(button, badge, count) {
     badge.hidden = count === 0;
     badge.textContent = count > 0 ? String(count) : "";
-    var name = button.dataset.tab === "notices" ? "Avisos" : "Aprobaciones";
-    var noun = button.dataset.tab === "notices" ? "avisos" : "pendientes";
-    button.setAttribute("aria-label", count > 0 ? name + ", " + count + " " + noun : name);
+    button.setAttribute("aria-label", count > 0 ? "Avisos, " + count + " avisos" : "Avisos");
   }
 
   function countText(count, singular, plural) {
@@ -238,15 +274,16 @@ import { createWaterAnimation } from "./water.mjs";
     appView.dataset.state = state.id;
     presenceTitle.textContent = state.title;
     badgeValue(noticesTab, noticesBadge, notifications.size);
-    badgeValue(approvalsTab, approvalsBadge, approvals.size);
+    noticesClear.hidden = notifications.size === 0 || !noticesClearConfirm.hidden;
+    if (notifications.size === 0) noticesClearConfirm.hidden = true;
     noticesCount.textContent = notifications.size > 0
       ? countText(notifications.size, "aviso", "avisos")
       : "Al día";
-    approvalsCount.textContent = countText(approvals.size, "pendiente", "pendientes");
     projectsCount.textContent = countText(projects.length, "registrado", "registrados");
   }
 
   function openChat(text) {
+    stopTerminalFollow();
     selectTab("chat");
     if (text) inputEl.value = text;
     autosize();
@@ -257,8 +294,8 @@ import { createWaterAnimation } from "./water.mjs";
     button.addEventListener("click", function () { selectTab(button.dataset.tab); });
     button.addEventListener("keydown", function (event) {
       var destination = null;
-      if (event.key === "ArrowRight") destination = adjacentTab(activeTab, 1);
-      if (event.key === "ArrowLeft") destination = adjacentTab(activeTab, -1);
+      if (event.key === "ArrowRight") destination = adjacentPanelTab(activeTab, 1);
+      if (event.key === "ArrowLeft") destination = adjacentPanelTab(activeTab, -1);
       if (event.key === "Home") destination = "chat";
       if (event.key === "End") destination = "settings";
       if (destination) { event.preventDefault(); selectTab(destination, true); return; }
@@ -288,6 +325,10 @@ import { createWaterAnimation } from "./water.mjs";
   }
   document.getElementById("minimize").addEventListener("click", hidePanel);
   document.getElementById("close-window").addEventListener("click", hidePanel);
+  maximizeButton.hidden = !WEBVIEW;
+  maximizeButton.addEventListener("click", function () {
+    if (WEBVIEW) window.chrome.webview.postMessage({ type: "maximize" });
+  });
 
   // --- token gate ---------------------------------------------------------
 
@@ -333,6 +374,10 @@ import { createWaterAnimation } from "./water.mjs";
   function forgetToken(message) {
     token = "";
     clearStoredToken();
+    stopTerminalFollow();
+    terminals = [];
+    renderTerminals();
+    setDrawerOpen(false, false);
     stopStream();
     approvals.clear();
     notifications.clear();
@@ -354,7 +399,8 @@ import { createWaterAnimation } from "./water.mjs";
       cache: "no-store",
       method: opts.method || "GET",
       headers: headers,
-      body: opts.body
+      body: opts.body,
+      signal: opts.signal
     });
     if (res.status === 401) {
       forgetToken("Token rechazado. Intenta de nuevo.");
@@ -401,13 +447,6 @@ import { createWaterAnimation } from "./water.mjs";
   function renderAgentSettings() {
     var agent = appSettings.agent;
     var options = appSettings.options;
-    fillSelect(agentTurn, options.agents.map(function (entry) {
-      return {
-        value: entry.id,
-        label: entry.label || entry.id,
-        disabled: entry.turnSupported === false
-      };
-    }), agent.agent);
     var providers = Array.isArray(options.providers[agent.agent]) ? options.providers[agent.agent] : [];
     fillSelect(agentProvider, providers.map(function (id) {
       return { value: id, label: id, disabled: false };
@@ -504,12 +543,6 @@ import { createWaterAnimation } from "./water.mjs";
       var field = select.dataset.agentField;
       var patch = {};
       patch[field] = select.value;
-      if (field === "agent") {
-        var providers = appSettings.options.providers[select.value] || [];
-        var models = appSettings.options.models[select.value] || [];
-        patch.provider = providers[0] || "";
-        patch.model = models[0] || "";
-      }
       void saveSharedSettings("agent", patch);
     });
   });
@@ -522,7 +555,182 @@ import { createWaterAnimation } from "./water.mjs";
   });
   document.getElementById("agent-shortcut").addEventListener("click", function () {
     selectTab("settings");
-    agentTurn.focus();
+    agentTerminal.focus();
+  });
+
+  // --- adding and creating projects ---------------------------------------
+
+  function setFormError(node, message) {
+    node.textContent = message || "";
+    node.hidden = !message;
+  }
+
+  function hideProjectForms() {
+    projectExistingForm.hidden = true;
+    projectCreateForm.hidden = true;
+    projectBrowser.hidden = true;
+    projectExistingToggle.setAttribute("aria-expanded", "false");
+    projectCreateToggle.setAttribute("aria-expanded", "false");
+    projectBrowseToggle.setAttribute("aria-expanded", "false");
+    setFormError(projectExistingError, "");
+    setFormError(projectCreateError, "");
+  }
+
+  function toggleProjectForm(kind) {
+    var showExisting = kind === "existing" && projectExistingForm.hidden;
+    var showCreate = kind === "create" && projectCreateForm.hidden;
+    hideProjectForms();
+    projectExistingForm.hidden = !showExisting;
+    projectCreateForm.hidden = !showCreate;
+    projectExistingToggle.setAttribute("aria-expanded", String(showExisting));
+    projectCreateToggle.setAttribute("aria-expanded", String(showCreate));
+    if (showExisting) projectPath.focus();
+    if (showCreate) projectName.focus();
+  }
+
+  async function apiError(res, fallback) {
+    try {
+      var body = await res.json();
+      return body.message || body.error || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function acceptProject(project) {
+    if (!project || !project.id) return;
+    var index = projects.findIndex(function (entry) {
+      return entry.id === project.id || (project.path && entry.path && entry.path.toLowerCase() === project.path.toLowerCase());
+    });
+    if (index >= 0) projects[index] = Object.assign({}, projects[index], project);
+    else projects.push(project);
+    selectedProjectId = project.id;
+    renderProjects();
+    renderSelection();
+  }
+
+  async function submitExistingProject() {
+    var path = projectPath.value.trim();
+    if (!path) {
+      setFormError(projectExistingError, "Escribe o elige una carpeta.");
+      return;
+    }
+    var button = projectExistingForm.querySelector('[type="submit"]');
+    button.disabled = true;
+    setFormError(projectExistingError, "");
+    try {
+      var res = await api("/api/v1/projects/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: path })
+      });
+      if (res.status === 404) return;
+      if (!res.ok) {
+        setFormError(projectExistingError, await apiError(res, "No se pudo agregar la carpeta."));
+        return;
+      }
+      var body = await res.json();
+      acceptProject(body.project);
+      projectPath.value = "";
+      hideProjectForms();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") setFormError(projectExistingError, "No se pudo agregar la carpeta.");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function submitNewProject() {
+    var name = projectName.value.trim();
+    if (!name) {
+      setFormError(projectCreateError, "Escribe un nombre para el proyecto.");
+      return;
+    }
+    var button = projectCreateForm.querySelector('[type="submit"]');
+    button.disabled = true;
+    setFormError(projectCreateError, "");
+    try {
+      var res = await api("/api/v1/projects/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name })
+      });
+      if (res.status === 404) return;
+      if (!res.ok) {
+        setFormError(projectCreateError, await apiError(res, "No se pudo crear el proyecto."));
+        return;
+      }
+      var body = await res.json();
+      acceptProject(body.project);
+      projectName.value = "";
+      hideProjectForms();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") setFormError(projectCreateError, "No se pudo crear el proyecto.");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function loadProjectBrowse(path) {
+    try {
+      var res = await api("/api/v1/fs/browse?path=" + encodeURIComponent(path || ""));
+      if (res.status === 404) {
+        projectBrowser.hidden = true;
+        projectBrowseToggle.setAttribute("aria-expanded", "false");
+        return;
+      }
+      if (!res.ok) {
+        setFormError(projectExistingError, await apiError(res, "No se pudo explorar esa carpeta."));
+        return;
+      }
+      var body = await res.json();
+      browseState = { currentPath: body.currentPath || "", parentPath: body.parentPath };
+      projectBrowserPath.textContent = browseState.currentPath || "Unidades disponibles";
+      projectBrowserUp.disabled = !browseState.currentPath;
+      clear(projectBrowserList);
+      (Array.isArray(body.directories) ? body.directories : []).forEach(function (entry) {
+        var button = el("button", "project-folder", entry.name + (entry.projectType ? " · " + entry.projectType : ""));
+        button.type = "button";
+        button.addEventListener("click", function () {
+          projectPath.value = entry.path;
+          void loadProjectBrowse(entry.path);
+        });
+        projectBrowserList.appendChild(button);
+      });
+      setFormError(projectExistingError, "");
+      projectBrowser.hidden = false;
+      projectBrowseToggle.setAttribute("aria-expanded", "true");
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") setFormError(projectExistingError, "No se pudo explorar esa carpeta.");
+    }
+  }
+
+  projectExistingToggle.addEventListener("click", function () { toggleProjectForm("existing"); });
+  projectCreateToggle.addEventListener("click", function () { toggleProjectForm("create"); });
+  projectExistingForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    void submitExistingProject();
+  });
+  projectCreateForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    void submitNewProject();
+  });
+  projectBrowseToggle.addEventListener("click", function () {
+    if (!projectBrowser.hidden) {
+      projectBrowser.hidden = true;
+      projectBrowseToggle.setAttribute("aria-expanded", "false");
+      return;
+    }
+    void loadProjectBrowse(projectPath.value.trim());
+  });
+  projectBrowserUp.addEventListener("click", function () {
+    if (browseState.currentPath) void loadProjectBrowse(browseState.parentPath || "");
+  });
+  document.getElementById("project-browser-use").addEventListener("click", function () {
+    if (!browseState.currentPath) return;
+    projectPath.value = browseState.currentPath;
+    projectBrowser.hidden = true;
+    projectBrowseToggle.setAttribute("aria-expanded", "false");
   });
 
   // --- rendering: projects ------------------------------------------------
@@ -717,8 +925,15 @@ import { createWaterAnimation } from "./water.mjs";
     list.forEach(function (item) {
       var card = el("article", "notification");
       var head = el("div", "notification-head");
-      head.appendChild(el("span", "", item.appLabel || item.app || "Notificación"));
-      head.appendChild(el("span", "", item.sender || item.conversation || ""));
+      head.appendChild(el("span", "notification-app", item.appLabel || item.app || "Notificación"));
+      head.appendChild(el("span", "notification-sender", item.sender || item.conversation || ""));
+      var remove = el("button", "icon-button notification-delete");
+      remove.type = "button";
+      remove.title = "Borrar aviso";
+      remove.setAttribute("aria-label", "Borrar aviso de " + (item.appLabel || item.app || "la aplicación"));
+      remove.appendChild(createIcon("trash"));
+      remove.addEventListener("click", function () { void deleteNotification(item, remove); });
+      head.appendChild(remove);
       card.appendChild(head);
       var meta = el("div", "notification-meta");
       meta.appendChild(el("span", "", timeLabel(item.receivedAt)));
@@ -745,6 +960,7 @@ import { createWaterAnimation } from "./water.mjs";
       ask.addEventListener("click", function () {
         var prefix = "Sobre la notificación de " + (item.appLabel || item.app || "la app") +
           (item.sender ? " de " + item.sender : "") + ":\n" + (item.text || "") + "\n\n";
+        stopTerminalFollow();
         inputEl.value = (inputEl.value.trim() ? inputEl.value.replace(/\s+$/, "") + "\n\n" : "") + prefix;
         openChat("");
       });
@@ -755,6 +971,53 @@ import { createWaterAnimation } from "./water.mjs";
       notificationsEl.appendChild(card);
     });
   }
+
+  async function deleteNotification(item, button) {
+    button.disabled = true;
+    try {
+      var res = await api("/api/v1/inbox/" + encodeURIComponent(item.id), { method: "DELETE" });
+      if (res.status === 404) return;
+      if (!res.ok) {
+        showNotice("No se pudo borrar el aviso.", "error");
+        return;
+      }
+      notifications.delete(item.id);
+      renderNotifications();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo borrar el aviso.", "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  noticesClear.addEventListener("click", function () {
+    noticesClearConfirm.hidden = false;
+    noticesClear.hidden = true;
+    noticesClearConfirmButton.focus();
+  });
+  document.getElementById("notifications-clear-cancel").addEventListener("click", function () {
+    noticesClearConfirm.hidden = true;
+    noticesClear.hidden = notifications.size === 0 || !noticesClearConfirm.hidden;
+    noticesClear.focus();
+  });
+  noticesClearConfirmButton.addEventListener("click", async function () {
+    noticesClearConfirmButton.disabled = true;
+    try {
+      var res = await api("/api/v1/inbox", { method: "DELETE" });
+      if (res.status === 404) return;
+      if (!res.ok) {
+        showNotice("No se pudieron borrar los avisos.", "error");
+        return;
+      }
+      notifications.clear();
+      noticesClearConfirm.hidden = true;
+      renderNotifications();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudieron borrar los avisos.", "error");
+    } finally {
+      noticesClearConfirmButton.disabled = false;
+    }
+  });
 
   async function replyNotification(item, button) {
     button.disabled = true;
@@ -803,7 +1066,7 @@ import { createWaterAnimation } from "./water.mjs";
       ? "IDUPI está controlando la PC"
       : "Control del PC: inactivo";
     computerEl.hidden = computer.active !== true;
-    computerStatus.textContent = computer.active === true ? "Activo" : "Inactivo";
+    computerStatus.textContent = computer.active === true ? "Activo" : "sin uso";
     computerStopSettings.disabled = computer.active !== true;
     computerKeep.checked = computer.keepScreenshots === true;
     updatePresence();
@@ -813,6 +1076,7 @@ import { createWaterAnimation } from "./water.mjs";
     trustToggle.checked = trust.enabled === true;
     trustForever.checked = trust.enabled === true && trust.forever === true;
     trustForever.disabled = trust.enabled !== true;
+    computerTrust.hidden = trust.enabled !== true;
     trustLabel();
   }
 
@@ -950,9 +1214,13 @@ import { createWaterAnimation } from "./water.mjs";
 
   // --- rendering: approvals ----------------------------------------------
 
+  function updateApprovalVisibility() {
+    approvalsEl.hidden = activeTab !== "chat" || approvals.size === 0;
+  }
+
   function renderApprovals() {
     clear(approvalsEl);
-    approvalsEmpty.hidden = approvals.size > 0;
+    updateApprovalVisibility();
     updatePresence();
     Array.from(approvals.values()).forEach(function (approval) {
       var card = el("article", "approval");
@@ -1004,6 +1272,268 @@ import { createWaterAnimation } from "./water.mjs";
     }
   }
 
+  // --- terminal drawer + follow-in-chat -----------------------------------
+
+  function setDrawerOpen(open, notifyShell) {
+    drawerOpen = open === true;
+    document.documentElement.dataset.drawer = drawerOpen ? "open" : "closed";
+    drawerEl.hidden = !drawerOpen;
+    drawerToggle.hidden = WEBVIEW || drawerOpen;
+    if (notifyShell && WEBVIEW && !drawerOpen) {
+      window.chrome.webview.postMessage({ type: "drawer", open: false });
+    }
+  }
+
+  function followedTerminal() {
+    return terminals.find(function (entry) { return entry && entry.id === followedTerminalId; }) || null;
+  }
+
+  function terminalContext(terminal) {
+    var context = terminal && terminal.context && typeof terminal.context === "object" ? terminal.context : {};
+    var project = terminal.project || context.project || context.projectName || "";
+    if (project && typeof project === "object") project = project.name || "";
+    var branch = terminal.branch || context.branch || context.gitBranch || "";
+    return [project, branch].filter(Boolean).join(" · ");
+  }
+
+  function aggregateTerminalState() {
+    var states = terminals.map(function (entry) { return terminalState(entry); });
+    if (states.includes("crashed")) return "crashed";
+    if (states.includes("working")) return "working";
+    if (states.includes("finished")) return "finished";
+    return "idle";
+  }
+
+  function renderFollowIdentity() {
+    var terminal = followedTerminal();
+    if (!terminal) return;
+    var title = terminal.title || terminal.id;
+    var state = terminalState(terminal);
+    followTitle.textContent = title;
+    followDot.dataset.state = state;
+    terminalComposerTitle.textContent = title;
+    terminalComposerDot.dataset.state = state;
+  }
+
+  function renderTerminals() {
+    clear(terminalsEl);
+    terminalsEmpty.hidden = terminals.length > 0;
+    drawerToggleLight.dataset.state = aggregateTerminalState();
+    terminals.forEach(function (terminal) {
+      if (!terminal || !terminal.id) return;
+      var state = terminalState(terminal);
+      var title = terminal.title || terminal.id;
+      var button = el("button", "terminal-item" + (terminal.id === followedTerminalId ? " following" : ""));
+      button.type = "button";
+      button.dataset.terminalId = terminal.id;
+      button.dataset.state = state;
+      button.setAttribute("aria-pressed", String(terminal.id === followedTerminalId));
+      button.setAttribute("aria-label", "Seguir terminal " + title);
+      var head = el("span", "terminal-item-head");
+      head.appendChild(el("span", "terminal-dot"));
+      head.appendChild(el("strong", "terminal-item-title", title));
+      var activity = el("span", "terminal-item-time", relativeTimeLabel(terminal.lastActivityAt));
+      activity.dataset.terminalTime = terminal.id;
+      head.appendChild(activity);
+      button.appendChild(head);
+      var context = terminalContext(terminal);
+      if (context) button.appendChild(el("span", "terminal-item-context", context));
+      button.addEventListener("click", function () { followTerminalById(terminal.id); });
+      terminalsEl.appendChild(button);
+    });
+    renderFollowIdentity();
+  }
+
+  function updateTerminalTimes() {
+    terminals.forEach(function (terminal) {
+      var node = terminalsEl.querySelector('[data-terminal-time="' + terminal.id + '"]');
+      if (node) node.textContent = relativeTimeLabel(terminal.lastActivityAt);
+    });
+  }
+
+  function stopTerminalTextStream() {
+    terminalStreamGeneration += 1;
+    if (terminalReconnectTimer) {
+      clearTimeout(terminalReconnectTimer);
+      terminalReconnectTimer = null;
+    }
+    if (terminalStreamAbort) {
+      try { terminalStreamAbort.abort(); } catch { /* already closed */ }
+      terminalStreamAbort = null;
+    }
+  }
+
+  function renderTerminalOutput() {
+    terminalOutput.textContent = terminalLines.join("\n");
+    terminalOutput.scrollTop = terminalOutput.scrollHeight;
+  }
+
+  function followTerminalById(id) {
+    if (!terminals.some(function (entry) { return entry && entry.id === id; })) return;
+    stopTerminalTextStream();
+    followedTerminalId = id;
+    terminalLines = [];
+    terminalReconnectDelay = RECONNECT_MIN_MS;
+    terminalExit.hidden = true;
+    terminalExit.textContent = "";
+    messagesEl.hidden = true;
+    chatEmpty.hidden = true;
+    followBar.hidden = false;
+    followView.hidden = false;
+    composer.dataset.mode = "terminal";
+    terminalComposerContext.hidden = false;
+    attachmentsEl.hidden = true;
+    selectionEl.hidden = true;
+    inputEl.placeholder = "Escribe en la terminal";
+    inputEl.setAttribute("aria-label", "Entrada de la terminal");
+    sendButton.setAttribute("aria-label", "Enviar a la terminal");
+    selectTab("chat");
+    renderTerminals();
+    renderFollowIdentity();
+    renderTerminalOutput();
+    void runTerminalTextStream(id, terminalStreamGeneration);
+    inputEl.focus();
+  }
+
+  function stopTerminalFollow() {
+    stopTerminalTextStream();
+    followedTerminalId = null;
+    terminalLines = [];
+    followBar.hidden = true;
+    followView.hidden = true;
+    messagesEl.hidden = false;
+    chatEmpty.hidden = false;
+    composer.dataset.mode = "chat";
+    terminalComposerContext.hidden = true;
+    attachmentsEl.hidden = false;
+    inputEl.placeholder = "¿Qué necesitas?";
+    inputEl.setAttribute("aria-label", "Mensaje");
+    sendButton.setAttribute("aria-label", "Enviar mensaje");
+    renderSelection();
+    renderTurns();
+    renderTerminals();
+  }
+
+  function handleTerminalTextEvent(id, generation, event, data) {
+    if (generation !== terminalStreamGeneration || id !== followedTerminalId) return;
+    if (event === "tail") {
+      terminalLines = mergeTerminalLines([], data && data.lines, true);
+      renderTerminalOutput();
+      return;
+    }
+    if (event === "lines") {
+      terminalLines = mergeTerminalLines(terminalLines, data && data.lines);
+      renderTerminalOutput();
+      return;
+    }
+    if (event === "exit") {
+      var code = data && typeof data.exitCode === "number" ? data.exitCode : null;
+      terminalExit.textContent = code === null
+        ? "La terminal finalizó."
+        : code === 0
+          ? "La terminal finalizó correctamente."
+          : "La terminal finalizó con código " + code + ".";
+      terminalExit.hidden = false;
+      terminals = terminals.map(function (entry) {
+        return entry && entry.id === id
+          ? Object.assign({}, entry, { alive: false, exitCode: code, state: code === 0 ? "finished" : "crashed" })
+          : entry;
+      });
+      renderTerminals();
+    }
+  }
+
+  function scheduleTerminalReconnect(id, generation) {
+    if (generation !== terminalStreamGeneration || id !== followedTerminalId || !terminalExit.hidden) return;
+    var delay = terminalReconnectDelay;
+    terminalReconnectDelay = Math.min(terminalReconnectDelay * 2, RECONNECT_MAX_MS);
+    if (terminalReconnectTimer) clearTimeout(terminalReconnectTimer);
+    terminalReconnectTimer = setTimeout(function () {
+      terminalReconnectTimer = null;
+      void runTerminalTextStream(id, generation);
+    }, delay);
+  }
+
+  async function runTerminalTextStream(id, generation) {
+    if (generation !== terminalStreamGeneration || id !== followedTerminalId) return;
+    var controller = new AbortController();
+    terminalStreamAbort = controller;
+    var res;
+    try {
+      res = await api("/api/v1/pty/" + encodeURIComponent(id) + "/text", { signal: controller.signal });
+    } catch {
+      if (generation === terminalStreamGeneration && !controller.signal.aborted) scheduleTerminalReconnect(id, generation);
+      return;
+    }
+    if (generation !== terminalStreamGeneration || id !== followedTerminalId) return;
+    if (res.status === 404) return;
+    if (!res.ok || !res.body) {
+      scheduleTerminalReconnect(id, generation);
+      return;
+    }
+    terminalReconnectDelay = RECONNECT_MIN_MS;
+    var reader = res.body.getReader();
+    var decoder = new TextDecoder("utf-8");
+    var buffer = "";
+    try {
+      for (;;) {
+        var step = await reader.read();
+        if (generation !== terminalStreamGeneration || id !== followedTerminalId) {
+          try { await reader.cancel(); } catch { /* already closed */ }
+          return;
+        }
+        if (step.done) break;
+        buffer += decoder.decode(step.value, { stream: true }).replace(/\r\n/g, "\n");
+        var index;
+        while ((index = buffer.indexOf("\n\n")) >= 0) {
+          var block = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          if (block.trim()) parseBlocks(block, function (event, data) {
+            handleTerminalTextEvent(id, generation, event, data);
+          });
+        }
+      }
+    } catch {
+      /* a dropped stream reconnects below; an intentional abort does not */
+    }
+    scheduleTerminalReconnect(id, generation);
+  }
+
+  async function sendTerminalInput() {
+    var id = followedTerminalId;
+    if (!id) return;
+    var text = inputEl.value;
+    sendButton.disabled = true;
+    try {
+      var res = await api("/api/v1/pty/" + encodeURIComponent(id) + "/input", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data: text + "\r" })
+      });
+      if (res.status === 404) return;
+      if (!res.ok) {
+        showNotice("No se pudo escribir en la terminal.", "error");
+        return;
+      }
+      inputEl.value = "";
+      autosize();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo escribir en la terminal.", "error");
+    } finally {
+      sendButton.disabled = false;
+    }
+  }
+
+  document.getElementById("terminal-return").addEventListener("click", stopTerminalFollow);
+  drawerToggle.addEventListener("click", function () { setDrawerOpen(true, false); });
+  document.getElementById("drawer-close").addEventListener("click", function () { setDrawerOpen(false, true); });
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (!data || data.type !== "drawer") return;
+    setDrawerOpen(data.open === true, false);
+  });
+  setDrawerOpen(false, false);
+
   // --- rendering: attachments --------------------------------------------
 
   function renderAttachments() {
@@ -1033,6 +1563,8 @@ import { createWaterAnimation } from "./water.mjs";
       ? data.computer
       : { active: false, keepScreenshots: false };
     projects = Array.isArray(data.projects) ? data.projects : [];
+    terminals = Array.isArray(data.terminals) ? data.terminals.filter(function (entry) { return entry && entry.id; }) : [];
+    if (followedTerminalId && !followedTerminal()) stopTerminalFollow();
     approvals.clear();
     (Array.isArray(data.approvals) ? data.approvals : []).forEach(function (approval) {
       approvals.set(approval.id, approval);
@@ -1060,6 +1592,7 @@ import { createWaterAnimation } from "./water.mjs";
     renderSelection();
     renderNotifications();
     renderApprovals();
+    renderTerminals();
     renderAttachments();
     renderTurns();
     void loadAgents();
@@ -1115,6 +1648,12 @@ import { createWaterAnimation } from "./water.mjs";
       renderNotifications();
       return;
     }
+    if (event === "terminals" && data) {
+      terminals = Array.isArray(data.terminals) ? data.terminals.filter(function (entry) { return entry && entry.id; }) : [];
+      if (followedTerminalId && !followedTerminal()) stopTerminalFollow();
+      renderTerminals();
+      return;
+    }
     if (event === "trust" && data && data.trust) {
       trust = data.trust;
       renderTrust();
@@ -1130,7 +1669,7 @@ import { createWaterAnimation } from "./water.mjs";
     }
   }
 
-  function parseBlocks(block) {
+  function parseBlocks(block, handler) {
     var lines = block.split("\n");
     var event = "message";
     var dataLines = [];
@@ -1151,7 +1690,7 @@ import { createWaterAnimation } from "./water.mjs";
     } catch {
       return;
     }
-    handleEvent(event, parsed);
+    (handler || handleEvent)(event, parsed);
   }
 
   function stopStream() {
@@ -1284,7 +1823,7 @@ import { createWaterAnimation } from "./water.mjs";
   }
 
   async function attachFiles(fileList) {
-    if (uploading) return;
+    if (uploading || followedTerminalId) return;
     var files = Array.from(fileList || []);
     if (files.length === 0) return;
     uploading = true;
@@ -1304,6 +1843,10 @@ import { createWaterAnimation } from "./water.mjs";
   }
 
   async function sendMessage() {
+    if (followedTerminalId) {
+      await sendTerminalInput();
+      return;
+    }
     var text = inputEl.value.trim();
     var project = selectedProject();
     if (text.length === 0 && attachments.length === 0) return;
@@ -1562,6 +2105,7 @@ import { createWaterAnimation } from "./water.mjs";
 
   function tickPanel() {
     updateStall();
+    updateTerminalTimes();
     // The server expires trust mode too; reflect it without a reload.
     if (trust.enabled && trust.expiresAt && Date.parse(trust.expiresAt) <= Date.now()) {
       trust = { enabled: false, enabledAt: null, expiresAt: null };
@@ -1589,7 +2133,7 @@ import { createWaterAnimation } from "./water.mjs";
       stateElement: appView,
       orbs: Array.from(document.querySelectorAll(".water-orb"))
     });
-    try { activeTab = normalizeTab(window.localStorage.getItem(TAB_KEY)); } catch { activeTab = "chat"; }
+    try { activeTab = normalizePanelTab(window.localStorage.getItem(TAB_KEY)); } catch { activeTab = "chat"; }
     selectTab(activeTab);
     var fromHash = tokenFromHash();
     if (fromHash) {

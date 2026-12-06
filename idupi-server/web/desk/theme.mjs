@@ -209,12 +209,11 @@ export function resolveTheme(settings) {
         const base = normalized.mode === "LIGHT" ? LIGHT_COLORS : DARK_COLORS;
         colors = Object.assign({}, base, { primary: family.accent, secondary: family.secondary });
     }
-    // Native Mica can be a light wallpaper behind the translucent body. Derive
-    // secondary/accent ink against the worst supported composite, while keeping
-    // every phone source colour above untouched.
+    // The native body uses 0.46-0.50 tint and the inner app adds 0.12. Derive
+    // secondary/accent ink against the most translucent combined surface.
     const nativeTextSurfaces = [
-        lerpHex(colors.bg, "#F7D8E4", 0.42),
-        lerpHex(colors.bg, "#101827", 0.42),
+        lerpHex(colors.bg, "#F7D8E4", 0.475),
+        lerpHex(colors.bg, "#101827", 0.475),
     ];
     return Object.assign(colors, {
         accentInk: readableDerivative(colors.primary, nativeTextSurfaces, colors.textPrimary),

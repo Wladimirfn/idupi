@@ -135,7 +135,7 @@ test("the module page only loads assets the route serves", async (t) => {
 test("the ordered tab contract is present in the markup", async (t) => {
     const base = await startServer(t);
     const html = await (await fetch(base + "/desk/")).text();
-    const labels = ["Chat", "Avisos", "Aprobaciones", "Proyectos", "Ajustes"];
+    const labels = ["Chat", "Avisos", "Proyectos", "Ajustes"];
     let cursor = -1;
     for (const label of labels) {
         const index = html.indexOf(`>${label}<`, cursor + 1);
@@ -179,7 +179,7 @@ test("compact branded header, shared settings and canvas water are present", asy
     assert.match(html, /class="brand-mark" src="idupi-mark\.png"/);
     assert.match(html, /<canvas id="water-canvas"/);
     assert.doesNotMatch(html, /class="wave wave-|class="meniscus"/);
-    for (const id of ["agent-chip-model", "agent-chip-terminal", "agent-turn", "agent-provider", "agent-model", "agent-effort", "agent-terminal", "theme-mode", "theme-preset"]) {
+    for (const id of ["agent-chip-model", "agent-chip-terminal", "agent-provider", "agent-model", "agent-effort", "agent-terminal", "theme-mode", "theme-preset"]) {
         assert.match(html, new RegExp(`id="${id}"`), id);
     }
 });
@@ -221,7 +221,7 @@ test("the panel markup keeps the required ordered tabs and no inline code", asyn
     const base = await startServer(t);
     const html = await (await fetch(base + "/desk/")).text();
 
-    const labels = ["Chat", "Avisos", "Aprobaciones", "Proyectos", "Ajustes"];
+    const labels = ["Chat", "Avisos", "Proyectos", "Ajustes"];
     let cursor = -1;
     for (const label of labels) {
         const next = html.indexOf(`<span>${label}</span>`, cursor + 1);
@@ -275,7 +275,7 @@ test("the native in-shell mode removes only the duplicate outer frame", async (t
     const bodyAlphas = [...body.matchAll(/rgba\(.*?,\s*(0?\.\d+)\s*\)/g)].map((m) => Number(m[1]));
     assert.ok(bodyAlphas.length > 0, "the in-shell body needs a tint");
     for (const alpha of bodyAlphas) {
-        assert.ok(alpha >= 0.5 && alpha <= 0.7, `in-shell body tint must stay visibly translucent: ${alpha}`);
+        assert.ok(alpha >= 0.46 && alpha <= 0.5, `in-shell body tint must stay visibly translucent: ${alpha}`);
     }
     for (const match of app.matchAll(/rgba\(.*?,\s*(0?\.\d+)\s*\)/g)) {
         assert.ok(Number(match[1]) <= 0.35, `inner app tint is too opaque: ${match[0]}`);
