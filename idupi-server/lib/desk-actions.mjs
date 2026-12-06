@@ -424,6 +424,7 @@ function findProject(projects, projectId) {
  *   projects: () => Array<object>,
  *   createTerminal: (input: { cwd: string, shell?: string[] }) => Promise<object>,
  *   resolveAgent?: ((agentId: string) => Promise<{ argv: string[] } | null>) | null,
+ *   defaultAgentId?: (() => string | null) | string | null,
  *   openOnPc?: ((target: { id: string, cwd?: string }) => Promise<object>) | null,
  *   openExternal?: ((url: string) => Promise<void>) | null,
  *   terminalPageUrl?: ((terminal: object) => string) | null,
@@ -433,6 +434,7 @@ export function createProjectTerminalOpener({
     projects,
     createTerminal,
     resolveAgent = null,
+    defaultAgentId = null,
     openOnPc = null,
     openExternal = null,
     terminalPageUrl = null,
@@ -456,9 +458,19 @@ export function createProjectTerminalOpener({
             throw typedError("PROJECT_UNAVAILABLE", "project path is not a directory");
         }
 
-        const wantedAgent = typeof agentId === "string" && agentId.trim().length > 0
+        let wantedAgent = typeof agentId === "string" && agentId.trim().length > 0
             ? agentId.trim()
             : null;
+        // No explicit picker choice: the shared settings decide the default
+        // project agent ("Continuar en terminal").
+        if (!wantedAgent && defaultAgentId) {
+            const fallback = typeof defaultAgentId === "function"
+                ? defaultAgentId()
+                : defaultAgentId;
+            wantedAgent = typeof fallback === "string" && fallback.trim().length > 0
+                ? fallback.trim()
+                : null;
+        }
         let shell;
         if (wantedAgent && typeof resolveAgent === "function") {
             const agent = await resolveAgent(wantedAgent);

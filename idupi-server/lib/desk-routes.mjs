@@ -228,6 +228,7 @@ function findProjectRecord(projects, projectId) {
  *   store: ReturnType<import("./phone-agent-turns.mjs").createPhoneAgentTurnStore>,
  *   runner?: { runDeskTurn: Function, supportsDeskTurn?: Function } | null,
  *   getConfig?: () => object,
+ *   settings?: { snapshot: Function, subscribe?: Function } | null,
  *   turnGrants?: ReturnType<import("./phone-turn-grants.mjs").createPhoneTurnGrants> | null,
  *   projects?: () => Array<object>,
  *   attachments?: ReturnType<import("./desk-workspace.mjs").createDeskAttachmentStore> | null,
@@ -250,6 +251,7 @@ export function createDeskRoutes({
     store,
     runner = null,
     getConfig = () => ({}),
+    settings = null,
     turnGrants = null,
     projects = () => [],
     attachments = null,
@@ -322,6 +324,21 @@ export function createDeskRoutes({
             }
         }
     }
+
+    // Shared app settings: the panel shows them in the snapshot and applies a
+    // `settings` frame whenever any client accepts a PUT.
+    function settingsSnapshot() {
+        if (!settings || typeof settings.snapshot !== "function") return null;
+        try {
+            return settings.snapshot();
+        } catch {
+            return null;
+        }
+    }
+
+    const unsubscribeSettings = settings && typeof settings.subscribe === "function"
+        ? settings.subscribe((body) => publish("settings", body))
+        : () => {};
 
     // --- approvals ----------------------------------------------------------
 
@@ -864,6 +881,7 @@ export function createDeskRoutes({
             approvals: approvals.pending(),
             notifications: currentDeskNotifications(),
             computer: computerService ? computerService.status() : { active: false },
+            settings: settingsSnapshot(),
         };
     }
 
@@ -1522,6 +1540,7 @@ export function createDeskRoutes({
 
     // Test/lifecycle seam: leave nothing pending behind a stopped server.
     handleDeskRoute.stop = () => {
+        unsubscribeSettings();
         stopNotificationPolling();
         computerService?.stopAll();
         approvals.cancelAll();

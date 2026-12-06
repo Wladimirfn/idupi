@@ -13,6 +13,7 @@ Everything except the loopback-only browser terminal page requires the bearer to
 |----------|----------|
 | [`phone.md`](phone.md) | Phone agent contract for PC agents: status snapshot, command queue, `idupi-phone` CLI, screen dump format, calendar and health |
 | [`desk.md`](desk.md) | IDUPI Desk (G4a): `/desk` panel, desk agent profile, approval flow and `idupi-desk` CLI |
+| [`app-settings.md`](app-settings.md) | Shared phone + desk settings: storage, GET/PUT, validation, SSE change stream and default project agent |
 | [`xiaomi-cloud.md`](xiaomi-cloud.md) | PC-assisted Xiaomi account link (T9): the signed RC4/QR port (MIT notice), the `/api/v1/xiaomi/link` contract, memory-only tokens |
 | [`sensors.md`](sensors.md) | Elevated sensor helper: install, uninstall, pinned hashes, version bumps |
 | [`../../README.md`](../../README.md) | Product overview, quick start, app screens, build |
@@ -31,7 +32,7 @@ Everything except the loopback-only browser terminal page requires the bearer to
 - Handlers split out of `index.mjs` (`lib/pty-routes.mjs`, `lib/delivery-routes.mjs`,
   `lib/system-metrics-routes.mjs`, `lib/os-processes-routes.mjs`,
   `lib/screen-routes.mjs`, `lib/inbox-routes.mjs`, `lib/project-routes.mjs`,
-  `lib/phone-routes.mjs`,
+  `lib/app-settings-routes.mjs`, `lib/phone-routes.mjs`,
   `lib/phone-calendar-routes.mjs`, `lib/xiaomi-link-routes.mjs`,
   `lib/health-routes.mjs`, `lib/desk-routes.mjs`) are mounted after
   `requireAuth`.

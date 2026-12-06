@@ -63,6 +63,12 @@ import { createPtyContext } from "./lib/pty-context.mjs";
 // (G1): PATH probe of the known CLIs, cached, behind the same token.
 import { createAgentRegistry } from "./lib/agents.mjs";
 import { createAgentRoutes } from "./lib/agent-routes.mjs";
+// Shared app settings (phone + desk): one store, one revision, one SSE stream.
+import { createAppSettingsStore } from "./lib/app-settings-store.mjs";
+import {
+    createAppSettingsOptions,
+    createAppSettingsRoutes,
+} from "./lib/app-settings-routes.mjs";
 // Project doors (G5e): resume a registered project with its Engram memory and
 // hand the work off to that project's agent. The routes live in
 // lib/project-routes.mjs, the brief in lib/project-memory.mjs and the idle
@@ -1379,6 +1385,33 @@ const handlePtyRoute = createPtyRoutes(ptyManager, {
     openOnPc: (target) => openPtyOnPc(target),
 });
 
+// Shared app settings: the theme and turn agent used by the phone bubble and
+// desk turns. One JSON file in data/, read once and written atomically. The
+// agent registry feeds the terminal picker's availability; until the first
+// probe finishes a catalog entry is treated as available, and the catalog is
+// the only source for terminal agent ids either way.
+const APP_SETTINGS_DATA_DIR = fileURLToPath(new URL("./data", import.meta.url));
+/** @type {Map<string, boolean> | null} */
+let agentAvailability = null;
+void agentRegistry.list().then((agents) => {
+    agentAvailability = new Map(agents.map((agent) => [agent.id, agent.available === true]));
+}).catch(() => {
+    agentAvailability = null;
+});
+const isAgentAvailable = (agentId) => (
+    agentAvailability ? agentAvailability.get(agentId) === true : true
+);
+const appSettingsStore = createAppSettingsStore({
+    dataDir: APP_SETTINGS_DATA_DIR,
+    options: createAppSettingsOptions({ availability: isAgentAvailable }),
+    isTerminalAgentAvailable: isAgentAvailable,
+    log: console,
+});
+const handleAppSettingsRoute = createAppSettingsRoutes({
+    store: appSettingsStore,
+    log: console,
+});
+
 // Project doors (G5e): resume a registered project from its Engram memory and
 // hand the work off to that project's agent. The inbox store is created below,
 // so the idle notifier's `notify` closure reads it at fire time.
@@ -1482,6 +1515,8 @@ const handleProjectRoute = createProjectRoutes({
     manager: ptyManager,
     // Same server-side agent table the project terminal uses.
     resolveAgent: (agentId) => agentRegistry.commandFor(agentId),
+    // No agentId in the body: the shared settings pick the project agent.
+    defaultAgentId: () => appSettingsStore.getAgent().terminalAgentId,
     openOnPc: (target) => openPtyOnPc(target),
     onHandoff: ({ ptyId, project }) => {
         projectIdleNotifiers.track(createIdleNotifier({
@@ -1567,12 +1602,9 @@ const handlePhoneCalendarRoute = createPhoneCalendarRoutes({
 
 // Phone bubble turns (phone-bubble, T1/T2): the owner request and its answer
 // are persisted; the agent runs with a single-command Bash allowlist for
-// idupi-phone, a throwaway cwd and an env without the server token.
-const PHONE_AGENT_CONFIG = Object.freeze({
-    agent: "claude",
-    model: process.env.IDUPI_PHONE_AGENT_MODEL?.trim() || "claude-sonnet-5-5",
-    effort: "medium",
-});
+// idupi-phone, a throwaway cwd and an env without the server token. The turn
+// agent is read from the shared app settings at turn start, so a PUT applies
+// to the next turn without a restart.
 const phoneAgentTurnStore = createPhoneAgentTurnStore({
     dataDir: fileURLToPath(new URL("./data", import.meta.url)),
 });
@@ -1584,7 +1616,7 @@ const handlePhoneAgentRoute = createPhoneAgentRoutes({
     runner: phoneAgentRunner,
     // Bubble turns have their own agent: only the claude profile can be limited
     // to the single idupi-phone command, while the inbox may run on opencode.
-    getConfig: () => PHONE_AGENT_CONFIG,
+    getConfig: () => appSettingsStore.getAgent(),
     turnGrants: phoneTurnGrants,
 });
 
@@ -1597,11 +1629,6 @@ const DESK_DATA_DIR = fileURLToPath(new URL("./data", import.meta.url));
 // The workspace is the desk turn's default cwd; attachments live inside it, so
 // a turn with no named project can reach both with relative paths.
 const DESK_WORKSPACE_ROOT = join(DESK_DATA_DIR, "desk");
-const DESK_AGENT_CONFIG = Object.freeze({
-    agent: "claude",
-    model: process.env.IDUPI_DESK_AGENT_MODEL?.trim() || "claude-sonnet-5-5",
-    effort: "medium",
-});
 const deskTurnStore = createPhoneAgentTurnStore({
     dataDir: DESK_DATA_DIR,
     fileName: "desk-agent-turns.json",
@@ -1617,6 +1644,8 @@ const deskProjectTerminal = createProjectTerminalOpener({
     projects: () => registeredProjects,
     createTerminal: (input) => ptyManager.create(input),
     resolveAgent: (agentId) => agentRegistry.commandFor(agentId),
+    // No picker choice: the shared settings decide the project agent.
+    defaultAgentId: () => appSettingsStore.getAgent().terminalAgentId,
     openOnPc: (target) => openPtyOnPc(target),
     openExternal: deskOpenExternal,
     terminalPageUrl: () => `http://127.0.0.1:${PORT}/terminal/`,
@@ -1651,7 +1680,10 @@ const deskComputerHelper = {
 const handleDeskRoute = createDeskRoutes({
     store: deskTurnStore,
     runner: deskAgentRunner,
-    getConfig: () => DESK_AGENT_CONFIG,
+    // Read at turn start, so a settings PUT reaches the next turn.
+    getConfig: () => appSettingsStore.getAgent(),
+    // The panel shows the settings in its snapshot and recolors on `settings`.
+    settings: appSettingsStore,
     // A desk turn is also the owner's own turn, so it gets the same per-turn
     // grant as a bubble turn: phone messaging steps run without a second card.
     turnGrants: phoneTurnGrants,
@@ -3782,6 +3814,9 @@ const handleRequest = async (req, res) => {
     // Every endpoint below can read files or spawn shells, so nothing is
     // reachable before the bearer token is verified.
     if (!requireAuth(req, res)) return;
+
+    // Shared app settings (phone + desk): GET/PUT and the change stream.
+    if (await handleAppSettingsRoute(req, res, pathname)) return;
 
     // IDUPI Desk: turns, SSE, approvals, attachments and PC actions
     // (lib/desk-routes.mjs), behind the same token as everything below.
