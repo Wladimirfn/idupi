@@ -57,10 +57,10 @@ Every terminal agent has a persisted binding:
 
 ```json
 "agent": {
-  "agent": "claude",
-  "provider": "anthropic",
-  "model": "claude-sonnet-5-5",
-  "effort": "medium",
+  "agent": "opencode",
+  "provider": "openai",
+  "model": "openai/gpt-5.4",
+  "effort": "high",
   "terminalAgentId": "opencode",
   "bindings": {
     "claude": { "provider": "anthropic", "model": "claude-sonnet-5-5", "effort": "medium" },
