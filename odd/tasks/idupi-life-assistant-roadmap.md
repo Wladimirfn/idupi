@@ -294,6 +294,15 @@ feat/iducar-projection; no push without the owner's request.
   (IDU-20261205215420-design-2-9ydj): glassmorphism, water header, tabs
   Chat/Avisos/Aprobaciones/Proyectos/Ajustes, transparent page for a
   frameless rounded native window (work-3 next).
+- 2026-12-05 (after power outage): G4c living bubble merged (41d9c08, Go 87 tests
+  + server 1481/0 fail). Desk UI redesign merged: work-1 liquid-glass tabbed panel
+  (31a0b24), kimi polish (719abfe, design-2 now runs on opencode), in-shell CSS
+  (700a776). Native window: frameless glass (494c79f), single glass layer
+  (bcd6069 merge), caption strip removed + Mica dark (01506c6), dark in-shell tint
+  (d6f5d4a). Bug fixed: bubble invisible on build 26300 — UpdateLayeredWindow with
+  NULL pptSrc is a silent no-op; now passes POINT{0,0} (8ea4dc5). Verified by real
+  screen capture: bubble visible, panel dark single layer. Server suite 1493/0 fail
+  (one flaky run, clean on rerun).
 
 ## Next step
 
