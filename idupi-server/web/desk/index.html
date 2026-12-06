@@ -156,10 +156,34 @@
         <section class="settings-card" id="agent-settings">
           <div class="card-title"><i data-icon="sliders"></i><h3>Modelo del chat</h3></div>
           <p>Elige el proveedor, el modelo y el esfuerzo para tus conversaciones.</p>
-          <div class="settings-grid">
+          <p id="agent-terminal-note" class="agent-terminal-note" hidden></p>
+          <div id="agent-catalog-skeleton" class="catalog-skeleton" role="status" aria-label="Cargando modelos" hidden>
+            <span></span><span></span><span></span>
+          </div>
+          <div id="agent-catalog-warning" class="catalog-warning" role="status" hidden>
+            <span id="agent-catalog-warning-text"></span>
+            <button id="agent-catalog-retry" class="text-button" type="button">Reintentar</button>
+          </div>
+          <div id="agent-catalog-fields" class="settings-grid">
             <label class="select-field" for="agent-provider"><span>Proveedor</span><select id="agent-provider" data-agent-field="provider"></select></label>
-            <label class="select-field" for="agent-model"><span>Modelo</span><select id="agent-model" data-agent-field="model"></select></label>
-            <label class="select-field" for="agent-effort"><span>Esfuerzo</span><select id="agent-effort" data-agent-field="effort"></select></label>
+            <div class="select-field model-picker" id="agent-model-picker">
+              <span id="agent-model-label">Modelo</span>
+              <button id="agent-model" class="model-picker-toggle" type="button" data-agent-field="model"
+                      aria-labelledby="agent-model-label agent-model-value" aria-haspopup="listbox"
+                      aria-expanded="false" aria-controls="agent-model-menu">
+                <span id="agent-model-value"></span><i data-icon="down" aria-hidden="true"></i>
+              </button>
+              <div id="agent-model-menu" class="model-picker-menu" hidden>
+                <label class="model-picker-search" for="agent-model-filter">
+                  <span class="sr-only">Filtrar modelos</span>
+                  <input id="agent-model-filter" type="search" placeholder="Filtrar modelos" autocomplete="off" spellcheck="false">
+                </label>
+                <div id="agent-model-list" class="model-picker-list" role="listbox" aria-labelledby="agent-model-label"></div>
+                <p id="agent-model-empty" class="model-picker-empty" hidden>Sin resultados.</p>
+              </div>
+            </div>
+            <label class="select-field" id="agent-effort-field" for="agent-effort"><span>Esfuerzo</span><select id="agent-effort" data-agent-field="effort"></select></label>
+            <p id="agent-effort-empty" class="agent-effort-empty" hidden>Este modelo no usa niveles de esfuerzo</p>
           </div>
         </section>
         <section class="settings-card" id="theme-settings">

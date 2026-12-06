@@ -63,6 +63,7 @@ export function createDeskWebRoutes({ webRoot, log = console } = {}) {
         ["/desk/icons.mjs", { path: join(webRoot, "icons.mjs"), type: TEXT_JAVASCRIPT }],
         ["/desk/ui-state.mjs", { path: join(webRoot, "ui-state.mjs"), type: TEXT_JAVASCRIPT }],
         ["/desk/theme.mjs", { path: join(webRoot, "theme.mjs"), type: TEXT_JAVASCRIPT }],
+        ["/desk/agent-catalog.mjs", { path: join(webRoot, "agent-catalog.mjs"), type: TEXT_JAVASCRIPT }],
         ["/desk/water.mjs", { path: join(webRoot, "water.mjs"), type: TEXT_JAVASCRIPT }],
         ["/desk/idupi-mark.png", { path: join(webRoot, "idupi-mark.png"), type: IMAGE_PNG }],
     ]);

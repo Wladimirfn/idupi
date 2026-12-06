@@ -1,6 +1,7 @@
 import { createIcon, installIcons } from "./icons.mjs";
 import { adjacentPanelTab, mergeTerminalLines, nextUnreadCount, normalizePanelTab, relativeTimeLabel, resumeSummary, scrollFollowState, sortNotifications, terminalState, visualState } from "./ui-state.mjs";
 import { applyTheme, DEFAULT_APP_SETTINGS, mergeAppSettings, normalizeAppSettings, PRESET_COLORS } from "./theme.mjs";
+import { filterModels, modelEffort, modelsForProvider, providersWithActiveKeys, shouldRefetchCatalog } from "./agent-catalog.mjs";
 import { createWaterAnimation } from "./water.mjs";
 
 /*
@@ -88,8 +89,23 @@ import { createWaterAnimation } from "./water.mjs";
   var agentChipTerminal = document.getElementById("agent-chip-terminal");
   var agentProvider = document.getElementById("agent-provider");
   var agentModel = document.getElementById("agent-model");
+  var agentModelValue = document.getElementById("agent-model-value");
+  var agentModelPicker = document.getElementById("agent-model-picker");
+  var agentModelMenu = document.getElementById("agent-model-menu");
+  var agentModelFilter = document.getElementById("agent-model-filter");
+  var agentModelList = document.getElementById("agent-model-list");
+  var agentModelEmpty = document.getElementById("agent-model-empty");
   var agentEffort = document.getElementById("agent-effort");
+  var agentEffortField = document.getElementById("agent-effort-field");
+  var agentEffortEmpty = document.getElementById("agent-effort-empty");
   var agentTerminal = document.getElementById("agent-terminal");
+  var agentTerminalNote = document.getElementById("agent-terminal-note");
+  var agentCatalogFields = document.getElementById("agent-catalog-fields");
+  var agentSettingsCard = document.getElementById("agent-settings");
+  var agentCatalogSkeleton = document.getElementById("agent-catalog-skeleton");
+  var agentCatalogWarning = document.getElementById("agent-catalog-warning");
+  var agentCatalogWarningText = document.getElementById("agent-catalog-warning-text");
+  var agentCatalogRetry = document.getElementById("agent-catalog-retry");
   var themeMode = document.getElementById("theme-mode");
   var themePreset = document.getElementById("theme-preset");
   var settingsRevision = document.getElementById("settings-revision");
@@ -165,6 +181,13 @@ import { createWaterAnimation } from "./water.mjs";
   var terminalReconnectTimer = null;
   var terminalReconnectDelay = RECONNECT_MIN_MS;
   var browseState = { currentPath: "", parentPath: null };
+  var fetchedCatalogs = {};
+  var catalogReadErrors = {};
+  var catalogFetchGeneration = 0;
+  var catalogFetchInFlight = false;
+  var modelMenuOpen = false;
+  var modelFilterText = "";
+  var activeModelId = "";
 
   // --- helpers ------------------------------------------------------------
 
@@ -309,6 +332,8 @@ import { createWaterAnimation } from "./water.mjs";
   terminalOutput.addEventListener("touchstart", function () { cancelSmoothJump(terminalScroll); }, { passive: true });
   jumpLatestButton.addEventListener("click", jumpToLatest);
   window.addEventListener("resize", updateJumpLatest);
+  window.addEventListener("resize", positionModelMenu);
+  document.getElementById("panel-settings").addEventListener("scroll", positionModelMenu, { passive: true });
 
   // --- accessible tabs and water state ------------------------------------
 
@@ -514,11 +539,12 @@ import { createWaterAnimation } from "./water.mjs";
     return fallback || id || "";
   }
 
-  function fillSelect(select, entries, selected) {
+  function fillSelect(select, entries, selected, keepUnknown) {
     clear(select);
     var values = entries.map(function (entry) { return entry.value; });
-    if (selected && !values.includes(selected)) {
+    if (keepUnknown !== false && selected && !values.includes(selected)) {
       entries.unshift({ value: selected, label: selected, disabled: false });
+      values.unshift(selected);
     }
     entries.forEach(function (entry) {
       var option = el("option", "", entry.label);
@@ -526,33 +552,294 @@ import { createWaterAnimation } from "./water.mjs";
       option.disabled = entry.disabled === true;
       select.appendChild(option);
     });
-    select.value = selected || (entries[0] && entries[0].value) || "";
+    select.value = values.includes(selected) ? selected : (entries[0] && entries[0].value) || "";
     select.disabled = entries.length === 0;
   }
 
+  function selectedAgentId() {
+    return appSettings.agent.terminalAgentId || appSettings.agent.agent || "claude";
+  }
+
+  function bindingFor(agentId) {
+    var agent = appSettings.agent;
+    var bindings = agent.bindings && typeof agent.bindings === "object" ? agent.bindings : {};
+    if (bindings[agentId] && typeof bindings[agentId] === "object") return bindings[agentId];
+    if (agentId === agent.agent) {
+      return { provider: agent.provider || "", model: agent.model || "", effort: agent.effort || "" };
+    }
+    return { provider: "", model: "", effort: "" };
+  }
+
+  function agentDefinition(agentId) {
+    var agents = Array.isArray(appSettings.options.agents) ? appSettings.options.agents : [];
+    var definition = agents.find(function (entry) { return entry && entry.id === agentId; });
+    if (definition) return definition;
+    return appSettings.options.terminalAgents.find(function (entry) { return entry && entry.id === agentId; }) || null;
+  }
+
+  function agentLabel(agentId) {
+    var stored = appSettings.options.agentCatalogs && appSettings.options.agentCatalogs[agentId];
+    var fetched = fetchedCatalogs[agentId];
+    var definition = agentDefinition(agentId);
+    return (fetched && fetched.label) || (stored && stored.label) || (definition && definition.label) || agentId;
+  }
+
+  function catalogFor(agentId) {
+    var options = appSettings.options;
+    var stored = options.agentCatalogs && options.agentCatalogs[agentId];
+    var entry = fetchedCatalogs[agentId] || stored;
+    if (!entry) {
+      var providerIds = Array.isArray(options.providers[agentId]) ? options.providers[agentId] : [];
+      var modelIds = Array.isArray(options.models[agentId]) ? options.models[agentId] : [];
+      if (providerIds.length > 0 || modelIds.length > 0) {
+        entry = {
+          id: agentId,
+          label: agentLabel(agentId),
+          status: "ok",
+          providers: providerIds.map(function (id) { return { id: id, label: id, keyActive: true }; }),
+          models: modelIds.map(function (id) {
+            var provider = providerIds.find(function (candidate) { return id.indexOf(candidate + "/") === 0; }) || providerIds[0] || "";
+            return { id: id, provider: provider, label: id, efforts: options.efforts.slice() };
+          })
+        };
+      }
+    }
+    entry = entry || { id: agentId, label: agentLabel(agentId), status: "loading", providers: [], models: [] };
+    if (catalogReadErrors[agentId]) return Object.assign({}, entry, { status: "error" });
+    return entry;
+  }
+
+  function effortLabel(id) {
+    return ({ low: "Bajo", medium: "Medio", high: "Alto", max: "Máximo" })[id] || id;
+  }
+
+  function positionModelMenu() {
+    if (!modelMenuOpen || agentModelMenu.hidden || agentModelMenu.offsetParent === null) return;
+    var panel = document.getElementById("panel-settings");
+    var panelRect = panel.getBoundingClientRect();
+    var triggerRect = agentModel.getBoundingClientRect();
+    var topEdge = Math.max(8, panelRect.top + 8);
+    var bottomEdge = Math.min(window.innerHeight - 8, panelRect.bottom - 8);
+
+    agentModelMenu.style.maxHeight = "none";
+    agentModelMenu.dataset.placement = "down";
+    var desiredHeight = agentModelMenu.scrollHeight;
+    var below = Math.max(0, Math.floor(bottomEdge - triggerRect.bottom - 5));
+    var above = Math.max(0, Math.floor(triggerRect.top - topEdge - 5));
+    var flip = desiredHeight > below && above > below;
+    var available = Math.min(desiredHeight, flip ? above : below);
+
+    agentModelMenu.dataset.placement = flip ? "up" : "down";
+    agentModelMenu.style.maxHeight = Math.max(0, available) + "px";
+  }
+
+  function focusModelOption(modelId) {
+    var options = Array.from(agentModelList.querySelectorAll(".model-picker-option"));
+    var target = options.find(function (option) { return option.dataset.modelId === modelId; }) || options[0];
+    if (!target) return;
+    activeModelId = target.dataset.modelId;
+    options.forEach(function (option) {
+      var active = option === target;
+      option.dataset.active = String(active);
+      option.tabIndex = active ? 0 : -1;
+    });
+    agentModelList.setAttribute("aria-activedescendant", target.id);
+    target.focus();
+  }
+
+  function renderModelOptions(models, selectedId) {
+    var restoreFocus = agentModelList.contains(document.activeElement);
+    var filtered = filterModels(models, modelFilterText);
+    var selectedVisible = filtered.some(function (model) { return model.id === activeModelId; });
+    if (!selectedVisible) {
+      var selected = filtered.find(function (model) { return model.id === selectedId; });
+      activeModelId = (selected && selected.id) || (filtered[0] && filtered[0].id) || "";
+    }
+    clear(agentModelList);
+    filtered.forEach(function (model, index) {
+      var option = el("button", "model-picker-option");
+      option.type = "button";
+      option.id = "agent-model-option-" + index;
+      option.dataset.modelId = model.id;
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", String(model.id === selectedId));
+      option.setAttribute("aria-label", model.label && model.label !== model.id ? model.label + ", " + model.id : model.id);
+      option.dataset.active = String(model.id === activeModelId);
+      option.tabIndex = model.id === activeModelId ? 0 : -1;
+      option.appendChild(el("strong", "", model.label || model.id));
+      if (model.label && model.label !== model.id) option.appendChild(el("small", "", model.id));
+      option.addEventListener("click", function () { chooseModel(model.id); });
+      agentModelList.appendChild(option);
+    });
+    agentModelEmpty.hidden = filtered.length > 0;
+    agentModelList.hidden = filtered.length === 0;
+    if (modelFilterText !== agentModelFilter.value) agentModelFilter.value = modelFilterText;
+    if (activeModelId) agentModelList.setAttribute("aria-activedescendant", "agent-model-option-" + filtered.findIndex(function (model) { return model.id === activeModelId; }));
+    else agentModelList.removeAttribute("aria-activedescendant");
+    if (restoreFocus && activeModelId) focusModelOption(activeModelId);
+    if (modelMenuOpen) positionModelMenu();
+  }
+
   function renderAgentSettings() {
+    var agentId = selectedAgentId();
     var agent = appSettings.agent;
     var options = appSettings.options;
-    var providers = Array.isArray(options.providers[agent.agent]) ? options.providers[agent.agent] : [];
-    fillSelect(agentProvider, providers.map(function (id) {
-      return { value: id, label: id, disabled: false };
-    }), agent.provider);
-    var models = Array.isArray(options.models[agent.agent]) ? options.models[agent.agent] : [];
-    fillSelect(agentModel, models.map(function (id) {
-      return { value: id, label: id, disabled: false };
-    }), agent.model);
-    var effortLabels = { low: "Bajo", medium: "Medio", high: "Alto", max: "Máximo" };
-    fillSelect(agentEffort, options.efforts.map(function (id) {
-      return { value: id, label: effortLabels[id] || id, disabled: false };
-    }), agent.effort);
+    var binding = bindingFor(agentId);
+    var catalog = catalogFor(agentId);
+    var loading = catalog.status === "loading";
+    var warning = catalog.status === "degraded" || catalog.status === "error";
+    var label = agentLabel(agentId);
+
     fillSelect(agentTerminal, options.terminalAgents.map(function (entry) {
       return { value: entry.id, label: entry.label || entry.id, disabled: entry.available === false };
     }), agent.terminalAgentId);
-    agentChipModel.textContent = agent.model + " · " + agent.effort;
+
+    var definition = agentDefinition(agentId);
+    var terminalOnly = definition && definition.turnSupportedBySurface && definition.turnSupportedBySurface.desk === false;
+    agentTerminalNote.hidden = !terminalOnly;
+    agentTerminalNote.textContent = terminalOnly ? "El chat usa Claude; " + label + " trabaja en su terminal." : "";
+    agentCatalogSkeleton.hidden = !loading;
+    agentCatalogFields.hidden = loading;
+    agentCatalogWarning.hidden = !warning;
+    agentCatalogWarningText.textContent = warning ? "No pude leer los modelos de " + label + ", muestro los últimos conocidos" : "";
+    agentCatalogRetry.disabled = catalogFetchInFlight;
+
+    var providers = providersWithActiveKeys(catalog);
+    fillSelect(agentProvider, providers.map(function (provider) {
+      return { value: provider.id, label: provider.label || provider.id, disabled: false };
+    }), binding.provider, false);
+    var providerId = agentProvider.value;
+    var models = modelsForProvider(catalog, providerId);
+    var selectedModel = catalog.models && catalog.models.find(function (model) { return model && model.id === binding.model; });
+    var modelName = binding.model || (models.length === 0 ? "No hay modelos disponibles" : "Elige un modelo");
+    agentModelValue.textContent = modelName;
+    agentModelValue.title = binding.model || "";
+    agentModel.value = binding.model || "";
+    agentModel.disabled = models.length === 0;
+    agentModelFilter.disabled = models.length === 0;
+    agentModelMenu.hidden = !modelMenuOpen;
+    agentModel.setAttribute("aria-expanded", String(modelMenuOpen));
+    agentSettingsCard.classList.toggle("model-menu-open", modelMenuOpen);
+    renderModelOptions(models, binding.model);
+
+    var efforts = selectedModel && Array.isArray(selectedModel.efforts) ? selectedModel.efforts : [];
+    var noEffort = efforts.length === 0;
+    agentEffortField.hidden = noEffort;
+    agentEffortEmpty.hidden = !noEffort;
+    fillSelect(agentEffort, efforts.map(function (id) {
+      return { value: id, label: effortLabel(id), disabled: false };
+    }), modelEffort(selectedModel, binding.effort), false);
+
+    var runner = bindingFor(agent.agent);
+    var runnerText = runner.model || "Sin modelo";
+    if (runner.effort) runnerText += " · " + runner.effort;
+    agentChipModel.textContent = runnerText;
     agentChipTerminal.textContent = "Terminal: " + optionLabel(options.terminalAgents, agent.terminalAgentId, agent.terminalAgentId);
-    document.getElementById("agent-shortcut").title = agent.model + " · " + agent.effort + " · Terminal: "
+    document.getElementById("agent-shortcut").title = runnerText + " · Terminal: "
       + optionLabel(options.terminalAgents, agent.terminalAgentId, agent.terminalAgentId);
     settingsRevision.textContent = appSettings.revision > 0 ? "Rev. " + appSettings.revision : "";
+  }
+
+  function setModelMenuOpen(open, focusTarget) {
+    var opening = open === true && !modelMenuOpen;
+    if (opening) {
+      modelFilterText = "";
+      activeModelId = "";
+    }
+    modelMenuOpen = open === true;
+    if (modelMenuOpen) {
+      renderAgentSettings();
+    } else {
+      agentModelMenu.hidden = true;
+      agentModelMenu.style.maxHeight = "";
+      agentModel.setAttribute("aria-expanded", "false");
+      agentSettingsCard.classList.remove("model-menu-open");
+    }
+    if (!modelMenuOpen && focusTarget === "toggle") agentModel.focus();
+    if (modelMenuOpen && focusTarget === "filter") agentModelFilter.focus();
+    if (modelMenuOpen && focusTarget === "option") focusModelOption(activeModelId);
+  }
+
+  function saveAgentBinding(patch) {
+    var bindings = {};
+    bindings[selectedAgentId()] = patch;
+    return saveSharedSettings("agent", { bindings: bindings });
+  }
+
+  function chooseModel(modelId) {
+    var catalog = catalogFor(selectedAgentId());
+    var model = (Array.isArray(catalog.models) ? catalog.models : []).find(function (entry) {
+      return entry && entry.id === modelId && entry.provider === agentProvider.value;
+    });
+    if (!model) return;
+    var binding = bindingFor(selectedAgentId());
+    var patch = { provider: model.provider, model: model.id };
+    var effort = modelEffort(model, binding.effort);
+    if (effort) patch.effort = effort;
+    activeModelId = model.id;
+    setModelMenuOpen(false, "toggle");
+    void saveAgentBinding(patch);
+  }
+
+  function changeAgentProvider() {
+    var agentId = selectedAgentId();
+    var catalog = catalogFor(agentId);
+    var binding = bindingFor(agentId);
+    var models = modelsForProvider(catalog, agentProvider.value);
+    var model = models.find(function (entry) { return entry.id === binding.model; }) || models[0];
+    if (!model) {
+      void saveAgentBinding({ provider: agentProvider.value });
+      return;
+    }
+    var patch = { provider: agentProvider.value, model: model.id };
+    var effort = modelEffort(model, binding.effort);
+    if (effort) patch.effort = effort;
+    modelFilterText = "";
+    activeModelId = model.id;
+    setModelMenuOpen(false);
+    void saveAgentBinding(patch);
+  }
+
+  function focusSiblingModelOption(event) {
+    var options = Array.from(agentModelList.querySelectorAll(".model-picker-option"));
+    if (options.length === 0) return;
+    var current = options.findIndex(function (option) { return option.dataset.modelId === activeModelId; });
+    var next = current;
+    if (event.key === "ArrowDown") next = Math.min(options.length - 1, current + 1);
+    if (event.key === "ArrowUp") next = Math.max(0, current - 1);
+    if (event.key === "Home") next = 0;
+    if (event.key === "End") next = options.length - 1;
+    event.preventDefault();
+    focusModelOption(options[next].dataset.modelId);
+  }
+
+  async function loadAgentCatalog() {
+    if (!token) return;
+    var generation = ++catalogFetchGeneration;
+    catalogFetchInFlight = true;
+    renderAgentSettings();
+    try {
+      var res = await api("/api/v1/agent-catalog");
+      if (res.status === 404) return;
+      if (!res.ok) throw new Error("catalog-not-loaded");
+      var body = await res.json();
+      if (generation !== catalogFetchGeneration) return;
+      var catalogs = {};
+      (Array.isArray(body.agents) ? body.agents : []).forEach(function (entry) {
+        if (entry && typeof entry.id === "string") catalogs[entry.id] = entry;
+      });
+      fetchedCatalogs = catalogs;
+      catalogReadErrors = {};
+      if (Number.isFinite(body.catalogRevision)) appSettings.catalogRevision = body.catalogRevision;
+    } catch (err) {
+      if (String(err.message) === "unauthorized") return;
+      if (generation === catalogFetchGeneration) catalogReadErrors[selectedAgentId()] = true;
+    } finally {
+      if (generation === catalogFetchGeneration) {
+        catalogFetchInFlight = false;
+        renderAgentSettings();
+      }
+    }
   }
 
   function renderThemeSettings() {
@@ -574,10 +861,13 @@ import { createWaterAnimation } from "./water.mjs";
   function applyAppSettings(value, external) {
     var next = normalizeAppSettings(value);
     if (external && settingsLoaded && next.revision > 0 && next.revision < appSettings.revision) return;
+    var refreshCatalog = settingsLoaded && shouldRefetchCatalog(appSettings.catalogRevision, next.catalogRevision);
     appSettings = next;
     settingsLoaded = true;
     if (external) settingsEdit += 1; // an SSE update is newer server truth
+    if (refreshCatalog) fetchedCatalogs = {};
     renderSharedSettings();
+    if (refreshCatalog) void loadAgentCatalog();
   }
 
   async function loadAppSettings() {
@@ -595,6 +885,7 @@ import { createWaterAnimation } from "./water.mjs";
     } catch {
       if (!settingsLoaded) applyAppSettings(DEFAULT_APP_SETTINGS, false);
     }
+    void loadAgentCatalog();
   }
 
   async function saveSharedSettings(section, patch) {
@@ -624,14 +915,89 @@ import { createWaterAnimation } from "./water.mjs";
     }
   }
 
-  document.querySelectorAll("[data-agent-field]").forEach(function (select) {
-    select.addEventListener("change", function () {
-      var field = select.dataset.agentField;
-      var patch = {};
-      patch[field] = select.value;
-      void saveSharedSettings("agent", patch);
-    });
+  agentProvider.addEventListener("change", changeAgentProvider);
+  agentEffort.addEventListener("change", function () {
+    void saveAgentBinding({ effort: agentEffort.value });
   });
+  agentTerminal.addEventListener("change", function () {
+    modelFilterText = "";
+    activeModelId = "";
+    setModelMenuOpen(false);
+    void saveSharedSettings("agent", { terminalAgentId: agentTerminal.value });
+    void loadAgentCatalog();
+  });
+  agentModel.addEventListener("click", function () {
+    if (modelMenuOpen) setModelMenuOpen(false);
+    else setModelMenuOpen(true, "filter");
+  });
+  agentModel.addEventListener("keydown", function (event) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      setModelMenuOpen(true, "option");
+      return;
+    }
+    if (event.key === "Escape" && modelMenuOpen) {
+      event.preventDefault();
+      setModelMenuOpen(false, "toggle");
+    }
+  });
+  agentModelFilter.addEventListener("input", function () {
+    modelFilterText = agentModelFilter.value;
+    activeModelId = "";
+    var catalog = catalogFor(selectedAgentId());
+    renderModelOptions(modelsForProvider(catalog, agentProvider.value), bindingFor(selectedAgentId()).model);
+  });
+  agentModelFilter.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setModelMenuOpen(false, "toggle");
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      focusModelOption(activeModelId);
+      return;
+    }
+    if (event.key === "Enter" && activeModelId) {
+      event.preventDefault();
+      event.stopPropagation();
+      chooseModel(activeModelId);
+    }
+  });
+  agentModelMenu.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setModelMenuOpen(false, "toggle");
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      var destination = event.shiftKey ? agentModel : (agentEffortField.hidden ? themeMode : agentEffort);
+      setModelMenuOpen(false);
+      destination.focus();
+      return;
+    }
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      focusSiblingModelOption(event);
+      return;
+    }
+    if ((event.key === "Enter" || event.key === " ") && event.target.classList.contains("model-picker-option")) {
+      event.preventDefault();
+      chooseModel(event.target.dataset.modelId);
+    }
+  });
+  agentModelMenu.addEventListener("focusin", function (event) {
+    if (event.target.classList.contains("model-picker-option")) {
+      activeModelId = event.target.dataset.modelId;
+    }
+  });
+  document.addEventListener("click", function (event) {
+    if (modelMenuOpen && !agentModelPicker.contains(event.target)) setModelMenuOpen(false);
+  });
+  agentCatalogRetry.addEventListener("click", function () { void loadAgentCatalog(); });
+
   document.querySelectorAll("[data-theme-field]").forEach(function (select) {
     select.addEventListener("change", function () {
       var patch = {};
