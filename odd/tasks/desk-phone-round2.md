@@ -39,11 +39,17 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       button message; terminal drawer + follow-in-chat; notice delete one/all;
       add/create project; remove Approvals tab (inline approval card in
       chat); remove filler headings; more translucency; "sin uso" copy.
-- [ ] R4 Desk shell Go: native tab glued outside the panel's left edge at
+- [x] R4 Desk shell Go (merged 56d9130; tab + drawer verified on real screen): native tab glued outside the panel's left edge at
       chat height with aggregate light; click expands panel into the drawer;
       maximize/restore.
 - [ ] R6 Desk shell reloads the WebView when the server restarts (today a
       server restart leaves the old page until the shell restarts).
+- [ ] R7 Desk web: jump-to-latest button in chat; notice delete as a chip in the
+      action row (same style as Responder / Abrir / Pedir).
+- [ ] R8 Chat model per terminal agent: providers with active keys and live
+      model/effort catalogs per agent CLI (opencode/codex/pi/claude), auto
+      refresh; chat turns run on the chosen agent. Needs mapping first.
+- [ ] R9 Comet window was blocked by classifyBlockedWindow on first try (bug pass).
 - [ ] R5 Phone: one selector; terminals lights + follow-in-chat view;
       notices delete one/all via server; create project; release APK.
 
