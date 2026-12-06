@@ -19,6 +19,7 @@ const paths = {
   terminal: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/>',
   back: '<path d="M20 12H5m5-5-5 5 5 5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  down: '<path d="M12 4v15m-6-6 6 6 6-6"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6"/>'
 };
 

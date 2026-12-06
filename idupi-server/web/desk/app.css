@@ -537,7 +537,7 @@ i[data-icon] {
 }
 
 /* --- chat --------------------------------------------------------------- */
-.chat { display: flex; flex-direction: column; padding-top: 2px; overflow: hidden; }
+.chat { position: relative; display: flex; flex-direction: column; padding-top: 2px; overflow: hidden; }
 .messages {
   flex: 1 1 auto;
   min-height: 0;
@@ -578,6 +578,44 @@ i[data-icon] {
 .message-meta { display: flex; align-items: center; gap: 8px; padding: 0 3px; color: var(--muted); font-size: 9px; }
 .message-meta [data-state="working"] { color: var(--light); }
 .message-meta [data-state="error"] { color: var(--red); }
+.jump-latest {
+  position: absolute;
+  z-index: 8;
+  right: 16px;
+  bottom: 14px;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  color: var(--text);
+  border: 1px solid rgba(var(--text-rgb), 0.24);
+  border-radius: 50%;
+  background: linear-gradient(145deg, rgba(var(--primary-rgb), 0.72), rgba(var(--elevated-rgb), 0.72));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 9px 28px rgba(2, 5, 12, 0.4);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  transition: transform 150ms var(--ease), border-color 150ms ease, background 150ms ease;
+}
+.jump-latest:hover { transform: translateY(-2px); border-color: rgba(var(--text-rgb), 0.48); background: rgba(var(--primary-rgb), 0.82); }
+.jump-latest svg { width: 19px; height: 19px; }
+.jump-latest-badge {
+  position: absolute;
+  top: -5px;
+  right: -4px;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  color: #17070a;
+  border: 2px solid var(--bg);
+  border-radius: 999px;
+  background: var(--red);
+  font-size: 9px;
+  font-weight: 750;
+  line-height: 15px;
+  text-align: center;
+  pointer-events: none;
+}
 .empty-state {
   flex: 1 1 auto;
   margin: auto;
@@ -647,7 +685,9 @@ i[data-icon] {
 .notification-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; }
 .notification-app { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .notification-sender { flex: 1 1 auto; min-width: 0; color: var(--light); font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
-.notification-delete { width: 26px; height: 26px; color: var(--muted); }
+.notification-actions .text-button,
+#notifications-clear { min-height: 34px; }
+.notification-delete { color: var(--muted); }
 .notification-delete svg { width: 14px; height: 14px; }
 .notification-meta { display: flex; justify-content: space-between; gap: 6px; margin-top: 3px; color: var(--muted); font-size: 9.5px; }
 .notification-meta span:last-child { color: var(--amber); }
@@ -674,6 +714,9 @@ i[data-icon] {
 .secondary-button:hover { border-color: rgba(var(--primary-rgb), 0.5); background: rgba(var(--primary-rgb), 0.16); }
 .secondary-button svg,
 .text-button svg { width: 14px; height: 14px; }
+.destructive-chip { color: var(--muted); border-color: var(--line); background: rgba(var(--text-rgb), 0.035); }
+.destructive-chip:hover { color: var(--red); border-color: rgba(244, 63, 94, 0.52); background: rgba(244, 63, 94, 0.1); }
+#notifications-clear { padding: 7px 11px; font-size: 10.5px; }
 .approval { border-color: rgba(245, 158, 11, 0.34); background: linear-gradient(145deg, rgba(245, 158, 11, 0.1), rgba(var(--card-rgb), 0.68)); }
 .approval h3 { margin: 0 0 10px; color: var(--amber); font-size: 13px; font-weight: 650; }
 .approval-warning { margin: 0 0 8px; color: var(--red); font-size: 11px; }

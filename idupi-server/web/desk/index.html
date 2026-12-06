@@ -103,10 +103,13 @@
             <button class="suggestion" type="button" data-prompt="Revisa el estado de mis proyectos">Revisar mis proyectos<i data-icon="arrow"></i></button>
           </div>
         </div>
+        <button id="jump-latest" class="jump-latest glass" type="button" aria-label="Ir a lo más reciente" title="Ir a lo más reciente" hidden>
+          <i data-icon="down"></i><span id="jump-latest-badge" class="jump-latest-badge" aria-hidden="true" hidden></span>
+        </button>
       </section>
 
       <section id="panel-notices" class="tab-panel scroll-panel" role="tabpanel" aria-labelledby="tab-notices" tabindex="0" hidden>
-        <div class="section-heading"><div class="section-actions"><span id="notices-count" class="count-label"></span><button id="notifications-clear" class="text-button" type="button" hidden>Borrar todos</button></div></div>
+        <div class="section-heading"><div class="section-actions"><span id="notices-count" class="count-label"></span><button id="notifications-clear" class="text-button destructive-chip" type="button" hidden><i data-icon="trash"></i>Borrar todos</button></div></div>
         <div id="notifications-clear-confirm" class="inline-confirm" role="group" aria-label="Confirmar borrado de avisos" hidden>
           <span>¿Borrar todos los avisos?</span><div><button id="notifications-clear-confirm-button" class="reject" type="button">Borrar</button><button id="notifications-clear-cancel" class="text-button" type="button">Cancelar</button></div>
         </div>

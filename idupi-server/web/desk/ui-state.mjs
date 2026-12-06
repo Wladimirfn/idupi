@@ -42,6 +42,24 @@ export function relativeTimeLabel(value, now = Date.now()) {
     return `hace ${Math.floor(hours / 24)} d`;
 }
 
+export function nextUnreadCount(current, following, arrived = 1) {
+    const count = Number.isFinite(current) ? Math.max(0, Math.floor(current)) : 0;
+    const incoming = Number.isFinite(arrived) ? Math.max(0, Math.floor(arrived)) : 0;
+    return following ? 0 : count + incoming;
+}
+
+export function scrollFollowState({ scrollTop = 0, scrollHeight = 0, clientHeight = 0 } = {}) {
+    const top = Number.isFinite(scrollTop) ? Math.max(0, scrollTop) : 0;
+    const height = Number.isFinite(scrollHeight) ? Math.max(0, scrollHeight) : 0;
+    const viewport = Number.isFinite(clientHeight) ? Math.max(0, clientHeight) : 0;
+    const distance = Math.max(0, height - viewport - top);
+    const atBottom = distance <= 24;
+    return {
+        atBottom,
+        showJump: !atBottom && distance > Math.max(1, viewport),
+    };
+}
+
 export function mergeTerminalLines(current, incoming, replace = false) {
     const base = replace ? [] : (Array.isArray(current) ? current : []);
     const added = Array.isArray(incoming) ? incoming : [];

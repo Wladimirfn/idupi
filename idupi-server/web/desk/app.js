@@ -1,5 +1,5 @@
 import { createIcon, installIcons } from "./icons.mjs";
-import { adjacentPanelTab, mergeTerminalLines, normalizePanelTab, relativeTimeLabel, resumeSummary, sortNotifications, terminalState, visualState } from "./ui-state.mjs";
+import { adjacentPanelTab, mergeTerminalLines, nextUnreadCount, normalizePanelTab, relativeTimeLabel, resumeSummary, scrollFollowState, sortNotifications, terminalState, visualState } from "./ui-state.mjs";
 import { applyTheme, DEFAULT_APP_SETTINGS, mergeAppSettings, normalizeAppSettings, PRESET_COLORS } from "./theme.mjs";
 import { createWaterAnimation } from "./water.mjs";
 
@@ -60,6 +60,8 @@ import { createWaterAnimation } from "./water.mjs";
   var followTitle = document.getElementById("terminal-follow-title");
   var followDot = document.getElementById("terminal-follow-dot");
   var terminalOutput = document.getElementById("terminal-output");
+  var jumpLatestButton = document.getElementById("jump-latest");
+  var jumpLatestBadge = document.getElementById("jump-latest-badge");
   var terminalExit = document.getElementById("terminal-exit");
   var terminalComposerContext = document.getElementById("terminal-composer-context");
   var terminalComposerTitle = document.getElementById("terminal-composer-title");
@@ -156,6 +158,8 @@ import { createWaterAnimation } from "./water.mjs";
   var drawerOpen = false;
   var followedTerminalId = null;
   var terminalLines = [];
+  var chatScroll = { following: true, unread: 0, jumping: false };
+  var terminalScroll = { following: true, unread: 0, jumping: false };
   var terminalStreamGeneration = 0;
   var terminalStreamAbort = null;
   var terminalReconnectTimer = null;
@@ -224,6 +228,88 @@ import { createWaterAnimation } from "./water.mjs";
     return null;
   }
 
+  // --- follow position, unread arrivals and jump-to-latest ----------------
+
+  function reducedMotionPreferred() {
+    return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  function restoreScrollPosition(node, state, previousTop, forceLatest) {
+    if (forceLatest) {
+      state.following = true;
+      state.jumping = false;
+    }
+    if (state.following) {
+      state.unread = 0;
+      node.scrollTop = node.scrollHeight;
+    } else {
+      var maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+      node.scrollTop = Math.min(previousTop, maxTop);
+    }
+    updateJumpLatest();
+  }
+
+  function updateJumpLatest() {
+    var terminalMode = Boolean(followedTerminalId);
+    var node = terminalMode ? terminalOutput : messagesEl;
+    var state = terminalMode ? terminalScroll : chatScroll;
+    var position = scrollFollowState(node);
+    var visible = activeTab === "chat" && position.showJump;
+    var count = state.unread;
+    jumpLatestButton.hidden = !visible;
+    jumpLatestBadge.hidden = count === 0;
+    jumpLatestBadge.textContent = count > 99 ? "99+" : String(count);
+    var label = terminalMode ? "Reanudar el desplazamiento de la terminal" : "Ir a lo más reciente";
+    if (count > 0) {
+      label += terminalMode
+        ? ", " + count + (count === 1 ? " línea nueva" : " líneas nuevas")
+        : ", " + count + (count === 1 ? " mensaje nuevo" : " mensajes nuevos");
+    }
+    jumpLatestButton.dataset.mode = terminalMode ? "terminal" : "chat";
+    jumpLatestButton.setAttribute("aria-label", label);
+    jumpLatestButton.title = label;
+  }
+
+  function handleFollowingScroll(node, state) {
+    var position = scrollFollowState(node);
+    if (position.atBottom) {
+      state.following = true;
+      state.jumping = false;
+      state.unread = 0;
+    } else if (!state.jumping) {
+      state.following = false;
+    }
+    updateJumpLatest();
+  }
+
+  function jumpToLatest() {
+    var node = followedTerminalId ? terminalOutput : messagesEl;
+    var state = followedTerminalId ? terminalScroll : chatScroll;
+    var reducedMotion = reducedMotionPreferred();
+    state.following = true;
+    state.unread = 0;
+    state.jumping = !reducedMotion;
+    if (typeof node.scrollTo === "function") {
+      node.scrollTo({ top: node.scrollHeight, behavior: reducedMotion ? "auto" : "smooth" });
+    } else {
+      node.scrollTop = node.scrollHeight;
+    }
+    updateJumpLatest();
+  }
+
+  function cancelSmoothJump(state) {
+    state.jumping = false;
+  }
+
+  messagesEl.addEventListener("scroll", function () { handleFollowingScroll(messagesEl, chatScroll); });
+  messagesEl.addEventListener("wheel", function () { cancelSmoothJump(chatScroll); }, { passive: true });
+  messagesEl.addEventListener("touchstart", function () { cancelSmoothJump(chatScroll); }, { passive: true });
+  terminalOutput.addEventListener("scroll", function () { handleFollowingScroll(terminalOutput, terminalScroll); });
+  terminalOutput.addEventListener("wheel", function () { cancelSmoothJump(terminalScroll); }, { passive: true });
+  terminalOutput.addEventListener("touchstart", function () { cancelSmoothJump(terminalScroll); }, { passive: true });
+  jumpLatestButton.addEventListener("click", jumpToLatest);
+  window.addEventListener("resize", updateJumpLatest);
+
   // --- accessible tabs and water state ------------------------------------
 
   function storeTab() {
@@ -246,9 +332,9 @@ import { createWaterAnimation } from "./water.mjs";
     dropzone.hidden = true;
     appView.dataset.currentTab = activeTab;
     if (activeTab === "chat") {
-      // Keep content visible after returning from another tab.
-      messagesEl.scrollTop = messagesEl.scrollHeight;
+      restoreScrollPosition(followedTerminalId ? terminalOutput : messagesEl, followedTerminalId ? terminalScroll : chatScroll, 0, true);
     }
+    updateJumpLatest();
     storeTab();
   }
 
@@ -927,13 +1013,6 @@ import { createWaterAnimation } from "./water.mjs";
       var head = el("div", "notification-head");
       head.appendChild(el("span", "notification-app", item.appLabel || item.app || "Notificación"));
       head.appendChild(el("span", "notification-sender", item.sender || item.conversation || ""));
-      var remove = el("button", "icon-button notification-delete");
-      remove.type = "button";
-      remove.title = "Borrar aviso";
-      remove.setAttribute("aria-label", "Borrar aviso de " + (item.appLabel || item.app || "la aplicación"));
-      remove.appendChild(createIcon("trash"));
-      remove.addEventListener("click", function () { void deleteNotification(item, remove); });
-      head.appendChild(remove);
       card.appendChild(head);
       var meta = el("div", "notification-meta");
       meta.appendChild(el("span", "", timeLabel(item.receivedAt)));
@@ -964,9 +1043,17 @@ import { createWaterAnimation } from "./water.mjs";
         inputEl.value = (inputEl.value.trim() ? inputEl.value.replace(/\s+$/, "") + "\n\n" : "") + prefix;
         openChat("");
       });
+      var remove = el("button", "text-button destructive-chip notification-delete");
+      remove.type = "button";
+      remove.title = "Borrar aviso";
+      remove.setAttribute("aria-label", "Borrar aviso de " + (item.appLabel || item.app || "la aplicación"));
+      remove.appendChild(createIcon("trash"));
+      remove.appendChild(document.createTextNode("Borrar"));
+      remove.addEventListener("click", function () { void deleteNotification(item, remove); });
       actions.appendChild(reply);
       actions.appendChild(open);
       actions.appendChild(ask);
+      actions.appendChild(remove);
       card.appendChild(actions);
       notificationsEl.appendChild(card);
     });
@@ -1113,7 +1200,9 @@ import { createWaterAnimation } from "./water.mjs";
     return "ok";
   }
 
-  function renderTurns() {
+  function renderTurns({ incoming = false, forceLatest = false } = {}) {
+    var previousTop = messagesEl.scrollTop;
+    if (!forceLatest) chatScroll.unread = nextUnreadCount(chatScroll.unread, chatScroll.following, incoming ? 1 : 0);
     clear(messagesEl);
     sortedTurns().forEach(function (turn) {
       var article = el("article", "message owner");
@@ -1147,15 +1236,14 @@ import { createWaterAnimation } from "./water.mjs";
       messagesEl.appendChild(article);
       messagesEl.appendChild(answer);
     });
-
-    // Keep the newest content in view like a chat.
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    restoreScrollPosition(messagesEl, chatScroll, previousTop, forceLatest);
   }
 
-  function updateTurnDom(turn) {
+  function updateTurnDom(turn, forceLatest) {
+    var previousTop = messagesEl.scrollTop;
     var bubble = messagesEl.querySelector('[data-answer-id="' + turn.id + '"] [data-bubble="assistant"]');
     if (!bubble) {
-      renderTurns();
+      renderTurns({ forceLatest: forceLatest === true });
       return;
     }
     var pending = turn.status === "queued" || turn.status === "running";
@@ -1170,21 +1258,21 @@ import { createWaterAnimation } from "./water.mjs";
         state.dataset.state = stateCode(turn);
       }
     }
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    restoreScrollPosition(messagesEl, chatScroll, previousTop, forceLatest === true);
   }
 
   function touchTurn(turnId) {
     stallBase.set(turnId, Date.now());
   }
 
-  function applyTurn(turn, { resetLive = false } = {}) {
+  function applyTurn(turn, { resetLive = false, forceLatest = false } = {}) {
     if (!turn || !turn.id) return;
     if (resetLive) streamText.delete(turn.id);
     var previous = turns.get(turn.id);
     turns.set(turn.id, turn);
     touchTurn(turn.id);
-    if (!previous) renderTurns();
-    else updateTurnDom(turn);
+    if (!previous) renderTurns({ incoming: true, forceLatest: forceLatest });
+    else updateTurnDom(turn, forceLatest);
     updateStall();
     updatePresence();
   }
@@ -1363,9 +1451,12 @@ import { createWaterAnimation } from "./water.mjs";
     }
   }
 
-  function renderTerminalOutput() {
+  function renderTerminalOutput({ forceLatest = false, added = 0 } = {}) {
+    var previousTop = terminalOutput.scrollTop;
+    if (!forceLatest) terminalScroll.unread = nextUnreadCount(terminalScroll.unread, terminalScroll.following, added);
     terminalOutput.textContent = terminalLines.join("\n");
-    terminalOutput.scrollTop = terminalOutput.scrollHeight;
+    if (forceLatest) terminalScroll.unread = 0;
+    restoreScrollPosition(terminalOutput, terminalScroll, previousTop, forceLatest);
   }
 
   function followTerminalById(id) {
@@ -1410,8 +1501,12 @@ import { createWaterAnimation } from "./water.mjs";
     inputEl.setAttribute("aria-label", "Mensaje");
     sendButton.setAttribute("aria-label", "Enviar mensaje");
     renderSelection();
-    renderTurns();
+    terminalScroll.following = true;
+    terminalScroll.jumping = false;
+    terminalScroll.unread = 0;
+    renderTurns({ forceLatest: true });
     renderTerminals();
+    updateJumpLatest();
   }
 
   function handleTerminalTextEvent(id, generation, event, data) {
@@ -1422,8 +1517,9 @@ import { createWaterAnimation } from "./water.mjs";
       return;
     }
     if (event === "lines") {
-      terminalLines = mergeTerminalLines(terminalLines, data && data.lines);
-      renderTerminalOutput();
+      var lines = Array.isArray(data && data.lines) ? data.lines : [];
+      terminalLines = mergeTerminalLines(terminalLines, lines);
+      renderTerminalOutput({ added: lines.length });
       return;
     }
     if (event === "exit") {
@@ -1440,6 +1536,7 @@ import { createWaterAnimation } from "./water.mjs";
           : entry;
       });
       renderTerminals();
+      restoreScrollPosition(terminalOutput, terminalScroll, terminalOutput.scrollTop, false);
     }
   }
 
@@ -1594,7 +1691,7 @@ import { createWaterAnimation } from "./water.mjs";
     renderApprovals();
     renderTerminals();
     renderAttachments();
-    renderTurns();
+    renderTurns({ forceLatest: true });
     void loadAgents();
   }
 
@@ -1877,7 +1974,7 @@ import { createWaterAnimation } from "./water.mjs";
       attachments = [];
       renderAttachments();
       autosize();
-      if (body && body.turn) applyTurn(body.turn);
+      if (body && body.turn) applyTurn(body.turn, { forceLatest: true });
     } catch (err) {
       if (String(err.message) !== "unauthorized") showNotice("No se pudo enviar el pedido.", "error");
     } finally {
