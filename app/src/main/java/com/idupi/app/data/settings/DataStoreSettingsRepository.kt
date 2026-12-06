@@ -343,6 +343,13 @@ class DataStoreSettingsRepository(
         dataStore.edit { prefs -> prefs[APP_SETTINGS_CACHE_KEY] = raw }
     }
 
+    override val appSettingsSeeded: Flow<Boolean> =
+        dataStore.data.map { prefs -> prefs[APP_SETTINGS_SEEDED_KEY] ?: false }
+
+    override suspend fun setAppSettingsSeeded() {
+        dataStore.edit { prefs -> prefs[APP_SETTINGS_SEEDED_KEY] = true }
+    }
+
     private inline fun <reified T : Enum<T>> enumValue(raw: String?, fallback: T): T =
         raw?.let { stored -> enumValues<T>().firstOrNull { it.name == stored } } ?: fallback
 
@@ -498,6 +505,14 @@ class DataStoreSettingsRepository(
         /** P3: last server `/api/v1/app-settings` body; empty until first sync. */
         val APP_SETTINGS_CACHE_KEY: Preferences.Key<String> =
             stringPreferencesKey("app_settings_cache")
+
+        /**
+         * R11: the phone seeded the server with its local theme/agent choices.
+         * Missing means never seeded; the seeding rule itself reads the server
+         * revision, so this key is a record, not the safety gate.
+         */
+        val APP_SETTINGS_SEEDED_KEY: Preferences.Key<Boolean> =
+            booleanPreferencesKey("app_settings_seeded")
 
         private val DEFAULT_VIEW_MODE = CalendarViewMode.DEFAULT.storageValue
     }

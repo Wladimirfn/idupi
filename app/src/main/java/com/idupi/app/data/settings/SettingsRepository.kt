@@ -92,6 +92,18 @@ interface SettingsRepository {
      */
     val appSettingsCache: Flow<String>
 
+    /**
+     * True once the phone seeded the server with its own theme/agent choices
+     * (R11). This is a record for support and tests, not the safety gate: the
+     * seeding decision itself is stateless (a server at revision 0 has never
+     * been written by a client), so a later server wipe is still protected
+     * even if this flag is already set.
+     */
+    val appSettingsSeeded: Flow<Boolean>
+
+    /** Marks that the phone seeded the server (R11, first settings sync). */
+    suspend fun setAppSettingsSeeded()
+
     suspend fun setThemeMode(mode: ThemeMode)
 
     suspend fun setThemePreset(preset: ThemePreset)
@@ -210,6 +222,7 @@ class InMemorySettingsRepository(
     initialCalendarAutoAccept: Boolean = false,
     initialTerminalAgentPreferences: TerminalAgentPreferences = TerminalAgentPreferences(),
     initialAppSettingsCache: String = "",
+    initialAppSettingsSeeded: Boolean = false,
 ) : SettingsRepository {
 
     private val _themeSettings = MutableStateFlow(initial)
@@ -224,6 +237,7 @@ class InMemorySettingsRepository(
     private val _calendarAutoAccept = MutableStateFlow(initialCalendarAutoAccept)
     private val _terminalAgentPreferences = MutableStateFlow(initialTerminalAgentPreferences)
     private val _appSettingsCache = MutableStateFlow(initialAppSettingsCache)
+    private val _appSettingsSeeded = MutableStateFlow(initialAppSettingsSeeded)
 
     override val themeSettings: Flow<ThemeSettings> = _themeSettings.asStateFlow()
 
@@ -249,6 +263,8 @@ class InMemorySettingsRepository(
         _terminalAgentPreferences.asStateFlow()
 
     override val appSettingsCache: Flow<String> = _appSettingsCache.asStateFlow()
+
+    override val appSettingsSeeded: Flow<Boolean> = _appSettingsSeeded.asStateFlow()
 
     override suspend fun setThemeMode(mode: ThemeMode) {
         _themeSettings.update { it.copy(mode = mode) }
@@ -409,5 +425,9 @@ class InMemorySettingsRepository(
 
     override suspend fun setAppSettingsCache(raw: String) {
         _appSettingsCache.value = raw
+    }
+
+    override suspend fun setAppSettingsSeeded() {
+        _appSettingsSeeded.value = true
     }
 }
