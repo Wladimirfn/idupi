@@ -17,8 +17,13 @@ const (
 	// bubbleLogicalSize is the circle's size at 96 DPI: half of the original
 	// 120 px sprite, matching the phone's compact collapsed pill.
 	bubbleLogicalSize = 60
-	panelLogicalW     = 460
-	panelLogicalH     = 720
+	// The panel opens at the owner's compact size, matching the gentle-dot
+	// reference. panelMaxLogicalW caps the normal (non-maximized) width so a
+	// stale state or a resize accident cannot bring back the old
+	// drawer-dock-sized window.
+	panelLogicalW    = 420
+	panelLogicalH    = 640
+	panelMaxLogicalW = 2 * panelLogicalW
 
 	// The panel opens beside the bubble, never over it. The margin is the
 	// slack to the work-area edge; the gap is the breathing room between the
@@ -138,12 +143,16 @@ func (a *app) loadOrInitState() deskState {
 	panelW := scaleFor(a.dpi, panelLogicalW)
 	panelH := scaleFor(a.dpi, panelLogicalH)
 
-	loaded, err := loadState(a.statePath)
+	s, migrated, err := loadNormalizedState(a.statePath, work, a.bubbleSize.Load(), panelW, panelH, scaleFor(a.dpi, panelMaxLogicalW))
 	if err != nil {
 		a.logf("estado: no se pudo leer (%v); uso los valores por defecto", errKind(err))
-		loaded = deskState{}
+	} else if migrated {
+		// Persist the upgrade now: the next start must not need to migrate
+		// again, and the inflated v1 panel geometry must leave the disk.
+		if saveErr := saveState(a.statePath, s); saveErr != nil {
+			a.logf("estado: no se pudo guardar la migración (%v)", errKind(saveErr))
+		}
 	}
-	s := normalizeState(loaded, work, a.bubbleSize.Load(), panelW, panelH)
 	s.Bubble = clampRect(s.Bubble, work)
 	s.Panel = clampRect(s.Panel, work)
 	return s
@@ -189,6 +198,10 @@ func (a *app) persistPanelRect(hwnd uintptr) {
 	if !r.valid() || r.W < 200 || r.H < 200 {
 		return
 	}
+	// The live resize is allowed to exceed the cap; what gets persisted must
+	// not. A maximized panel is stored as its bounded normal size too, so the
+	// next start never opens wider than the design intends.
+	r = clampPanelSize(r, a.panelWorkArea(r), scaleFor(getDpiForWindow(hwnd), panelMaxLogicalW))
 	a.stateMu.Lock()
 	a.state.Panel = r
 	a.stateMu.Unlock()
@@ -644,29 +657,31 @@ func (a *app) dragBubble(dx, dy, dt float64) {
 
 // --- panel actions ----------------------------------------------------------
 
-func (a *app) togglePanel() {
+// togglePanel is the single click/tray/hotkey entry point. source names the
+// origin for the one log line this path always writes, so a future report can
+// tell a bubble click from a hotkey repeat without logging any content.
+func (a *app) togglePanel(source string) {
 	if a.panel == nil {
+		a.logf("panel: alternar origen=%s resultado=sin-panel", source)
 		return
 	}
 	// A transition is already moving the panel; a second toggle within its
 	// ~380 ms would race the reveal/hide half-way through.
-	if a.cellBusy() {
-		return
-	}
-	if !a.panel.active() {
+	decision := decidePanelToggle(a.panel.active(), a.cellBusy(), a.panel.visibleNow())
+	a.logf("panel: alternar origen=%s resultado=%s", source, decision.label())
+	switch decision {
+	case panelToggleWait:
 		// Not ready yet (or failed): showPanel waits for readiness and reports
 		// a real failure with the install hint.
 		a.noteOwnerPanel(true)
 		a.showPanel()
-		return
-	}
-	if a.panel.visibleNow() {
+	case panelToggleShow:
+		a.noteOwnerPanel(true)
+		a.showPanel()
+	case panelToggleHide:
 		a.noteOwnerPanel(false)
 		a.hidePanel()
-		return
 	}
-	a.noteOwnerPanel(true)
-	a.showPanel()
 }
 
 func (a *app) showPanel() {
@@ -715,12 +730,15 @@ func (a *app) showPanel() {
 	a.updateTrayTip()
 }
 
-func (a *app) hidePanel() {
+// hidePanel hides the panel, through the cell animation when one can run. It
+// reports whether a visible panel was actually sent away; the retract state
+// machine books a reopen only for a hide it really performed.
+func (a *app) hidePanel() bool {
 	if a.panel == nil {
-		return
+		return false
 	}
 	if a.cellBusy() {
-		return
+		return false
 	}
 	wasVisible := a.panel.visibleNow()
 	if wasVisible && a.startCellClose() {
@@ -728,7 +746,7 @@ func (a *app) hidePanel() {
 		// the instant the panel disappears.
 		a.markBubbleActivity()
 		a.updateTrayTip()
-		return
+		return true
 	}
 	a.panel.hide()
 	// A fresh idle window starts at close: the circle does not dive back the
@@ -741,6 +759,7 @@ func (a *app) hidePanel() {
 		}
 	}
 	a.updateTrayTip()
+	return wasVisible
 }
 
 // startCellOpen freezes the split geometry and launches the overlay. It
@@ -892,14 +911,9 @@ func (a *app) panelInitialRect(panelHWND uintptr) rect {
 	if bubble.valid() {
 		work = a.panelWorkArea(bubble)
 	}
+	size = clampPanelSize(size, work, scaleFor(dpi, panelMaxLogicalW))
 	if work.W <= 0 || work.H <= 0 {
 		return size
-	}
-	if size.W > work.W {
-		size.W = work.W
-	}
-	if size.H > work.H {
-		size.H = work.H
 	}
 	if bubble.valid() {
 		margin := scaleFor(dpi, panelMarginLogical)

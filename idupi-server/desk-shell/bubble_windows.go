@@ -28,7 +28,7 @@ func (a *app) createBubble() error {
 	className := utf16Ptr(bubbleClassName)
 	wc := wndClassEx{
 		CbSize:        uint32(unsafe.Sizeof(wndClassEx{})),
-		Style:         csHRedraw | csVRedraw,
+		Style:         csHRedraw | csVRedraw | csDblClks,
 		LpfnWndProc:   syscall.NewCallback(bubbleWndProc),
 		HInstance:     hinst,
 		HCursor:       cursor,
@@ -244,9 +244,16 @@ func bubbleWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			if mouseMoved {
 				a.snapBubbleToEdge(hwnd)
 			} else {
-				a.togglePanel()
+				a.togglePanel("clic")
 			}
 		}
+		return 0
+	case wmLButtonDblClk:
+		// Without CS_DBLCLKS the second click of a double-click arrived as a
+		// fresh down/up pair and toggled the panel a second time: the open
+		// animation then reversed into a close. The class now asks for real
+		// double-click messages; swallowing this one (and not setting
+		// mouseDown) makes the double-click a single toggle.
 		return 0
 	case wmMouseLeave:
 		mouseTracking = false

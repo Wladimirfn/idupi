@@ -31,7 +31,12 @@ type trayIcon struct {
 	present bool
 }
 
-var activeTray *app
+var (
+	activeTray *app
+	// trayClicks is touched only by the tray window thread, which also runs
+	// the menu and the hotkeys.
+	trayClicks trayClickTracker
+)
 
 func (a *app) createTrayWindow() error {
 	activeTray = a
@@ -241,8 +246,15 @@ func trayWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	switch msg {
 	case trayCallbackMsg:
 		switch lp {
-		case wmLButtonUp, 0x0203 /* WM_LBUTTONDBLCLK */ :
-			a.togglePanel()
+		case wmLButtonUp:
+			// A double-click reports DBLCLK between its two ups; the tracker
+			// swallows the second up so it does not close what the first
+			// opened.
+			if trayClicks.leftUp() {
+				a.togglePanel("bandeja")
+			}
+		case wmLButtonDblClk:
+			trayClicks.doubleClick()
 		case wmRButtonUp, wmContextMenu:
 			a.showTrayMenu()
 		case ninBalloonUserClick:
@@ -253,7 +265,7 @@ func trayWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	case wmHotkey:
 		switch wp {
 		case hotkeyID:
-			a.togglePanel()
+			a.togglePanel("atajo")
 		case stopHotkeyID:
 			// Panic stop: never depend on the panel being open or focused.
 			a.stopComputerControl()

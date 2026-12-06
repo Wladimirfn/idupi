@@ -27,7 +27,11 @@ type deskState struct {
 	Panel   rect `json:"panel"`
 }
 
-const currentStateVersion = 1
+// currentStateVersion 2 drops the panel geometry a v1 file may carry: the
+// removed drawer dock widened the window by 260 px per open, and the restore
+// path persisted the inflated width, so those files must start from the
+// compact default instead of restoring a panel wider than the design.
+const currentStateVersion = 2
 
 // defaultState places the bubble near the bottom-right of the work area and the
 // panel centered on it. Sizes are the logical defaults; the caller scales them
@@ -49,9 +53,16 @@ func defaultState(work rect, bubbleSize, panelW, panelH int32) deskState {
 }
 
 // normalizeState fills in the defaults for anything a legacy file did not
-// carry. It keeps whatever the file already has and never drops a value.
+// carry and migrates an older version. A v1 file keeps the bubble (it is the
+// owner's resting place) but drops the persisted panel geometry: its size came
+// from the removed drawer dock, and its position is always re-anchored beside
+// the bubble on the first show, exactly like a fresh install.
 func normalizeState(s deskState, work rect, bubbleSize, panelW, panelH int32) deskState {
 	def := defaultState(work, bubbleSize, panelW, panelH)
+	legacy := s.Version < currentStateVersion
+	if legacy {
+		s.Panel = def.Panel
+	}
 	if !s.Bubble.valid() {
 		s.Bubble = def.Bubble
 	}
@@ -62,10 +73,40 @@ func normalizeState(s deskState, work rect, bubbleSize, panelW, panelH int32) de
 	if !s.Panel.valid() {
 		s.Panel = def.Panel
 	}
-	if s.Version == 0 {
-		s.Version = currentStateVersion
-	}
+	s.Version = currentStateVersion
 	return s
+}
+
+// clampPanelSize bounds a normal (non-maximized) panel. The width cap keeps a
+// file or a resize accident from restoring a panel the drawer dock could only
+// have produced; the height never exceeds the work area. A degenerate work
+// area leaves the height alone, matching clampRect.
+func clampPanelSize(r rect, work rect, maxW int32) rect {
+	if !r.valid() {
+		return r
+	}
+	if maxW > 0 && r.W > maxW {
+		r.W = maxW
+	}
+	if work.H > 0 && r.H > work.H {
+		r.H = work.H
+	}
+	return r
+}
+
+// loadNormalizedState reads and normalizes a state file in one step. migrated
+// reports that an older file was upgraded, so the caller can persist the new
+// version instead of migrating again on every start. A missing or corrupt file
+// still yields a complete default state; its load error is returned for the
+// caller's log.
+func loadNormalizedState(path string, work rect, bubbleSize, panelW, panelH, maxPanelW int32) (s deskState, migrated bool, err error) {
+	loaded, err := loadState(path)
+	if err != nil {
+		loaded = deskState{}
+	}
+	s = normalizeState(loaded, work, bubbleSize, panelW, panelH)
+	s.Panel = clampPanelSize(s.Panel, work, maxPanelW)
+	return s, err == nil && loaded.Version < currentStateVersion, err
 }
 
 // loadState reads the JSON file. A missing or corrupt file reports an error and
