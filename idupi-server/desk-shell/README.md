@@ -112,6 +112,10 @@ page that reads the fragment keeps working unchanged.
 - `GET /api/v1/desk/approvals` — `{approvals:[{id,…}]}`; read once per stream
   (re)connect so a shell restart starts with the real pending set.
 - `GET /api/v1/desk/trust` — `{trust:{enabled,…}}`; read on the same occasion.
+- `GET /api/v1/pty` — `{terminals:[…]}`; read with the bearer token each time
+  the panel opens. The desk stream's `snapshot.terminals` and `terminals`
+  payloads replace that aggregate afterwards. Only state kinds and counts are
+  logged; terminal titles, commands and output are never logged.
 
 ## Behaviour
 
@@ -235,13 +239,30 @@ page that reads the fragment keeps working unchanged.
     keeps the instant show/hide.
   - **Custom title bar** — the page's close/minimise buttons post
     `{"type":"hide"}` and its `-webkit-app-region: drag` header posts
-    `{"type":"drag"}`; the injected init script forwards both to Go. `hide`
+    `{"type":"drag"}`; the injected init script forwards them to Go. `hide`
     runs the same path as the close button, `drag` does
-    `ReleaseCapture` + `WM_NCLBUTTONDOWN/HTCAPTION`. Because the binding cannot
-    enable WebView2's native non-client-region support, the init script also
-    turns an actual mousedown over a `-webkit-app-region: drag` element into
-    the same drag message. Unknown or malformed messages are ignored and never
-    logged.
+    `ReleaseCapture` + `WM_NCLBUTTONDOWN/HTCAPTION`. The same channel accepts
+    `{"type":"maximize"}` and `{"type":"drawer","open":bool}` for the native
+    terminal dock. Because the binding cannot enable WebView2's native
+    non-client-region support, the init script also turns an actual mousedown
+    over a `-webkit-app-region: drag` element into the same drag message.
+    Unknown or malformed messages are ignored and never logged.
+  - **Terminal bookmark and drawer** — a 22×64 logical px layered, topmost,
+    non-activating tool window sticks out of the panel edge away from the
+    bubble (left edge normally, mirrored on the bubble's right). Its centre is
+    near the upper third below the header/tabs, and its rounded outer glass
+    uses the shared theme accent. The aggregate light is red `#EF4444` for a
+    crash, softly pulsing amber `#F59E0B` for work, green `#22C55E` for a clean
+    finish and grey `#9CA3AF` for idle/no terminals. The tab follows every
+    panel move, resize, re-anchor and DPI change, hides with the panel and
+    stays hidden throughout cell division until the runner seals. Clicking it
+    grows the panel 260 logical px outwards while preserving the inner edge
+    and clamping to the monitor work area, then posts
+    `{"type":"drawer","open":true}` to the page; another click or the page's
+    close message restores the saved width and posts `open:false`. The web
+    maximize message toggles between the monitor work area and the previous
+    rect. When an outer tab would leave that work area, it is drawn inside the
+    same panel edge instead.
 - **Hotkeys** — `RegisterHotKey` with `MOD_NOREPEAT` on a hidden message
   window: `Ctrl+Alt+Space` toggles the panel, `Ctrl+Alt+Esc` is the panic stop
   (`POST /api/v1/desk/computer/stop`, no turn header, so it works even if the
@@ -284,6 +305,10 @@ replies, file names, or notification content. Balloons report counts only.
 | `logo.go` | embedded IDUPI mark: decode once, box-filtered coverage mask |
 | `signals.go` | turn/approval/trust signal parsing and the two read endpoints |
 | `theme.go` | shared app-settings theme: preset/custom accent parsing, desk-stream `settings`/`snapshot` classification, GET client |
+| `terminal.go` | PTY list client, stream parsing, state fallback, aggregate precedence and privacy-safe counts |
+| `terminal_geometry.go` | pure tab placement, outer-edge drawer resize/clamping and maximize/restore model |
+| `terminal_render.go` | pure-Go themed bookmark glass, outer-corner raster, state light and soft working pulse |
+| `terminal_tab_windows.go` | layered non-activating bookmark window, panel/cell synchronization, timer and ULW upload |
 | `sprite.go` | pure-Go glass orb raster (static layer cache + per-frame water) |
 | `assets/idupi_mark.png` | the phone's mark, embedded into the exe with `go:embed` |
 | `tray_windows.go` | tray icon, menu, global hotkey |
@@ -324,7 +349,12 @@ glass panel decisions: the `hide`/`drag` message parser, the per-build DWM
 attribute plan (dark mode first, corners, Mica/acrylic backdrop,
 caption/border colors), the uxtheme non-client suppression flags, the WebView
 background colors and the frameless window style (with and without visibility
-bits). The cell division has its own coverage: the open/close timelines, the
+bits). Terminal dock tests cover the PTY GET/token and stream shapes, state
+fallback and crashed > working > finished > idle precedence, the soft pulse,
+premultiplied outer-corner glass, left/right/DPI tab placement, inside-edge
+maximized fallback, drawer grow/shrink with clamping on primary and
+negative-origin monitors, and maximize/restore including drawer changes while
+maximized. The cell division has its own coverage: the open/close timelines, the
 easing and damped wobble, the metaball neck (a real waist before the pinch, a
 real gap after it), the expansion landing exactly on the panel rect, the union
 bounds on negative-origin monitors, the texture budget, the state-colour
