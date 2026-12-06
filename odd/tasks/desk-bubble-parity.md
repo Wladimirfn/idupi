@@ -80,8 +80,11 @@ on the touched files (stored LF; git normalises the worktree CRLF on commit). Be
 frames for every state, `dock-sheet-60px.png`, plus the temporary 5x QA enlargements used for the
 visual check. Reviewed: the mark reads at 60 px inside the rim, the water surface/meniscus and
 micro-bubbles survive the downscale, the badge keeps its white ring and its digits, and the dock
-sheet shows exactly half a circle with the badge on the visible half at both edges.
+sheet shows exactly half a circle with the badge on the visible half at both edges. The badge
+halo and micro-bubbles were then tightened and the previews regenerated and re-inspected.
 
 L5: commit map. 0e7e677 pure model + tests; 0cc1f9b 60 px sprite + embedded mark + renderer tests
-and previews; e502971 Windows snap/dock timer, badge side, panel anchoring; docs in the closing
-commit with this file.
+and previews; e502971 Windows snap/dock timer, badge side, panel anchoring; f5d6a59 docs;
+b10eaa4 serialize the dock/undock/snap window writes under dock.mu (the panel/instance thread
+could otherwise lose an undock to an in-flight slide frame); 4a6c2f1 thinner badge halo and
+micro-bubble radius floor for 60 px.
