@@ -71,6 +71,7 @@ Flags win over environment, environment over discovery.
 | `-token-file` | `IDUPI_TOKEN_FILE` | discovered | file holding the token |
 | `-hotkey` | `IDUPI_DESK_HOTKEY` | `ctrl+alt+space` | global toggle hotkey |
 | `-stop-hotkey` | `IDUPI_DESK_STOP_HOTKEY` | `ctrl+alt+esc` | global panic stop for computer control |
+| `-backdrop` | `IDUPI_DESK_BACKDROP` | `mica` | panel material on Windows 11 22H2+: `mica` or `acrylic` |
 
 Token discovery order: `-token` → `IDUPI_TOKEN` → `-token-file` →
 `IDUPI_TOKEN_FILE` → `.idupi-token` found by walking up from the executable
@@ -146,14 +147,23 @@ page that reads the fragment keeps working unchanged.
   while the window is hidden. `go test -bench BenchmarkRenderFrame` reports the
   per-frame cost; on a Ryzen 5 5600X it is ~0.26 ms at the 150 px bubble, which
   is ~0.8 % of a core at 30 fps and ~0.26 % at the idle cadence.
-- **Panel** — a frameless WebView2 window (`IDUPI Desk`) drawn like a glass
-  panel: `WS_POPUP | WS_THICKFRAME` drops the caption while keeping resize,
+- **Panel** — a frameless WebView2 window drawn like a glass panel:
+  `WS_POPUP | WS_THICKFRAME` (plus any visibility bit already set) drops the
+  caption, system menu and dialog frame while keeping resize, and the style is
+  re-applied with `SetWindowPos(SWP_FRAMECHANGED)`. The window text is cleared
+  and `SetWindowThemeAttribute(WTA_NONCLIENT)` asks uxtheme not to paint a
+  caption, icon or system menu, so DWM never overlaps the page's own header.
   `DWMWA_WINDOW_CORNER_PREFERENCE` rounds the corners and, on Windows 11 22H2+,
-  `DWMWA_SYSTEMBACKDROP_TYPE` acrylic plus an extended frame show the desktop
-  through the page's transparent body. Windows 11 21H2 gets rounded corners and
-  a transparent frame without the acrylic; Windows 10 keeps an opaque dark
-  background and degrades to a plain dark frameless window. Dark mode uses
-  `DWMWA_USE_IMMERSIVE_DARK_MODE`. Every DWM call is best-effort and only its
+  `DWMWA_SYSTEMBACKDROP_TYPE` plus an extended frame show the desktop through
+  the page's transparent body. The default material is Mica
+  (`DWMSBT_MAINWINDOW`), which follows dark mode reliably; `-backdrop acrylic`
+  selects `DWMSBT_TRANSIENTWINDOW` instead. `DWMWA_USE_IMMERSIVE_DARK_MODE` is
+  set as soon as the window exists and again before the backdrop, so the
+  material and any residual frame are composed dark; `DWMWA_CAPTION_COLOR` is
+  `DWMWA_COLOR_NONE` and `DWMWA_BORDER_COLOR` is a subtle dark indigo. Windows
+  11 21H2 gets rounded corners and a transparent frame without a system
+  backdrop; Windows 10 keeps an opaque dark background and degrades to a plain
+  dark frameless window. Every DWM/uxtheme call is best-effort and only its
   outcome kind is logged. The WebView background is made transparent through the
   documented `WEBVIEW2_DEFAULT_BACKGROUND_COLOR=00000000` variable (the bundled
   `go-webview2` binding does not expose
@@ -200,7 +210,7 @@ replies, file names, or notification content. Balloons report counts only.
 | File | Role |
 | --- | --- |
 | `main.go` | wiring, single instance, message loop, console hiding |
-| `config.go` | flags/env/token resolution, navigation URL, URL redaction |
+| `config.go` | flags/env/token resolution, panel backdrop switch, navigation URL, URL redaction |
 | `app.go` | shared state, badge/status/liquid state, probe and SSE watchers, uploads |
 | `bubble_windows.go` | layered bubble window, drag/click, drop target |
 | `animation.go` | frame driver: physics step, off-thread raster, one redraw at a time |
@@ -209,7 +219,7 @@ replies, file names, or notification content. Balloons report counts only.
 | `sprite.go` | pure-Go glass orb raster (static layer cache + per-frame water) |
 | `tray_windows.go` | tray icon, menu, global hotkey |
 | `panel.go` | WebView2 panel, runtime check, offline page, init script |
-| `panel_glass.go` | frameless style plan, DWM glass attributes, web-message parsing |
+| `panel_glass.go` | frameless style plan, uxtheme non-client suppression, DWM attribute plan, web-message parsing |
 | `win32.go` | Win32 bindings and helpers |
 | `sse.go` | SSE parser, tolerant notification classifier, stream client |
 | `upload.go` | multipart attachment client |
@@ -235,8 +245,10 @@ parsing, state persistence (including legacy/partial JSON), rectangle clamping,
 SSE parsing plus notification and computer classification, the panic-stop HTTP
 request, the attachment multipart upload, token/config precedence and
 reachability, plus the glass panel decisions: the `hide`/`drag` message parser,
-the per-build DWM plan (corners/backdrop/dark fallback), the WebView background
-colors and the frameless window style. Set `IDUPI_SPRITE_PREVIEW=<dir>` when
+the per-build DWM attribute plan (dark mode first, corners, Mica/acrylic
+backdrop, caption/border colors), the uxtheme non-client suppression flags, the
+WebView background colors and the frameless window style (with and without
+visibility bits). Set `IDUPI_SPRITE_PREVIEW=<dir>` when
 running `go test` to dump three PNG frames per bubble state.
 
 The benchmark `BenchmarkRenderFrame` is the CPU budget check: it rasterises one

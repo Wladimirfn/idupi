@@ -17,6 +17,7 @@ var (
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	shell32  = syscall.NewLazyDLL("shell32.dll")
 	dwmapi   = syscall.NewLazyDLL("dwmapi.dll")
+	uxtheme  = syscall.NewLazyDLL("uxtheme.dll")
 	ntdll    = syscall.NewLazyDLL("ntdll.dll")
 
 	procRegisterClassExW    = user32.NewProc("RegisterClassExW")
@@ -94,6 +95,7 @@ var (
 
 	procDwmSetWindowAttribute        = dwmapi.NewProc("DwmSetWindowAttribute")
 	procDwmExtendFrameIntoClientArea = dwmapi.NewProc("DwmExtendFrameIntoClientArea")
+	procSetWindowThemeAttribute      = uxtheme.NewProc("SetWindowThemeAttribute")
 	procRtlGetVersion                = ntdll.NewProc("RtlGetVersion")
 )
 
@@ -144,6 +146,11 @@ const (
 	wsPopup           = 0x80000000
 	wsThickFrame      = 0x00040000
 	wsCaption         = 0x00C00000
+	wsSysMenu         = 0x00080000
+	wsDlgFrame        = 0x00400000
+	wsBorder          = 0x00800000
+	wsMinimizeBox     = 0x00020000
+	wsMaximizeBox     = 0x00010000
 	wsOverlappedWndow = 0x00CF0000
 	wsVisible         = 0x10000000
 
@@ -234,10 +241,17 @@ const (
 	dwmwaUseImmersiveDarkMode    = 20
 	dwmwaUseImmersiveDarkModeOld = 19
 	dwmwaWindowCornerPreference  = 33
+	dwmwaBorderColor             = 34
+	dwmwaCaptionColor            = 35
 	dwmwaSystemBackdropType      = 38
 
 	dwmcpRound            = 2 // DWMWCP_ROUND
+	dwmsbtMainWindow      = 2 // DWMSBT_MAINWINDOW (Mica)
 	dwmsbtTransientWindow = 3 // DWMSBT_TRANSIENTWINDOW (acrylic)
+
+	// DWMWA_COLOR_NONE is 0xFFFFFFFE, which does not fit a positive int32; as
+	// a signed value it is -2. It tells DWM to keep its default caption color.
+	dwmwaColorNone int32 = -2
 )
 
 type point32 struct{ X, Y int32 }
@@ -451,6 +465,13 @@ func setWindowPos(hwnd uintptr, insertAfter uintptr, r rect, flags uint32) {
 
 func showWindow(hwnd uintptr, cmd int32) {
 	procShowWindow.Call(hwnd, uintptr(cmd))
+}
+
+// clearWindowTitle empties the window text. The panel renders its own header,
+// so when a build still draws a native caption there is no title text for it to
+// paint. The tray keeps its own tooltip independently.
+func clearWindowTitle(hwnd uintptr) {
+	procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(utf16Ptr(""))))
 }
 
 func isWindowVisible(hwnd uintptr) bool {
