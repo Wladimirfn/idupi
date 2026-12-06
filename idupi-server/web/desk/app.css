@@ -1187,15 +1187,16 @@ html.in-shell .app {
   .drawer-toggle { padding-right: 7px; }
 }
 @media (max-width: 430px) {
-  .tabs { flex-wrap: wrap; }
-  .tab { flex: 1 1 30%; font-size: 10px; min-height: 34px; padding-left: 5px; padding-right: 5px; }
+  .tabs { gap: 2px; }
+  .tab { flex: 1 1 0; gap: 4px; font-size: 10px; min-height: 34px; padding-left: 4px; padding-right: 4px; }
+  .tab svg { width: 13px; height: 13px; }
   .presence { padding-left: 14px; padding-right: 14px; }
   .section-heading h2 { font-size: 18px; }
   .composer-foot span:last-child { display: none; }
   .agent-chip { font-size: 8.2px; }
 }
 @media (max-width: 380px) {
-  .tab { flex-basis: 28%; }
+  .tab svg { display: none; }
   .project-path { max-width: 190px; }
   #agent-chip-terminal,
   .agent-chip-separator { display: none; }
