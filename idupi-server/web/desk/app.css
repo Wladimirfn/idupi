@@ -1021,7 +1021,6 @@ i[data-icon] {
   animation: drawer-backdrop-enter 180ms var(--ease) both;
   -webkit-app-region: no-drag;
 }
-html[data-drawer="open"] .tabbar { z-index: 60; }
 .terminal-drawer {
   position: absolute;
   top: 0;
