@@ -4,6 +4,10 @@ import com.idupi.app.FakeClientSource
 import com.idupi.app.FakeIduPiClient
 import com.idupi.app.data.remote.IduPiHttpException
 import com.idupi.app.domain.model.AppAgentSettings
+import com.idupi.app.domain.model.AppAgentCatalog
+import com.idupi.app.domain.model.AppAgentCatalogResponse
+import com.idupi.app.domain.model.AppCatalogModel
+import com.idupi.app.domain.model.AppCatalogProvider
 import com.idupi.app.domain.model.AppSettings
 import com.idupi.app.domain.model.AppSettingsOptions
 import com.idupi.app.domain.model.AppTerminalAgentOption
@@ -205,6 +209,87 @@ class AppSettingsSyncTest {
         assertEquals("high", fake.appSettingsPuts.last().agent?.effort)
         assertNull(fake.appSettingsPuts.last().theme)
         assertEquals(ThemeMode.DARK, repository.themeSettings.first().mode)
+    }
+
+    // --- Agent catalog ----------------------------------------------------
+
+    private fun catalog(revision: Int, model: String) = AppAgentCatalogResponse(
+        catalogRevision = revision,
+        agents = listOf(
+            AppAgentCatalog(
+                id = "opencode",
+                label = "OpenCode",
+                providers = listOf(
+                    AppCatalogProvider(id = "openai", label = "OpenAI", keyActive = true),
+                ),
+                models = listOf(
+                    AppCatalogModel(
+                        id = model,
+                        provider = "openai",
+                        label = model,
+                        efforts = listOf("low", "high"),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    @Test
+    fun `a new catalog revision refetches once and preserves the last known options`() = runTest {
+        val repository = InMemorySettingsRepository()
+        val sync = sync(repository)
+        fake.agentCatalogToReturn = catalog(revision = 1, model = "openai/old")
+        startSync(sync)
+        advanceUntilIdle()
+
+        fake.emitAppSettings(server(revision = 2).copy(catalogRevision = 1))
+        advanceUntilIdle()
+        assertEquals(1, fake.agentCatalogCalls)
+
+        fake.agentCatalogToReturn = catalog(revision = 2, model = "openai/new")
+        fake.emitAppSettings(server(revision = 2).copy(catalogRevision = 2))
+        advanceUntilIdle()
+
+        assertEquals(2, fake.agentCatalogCalls)
+        assertEquals("openai/new", sync.settings.value.options.agentCatalogs["opencode"]?.models?.single()?.id)
+        assertEquals(2, sync.settings.value.catalogRevision)
+        assertFalse(sync.catalogReadState.value.loading)
+        assertNull(sync.catalogReadState.value.errorAgentId)
+
+        fake.emitAppSettings(server(revision = 2).copy(catalogRevision = 2))
+        advanceUntilIdle()
+        assertEquals(2, fake.agentCatalogCalls)
+    }
+
+    @Test
+    fun `a missing catalog endpoint leaves the legacy settings behaviour intact`() = runTest {
+        val repository = InMemorySettingsRepository()
+        val sync = sync(repository)
+        fake.agentCatalogGetFailures += IduPiHttpException(
+            statusCode = 404,
+            url = "/api/v1/agent-catalog",
+            message = "not found",
+            code = "NOT_FOUND",
+        )
+        val legacy = server(revision = 3).copy(
+            options = AppSettingsOptions(
+                providers = mapOf("claude" to listOf("anthropic")),
+                models = mapOf("claude" to listOf("claude-sonnet-5-5")),
+                efforts = listOf("low", "medium", "high"),
+            ),
+        )
+        startSync(sync)
+        advanceUntilIdle()
+        fake.emitAppSettings(legacy)
+        advanceUntilIdle()
+
+        assertTrue(sync.catalogReadState.value.unsupported)
+        assertFalse(sync.catalogReadState.value.loading)
+        assertNull(sync.catalogReadState.value.errorAgentId)
+        assertEquals(listOf("anthropic"), sync.settings.value.options.providers["claude"])
+        assertEquals(listOf("claude-sonnet-5-5"), sync.settings.value.options.models["claude"])
+        assertEquals("claude-sonnet-5-5", sync.settings.value.agent.model)
+        assertEquals(ThemeSettings(), repository.themeSettings.first())
     }
 
     // --- R11 theme loss -----------------------------------------------------

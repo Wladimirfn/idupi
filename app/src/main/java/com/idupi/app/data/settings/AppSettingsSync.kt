@@ -2,6 +2,8 @@ package com.idupi.app.data.settings
 
 import android.util.Log
 import com.idupi.app.data.remote.IduPiHttpException
+import com.idupi.app.domain.model.AppAgentBindingPartial
+import com.idupi.app.domain.model.AppAgentCatalog
 import com.idupi.app.domain.model.AppAgentPartial
 import com.idupi.app.domain.model.AppAgentSettings
 import com.idupi.app.domain.model.AppSettings
@@ -13,6 +15,7 @@ import com.idupi.app.domain.model.ThemeMode
 import com.idupi.app.domain.model.ThemePreset
 import com.idupi.app.domain.model.ThemeSettings
 import com.idupi.app.domain.model.mergedWith
+import com.idupi.app.domain.model.shouldRefetchCatalog
 import com.idupi.app.domain.model.toAppTheme
 import com.idupi.app.domain.model.toAppThemeColors
 import com.idupi.app.domain.model.toThemeColors
@@ -78,6 +81,10 @@ class AppSettingsSync(
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    /** Loading, transient read failure, or a missing route on an older server. */
+    private val _catalogReadState = MutableStateFlow(AgentCatalogReadState())
+    val catalogReadState: StateFlow<AgentCatalogReadState> = _catalogReadState.asStateFlow()
+
     /** True while the last push could not reach the server and is queued. */
     private val _offline = MutableStateFlow(false)
     val offline: StateFlow<Boolean> = _offline.asStateFlow()
@@ -87,7 +94,12 @@ class AppSettingsSync(
     val error: StateFlow<String?> = _error.asStateFlow()
 
     private val mutex = Mutex()
+    private val catalogMutex = Mutex()
     private var revision: Int? = null
+    private var lastSeenCatalogRevision: Int? = null
+    private var fetchedCatalogRevision: Int? = null
+    private var fetchedCatalogs: Map<String, AppAgentCatalog>? = null
+    private var lifecycleScope: CoroutineScope? = null
     private var pending: AppSettingsPartial? = null
     private var started = false
 
@@ -95,8 +107,10 @@ class AppSettingsSync(
     fun start(scope: CoroutineScope) {
         if (started) return
         started = true
+        lifecycleScope = scope
         scope.launch {
             loadCache()
+            retryAgentCatalog()
             // The client stream recovers from network drops on its own; it
             // ends only when the server refuses the request (for example an
             // empty token before MainActivity applies the saved profile). A
@@ -125,6 +139,61 @@ class AppSettingsSync(
         mutate(theme = null, agent = patch)
     }
 
+    fun retryAgentCatalog() {
+        lifecycleScope?.launch { refreshAgentCatalog() }
+    }
+
+    /** Refetches the full catalog without touching settings or the theme palette. */
+    internal suspend fun refreshAgentCatalog() = catalogMutex.withLock {
+        _catalogReadState.update { it.copy(loading = true, errorAgentId = null) }
+        try {
+            val response = clientSource.client.getAgentCatalog()
+            mutex.withLock {
+                val catalogs = response.agents.associateBy { it.id }
+                fetchedCatalogs = catalogs
+                fetchedCatalogRevision = response.catalogRevision
+                    ?: fetchedCatalogRevision
+                    ?: lastSeenCatalogRevision
+                response.catalogRevision?.let { next ->
+                    val previous = lastSeenCatalogRevision
+                    if (previous == null || next > previous) lastSeenCatalogRevision = next
+                }
+                _settings.update {
+                    it.copy(
+                        catalogRevision = fetchedCatalogRevision,
+                        options = it.options.copy(agentCatalogs = catalogs),
+                    )
+                }
+                repository.setAppSettingsCache(
+                    json.encodeToString(AppSettings.serializer(), _settings.value),
+                )
+            }
+            _catalogReadState.value = AgentCatalogReadState(loading = false)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (rejected: IduPiHttpException) {
+            if (rejected.statusCode == NOT_FOUND) {
+                // Older servers keep the legacy options and legacy agent PUT.
+                _catalogReadState.value = AgentCatalogReadState(
+                    loading = false,
+                    unsupported = true,
+                )
+            } else {
+                markCatalogReadError(rejected.javaClass.simpleName)
+            }
+        } catch (offline: Exception) {
+            markCatalogReadError(offline.javaClass.simpleName)
+        }
+    }
+
+    private fun markCatalogReadError(kind: String) {
+        Log.w(TAG, "agent catalog read failed kind=$kind")
+        _catalogReadState.value = AgentCatalogReadState(
+            loading = false,
+            errorAgentId = _settings.value.agent.terminalAgentId,
+        )
+    }
+
     fun clearError() {
         _error.value = null
     }
@@ -149,6 +218,7 @@ class AppSettingsSync(
             }
             if (cached != null) {
                 revision = cached.revision
+                lastSeenCatalogRevision = cached.catalogRevision
                 _settings.value = cached
             } else {
                 val theme = try {
@@ -164,22 +234,46 @@ class AppSettingsSync(
     }
 
     private suspend fun onServerSettings(server: AppSettings) {
-        mutex.withLock {
+        val refetch = mutex.withLock {
+            val refetch = shouldRefetchCatalog(lastSeenCatalogRevision, server.catalogRevision)
+            server.catalogRevision?.let { next ->
+                val previous = lastSeenCatalogRevision
+                if (previous == null || next > previous) lastSeenCatalogRevision = next
+            }
             _offline.value = false
             revision = server.revision
             if (pending == null) {
-                if (adoptLocalFirstLocked(server)) return@withLock
+                if (adoptLocalFirstLocked(server)) return@withLock refetch
                 applyServerLocked(server)
-                return@withLock
+                return@withLock refetch
             }
             // Keep the optimistic local values, adopt the server's options and
             // try to flush the queued patch against the fresh revision.
-            _settings.update { it.copy(options = server.options) }
+            val incoming = withFreshestCatalog(server)
+            _settings.update {
+                it.copy(
+                    catalogRevision = incoming.catalogRevision,
+                    options = incoming.options,
+                )
+            }
             if (pushLocked() == PushResult.REJECTED) {
                 pending = null
                 applyServerLocked(server)
             }
+            refetch
         }
+        if (refetch) retryAgentCatalog()
+    }
+
+    /** A catalog GET is newer than an options snapshot at the same or older revision. */
+    private fun withFreshestCatalog(server: AppSettings): AppSettings {
+        val fetchedRevision = fetchedCatalogRevision ?: return server
+        if (server.catalogRevision != null && server.catalogRevision > fetchedRevision) return server
+        val catalogs = fetchedCatalogs ?: return server.copy(catalogRevision = fetchedRevision)
+        return server.copy(
+            catalogRevision = fetchedRevision,
+            options = server.options.copy(agentCatalogs = catalogs),
+        )
     }
 
     private suspend fun mutate(theme: AppThemePartial?, agent: AppAgentPartial?) {
@@ -326,7 +420,8 @@ class AppSettingsSync(
     private suspend fun retryAfterConflictLocked(patch: AppSettingsPartial): PushResult = try {
         val fresh = clientSource.client.getAppSettings()
         revision = fresh.revision
-        _settings.update { it.copy(options = fresh.options) }
+        val incoming = withFreshestCatalog(fresh)
+        _settings.update { it.copy(catalogRevision = incoming.catalogRevision, options = incoming.options) }
         val body = clientSource.client.putAppSettings(patch, baseRevision = fresh.revision)
         pending = null
         _offline.value = false
@@ -344,11 +439,12 @@ class AppSettingsSync(
     }
 
     private suspend fun applyServerLocked(server: AppSettings) {
-        revision = server.revision
+        val incoming = withFreshestCatalog(server)
+        revision = incoming.revision
         // R11 rule 2: a non-CUSTOM server mode carries no custom palette, so
         // the owner's last CUSTOM colours survive mode switches.
-        val theme = server.theme.withLocalCustomWhenNotCustom(currentTheme())
-        val applied = server.copy(theme = theme)
+        val theme = incoming.theme.withLocalCustomWhenNotCustom(currentTheme())
+        val applied = incoming.copy(theme = theme)
         _settings.value = applied
         repository.setThemeSettings(theme.toThemeSettings())
         repository.setAppSettingsCache(json.encodeToString(AppSettings.serializer(), applied))
@@ -389,7 +485,26 @@ class AppSettingsSync(
             model = next.model ?: previous.model,
             effort = next.effort ?: previous.effort,
             terminalAgentId = next.terminalAgentId ?: previous.terminalAgentId,
+            bindings = mergeBindings(previous.bindings, next.bindings),
         )
+    }
+
+    private fun mergeBindings(
+        previous: Map<String, AppAgentBindingPartial>?,
+        next: Map<String, AppAgentBindingPartial>?,
+    ): Map<String, AppAgentBindingPartial>? {
+        if (previous == null) return next
+        if (next == null) return previous
+        val merged = previous.toMutableMap()
+        next.forEach { (agentId, binding) ->
+            val before = merged[agentId]
+            merged[agentId] = if (before == null) binding else AppAgentBindingPartial(
+                provider = binding.provider ?: before.provider,
+                model = binding.model ?: before.model,
+                effort = binding.effort ?: before.effort,
+            )
+        }
+        return merged
     }
 
     private enum class PushResult { PUSHED, QUEUED, REJECTED }
@@ -397,11 +512,19 @@ class AppSettingsSync(
     companion object {
         private const val TAG = "AppSettingsSync"
         private const val CONFLICT = 409
+        private const val NOT_FOUND = 404
         private const val STREAM_RETRY_MS = 10_000L
 
         const val MESSAGE_SAVE_FAILED = "No se pudo guardar el ajuste."
     }
 }
+
+/** Catalog transport state, separate from the server's per-agent degraded status. */
+data class AgentCatalogReadState(
+    val loading: Boolean = true,
+    val errorAgentId: String? = null,
+    val unsupported: Boolean = false,
+)
 
 /**
  * Overlays an in-memory [ThemeSettings] with a wire patch. Kept here so the

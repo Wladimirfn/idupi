@@ -649,6 +649,15 @@ class RealIduPiClient : IduPiClient {
             }
         }.body()
 
+    override suspend fun getAgentCatalog(): AppAgentCatalogResponse =
+        send(HttpMethod.Get, "/api/v1/agent-catalog") {
+            timeout {
+                requestTimeoutMillis = 15_000
+                connectTimeoutMillis = 8_000
+                socketTimeoutMillis = 15_000
+            }
+        }.body()
+
     override suspend fun putAppSettings(
         partial: AppSettingsPartial,
         baseRevision: Int?,
