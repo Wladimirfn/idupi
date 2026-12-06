@@ -306,7 +306,7 @@ func panelWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		copyFromPtr(unsafe.Pointer(&mmi), lp, unsafe.Sizeof(mmi))
 		dpi := getDpiForWindow(hwnd)
 		mmi.PtMinTrackSize = point32{
-			X: scaleFor(dpi, 380),
+			X: scaleFor(dpi, 360),
 			Y: scaleFor(dpi, 520),
 		}
 		copyToPtr(lp, unsafeBytes(&mmi))

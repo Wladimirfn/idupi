@@ -116,6 +116,7 @@ const (
 	wmMouseMove        = 0x0200
 	wmLButtonDown      = 0x0201
 	wmLButtonUp        = 0x0202
+	wmLButtonDblClk    = 0x0203
 	wmRButtonUp        = 0x0205
 	wmMouseLeave       = 0x02A3
 	wmTimer            = 0x0113
@@ -203,6 +204,7 @@ const (
 
 	csHRedraw = 0x0002
 	csVRedraw = 0x0001
+	csDblClks = 0x0008
 
 	smCxSmIcon = 49
 	smCySmIcon = 50

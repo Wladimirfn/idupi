@@ -202,9 +202,13 @@ page that reads the fragment keeps working unchanged.
   documented `WEBVIEW2_DEFAULT_BACKGROUND_COLOR=00000000` variable (the bundled
   `go-webview2` binding does not expose
   `ICoreWebView2Controller2.put_DefaultBackgroundColor` or Settings9). Tool
-  window (no taskbar/Alt-Tab), minimum 380×520 logical px; its size is
-  remembered, but the position is always anchored to the bubble. The close path
-  still hides it (WebView2 stays warm) instead of destroying it.
+  window (no taskbar/Alt-Tab). It opens at the compact 420×640 logical px,
+  matches the gentle-dot reference, and can be resized down to 360×520. Only its
+  normal size is remembered (width capped at 2× the default, height at the work
+  area); the position is always anchored to the bubble. A state file from v1 is
+  migrated on load: the bubble is kept and the panel geometry, inflated by the
+  removed drawer dock, falls back to the compact default. The close path still
+  hides it (WebView2 stays warm) instead of destroying it.
   - **Opens beside the bubble** — unlike the phone (where the bubble becomes
     the window), the desktop circle stays visible, so the panel never covers it.
     Horizontally it opens on the side away from the nearest edge: a right-half
@@ -225,8 +229,17 @@ page that reads the fragment keeps working unchanged.
     reopen instead of bouncing the panel. Turns that never use the screen never
     touch it. If the owner opens the panel by hand during a session, the shell
     stops fighting them: the panel stays, no reopen is booked and it is not
-    hidden again until the next session starts. A hide or reopen that lands
-    during a cell-division transition retries briefly instead of being dropped.
+    hidden again until the next session starts. A manual toggle made within the
+    1.5 s flap window also survives the session start that follows it, because a
+    `computer` frame already in flight must not collapse the open (or reopen the
+    close) the owner just performed. Only a hide that really sent a visible
+    panel away books the session-end reopen; a hide that found it already
+    closing or hidden is not replayed as an automatic open later. A hide or
+    reopen that lands during a cell-division transition retries briefly instead
+    of being dropped. Every toggle (bubble click, tray, hotkey) writes one line
+    with its source and outcome, e.g. `panel: alternar origen=clic
+    resultado=mostrar`; a double-click on the bubble or the tray is delivered as
+    one toggle, not two.
   - **Cell-division transition** — the panel is split out of the bubble's water
     instead of appearing instantly. On open the water bulges toward the
     anchored rect; a metaball neck (the smooth union of the bubble's water disc
