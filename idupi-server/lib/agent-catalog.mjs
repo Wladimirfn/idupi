@@ -3,9 +3,9 @@
 //
 // Per-agent provider/model/effort catalog for the shared app settings.
 //
-// Every terminal agent (claude, opencode, pi, codex) has a small adapter under
-// lib/agent-catalog/ that answers two questions with CLI probes and plain
-// config files:
+// Every terminal agent (claude, opencode, pi, codex, gemini, qwen, cmdc) has a
+// small adapter under lib/agent-catalog/ that answers two questions with CLI
+// probes and plain config files:
 //
 //   readModels(ctx) -> { models: [{ id, provider, label, efforts[] }] }
 //   readAuth(ctx)   -> { providers: [{ id, label, keyActive }], defaultEfforts? }
@@ -32,6 +32,9 @@ import { createClaudeAdapter } from "./agent-catalog/claude.mjs";
 import { createOpenCodeAdapter } from "./agent-catalog/opencode.mjs";
 import { createPiAdapter } from "./agent-catalog/pi.mjs";
 import { createCodexAdapter } from "./agent-catalog/codex.mjs";
+import { createGeminiAdapter } from "./agent-catalog/gemini.mjs";
+import { createQwenAdapter } from "./agent-catalog/qwen.mjs";
+import { createCmdcAdapter } from "./agent-catalog/cmdc.mjs";
 
 /** Models are cheap to list (cached CLI call); auth flips far less often. */
 export const AGENT_CATALOG_TTL_MS = Object.freeze({
@@ -50,7 +53,15 @@ export const AGENT_CATALOG_WATCH_INTERVAL_MS = 2_000;
  * read entries in this order. Every adapter is optional; an unknown id is
  * rejected by the routes.
  */
-export const AGENT_CATALOG_ORDER = Object.freeze(["claude", "opencode", "pi", "codex"]);
+export const AGENT_CATALOG_ORDER = Object.freeze([
+    "claude",
+    "opencode",
+    "pi",
+    "codex",
+    "gemini",
+    "qwen",
+    "cmdc",
+]);
 
 function positiveNumber(value, fallback) {
     return Number.isFinite(value) && value > 0 ? value : fallback;
@@ -506,9 +517,9 @@ export function createAgentCatalog({
 }
 
 /**
- * Production wiring: builds the four adapters with real HOME paths and the
- * same ordered ids the settings UI knows. `runFor(agentId)` returns the
- * async probe for that CLI; `readText(path)` reads a non-auth config file.
+ * Production wiring: builds every adapter with real HOME paths and the same
+ * ordered ids the settings UI knows. `runFor(agentId)` returns the async probe
+ * for that CLI; `readText(path)` reads a non-auth config file.
  *
  * @param {{
  *   runFor: (agentId: string) => ((args: string[], options?: object) => Promise<{
@@ -538,6 +549,10 @@ export function createDefaultAgentCatalog({
     if (typeof readText !== "function") throw new Error("readText is required");
 
     const run = (agentId) => runFor(agentId);
+    // Global npm root: where the CLI packages the server probes are installed.
+    const npmGlobalRoot = paths.npmGlobalRoot ?? (process.env.APPDATA
+        ? join(process.env.APPDATA, "npm", "node_modules")
+        : join(home, ".npm-global", "lib", "node_modules"));
     const adapters = [
         createClaudeAdapter({
             run: run("claude"),
@@ -566,6 +581,23 @@ export function createDefaultAgentCatalog({
             configPath: paths.codexConfig ?? join(home, ".codex", "config.toml"),
             authPath: paths.codexAuth ?? join(home, ".codex", "auth.json"),
             log: rest.log,
+        }),
+        createGeminiAdapter({
+            readText,
+            settingsPath: paths.geminiSettings ?? join(home, ".gemini", "settings.json"),
+            bundleDir: paths.geminiBundleDir
+                ?? join(npmGlobalRoot, "@google", "gemini-cli", "bundle"),
+            log: rest.log,
+        }),
+        createQwenAdapter({
+            readText,
+            settingsPath: paths.qwenSettings ?? join(home, ".qwen", "settings.json"),
+            packageDir: paths.qwenPackageDir
+                ?? join(npmGlobalRoot, "@qwen-code", "qwen-code"),
+            log: rest.log,
+        }),
+        createCmdcAdapter({
+            run: run("cmdc"),
         }),
     ];
 

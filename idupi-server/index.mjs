@@ -1986,9 +1986,10 @@ function resolveClaudeSpawnTarget() {
 /**
  * Resolves WHAT to spawn for an inbox agent without a shell. Mirrors the
  * existing engine spawning rules: opencode has a real .exe behind its shim;
- * claude is either the native .exe or a JS entry point run through node; codex
- * and pi are Node entry points. A missing install falls back to the bare name
- * so the run fails with a short "executable not found" instead of a crash.
+ * claude is either the native .exe or a JS entry point run through node; codex,
+ * pi, gemini, qwen and cmdc are Node entry points. A missing install falls back
+ * to the bare name so the run fails with a short "executable not found"
+ * instead of a crash.
  */
 function resolveInboxAgentCommand(agent) {
     if (agent === "opencode") {
@@ -2020,6 +2021,32 @@ function resolveInboxAgentCommand(agent) {
         const script = existsSync(bundle) ? bundle : legacy;
         if (existsSync(script)) return { command: process.execPath, prefixArgs: [script] };
         return { command: "pi", prefixArgs: [] };
+    }
+    // gemini, qwen and cmdc are @google/gemini-cli, @qwen-code/qwen-code and
+    // command-code: Node entry points behind an npm .cmd shim, same as codex.
+    if (agent === "gemini") {
+        const script = join(
+            homedir(), "AppData", "Roaming", "npm", "node_modules",
+            "@google", "gemini-cli", "bundle", "gemini.js",
+        );
+        if (existsSync(script)) return { command: process.execPath, prefixArgs: [script] };
+        return { command: "gemini", prefixArgs: [] };
+    }
+    if (agent === "qwen") {
+        const script = join(
+            homedir(), "AppData", "Roaming", "npm", "node_modules",
+            "@qwen-code", "qwen-code", "cli.js",
+        );
+        if (existsSync(script)) return { command: process.execPath, prefixArgs: [script] };
+        return { command: "qwen", prefixArgs: [] };
+    }
+    if (agent === "cmdc") {
+        const script = join(
+            homedir(), "AppData", "Roaming", "npm", "node_modules",
+            "command-code", "dist", "index.mjs",
+        );
+        if (existsSync(script)) return { command: process.execPath, prefixArgs: [script] };
+        return { command: "cmdc", prefixArgs: [] };
     }
     throw new Error(`unknown agent: ${agent}`);
 }

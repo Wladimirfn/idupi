@@ -14,6 +14,22 @@ import {
 import { createOpenCodeAdapter } from "../lib/agent-catalog/opencode.mjs";
 import { createPiAdapter, PI_THINKING_LEVELS } from "../lib/agent-catalog/pi.mjs";
 import { createCodexAdapter } from "../lib/agent-catalog/codex.mjs";
+import { createCmdcAdapter, parseCmdcModelList } from "../lib/agent-catalog/cmdc.mjs";
+import {
+    GEMINI_STATIC_MODELS,
+    createGeminiAdapter,
+    parseGeminiBundleModels,
+} from "../lib/agent-catalog/gemini.mjs";
+import {
+    QWEN_STATIC_MODELS,
+    createQwenAdapter,
+    parseQwenBundleModels,
+    parseQwenSettings,
+} from "../lib/agent-catalog/qwen.mjs";
+import {
+    AGENT_CATALOG_ORDER,
+    createDefaultAgentCatalog,
+} from "../lib/agent-catalog.mjs";
 
 const silentLog = { info() {}, warn() {}, error() {} };
 
@@ -290,4 +306,296 @@ test("catalog probes allow a cold CLI well past 5 s (OpenCode after a reboot too
     await adapter.readModels().catch(() => {});
     assert.ok(seen.length >= 2);
     for (const value of seen) assert.equal(value, PROBE_TIMEOUT_MS);
+});
+
+// --- cmdc ---------------------------------------------------------------
+
+const CMDC_MODELS = [
+    "Available models  ·  4 models",
+    "",
+    "Open Source",
+    "",
+    "deepseek/deepseek-v4-pro                    hybrid-attention long-context reasoning",
+    "recursive/flint-v1.1:free                   FREE open-weight MoE coding model",
+    "",
+    "Anthropic",
+    "",
+    "claude-sonnet-5-5                           best combo of speed & intelligence",
+    "",
+    "nan (byok)",
+    "",
+    "nan/qwen3.8-flash                           Qwen3.8 Flash",
+    "",
+    'Pass the full id, or just the short name after the last "/":',
+    "cmdc --model moonshotai/kimi-k2.5",
+    "",
+    "Docs:  https://commandcode.ai/docs/reference/cli/models",
+    "",
+    "Decision models (headless only)",
+    "typesafe/jev  typed questions in, probabilities out",
+].join("\n");
+
+function cmdcRun({ authenticated = true, byok = { nan: true } } = {}) {
+    return fakeRun({
+        "status --json": {
+            code: 0,
+            stdout: JSON.stringify({
+                authenticated,
+                provider: "Command Code",
+                user: "owner@example.com",
+                model: "deepseek/deepseek-v4.1-flash",
+            }),
+        },
+        "providers --json": {
+            code: 0,
+            stdout: JSON.stringify({
+                providers: Object.entries(byok).map(([provider, loggedIn]) => ({
+                    provider,
+                    name: provider,
+                    authenticated: loggedIn,
+                })),
+                errors: [],
+            }),
+        },
+        "--list-models": { code: 0, stdout: CMDC_MODELS },
+    });
+}
+
+test("cmdc groups models by the CLI's own sections and never invents efforts", async () => {
+    const run = cmdcRun();
+    const adapter = createCmdcAdapter({ run });
+
+    const { models } = await adapter.readModels();
+    assert.deepEqual(models.map((model) => [model.id, model.provider]), [
+        ["deepseek/deepseek-v4-pro", "open-source"],
+        ["recursive/flint-v1.1:free", "open-source"],
+        ["claude-sonnet-5-5", "anthropic"],
+        ["nan/qwen3.8-flash", "nan-byok"],
+    ]);
+    assert.ok(models.every((model) => model.efforts.length === 0));
+    // Footer prose ("Docs:", the --model hint) is not a section or a model.
+    assert.ok(!models.some((model) => /docs|pass|cmdc/i.test(model.id)));
+
+    const auth = await adapter.readAuth({ models });
+    assert.deepEqual(auth.providers, [
+        { id: "open-source", label: "Open Source", keyActive: true },
+        { id: "anthropic", label: "Anthropic", keyActive: true },
+        { id: "nan-byok", label: "nan (byok)", keyActive: true },
+    ]);
+    // The account identity never reaches the catalog.
+    const serialized = JSON.stringify({ models, auth });
+    assert.ok(!serialized.includes("owner@example.com"));
+    assert.ok(!serialized.includes("Command Code"), "the status provider is not copied");
+});
+
+test("cmdc keeps byok sections tied to their own login when the account is logged out", async () => {
+    const adapter = createCmdcAdapter({
+        run: cmdcRun({ authenticated: false, byok: { nan: true } }),
+    });
+    const { models } = await adapter.readModels();
+    const auth = await adapter.readAuth({ models });
+    assert.deepEqual(auth.providers, [
+        { id: "open-source", label: "Open Source", keyActive: false },
+        { id: "anthropic", label: "Anthropic", keyActive: false },
+        { id: "nan-byok", label: "nan (byok)", keyActive: true },
+    ]);
+});
+
+test("cmdc parser tolerates a heading-free list and drops footer prose", () => {
+    const parsed = parseCmdcModelList([
+        "stray/row   before any heading",
+        "Open Source",
+        "deepseek/deepseek-v4-pro                    reasoning",
+        "Docs:  https://example.test",
+        "Pass the full id, or just the short name after the last \"/\":",
+    ].join("\n"));
+    assert.deepEqual(parsed.sections.map((section) => section.id), ["open-source"]);
+    assert.deepEqual(parsed.sections[0].models, ["deepseek/deepseek-v4-pro"]);
+});
+
+// --- gemini -------------------------------------------------------------
+
+const GEMINI_CHUNK = [
+    "// packages/core/dist/src/config/models.js",
+    'var PREVIEW_GEMINI_MODEL = "gemini-3-pro-preview";',
+    'var DEFAULT_GEMINI_MODEL = "gemini-2.5-pro";',
+    'var DEFAULT_GEMINI_FLASH_MODEL = "gemini-2.5-flash";',
+    'var PREVIEW_GEMINI_FLASH_LITE_MODEL = "none";',
+    "var VALID_GEMINI_MODELS = /* @__PURE__ */ new Set([",
+    "  PREVIEW_GEMINI_MODEL,",
+    "  DEFAULT_GEMINI_MODEL,",
+    "  DEFAULT_GEMINI_FLASH_MODEL,",
+    "  PREVIEW_GEMINI_FLASH_LITE_MODEL",
+    "]);",
+].join("\n");
+
+test("gemini reads the configured model plus the models the installed CLI declares", async () => {
+    const readText = fakeReadText({
+        "C:/home/.gemini/settings.json": JSON.stringify({
+            security: { auth: { selectedType: "oauth-personal" } },
+            model: { name: "gemini-2.5-pro" },
+        }),
+        "C:/gemini/bundle/gemini.js": 'import { a } from "./chunk-A.js";',
+        "C:/gemini/bundle/chunk-A.js": 'import "./chunk-B.js";',
+        "C:/gemini/bundle/chunk-B.js": GEMINI_CHUNK,
+    });
+    const adapter = createGeminiAdapter({
+        readText,
+        settingsPath: "C:/home/.gemini/settings.json",
+        bundleDir: "C:/gemini/bundle",
+        env: {},
+        log: silentLog,
+    });
+
+    const { models } = await adapter.readModels();
+    assert.deepEqual(models.map((model) => model.id), [
+        "gemini-2.5-pro",
+        "gemini-3-pro-preview",
+        "gemini-2.5-flash",
+    ]);
+    assert.ok(models.every((model) => model.provider === "google" && model.efforts.length === 0));
+
+    const auth = await adapter.readAuth();
+    assert.deepEqual(auth.providers, [{ id: "google", label: "Google", keyActive: true }]);
+});
+
+test("gemini falls back to the documented list and detects key presence without reading it", async () => {
+    const adapter = createGeminiAdapter({
+        readText: fakeReadText({}),
+        settingsPath: "C:/home/.gemini/settings.json",
+        bundleDir: "C:/gemini/bundle",
+        env: { GEMINI_API_KEY: "SECRET-gemini-value" },
+        log: silentLog,
+    });
+    const { models } = await adapter.readModels();
+    assert.deepEqual(models.map((model) => model.id), [...GEMINI_STATIC_MODELS]);
+    const auth = await adapter.readAuth();
+    assert.equal(auth.providers[0].keyActive, true);
+    assert.ok(!JSON.stringify({ models, auth }).includes("SECRET-gemini-value"));
+});
+
+test("gemini parser skips the CLI's placeholder model id", () => {
+    assert.deepEqual(parseGeminiBundleModels(GEMINI_CHUNK), [
+        "gemini-3-pro-preview",
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+    ]);
+});
+
+// --- qwen ---------------------------------------------------------------
+
+const QWEN_CLI = [
+    'var DEFAULT_QWEN_MODEL = "coder-model";',
+    'var MAINLINE_CODER_MODEL = "qwen3.5-plus";',
+    "QWEN_OAUTH_MODELS = [",
+    '  { id: "coder-model", name: "coder-model" }',
+    "];",
+    "DEFAULT_MODELS = {",
+    "  openai: MAINLINE_CODER_MODEL,",
+    '  "qwen-oauth": DEFAULT_QWEN_MODEL',
+    "};",
+].join("\n");
+
+test("qwen reads managed and configured models and gates each provider by its credential", async () => {
+    const settings = {
+        security: { auth: { selectedType: "openai", apiKey: "SECRET-qwen-settings-key" } },
+        model: { name: "qwen3.5-plus" },
+        modelProviders: {
+            openai: [
+                {
+                    id: "qwen3.5-plus",
+                    name: "[ModelStudio Coding Plan] qwen3.5-plus",
+                    envKey: "BAILIAN_CODING_PLAN_API_KEY",
+                },
+                { id: "qwen3.5-max", name: "Coding Max", envKey: "BAILIAN_CODING_PLAN_API_KEY" },
+            ],
+        },
+    };
+    const adapter = createQwenAdapter({
+        readText: fakeReadText({
+            "C:/home/.qwen/settings.json": JSON.stringify(settings),
+            "C:/qwen/package.json": JSON.stringify({ version: "0.14.5" }),
+            "C:/qwen/cli.js": QWEN_CLI,
+        }),
+        settingsPath: "C:/home/.qwen/settings.json",
+        packageDir: "C:/qwen",
+        env: { BAILIAN_CODING_PLAN_API_KEY: "SECRET-plan-value" },
+        log: silentLog,
+    });
+
+    const { models } = await adapter.readModels();
+    assert.deepEqual(models.map((model) => [model.id, model.provider]), [
+        ["qwen3.5-plus", "openai"],
+        ["qwen3.5-max", "openai"],
+        ["coder-model", "qwen"],
+    ]);
+    assert.ok(models.every((model) => model.efforts.length === 0));
+
+    const auth = await adapter.readAuth();
+    assert.deepEqual(auth.providers, [
+        { id: "qwen", label: "Qwen", keyActive: false },
+        { id: "openai", label: "OpenAI", keyActive: true },
+        { id: "anthropic", label: "Anthropic", keyActive: false },
+        { id: "gemini", label: "Google Gemini", keyActive: false },
+        { id: "vertex-ai", label: "Vertex AI", keyActive: false },
+    ]);
+    const serialized = JSON.stringify({ models, auth });
+    assert.ok(!serialized.includes("SECRET-qwen-settings-key"));
+    assert.ok(!serialized.includes("SECRET-plan-value"));
+});
+
+test("qwen uses the static declarations when the package is not installed", async () => {
+    const adapter = createQwenAdapter({
+        readText: fakeReadText({
+            "C:/home/.qwen/settings.json": JSON.stringify({
+                security: { auth: { selectedType: "qwen-oauth" } },
+                model: { name: "coder-model" },
+            }),
+        }),
+        settingsPath: "C:/home/.qwen/settings.json",
+        packageDir: "C:/qwen",
+        env: {},
+        log: silentLog,
+    });
+    const { models } = await adapter.readModels();
+    assert.deepEqual(models.map((model) => model.id), ["coder-model", "qwen3.5-plus"]);
+    assert.deepEqual(models.map((model) => model.provider), ["qwen", "openai"]);
+    const auth = await adapter.readAuth();
+    assert.equal(auth.providers.find((provider) => provider.id === "qwen").keyActive, true);
+    assert.equal(auth.providers.find((provider) => provider.id === "openai").keyActive, false);
+});
+
+test("qwen parsers read declarations and settings without exposing the stored key", () => {
+    assert.deepEqual(parseQwenBundleModels(QWEN_CLI), {
+        oauth: ["coder-model"],
+        defaults: { openai: "qwen3.5-plus", "qwen-oauth": "coder-model" },
+    });
+    assert.deepEqual(QWEN_STATIC_MODELS.oauth, ["coder-model"]);
+    const parsed = parseQwenSettings(JSON.stringify({
+        security: { auth: { selectedType: "openai", apiKey: "SECRET" } },
+        modelProviders: { openai: [{ id: "m1", name: "M1", envKey: "X_KEY" }] },
+    }));
+    assert.equal(parsed.authType, "openai");
+    assert.equal(parsed.hasApiKey, true);
+    assert.deepEqual(parsed.modelProviders, { openai: [{ id: "m1", label: "M1", envKey: "X_KEY" }] });
+    assert.ok(!JSON.stringify(parsed).includes("SECRET"));
+});
+
+test("the default catalog wires the three new adapters in catalog order", async (t) => {
+    const catalog = createDefaultAgentCatalog({
+        runFor: () => async () => ({ code: 1, stdout: "", stderr: "" }),
+        readText: async () => {
+            const err = new Error("not found");
+            err.code = "ENOENT";
+            throw err;
+        },
+        home: "C:/nohome",
+        paths: { npmGlobalRoot: "C:/npm" },
+        watch: false,
+        log: silentLog,
+    });
+    t.after(() => catalog.stop());
+    await catalog.refresh();
+    const ids = catalog.getSnapshot().agents.map((agent) => agent.id);
+    assert.deepEqual(ids, [...AGENT_CATALOG_ORDER]);
 });
