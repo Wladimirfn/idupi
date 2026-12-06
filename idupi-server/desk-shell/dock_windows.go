@@ -92,12 +92,16 @@ func (a *app) beginDockSlide(hwnd uintptr, dockTarget bool) {
 		return
 	}
 	size := int32(a.bubbleSize)
-	r := windowRectOf(hwnd)
-	if !r.valid() || size < 8 {
+	if size < 8 {
 		return
 	}
 
 	a.dock.mu.Lock()
+	r := windowRectOf(hwnd)
+	if !r.valid() {
+		a.dock.mu.Unlock()
+		return
+	}
 	if a.dock.animActive && a.dock.animTargetDocked == dockTarget {
 		a.dock.mu.Unlock()
 		return
@@ -132,18 +136,21 @@ func (a *app) beginDockSlide(hwnd uintptr, dockTarget bool) {
 
 // undockNow cancels any slide and puts the circle fully back on its edge. The
 // panel calls it before it opens, matching the phone's "expanding undocks
-// first": a panel must never anchor itself to a half-hidden bubble.
+// first": a panel must never anchor itself to a half-hidden bubble. The window
+// move happens under the dock lock, so a slide frame from the window thread can
+// never write the docked x after this call.
 func (a *app) undockNow() {
 	hwnd := a.bubbleHWND
 	size := int32(a.bubbleSize)
 	if hwnd == 0 || size < 8 {
 		return
 	}
+	a.dock.mu.Lock()
 	r := windowRectOf(hwnd)
 	if !r.valid() {
+		a.dock.mu.Unlock()
 		return
 	}
-	a.dock.mu.Lock()
 	if !a.dock.docked && !a.dock.animActive {
 		a.dock.mu.Unlock()
 		return
@@ -156,9 +163,9 @@ func (a *app) undockNow() {
 	a.dock.animActive = false
 	a.dock.docked = false
 	a.dock.right = false
+	setWindowPos(hwnd, 0, rect{X: x, Y: r.Y, W: size, H: size}, swpNoSize|swpNoZOrder|swpNoActivate)
 	a.dock.mu.Unlock()
 
-	setWindowPos(hwnd, 0, rect{X: x, Y: r.Y, W: size, H: size}, swpNoSize|swpNoZOrder|swpNoActivate)
 	procSetTimer.Call(hwnd, bubbleTimerID, bubbleDockPollMillis, 0)
 	a.requestRedraw()
 	a.anchorPanelIfVisible()
@@ -217,9 +224,11 @@ func (a *app) tickDock(hwnd uintptr) {
 		} else {
 			x = dockSlideX(from, to, progress, spring)
 		}
+		// The write stays under the lock: undockNow from another thread must
+		// either win the lock before this frame (and cancel it) or after it.
+		setWindowPos(hwnd, 0, rect{X: x, Y: y, W: size, H: size}, swpNoSize|swpNoZOrder|swpNoActivate)
 		a.dock.mu.Unlock()
 
-		setWindowPos(hwnd, 0, rect{X: x, Y: y, W: size, H: size}, swpNoSize|swpNoZOrder|swpNoActivate)
 		if done {
 			procSetTimer.Call(hwnd, bubbleTimerID, bubbleDockPollMillis, 0)
 		}
@@ -249,14 +258,22 @@ func (a *app) snapBubbleToEdge(hwnd uintptr) {
 	if hwnd == 0 {
 		return
 	}
+	a.dock.mu.Lock()
 	r := windowRectOf(hwnd)
 	if !r.valid() {
+		a.dock.mu.Unlock()
 		return
 	}
 	work := a.bubbleMonitorWorkArea()
 	snapped := snappedBubbleRect(r, work)
-	if snapped != r {
+	moved := snapped != r
+	if moved {
+		// Serialized with the dock slide and undockNow.
 		setWindowPos(hwnd, 0, snapped, swpNoSize|swpNoZOrder|swpNoActivate)
+	}
+	a.dock.mu.Unlock()
+
+	if moved {
 		a.anchorPanelIfVisible()
 	}
 	if sprite := a.sprite.Load(); sprite != nil {
