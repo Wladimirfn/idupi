@@ -86,7 +86,7 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
 ## Progress
 - 2026-12-06: mapping done (work-1 rpa6, work-3 todk). Doc created.
 - 2026-12-06 R5: implemented all sub-tasks. `:app:testDebugUnitTest` ->
-  3397 tests, 0 failures; `:app:assembleRelease` -> app-release.apk; no
+  3398 tests, 0 failures; `:app:assembleRelease` -> app-release.apk; no
   java.exe left. versionCode stays 145.
 
 ## Log
@@ -145,5 +145,7 @@ Report commits, files, test counts."
 - Projects: "Crear proyecto" dialog -> POST /projects/create; 409/400 inline.
 - Ajustes: single "Agente de terminal"; "Modelo del chat" groups
   provider/model/effort; turn-agent chips removed.
-- `:app:testDebugUnitTest` 3397 / 0 failed; `:app:assembleRelease` OK;
+- `:app:testDebugUnitTest` 3398 / 0 failed; `:app:assembleRelease` OK;
   no java.exe left; versionCode 145.
+- Follow composer serializes sends through one channel so a quick second
+  line never cancels the first; ordering pinned by a unit test.
