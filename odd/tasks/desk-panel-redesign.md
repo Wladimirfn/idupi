@@ -29,6 +29,7 @@ Make the IDUPI Desk panel look and behave well at every size (420×640, ~900×72
 - [x] D5 (web, design-2; a9b801d + parent fix 9a3dfb5 sheet above tab bar; merged fd5bff6; playwright 30 checks; live: pill opens the sheet, Esc closes) Terminal entry point inside the existing layout (pill next to "En vivo"), drawer as an in-panel overlay sheet, edge pill removed, always a way back to chat.
 - [x] D6 (server, work-3; cfa03ed + 58c770e, merged 535d319; live after restart: gemini 1 provider/11 models, qwen 5/2 active/1 model, cmdc 12/10 active/112 models; phone and desk need no client change) Catalog adapters for gemini, qwen and cmdc so desk and phone pickers show their providers and models.
 - [x] D7 (parent; full suite 1646, 1 known screen-helper flake passed alone; server restarted with 0 terminals; no new APK needed) Merge D5+D6, full suite, live check, new APK only if the phone needs a change.
+- [x] D8 (work-1, 860ca37 merged 2270c80; go vet/test ok) Compact panel 420x640 (state v2 migration resets the 1157 px v1 panel, normal width capped at 840, min track 360x520) and fix the intermittent open-then-collapse on bubble click: retract override race, hide booked before it landed, bubble/tray double-click = two toggles. Every toggle logs `panel: alternar origen=... resultado=...`. Live: 6 clicks alternate, double-click toggles once.
 
 ## Acceptance
 - At 420×640: one-row header ≤ 56 px, no wrapped nav, no element covering messages, composer + model chip fully visible.
@@ -47,3 +48,4 @@ TDD: off (no project TDD setting); functional checks above. Runner: node --test,
 - 2026-12-06: diagnosis and reference captured; worktrees feat/desk-redesign-web and feat/desk-redesign-shell created from 9fb57eb.
 - 2026-12-06 18:25: D1-D3 done and verified live.
 - 2026-12-06 19:05: D4-D7 done. Follow-up offered: launch terminals with the bound model.
+- 2026-12-06 20:04: D8 done (owner: panel too wide, bubble sometimes expands then collapses). Nav one row at 420 px (bfe030e).
