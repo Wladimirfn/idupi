@@ -46,7 +46,7 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       server restart leaves the old page until the shell restarts).
 - [x] R7 Desk web (merged; suite 1580/0): jump-to-latest button in chat; notice delete as a chip in the
       action row (same style as Responder / Abrir / Pedir).
-- [ ] R8 Chat model per terminal agent: providers with active keys and live
+- [x] R8 Chat model per terminal agent: providers with active keys and live
       model/effort catalogs per agent CLI (opencode/codex/pi/claude), auto
       refresh; chat turns run on the chosen agent. Mapped (work-1 k2ww): T1 catalog API
       (GET /api/v1/agent-catalog[/{agent}], keyActive providers, per-model
@@ -71,6 +71,13 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       turn agent catalog when the terminal agent has none, e.g. Command Code;
       verified live on the desk). T4 merged with phone-model-picker (3414 unit
       tests 0 fail), shipped in 2.46 (147) with R11. T2 runner pending (work-1 lr0v).
+      T2 merged 3e47b73 (suite 1629/0; real smoke PASS 14 s). Live desk turn on
+      opencode-go/deepseek-v4.1-flash ran `node --version` via idupi-desk run
+      and answered v24.22.1, after fixing cc12c36: idupi-desk run had printed
+      usage since 2026-12-05 (duplicate `command` key in parseDeskArgs) for
+      EVERY agent. Owner setting restored to cmdc. Follow-up: the panel showed
+      "Sin señales del agente (60 s)" during a long OpenCode turn while tools
+      were running (activity not forwarded for tool steps?).
 - [x] R10 Auto-retract (merged 78fe1c0; commits 13e69e7 tab z-order, bff8ebe retract; go test ok, suite 1611/0 + flaky rerun 14/14; live: panel hid 14:49:54 on screenshot, returned 14:50:02, capture had no panel; tab exStyle without WS_EX_TOPMOST) (owner 2026-12-06): when the agent starts using the
       screen (computer session active) the panel merges back into the bubble
       (cell close) and reopens when the session/turn ends, only if it was open;
