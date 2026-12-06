@@ -1040,6 +1040,12 @@ func (a *app) runSSE() {
 			return
 		}
 		err := client.stream(a.ctx, func(f sseFrame) {
+			// The snapshot names the server process. A different boot id than
+			// the one the loaded page reported means the page kept the
+			// previous server's JS and must reload.
+			if boot, ok := classifyBootID(f); ok && a.panel != nil {
+				a.panel.onServerBoot(boot)
+			}
 			// The shared theme arrives on `settings` frames and in a fresh
 			// snapshot; applying it recolours the water on the next frame.
 			if accent, ok := classifyThemeSettings(f); ok {

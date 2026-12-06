@@ -26,6 +26,9 @@ import { createWaterAnimation } from "./water.mjs";
   document.documentElement.dataset.shell = WEBVIEW ? "webview" : "browser";
 
   var TOKEN_KEY = "idupi.desk.token";
+  // The composer's unsent text survives a reload the shell forces (a server
+  // restart or a load watchdog retry) without persisting anything else.
+  var DRAFT_KEY = "idupi.desk.draft";
   var RECONNECT_MIN_MS = 800;
   var RECONNECT_MAX_MS = 8000;
   var STALL_MS = 60 * 1000;
@@ -163,6 +166,10 @@ import { createWaterAnimation } from "./water.mjs";
   var streamAbort = null;
   var reconnectTimer = null;
   var reconnectDelay = RECONNECT_MIN_MS;
+  // Load handshake: the shell expects `ready` after every navigation to /desk
+  // and compares the boot id with the server's to reload a stale document.
+  var serverBootId = "";
+  var readySent = false;
   var noticeTimer = null;
   var stallBase = new Map(); // id -> ms of last observed activity
   var uploading = false;
@@ -2036,8 +2043,23 @@ import { createWaterAnimation } from "./water.mjs";
 
   // --- snapshot / SSE -----------------------------------------------------
 
+  // sendPanelReady tells the shell the page rendered real state. The shell
+  // waits for it after every navigation to /desk and reloads the document when
+  // it never arrives. The boot id is the server process this document rendered
+  // against; the shell compares it with later stream snapshots.
+  function sendPanelReady() {
+    if (readySent || typeof window.idupiPanelMessage !== "function") return;
+    try {
+      window.idupiPanelMessage(JSON.stringify({ type: "ready", boot: serverBootId }));
+      readySent = true;
+    } catch {
+      /* the bridge is optional: a plain browser has no shell */
+    }
+  }
+
   function applySnapshot(snapshot) {
     var data = snapshot || {};
+    serverBootId = typeof data.bootId === "string" ? data.bootId : "";
     if (data.settings) applyAppSettings(data.settings, true);
     trust = data.trust || { enabled: false, expiresAt: null };
     computer = data.computer && typeof data.computer === "object"
@@ -2077,6 +2099,9 @@ import { createWaterAnimation } from "./water.mjs";
     renderAttachments();
     renderTurns({ forceLatest: true });
     void loadAgents();
+    // The first snapshot proves the page fetched and rendered real state: this
+    // is the ready handshake the shell's load watchdog waits for.
+    sendPanelReady();
   }
 
   function handleEvent(event, data) {
@@ -2274,6 +2299,39 @@ import { createWaterAnimation } from "./water.mjs";
     inputEl.style.height = Math.min(inputEl.scrollHeight, 160) + "px";
   }
 
+  // The shell may force a reload while the panel is open (a restarted server,
+  // a load-watchdog retry). Only the composer's unsent text survives, in
+  // sessionStorage for this document, and only until the message is sent.
+  function saveDraft() {
+    try {
+      var text = inputEl.value;
+      if (text) window.sessionStorage.setItem(DRAFT_KEY, text);
+      else window.sessionStorage.removeItem(DRAFT_KEY);
+    } catch {
+      /* storage is optional */
+    }
+  }
+
+  function clearDraft() {
+    try {
+      window.sessionStorage.removeItem(DRAFT_KEY);
+    } catch {
+      /* storage is optional */
+    }
+  }
+
+  function restoreDraft() {
+    try {
+      var text = window.sessionStorage.getItem(DRAFT_KEY);
+      if (typeof text === "string" && text.length > 0) {
+        inputEl.value = text;
+        autosize();
+      }
+    } catch {
+      /* storage is optional */
+    }
+  }
+
   async function uploadFile(file) {
     if (file.size > MAX_FILE_BYTES) {
       showNotice("El archivo supera los 50 MB.", "error");
@@ -2355,6 +2413,7 @@ import { createWaterAnimation } from "./water.mjs";
       }
       var body = await res.json();
       inputEl.value = "";
+      clearDraft();
       attachments = [];
       renderAttachments();
       autosize();
@@ -2526,7 +2585,10 @@ import { createWaterAnimation } from "./water.mjs";
     void sendMessage();
   });
 
-  inputEl.addEventListener("input", autosize);
+  inputEl.addEventListener("input", function () {
+    autosize();
+    saveDraft();
+  });
   fileInput.addEventListener("change", function () {
     void attachFiles(fileInput.files);
     fileInput.value = "";
@@ -2537,6 +2599,11 @@ import { createWaterAnimation } from "./water.mjs";
       void sendMessage();
     }
   });
+
+  // A forced reload must not lose the owner's draft: keep only the composer
+  // text, and only until the message is sent.
+  window.addEventListener("beforeunload", saveDraft);
+  window.addEventListener("pagehide", saveDraft);
 
   trustForever.addEventListener("change", function () {
     // Switching the duration while trust is on re-applies it.
@@ -2616,6 +2683,8 @@ import { createWaterAnimation } from "./water.mjs";
     });
     try { activeTab = normalizePanelTab(window.localStorage.getItem(TAB_KEY)); } catch { activeTab = "chat"; }
     selectTab(activeTab);
+    // A forced reload keeps what the owner had typed but had not sent.
+    restoreDraft();
     var fromHash = tokenFromHash();
     if (fromHash) {
       token = fromHash;
