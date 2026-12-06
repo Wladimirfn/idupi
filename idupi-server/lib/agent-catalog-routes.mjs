@@ -4,7 +4,8 @@
 // HTTP surface for the per-agent provider/model/effort catalog.
 //
 //   GET /api/v1/agent-catalog           every agent, current catalogRevision
-//   GET /api/v1/agent-catalog/{agent}  one agent (claude, opencode, pi, codex)
+//   GET /api/v1/agent-catalog/{agent}  one agent (claude, opencode, pi, codex,
+//                                      gemini, qwen, cmdc)
 //
 // Mounted after `requireAuth` in index.mjs, like every other /api/v1 route.
 // Reads are stale-while-revalidate: a stale catalog answers immediately and
