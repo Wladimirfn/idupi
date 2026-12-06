@@ -56,6 +56,10 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       T0 spike PASS 15/15 (merged a4e203f, docs/r8-runner-security.md): OpenCode
       chat allowed with --standalone, pinned --agent, deny-all + exact allow,
       never --auto, env scrub, NDJSON tool budget.
+      Owner rule (2026-12-06): the agent is free inside owner turns. T2 profile:
+      allow idupi-desk (run = any command, trust mode no prompts) + idupi-phone
+      + read in ANY folder for the desk; only direct raw shell is routed via
+      idupi-desk run. Money stays notification-gated.
 - [ ] R10 Auto-retract (owner 2026-12-06): when the agent starts using the
       screen (computer session active) the panel merges back into the bubble
       (cell close) and reopens when the session/turn ends, only if it was open;
