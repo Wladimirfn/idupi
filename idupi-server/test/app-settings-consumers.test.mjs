@@ -27,11 +27,12 @@ test("the options catalog marks only turn-capable harnesses and reports availabi
     const claude = options.agents.find((entry) => entry.id === "claude");
     const opencode = options.agents.find((entry) => entry.id === "opencode");
     assert.equal(claude.turnSupported, true);
-    assert.equal(opencode.turnSupported, false);
+    assert.equal(opencode.turnSupported, true);
+    assert.deepEqual(opencode.turnSupportedBySurface, { phone: true, desk: true });
     // Every catalog entry is a possible terminal, with its live availability.
     assert.equal(options.terminalAgents.find((entry) => entry.id === "claude").available, true);
     assert.equal(options.terminalAgents.find((entry) => entry.id === "opencode").available, false);
-    // Models/providers for the only turn harness today.
+    // Models/providers for the turn harnesses.
     assert.ok(options.providers.claude.includes("anthropic"));
     assert.ok(options.models.claude.includes("claude-sonnet-5-5"));
     assert.deepEqual(options.modes, ["DARK", "LIGHT", "CUSTOM"]);

@@ -24,15 +24,17 @@
 //     the risk classifier and the approval queue: this profile only decides
 //     which CLI it may talk to, not what the phone may do.
 //
-// Only Claude is supported. OpenCode V2 has no verified rule that allows one
-// exact shell command while denying every other shell command: its permission
-// config was verified for tool-level read/grep/glob resources in the A3 work,
-// not for shell command allowlists, so it stays unsupported instead of running
-// with a guessed rule.
+// Two harnesses can carry the turn:
 //
-// The CLI streams `--output-format stream-json` frames; each Bash tool call is
-// recorded as a step, which is what lets the route and T3 count the step budget
-// and the bubble show progress.
+//   - Claude: the profile above (one Bash prefix, dontAsk).
+//   - OpenCode v2: deny-all `OPENCODE_CONFIG_CONTENT` plus exactly one shell
+//     rule for the same idupi-phone command. The boundary was verified in
+//     docs/r8-runner-security.md (v2.4.3), including a hostile project/global
+//     config and a compound-command smuggling attempt.
+//
+// The CLI streams frames; each allowed command call becomes a step, which is
+// what lets the route and T3 count the step budget and the bubble show
+// progress.
 
 import { spawn as nodeSpawn } from "node:child_process";
 import { mkdtemp as nodeMkdtemp, rm as nodeRm } from "node:fs/promises";
@@ -45,6 +47,11 @@ import {
     MAX_TURN_ANSWER_CHARS,
     MAX_TURN_TEXT_CHARS,
 } from "./phone-agent-turns.mjs";
+import {
+    buildOpenCodeTurnArgv,
+    buildPhoneOpenCodePermissions,
+    runOpenCodeTurnProcess,
+} from "./opencode-turn.mjs";
 import { TURN_GRANT_ENV } from "./phone-turn-grants.mjs";
 
 /** Absolute path of the CLI the agent may run. */
@@ -53,7 +60,7 @@ export const DEFAULT_PHONE_CLI_PATH = fileURLToPath(
 );
 
 /** Agents this build can drive for bubble turns. */
-export const PHONE_TURN_AGENTS = ["claude"];
+export const PHONE_TURN_AGENTS = ["claude", "opencode"];
 
 /** One turn: ten minutes covers an optimization with approvals and waits. */
 export const DEFAULT_PHONE_TURN_TIMEOUT_MS = 10 * 60 * 1000;
@@ -133,14 +140,37 @@ function phoneCommand(cliPath) {
 /**
  * Pure argv builder for the phone bubble profile.
  *
- * @param {{ agent: string, model: string, effort: string, prompt: string, cliPath?: string }} input
+ * @param {{
+ *   agent: string,
+ *   provider?: string,
+ *   model: string,
+ *   effort: string,
+ *   efforts?: string[],
+ *   prompt: string,
+ *   cliPath?: string,
+ * }} input
  * @returns {{ command: string, args: string[] }}
  */
-export function buildPhoneArgv({ agent, model, effort, prompt, cliPath = DEFAULT_PHONE_CLI_PATH } = {}) {
+export function buildPhoneArgv({
+    agent,
+    provider,
+    model,
+    effort,
+    efforts = [],
+    prompt,
+    cliPath = DEFAULT_PHONE_CLI_PATH,
+} = {}) {
     requirePhoneAgent(agent);
     requireModel(model);
-    requireEffort(effort);
+    // Claude's effort enum is fixed; OpenCode variants come from the catalog.
+    if (agent === "claude") requireEffort(effort);
     const text = typeof prompt === "string" ? prompt : "";
+
+    if (agent === "opencode") {
+        // The permission profile travels through OPENCODE_CONFIG_CONTENT in
+        // the runner env.
+        return buildOpenCodeTurnArgv({ model, provider, effort, efforts, prompt: text });
+    }
 
     // Everything that is not this one Bash prefix is denied twice: the explicit
     // list below (for clarity and for tools that predate dontAsk) and the
@@ -630,7 +660,7 @@ export function createPhoneAgentRunner({
         ? maxSteps
         : MAX_PHONE_CLI_CALLS;
 
-    function phoneEnv(turnGrant = null) {
+    function phoneEnv(turnGrant = null, { agent = "", cwd = "" } = {}) {
         const next = { ...env };
         // The server's bearer token must never reach the agent: it reads screen
         // text and could be steered into printing it. The CLI authenticates
@@ -644,6 +674,17 @@ export function createPhoneAgentRunner({
         }
         if (typeof turnGrant === "string" && turnGrant.length > 0) {
             next[TURN_GRANT_ENV] = turnGrant;
+        }
+        if (agent === "opencode") {
+            // OpenCode resolves its workspace from PWD; its permission boundary
+            // is the inline config document (deny-all + the phone CLI).
+            next.PWD = cwd;
+            next.OPENCODE_CONFIG_CONTENT = buildPhoneOpenCodePermissions({
+                phoneCliPath: cliPath,
+            });
+            // `desk ask` may wait on the desk; keep the shell timeout in line
+            // with the desk profile instead of OpenCode's two-minute default.
+            next.OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS = "300000";
         }
         return next;
     }
@@ -704,8 +745,10 @@ export function createPhoneAgentRunner({
         });
         const built = buildPhoneArgv({
             agent,
+            provider: config?.provider,
             model: config?.model,
             effort: config?.effort,
+            efforts: config?.efforts,
             prompt,
             cliPath,
         });
@@ -720,6 +763,26 @@ export function createPhoneAgentRunner({
         let dir = null;
         try {
             dir = await mkdtemp(join(tmpdir(), "idupi-phone-"));
+
+            if (agent === "opencode") {
+                return await runOpenCodeTurnProcess({
+                    spawnImpl,
+                    command: target.command,
+                    args,
+                    cwd: dir,
+                    env: phoneEnv(grant, { agent, cwd: dir }),
+                    timeoutMs: limitMs,
+                    maxToolCalls: limitSteps,
+                    maxIdenticalSteps: MAX_IDENTICAL_STEP_STREAK,
+                    summariseCommand: summarisePhoneCommand,
+                    isPassiveTool: (tool) => ["read", "glob", "grep", "list"].includes(tool),
+                    codePrefix: "PHONE_TURN",
+                    maxAnswerChars: MAX_PHONE_ANSWER_CHARS,
+                    signal,
+                    onActivity,
+                    onStep,
+                });
+            }
 
             const answer = await new Promise((resolve, reject) => {
                 let settled = false;

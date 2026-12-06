@@ -112,12 +112,52 @@ function makeRunner(deps, overrides = {}) {
 
 // --- profile ---------------------------------------------------------------
 
-test("only claude is supported for phone turns", () => {
-    assert.deepEqual(PHONE_TURN_AGENTS, ["claude"]);
+test("claude and opencode are supported for phone turns", () => {
+    assert.deepEqual(PHONE_TURN_AGENTS, ["claude", "opencode"]);
     assert.equal(supportsPhoneTurn("claude"), true);
-    for (const agent of ["opencode", "codex", "pi", "", null, undefined, "Claude"]) {
+    assert.equal(supportsPhoneTurn("opencode"), true);
+    for (const agent of ["codex", "pi", "", null, undefined, "Claude", "OpenCode"]) {
         assert.equal(supportsPhoneTurn(agent), false);
     }
+});
+
+test("opencode argv pins the build agent, maps the variant and never --auto", () => {
+    const { command, args } = buildPhoneArgv({
+        agent: "opencode",
+        provider: "opencode-go",
+        model: "opencode-go/deepseek-v4.1-flash",
+        effort: "high",
+        efforts: ["low", "high", "max"],
+        prompt: "PROMPT",
+        cliPath: CLI,
+    });
+
+    assert.equal(command, "opencode");
+    assert.deepEqual(args, [
+        "run",
+        "--standalone",
+        "--format", "json",
+        "--archived",
+        "--agent", "build",
+        "-m", "opencode-go/deepseek-v4.1-flash#high",
+        "PROMPT",
+    ]);
+    assert.equal(args.includes("--auto"), false);
+    assert.equal(args.at(-1), "PROMPT");
+});
+
+test("opencode argv omits the variant when the catalog lists no efforts", () => {
+    const { args } = buildPhoneArgv({
+        agent: "opencode",
+        provider: "openai",
+        model: "openai/gpt-5",
+        effort: "high",
+        efforts: [],
+        prompt: "PROMPT",
+        cliPath: CLI,
+    });
+
+    assert.equal(args[args.indexOf("-m") + 1], "openai/gpt-5");
 });
 
 test("claude argv allows only the phone CLI and denies every other tool", () => {
@@ -187,7 +227,7 @@ test("a CLI path with spaces is quoted in the allowlist and the prompt", () => {
 
 test("argv rejects an unsupported agent and a missing model", () => {
     assert.throws(() => buildPhoneArgv({
-        agent: "opencode",
+        agent: "codex",
         model: MODEL,
         effort: "low",
         prompt: "",
@@ -883,7 +923,7 @@ test("an unsupported agent never spawns a process", { timeout: 5_000 }, async ()
     const { runner } = makeRunner(deps);
 
     await assert.rejects(
-        runner.runPhoneTurn({ agent: "opencode", model: MODEL, effort: "low" }, { text: "hola" }),
+        runner.runPhoneTurn({ agent: "codex", model: MODEL, effort: "low" }, { text: "hola" }),
         (error) => error.code === "PHONE_TURN_UNSUPPORTED",
     );
     assert.equal(deps.calls.length, 0);
@@ -1214,4 +1254,61 @@ test("runPhoneTurn forwards the caller systemInstruction into the spawned prompt
     );
 
     assert.ok(deps.calls[0].args.at(-1).includes("CONTRATO DEL AUTO"));
+});
+
+test("opencode phone turns run the phone CLI profile in a temp dir", { timeout: 5_000 }, async () => {
+    const deps = fakeSpawn({
+        stdout: frameLines([
+            { type: "step_start" },
+            {
+                type: "tool_use",
+                part: {
+                    tool: "shell",
+                    state: { status: "completed", input: { command: `node ${CLI} status` } },
+                },
+            },
+            { type: "text", part: { type: "text", text: "ok" } },
+            { type: "step_finish" },
+        ]),
+    });
+    const { runner, removed } = makeRunner(deps, {
+        resolveCommand: () => ({ command: "C:\\opencode.exe", prefixArgs: [] }),
+    });
+    const steps = [];
+
+    const answer = await runner.runPhoneTurn(
+        {
+            agent: "opencode",
+            provider: "opencode-go",
+            model: "opencode-go/deepseek-v4.1-flash",
+            effort: "high",
+            efforts: ["low", "high", "max"],
+        },
+        { text: "ok", onStep: (step) => steps.push(step), grant: "turn-secret" },
+    );
+
+    assert.equal(answer, "ok");
+    assert.deepEqual(steps, [{ kind: "cli", summary: "status" }]);
+
+    const call = deps.calls[0];
+    assert.equal(call.command, "C:\\opencode.exe");
+    assert.equal(call.args[call.args.indexOf("--agent") + 1], "build");
+    assert.equal(call.args.includes("--auto"), false);
+    assert.equal(call.args[call.args.indexOf("-m") + 1], "opencode-go/deepseek-v4.1-flash#high");
+    assert.equal(call.options.cwd, "C:\\temp\\idupi-phone-fake");
+
+    const config = JSON.parse(call.options.env.OPENCODE_CONFIG_CONTENT);
+    assert.deepEqual(config.permissions[0], { action: "*", resource: "*", effect: "deny" });
+    assert.deepEqual(config.permissions[1], {
+        action: "shell",
+        resource: `node ${CLI} *`,
+        effect: "allow",
+    });
+    assert.equal(config.permissions.length, 2);
+    assert.equal(call.options.env.PWD, "C:\\temp\\idupi-phone-fake");
+    assert.equal(call.options.env.IDUPI_TOKEN, undefined);
+    assert.equal(call.options.env.IDUPI_PHONE_TOKEN, undefined);
+    assert.equal(call.options.env.IDUPI_PORT, "8799");
+    assert.equal(call.options.env.OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS, "300000");
+    assert.equal(removed.filter((entry) => entry.path).length, 1);
 });

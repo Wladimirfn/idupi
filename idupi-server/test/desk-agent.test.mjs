@@ -105,9 +105,10 @@ function makeRunner(deps, overrides = {}) {
 
 // --- profile ---------------------------------------------------------------
 
-test("only claude is supported for desk turns", () => {
+test("claude and opencode are supported for desk turns", () => {
     assert.equal(supportsDeskTurn("claude"), true);
-    for (const agent of ["opencode", "codex", "pi", "", null, undefined, "Claude"]) {
+    assert.equal(supportsDeskTurn("opencode"), true);
+    for (const agent of ["codex", "pi", "", null, undefined, "Claude", "OpenCode"]) {
         assert.equal(supportsDeskTurn(agent), false);
     }
 });
@@ -171,6 +172,54 @@ test("desk argv pre-approves read tools and both CLIs, and denies edits", () => 
     // The prompt rides as ONE inert argv element after `--`.
     assert.equal(args[args.length - 2], "--");
     assert.equal(args[args.length - 1], "hola");
+});
+
+test("opencode desk argv pins the build agent and maps the variant", () => {
+    const built = buildDeskArgv({
+        agent: "opencode",
+        provider: "opencode-go",
+        model: "opencode-go/deepseek-v4.1-flash",
+        effort: "high",
+        efforts: ["low", "high", "max"],
+        prompt: "hola",
+        cliPath: DESK_CLI,
+        phoneCliPath: PHONE_CLI,
+    });
+    assert.equal(built.command, "opencode");
+    assert.deepEqual(built.args, [
+        "run",
+        "--standalone",
+        "--format", "json",
+        "--archived",
+        "--agent", "build",
+        "-m", "opencode-go/deepseek-v4.1-flash#high",
+        "hola",
+    ]);
+    assert.equal(built.args.includes("--auto"), false);
+});
+
+test("opencode desk prompt routes raw shell through idupi-desk run", () => {
+    const prompt = buildDeskPrompt({
+        text: "modifica el archivo",
+        cliPath: DESK_CLI,
+        phoneCliPath: PHONE_CLI,
+        cwd: "C:/repo",
+        profile: "opencode",
+    });
+    assert.ok(prompt.includes("Edit and Write are pre-approved"));
+    assert.ok(prompt.includes("route it through `idupi-desk run"));
+    assert.ok(prompt.includes('Never tell the owner that a command is blocked'));
+    assert.ok(prompt.includes("Read, Glob, Grep, List, Edit and Write are pre-approved"));
+
+    // The Claude prompt keeps its own wording: OpenCode must not change it.
+    const claude = buildDeskPrompt({
+        text: "modifica el archivo",
+        cliPath: DESK_CLI,
+        phoneCliPath: PHONE_CLI,
+        cwd: "C:/repo",
+    });
+    assert.ok(claude.includes("Edit and Write are not available to you"));
+    assert.equal(claude.includes("Edit and Write are pre-approved"), false);
 });
 
 test("desk agent can run without Engram when it is not installed", () => {
@@ -341,6 +390,73 @@ test("runner streams text deltas, records bounded steps and returns the answer",
     assert.equal(call.options.env.IDUPI_PHONE_TURN_GRANT, "grant-secret");
     assert.equal(call.options.env.IDUPI_DESK_TURN_ID, "dst-000000000001");
     assert.equal(call.options.env.BASH_DEFAULT_TIMEOUT_MS, "300000");
+});
+
+test("opencode desk turns carry the owner permission profile", { timeout: 5_000 }, async () => {
+    const deps = fakeSpawn({
+        stdout: frameLines([
+            { type: "step_start" },
+            {
+                type: "tool_use",
+                part: {
+                    tool: "shell",
+                    state: { status: "completed", input: { command: `node ${DESK_CLI} run "dir"` } },
+                },
+            },
+            { type: "text", part: { type: "text", text: "Listo." } },
+            { type: "step_finish" },
+        ]),
+    });
+    const runner = makeRunner(deps, {
+        resolveCommand: () => ({ command: "C:\\opencode.exe", prefixArgs: [] }),
+    });
+    const steps = [];
+
+    const answer = await runner.runDeskTurn(
+        {
+            agent: "opencode",
+            provider: "opencode-go",
+            model: "opencode-go/deepseek-v4.1-flash",
+            effort: "high",
+            efforts: ["low", "high", "max"],
+        },
+        {
+            text: "abre la carpeta",
+            cwd: process.cwd(),
+            turnId: "dst-000000000002",
+            grant: "grant-secret",
+            onStep: (step) => steps.push(step),
+        },
+    );
+
+    assert.equal(answer, "Listo.");
+    assert.deepEqual(steps, [{ kind: "cli", summary: "idupi-desk run" }]);
+
+    const [call] = deps.calls;
+    assert.equal(call.command, "C:\\opencode.exe");
+    assert.equal(call.args[call.args.indexOf("--agent") + 1], "build");
+    assert.equal(call.args.includes("--auto"), false);
+    assert.equal(call.args[call.args.indexOf("-m") + 1], "opencode-go/deepseek-v4.1-flash#high");
+    assert.equal(call.options.cwd, process.cwd());
+    assert.equal(call.options.env.PWD, process.cwd());
+    assert.equal(call.options.env.IDUPI_TOKEN, undefined);
+    assert.equal(call.options.env.IDUPI_DESK_TOKEN, undefined);
+    assert.equal(call.options.env.IDUPI_DESK_TURN_ID, "dst-000000000002");
+    assert.equal(call.options.env.IDUPI_PHONE_TURN_GRANT, "grant-secret");
+    assert.equal(call.options.env.OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS, "300000");
+
+    const config = JSON.parse(call.options.env.OPENCODE_CONFIG_CONTENT);
+    assert.deepEqual(config.permissions[0], { action: "*", resource: "*", effect: "deny" });
+    assert.ok(config.permissions.some(
+        (rule) => rule.action === "shell" && rule.effect === "allow"
+            && rule.resource === `node ${DESK_CLI} *`,
+    ));
+    assert.ok(config.permissions.some(
+        (rule) => rule.action === "shell" && rule.effect === "allow"
+            && rule.resource === `node ${PHONE_CLI} *`,
+    ));
+    assert.ok(config.permissions.some((rule) => rule.action === "read" && rule.resource === "*" && rule.effect === "allow"));
+    assert.ok(config.permissions.some((rule) => rule.action === "edit" && rule.resource === "*" && rule.effect === "allow"));
 });
 
 test("runner enforces the step budget from the stream", async () => {

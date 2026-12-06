@@ -98,11 +98,11 @@ parsed or logged. Events are debounced (250 ms) before one refresh runs.
 - `options.agents[].turnSupported` (phone ∩ desk) plus
   `turnSupportedBySurface: { phone, desk }`.
 
-`agent.agent` stays the actual turn runner (claude until the OpenCode chat
-spike passes). `agent.provider/model/effort` mirror that runner's binding for
-older clients. When a binding's model disappears, the server selects the first
-active model, updates provider/effort, persists the settings file, bumps the
-settings revision and emits the existing `settings` SSE frame — which now also
+`agent.agent` stays the actual turn runner (`claude` or `opencode`).
+`agent.provider/model/effort` mirror that runner's binding for older clients.
+When a binding's model disappears, the server selects the first active model,
+updates provider/effort, persists the settings file, bumps the settings
+revision and emits the existing `settings` SSE frame — which now also
 carries the new `catalogRevision`.
 
 ## Privacy

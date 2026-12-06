@@ -136,16 +136,16 @@ test("bindings default per agent; the terminal selector does not change the runn
     assert.deepEqual(initial.options.models.opencode, ["openai/gpt-5.4", "openai/gpt-5.5"]);
     assert.deepEqual(
         initial.options.agents.find((entry) => entry.id === "opencode").turnSupportedBySurface,
-        { phone: false, desk: false },
+        { phone: true, desk: true },
     );
     assert.equal(initial.catalogRevision, 1);
 
     const selected = store.update({ agent: { terminalAgentId: "opencode" } });
     assert.equal(selected.agent.terminalAgentId, "opencode");
-    // OpenCode is not a turn runner yet, so claude still runs turns and the
-    // legacy fields keep mirroring claude's binding.
-    assert.equal(selected.agent.agent, "claude");
-    assert.equal(selected.agent.model, "claude-sonnet-5-5");
+    // OpenCode is a turn runner now, so the terminal selection also moves the
+    // turn agent and the legacy fields mirror its binding.
+    assert.equal(selected.agent.agent, "opencode");
+    assert.equal(selected.agent.model, "openai/gpt-5.4");
     assert.deepEqual(selected.agent.bindings.opencode, {
         provider: "openai",
         model: "openai/gpt-5.4",

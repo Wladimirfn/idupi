@@ -1675,6 +1675,29 @@ const handlePhoneCalendarRoute = createPhoneCalendarRoutes({
 // idupi-phone, a throwaway cwd and an env without the server token. The turn
 // agent is read from the shared app settings at turn start, so a PUT applies
 // to the next turn without a restart.
+
+/**
+ * The turn runner config: the persisted agent plus the catalog's effort list
+ * for the selected model. The OpenCode runner appends `#variant` only when the
+ * list contains the configured effort (an empty list means the model
+ * advertises no variants).
+ */
+function turnRunnerConfig() {
+    const agent = appSettingsStore.getAgent();
+    let efforts = [];
+    try {
+        const entry = agentCatalog.getAgent(agent.agent);
+        const model = Array.isArray(entry?.models)
+            ? entry.models.find((item) => item && item.id === agent.model)
+            : null;
+        efforts = Array.isArray(model?.efforts) ? model.efforts : [];
+    } catch {
+        // A catalog probe failure never blocks a turn: omit the variant.
+        efforts = [];
+    }
+    return { ...agent, efforts };
+}
+
 const phoneAgentTurnStore = createPhoneAgentTurnStore({
     dataDir: fileURLToPath(new URL("./data", import.meta.url)),
 });
@@ -1684,9 +1707,9 @@ const phoneAgentRunner = createPhoneAgentRunner({
 const handlePhoneAgentRoute = createPhoneAgentRoutes({
     store: phoneAgentTurnStore,
     runner: phoneAgentRunner,
-    // Bubble turns have their own agent: only the claude profile can be limited
-    // to the single idupi-phone command, while the inbox may run on opencode.
-    getConfig: () => appSettingsStore.getAgent(),
+    // The bubble turn runs on the configured turn agent (Claude or OpenCode);
+    // each profile decides which tools the child may use.
+    getConfig: () => turnRunnerConfig(),
     turnGrants: phoneTurnGrants,
 });
 
@@ -1752,7 +1775,7 @@ const handleDeskRoute = createDeskRoutes({
     store: deskTurnStore,
     runner: deskAgentRunner,
     // Read at turn start, so a settings PUT reaches the next turn.
-    getConfig: () => appSettingsStore.getAgent(),
+    getConfig: () => turnRunnerConfig(),
     // The panel shows the settings in its snapshot and recolors on `settings`.
     settings: appSettingsStore,
     // A desk turn is also the owner's own turn, so it gets the same per-turn

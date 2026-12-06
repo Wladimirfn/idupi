@@ -625,9 +625,9 @@ A turn looks like:
   to at most one update per second; `activity` counts those events. `updatedAt`
   keeps its meaning (the turn itself changed). A phone that is waiting uses
   these two fields to tell a working agent from a silent one: the Claude CLI
-  runs with `--include-partial-messages` so a long reasoning phase keeps the
-  stream alive. A stalled turn is cancelled by the caller; it is not a server
-  deadline.
+  runs with `--include-partial-messages` and the OpenCode CLI streams NDJSON
+  frames, so a long phase keeps the stream alive. A stalled turn is cancelled
+  by the caller; it is not a server deadline.
 - `systemInstruction` (optional, at most 1200 characters) is the trusted
   per-turn contract a caller such as the car assistant sends with the request.
   It is rendered inside `<turn_instructions>` and is memory-only: it never
@@ -668,7 +668,8 @@ thinking, or the 90 s turn budget expires.
 
 ### Agent support and safety model
 
-Only **Claude** can run bubble turns. The profile grants exactly one tool:
+**Claude** and **OpenCode v2** can run bubble turns. Both profiles grant
+exactly one shell capability: the `idupi-phone` CLI. Claude:
 
 ```
 --allowedTools "Bash(node <abs>/idupi-server/bin/idupi-phone.mjs:*)"
@@ -680,11 +681,12 @@ Only **Claude** can run bubble turns. The profile grants exactly one tool:
 ```
 
 `dontAsk` denies anything that is not pre-approved, so the single Bash prefix is
-the whole capability. OpenCode is not supported: its V2 permission config was
-verified for tool-level resources (`read`, `grep`, `glob`), not for a rule that
-allows one exact shell command while denying every other one. Codex and Pi are
-unsupported too. Bubble turns use their own config in `index.mjs` (`claude`,
-model `claude-sonnet-5-5` or `IDUPI_PHONE_AGENT_MODEL`, effort medium); with
+the whole capability. OpenCode uses `OPENCODE_CONFIG_CONTENT` with a deny-all
+rule followed by one `shell` allow for the same command, and runs
+`opencode run --standalone --format json --archived --agent build` (the pinned
+`build` agent, never the owner's `default_agent`; never `--auto`). The boundary
+was verified in `docs/r8-runner-security.md` (v2.4.3). Codex and Pi are
+unsupported. The turn runner is the shared app-settings turn agent; with
 another agent configured, POST answers `503 AGENT_UNAVAILABLE`.
 
 Each turn spawns the CLI with an argv array (never a shell), a fresh empty temp
