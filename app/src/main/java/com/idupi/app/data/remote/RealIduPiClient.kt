@@ -98,6 +98,14 @@ private data class GuardrailPayload(val enable: Boolean)
 @Serializable
 private data class RemoveProjectsPayload(val projectIds: List<String>, val deleteFiles: Boolean = false)
 
+/** `POST /api/v1/projects/create` body (round 2). */
+@Serializable
+private data class CreateProjectPayload(val name: String)
+
+/** `POST /api/v1/projects/create` answer: `{project}` (201). */
+@Serializable
+private data class ProjectCreateEnvelope(val project: Project)
+
 @Serializable
 private data class UpdateOrchestratorModelPayload(
     val engine: String,
@@ -406,6 +414,41 @@ class RealIduPiClient : IduPiClient {
                 if (n == -1) break
                 if (n <= 0) continue
                 emit(buf.copyOfRange(0, n))
+            }
+        }
+    }
+
+    /**
+     * Round 2 text follow stream. Plain SSE (`tail`/`lines`/`exit`), so the
+     * shared [SseFrameParser] decodes frames and [parsePtyTextFrame] maps them.
+     * The socket timeout only guards a half-dead link: a live but quiet
+     * terminal still sends no bytes, and the server's keepalive covers it.
+     */
+    override fun ptyTextStream(id: String): Flow<PtyTextEvent> = flow {
+        val url = "$baseUrl/api/v1/pty/$id/text"
+        client.prepareGet(url) {
+            authorize()
+            timeout {
+                requestTimeoutMillis = HttpTimeout.INFINITE_TIMEOUT_MS
+                socketTimeoutMillis = 45_000
+            }
+        }.execute { response ->
+            if (!response.status.isSuccess()) {
+                Log.w(TAG, "GET /api/v1/pty/$id/text -> ${response.status.value}")
+                throw IduPiHttpException(
+                    response.status.value,
+                    url,
+                    describeHttpFailure(response.status.value),
+                )
+            }
+            val channel = response.bodyAsChannel()
+            val parser = SseFrameParser()
+            while (!channel.isClosedForRead) {
+                val line = channel.readUTF8Line() ?: break
+                val frame = parser.feedLine(line) ?: continue
+                val event = parsePtyTextFrame(json, frame.event, frame.data) ?: continue
+                emit(event)
+                if (event is PtyTextEvent.Exit) break
             }
         }
     }
@@ -863,6 +906,12 @@ class RealIduPiClient : IduPiClient {
         return name
     }
 
+    override suspend fun createProject(name: String): Project =
+        send(HttpMethod.Post, "/api/v1/projects/create") {
+            contentType(ContentType.Application.Json)
+            setBody(CreateProjectPayload(name))
+        }.body<ProjectCreateEnvelope>().project
+
     override suspend fun getProjectFiles(projectId: String): List<FileNode> =
         send(HttpMethod.Get, "/api/v1/projects/$projectId/files").body()
 
@@ -1010,6 +1059,20 @@ class RealIduPiClient : IduPiClient {
         send(HttpMethod.Get, "/api/v1/inbox") {
             parameter("limit", limit)
         }.body<InboxItemsEnvelope>().items
+
+    /**
+     * Round 2 per-notice delete. A 404 means the notice was already removed
+     * (desk deletion or a stale poll), which is a successful no-op for the UI.
+     */
+    override suspend fun deleteInboxItem(id: String): Boolean = try {
+        send(HttpMethod.Delete, "/api/v1/inbox/$id")
+        true
+    } catch (e: IduPiHttpException) {
+        if (e.statusCode == 404) false else throw e
+    }
+
+    override suspend fun deleteAllInboxItems(): Int =
+        send(HttpMethod.Delete, "/api/v1/inbox").body<InboxDeleteResponse>().removed
 
     override suspend fun setInboxItemState(id: String, state: String): InboxItem =
         send(HttpMethod.Post, "/api/v1/inbox/$id/state") {
@@ -1483,6 +1546,10 @@ private data class InboxItemEnvelope(val item: InboxItem)
 /** `GET /inbox?limit=N`. */
 @Serializable
 private data class InboxItemsEnvelope(val items: List<InboxItem> = emptyList())
+
+/** `DELETE /api/v1/inbox` answer: `{removed:n}` (round 2). */
+@Serializable
+private data class InboxDeleteResponse(val removed: Int = 0)
 
 /** `GET /inbox/models?agent=...`. */
 @Serializable

@@ -53,6 +53,7 @@ enum class Screen(val title: String) {
     TERMINALS("Terminales"),
     CONSOLE("Procesos"),
     PTY_TERMINAL("Terminal interactiva"),
+    FOLLOW_TERMINAL("Seguir terminal"),
     DELIVERIES("Entregas"),
     REMOTE("Escritorio Remoto"),
     SETTINGS("Ajustes"),
@@ -87,6 +88,7 @@ fun AppNavigation() {
     val terminalsViewModel: TerminalsViewModel = viewModel()
     val consoleViewModel: ConsoleViewModel = viewModel()
     val ptyTerminalViewModel: PtyTerminalViewModel = viewModel()
+    val terminalFollowViewModel: TerminalFollowViewModel = viewModel()
     val remoteViewModel: RemoteScreenViewModel = viewModel()
     val deliveriesViewModel: DeliveriesViewModel = viewModel()
     val dashboardViewModel: DashboardViewModel = viewModel()
@@ -103,6 +105,10 @@ fun AppNavigation() {
     // Terminals screen creates the PTY first and passes its id; null would
     // mean "create a new one" for callers that navigate directly.
     var ptyTerminalTargetId by remember { mutableStateOf<String?>(null) }
+
+    // Round 2: the chat-style follow view's target. Opening the full xterm from
+    // the follow view sets [ptyTerminalTargetId] above.
+    var followTerminalTargetId by remember { mutableStateOf<String?>(null) }
 
     // G2: a project opened from the bubble carries its PTY id; set the target
     // before the screen effect below routes to PTY_TERMINAL.
@@ -172,6 +178,9 @@ fun AppNavigation() {
             currentScreen = previousScreen ?: Screen.WELCOME
         } else if (currentScreen == Screen.PTY_TERMINAL) {
             // Back leaves the PTY running on the PC; return to its launcher.
+            currentScreen = Screen.TERMINALS
+        } else if (currentScreen == Screen.FOLLOW_TERMINAL) {
+            // Back leaves the terminal running on the PC; return to the list.
             currentScreen = Screen.TERMINALS
         } else if (currentScreen == Screen.COMMANDS) {
             // The command reference is reached from Ajustes, so Back returns there.
@@ -423,8 +432,8 @@ fun AppNavigation() {
                                 viewModel = terminalsViewModel,
                                 onMenuClick = { scope.launch { drawerState.open() } },
                                 onOpenTerminal = { id ->
-                                    ptyTerminalTargetId = id
-                                    navigateTo(Screen.PTY_TERMINAL)
+                                    followTerminalTargetId = id
+                                    navigateTo(Screen.FOLLOW_TERMINAL)
                                 }
                             )
                             Screen.ALERTS -> AlertsScreen(
@@ -461,6 +470,22 @@ fun AppNavigation() {
                                 ptyId = ptyTerminalTargetId,
                                 onBack = { currentScreen = Screen.TERMINALS }
                             )
+                            Screen.FOLLOW_TERMINAL -> {
+                                val followId = followTerminalTargetId
+                                if (followId != null) {
+                                    val ptys by terminalsViewModel.ptys.collectAsState()
+                                    TerminalFollowScreen(
+                                        viewModel = terminalFollowViewModel,
+                                        ptyId = followId,
+                                        pty = ptys.firstOrNull { it.id == followId },
+                                        onBack = { currentScreen = Screen.TERMINALS },
+                                        onOpenFullTerminal = { id ->
+                                            ptyTerminalTargetId = id
+                                            navigateTo(Screen.PTY_TERMINAL)
+                                        },
+                                    )
+                                }
+                            }
                             Screen.DELIVERIES -> DeliveriesScreen(
                                 viewModel = deliveriesViewModel,
                                 onMenuClick = { scope.launch { drawerState.open() } }

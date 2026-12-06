@@ -31,10 +31,10 @@ import com.idupi.app.ui.theme.TextPrimary
 import com.idupi.app.ui.theme.TextSecondary
 
 /**
- * Ajustes > Agente (desk-phone parity P3). Reads the server body and writes
- * through the sync layer, so the choice also applies to the desk. Options come
- * from the same body: an agent whose turn runner does not exist yet stays
- * visible but disabled, and an unavailable terminal agent cannot be selected.
+ * Ajustes > Agente (desk-phone parity P3, round 2). One visible selector,
+ * "Agente de terminal", bound to `agent.terminalAgentId`; the server derives
+ * the turn agent from it. Provider/model/effort stay grouped as the chat model.
+ * Writes go through the sync layer, so the choice also applies to the desk.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -42,16 +42,15 @@ internal fun AgentSettingsSection(
     settings: AppSettings,
     offline: Boolean,
     error: String?,
-    onAgentSelect: (String) -> Unit,
     onProviderSelect: (String) -> Unit,
     onModelSelect: (String) -> Unit,
     onEffortSelect: (String) -> Unit,
     onTerminalSelect: (String) -> Unit,
 ) {
     val options = settings.options
-    val turnAgents = options.agents
     val providers = options.providers[settings.agent.agent].orEmpty()
     val models = options.models[settings.agent.agent].orEmpty()
+    val terminalAgents = options.terminalAgents
 
     SettingsSection {
         Card(
@@ -64,14 +63,14 @@ internal fun AgentSettingsSection(
                 modifier = Modifier.padding(AppSpacing.cardPadding),
                 verticalArrangement = Arrangement.spacedBy(AppSpacing.md),
             ) {
-                Text("Agente de los turnos", style = AppTypography.bodySmall, color = TextSecondary)
+                Text("Agente de terminal", style = AppTypography.bodySmall, color = TextSecondary)
                 Text(
                     "Se comparte con el PC: el cambio vale en los dos lados.",
                     style = AppTypography.labelSmall,
                     color = TextSecondary,
                 )
 
-                if (turnAgents.isEmpty()) {
+                if (terminalAgents.isEmpty()) {
                     Text(
                         "Conecta con el PC para ver las opciones.",
                         style = AppTypography.bodySmall,
@@ -79,18 +78,31 @@ internal fun AgentSettingsSection(
                     )
                 } else {
                     ChoiceChips(
-                        options = turnAgents.map {
-                            Choice(
-                                id = it.id,
-                                label = it.label,
-                                enabled = it.turnSupported,
-                            )
+                        options = terminalAgents.map {
+                            Choice(it.id, it.label, enabled = it.available)
                         },
-                        selected = settings.agent.agent,
-                        onSelect = onAgentSelect,
+                        selected = settings.agent.terminalAgentId,
+                        onSelect = onTerminalSelect,
                     )
                 }
+                Text(
+                    "Los proyectos usan este agente salvo que elijas otro al abrirlos.",
+                    style = AppTypography.labelSmall,
+                    color = TextSecondary,
+                )
 
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(SlateBorder),
+                )
+
+                Text(
+                    "Modelo del chat",
+                    style = AppTypography.bodySmall,
+                    color = TextPrimary,
+                )
                 SectionLabel("Proveedor")
                 ChoiceChips(
                     options = providers.map { Choice(it, it) },
@@ -112,33 +124,6 @@ internal fun AgentSettingsSection(
                     onSelect = onEffortSelect,
                 )
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(SlateBorder),
-                )
-
-                SectionLabel("Terminal de los proyectos")
-                ChoiceChips(
-                    options = options.terminalAgents.map {
-                        Choice(it.id, it.label, enabled = it.available)
-                    },
-                    selected = settings.agent.terminalAgentId,
-                    onSelect = onTerminalSelect,
-                )
-                Text(
-                    "Los proyectos usan este agente salvo que elijas otro al abrirlos.",
-                    style = AppTypography.labelSmall,
-                    color = TextSecondary,
-                )
-                if (turnAgents.any { !it.turnSupported }) {
-                    Text(
-                        "Los agentes desactivados solo se pueden usar como terminal.",
-                        style = AppTypography.labelSmall,
-                        color = TextSecondary,
-                    )
-                }
                 if (offline) {
                     Text(
                         "Sin conexión: guardo el cambio y lo envío cuando vuelva el PC.",

@@ -17,6 +17,7 @@ import com.idupi.app.domain.model.KillProcessOutcome
 import com.idupi.app.domain.model.OsProcessSample
 import com.idupi.app.domain.model.Project
 import com.idupi.app.domain.model.PtyInfo
+import com.idupi.app.domain.model.PtyTextEvent
 import com.idupi.app.domain.model.PhoneAgentTurn
 import com.idupi.app.domain.model.PhoneAgentTurnStartResult
 import com.idupi.app.domain.model.PhoneApproval
@@ -188,6 +189,18 @@ class FakeIduPiClient : IduPiClient {
         return addProjectResult
     }
 
+    /** Round 2: created project answer and recorded name. */
+    var createProjectResult: Project = Project(id = "new", name = "new", path = "/new", isActive = false)
+    var createdProjectName: String? = null
+    var failCreateProjectWith: Exception? = null
+
+    override suspend fun createProject(name: String): Project {
+        maybeFail()
+        failCreateProjectWith?.let { throw it }
+        createdProjectName = name
+        return createProjectResult
+    }
+
     override suspend fun selectProject(projectId: String) {
         maybeFail()
         lastSelectedProjectId = projectId
@@ -309,6 +322,26 @@ class FakeIduPiClient : IduPiClient {
             failure?.let { throw it }
             call.chunks.forEach { emit(it) }
             if (call.hang) awaitCancellation()
+        }
+    }
+
+    /** Round 2: scripted text events for [ptyTextStream]; hang keeps it open. */
+    var ptyTextEvents: List<PtyTextEvent> = emptyList()
+    var ptyTextStreamHang: Boolean = false
+    var failPtyTextStreamWith: Exception? = null
+    var ptyTextStreamCalls: Int = 0
+    val ptyTextStreamIds = mutableListOf<String>()
+
+    override fun ptyTextStream(id: String): Flow<PtyTextEvent> {
+        ptyTextStreamCalls++
+        ptyTextStreamIds += id
+        val failure = failPtyTextStreamWith
+        val events = ptyTextEvents
+        val hang = ptyTextStreamHang
+        return flow {
+            failure?.let { throw it }
+            events.forEach { emit(it) }
+            if (hang) awaitCancellation()
         }
     }
 
@@ -606,6 +639,26 @@ class FakeIduPiClient : IduPiClient {
         maybeFail()
         lastRequestedInboxLimit = limit
         return inboxItemsToReturn
+    }
+
+    /** Round 2: delete-one result and recording; 404-style false is simulated. */
+    var deleteInboxItemResult: Boolean = true
+    val deletedInboxIds = mutableListOf<String>()
+
+    override suspend fun deleteInboxItem(id: String): Boolean {
+        maybeFail()
+        deletedInboxIds += id
+        return deleteInboxItemResult
+    }
+
+    /** Round 2: delete-all removed count and call count. */
+    var deleteAllInboxItemsResult: Int = 0
+    var deleteAllInboxCalls: Int = 0
+
+    override suspend fun deleteAllInboxItems(): Int {
+        deleteAllInboxCalls++
+        maybeFail()
+        return deleteAllInboxItemsResult
     }
 
     override suspend fun setInboxItemState(id: String, state: String): InboxItem {

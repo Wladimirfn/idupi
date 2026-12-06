@@ -242,6 +242,7 @@ fun AlertsScreen(
     var editingItem by remember { mutableStateOf<InboxItem?>(null) }
     var editingGroup by remember { mutableStateOf<InboxConversationGroup?>(null) }
     var editText by remember { mutableStateOf("") }
+    var showClearAllConfirm by remember { mutableStateOf(false) }
 
     // Interactuar (alerts-flow A3): one sheet at a time, always for one item.
     var interactingItem by remember { mutableStateOf<InboxItem?>(null) }
@@ -265,12 +266,12 @@ fun AlertsScreen(
                         Icon(Icons.Default.Refresh, contentDescription = "Actualizar", tint = TextPrimary)
                     }
                     IconButton(
-                        onClick = viewModel::clearAllNotices,
+                        onClick = { showClearAllConfirm = true },
                         enabled = items.isNotEmpty() && !isClearing,
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_inbox_clear),
-                            contentDescription = "Descartar todos los avisos",
+                            contentDescription = "Borrar todos los avisos",
                         )
                     }
                 },
@@ -360,7 +361,7 @@ fun AlertsScreen(
                                         ).show()
                                     },
                                     onHandled = { viewModel.markHandled(item) },
-                                    onDismiss = { viewModel.dismiss(item) },
+                                    onDelete = { viewModel.deleteNotice(item) },
                                     onRetry = { viewModel.retryAnalysis(item) },
                                     onAddToCalendar = {
                                         item.event?.let { event ->
@@ -445,6 +446,35 @@ fun AlertsScreen(
                 }
             }
         }
+    }
+
+    if (showClearAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearAllConfirm = false },
+            containerColor = SlateCard,
+            title = { Text("Borrar todos los avisos", color = TextPrimary) },
+            text = {
+                Text(
+                    "Se borrarán en el teléfono y en el PC. No se puede deshacer.",
+                    color = TextSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearAllConfirm = false
+                        viewModel.clearAllNotices()
+                    }
+                ) {
+                    Text("Borrar todos", color = StatusError)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllConfirm = false }) {
+                    Text("Cancelar", color = TextSecondary)
+                }
+            },
+        )
     }
 
     editingItem?.let { item ->
@@ -961,7 +991,7 @@ private fun InboxItemCard(
     onEdit: () -> Unit,
     onCopy: () -> Unit,
     onHandled: () -> Unit,
-    onDismiss: () -> Unit,
+    onDelete: () -> Unit,
     onRetry: () -> Unit,
     onAddToCalendar: () -> Unit,
     onInteract: () -> Unit,
@@ -1153,8 +1183,8 @@ private fun InboxItemCard(
                         contentColor = StatusConnected
                     )
                     CompactOutlinedButton(
-                        label = "Descartar",
-                        onClick = onDismiss,
+                        label = "Borrar",
+                        onClick = onDelete,
                         contentColor = StatusError
                     )
                     CompactOutlinedButton(

@@ -263,22 +263,39 @@ class AlertsViewModel(
         load(reportErrors = true, showLoading = _items.value.isEmpty())
     }
 
-    /** Only dismisses inbox notices on this phone; approvals and source messages are separate. */
+    /**
+     * "Borrar todos" (round 2): asks the PC to delete every notice and clears
+     * the local list in the same tap. The PC call is best-effort: when it is
+     * offline the local clear still wins (the dismissed ids keep the rows
+     * hidden on the next reconcile), matching the phone's offline posture.
+     */
     fun clearAllNotices() {
-        val store = localNotices ?: return
         if (_isClearing.value) return
         _isClearing.value = true
+        val store = localNotices
         val snapshot = _items.value + InboxAlertHost.pending()
-        val localAtTap = store.state.value
+        val localAtTap = store?.state?.value
         viewModelScope.launch {
             try {
-                val cleared = if (localAtTap == null) {
-                    store.dismissAll(snapshot)
+                client.deleteAllInboxItems()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Kinds only; the local clear below still empties the phone.
+                Log.w(TAG, "could not clear server inbox: ${e.javaClass.simpleName}")
+            }
+            try {
+                if (store != null) {
+                    val cleared = if (localAtTap == null) {
+                        store.dismissAll(snapshot)
+                    } else {
+                        store.dismiss(snapshot + localAtTap.items)
+                    }
+                    showLocal(cleared, _items.value)
+                    InboxAlertHost.showSaved(cleared, _silencedConversations.value)
                 } else {
-                    store.dismiss(snapshot + localAtTap.items)
+                    publish(emptyList())
                 }
-                showLocal(cleared, _items.value)
-                InboxAlertHost.showSaved(cleared, _silencedConversations.value)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -598,6 +615,30 @@ class AlertsViewModel(
 
     fun dismiss(item: InboxItem) {
         changeState(item, InboxItemState.DISMISSED, "No se pudo descartar la alerta")
+    }
+
+    /**
+     * Round 2 per-notice delete: removes the notice from the PC list with
+     * `DELETE /api/v1/inbox/{id}` so the desk drops it too, and dismisses the
+     * local copy. A local-only notice has no server row, so it is local-only.
+     */
+    fun deleteNotice(item: InboxItem) {
+        val index = removeOptimistically(item)
+        viewModelScope.launch {
+            try {
+                if (!item.isLocalNotice()) {
+                    // A false (404) means it was already gone: still a success.
+                    client.deleteInboxItem(item.id)
+                }
+                localNotices?.dismiss(listOf(item))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to delete inbox item ${item.id}", e)
+                if (index >= 0) restore(item, index)
+                _errorMessage.value = "No se pudo borrar el aviso: ${e.localizedMessage}"
+            }
+        }
     }
 
     /** Sends the agent's suggestion exactly as shown. */

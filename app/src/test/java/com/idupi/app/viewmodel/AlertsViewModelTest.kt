@@ -1019,4 +1019,84 @@ class AlertsViewModelTest {
         assertFalse(analyzed)
         assertEquals("failed", viewModel.digests.value.getValue("whatsapp|Ana").status)
     }
+
+    // --- Round 2: per-notice and clear-all delete -------------------------
+
+    @Test
+    fun `deleteNotice deletes the server notice and drops the row`() = runTest {
+        fake.inboxItemsToReturn = listOf(
+            sampleItem(id = "i1"),
+            sampleItem(id = "i2", conversation = "Beto"),
+        )
+        val viewModel = viewModel()
+        advanceUntilIdle()
+        assertEquals(2, viewModel.items.value.size)
+
+        viewModel.deleteNotice(viewModel.items.value.first { it.id == "i1" })
+        advanceUntilIdle()
+
+        assertEquals(listOf("i1"), fake.deletedInboxIds)
+        assertNull(viewModel.items.value.firstOrNull { it.id == "i1" })
+    }
+
+    @Test
+    fun `deleteNotice on a local-only notice skips the server call`() = runTest {
+        fake.inboxItemsToReturn = listOf(sampleItem(id = "local:abc"))
+        val viewModel = viewModel()
+        advanceUntilIdle()
+
+        viewModel.deleteNotice(viewModel.items.value.single())
+        advanceUntilIdle()
+
+        assertTrue(fake.deletedInboxIds.isEmpty())
+        assertTrue(viewModel.items.value.isEmpty())
+    }
+
+    @Test
+    fun `deleteNotice restores the row when the server refuses`() = runTest {
+        fake.inboxItemsToReturn = listOf(sampleItem(id = "i1"))
+        val viewModel = viewModel()
+        advanceUntilIdle()
+
+        fake.failWith = RuntimeException("offline")
+        viewModel.deleteNotice(viewModel.items.value.single())
+        advanceUntilIdle()
+
+        assertEquals(1, viewModel.items.value.size)
+        assertNotNull(viewModel.errorMessage.value)
+    }
+
+    @Test
+    fun `clearAllNotices asks the server to delete every notice and empties the list`() = runTest {
+        fake.inboxItemsToReturn = listOf(
+            sampleItem(id = "i1"),
+            sampleItem(id = "i2", conversation = "Beto"),
+        )
+        fake.deleteAllInboxItemsResult = 2
+        val viewModel = viewModel()
+        advanceUntilIdle()
+        assertTrue(viewModel.items.value.isNotEmpty())
+
+        viewModel.clearAllNotices()
+        advanceUntilIdle()
+
+        assertEquals(1, fake.deleteAllInboxCalls)
+        assertTrue(viewModel.items.value.isEmpty())
+        assertFalse(viewModel.isClearing.value)
+    }
+
+    @Test
+    fun `clearAllNotices still empties the phone when the server refuses`() = runTest {
+        fake.inboxItemsToReturn = listOf(sampleItem(id = "i1"))
+        val viewModel = viewModel()
+        advanceUntilIdle()
+
+        fake.failWith = RuntimeException("offline")
+        viewModel.clearAllNotices()
+        advanceUntilIdle()
+
+        assertEquals(1, fake.deleteAllInboxCalls)
+        assertTrue(viewModel.items.value.isEmpty())
+        assertFalse(viewModel.isClearing.value)
+    }
 }

@@ -50,7 +50,7 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       model/effort catalogs per agent CLI (opencode/codex/pi/claude), auto
       refresh; chat turns run on the chosen agent. Needs mapping first.
 - [ ] R9 Comet window was blocked by classifyBlockedWindow on first try (bug pass).
-- [ ] R5 Phone: one selector; terminals lights + follow-in-chat view;
+- [x] R5 Phone (work-3 cf04; 3398 tests 0 fail; merged for 2.45): one selector; terminals lights + follow-in-chat view;
       notices delete one/all via server; create project; release APK.
 
 ## Acceptance
