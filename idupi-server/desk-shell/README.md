@@ -16,7 +16,7 @@ water into the panel and merges it back.
 
 ```powershell
 cd idupi-server/desk-shell
-go build -o idupi-desk.exe .
+go build -ldflags "-H=windowsgui" -o idupi-desk.exe .
 .\idupi-desk.exe
 ```
 
@@ -303,7 +303,7 @@ replies, file names, or notification content. Balloons report counts only.
 go vet ./...
 go test ./...
 go test -bench . -run '^$' ./...
-go build -o idupi-desk.exe .
+go build -ldflags "-H=windowsgui" -o idupi-desk.exe .
 ```
 
 Tests cover the pure parts: liquid physics (phases, splash, spring settle, fill

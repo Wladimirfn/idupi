@@ -33,7 +33,7 @@ function Start-DeskShell {
     if (-not $Desk) { return }
     $deskExe = Join-Path $serverDir "desk-shell\idupi-desk.exe"
     if (-not (Test-Path $deskExe)) {
-        Write-Output "IDUPI Desk no está compilado. Compílalo una vez: cd idupi-server\desk-shell; go build -o idupi-desk.exe ."
+        Write-Output "IDUPI Desk no está compilado. Compílalo una vez: cd idupi-server\desk-shell; go build -ldflags -H=windowsgui -o idupi-desk.exe ."
         return
     }
     Start-Process -FilePath $deskExe -ArgumentList "-port", "$Port" `
