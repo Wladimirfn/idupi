@@ -17,6 +17,7 @@
 // Auth files are only ever watched by mtime; this module never opens
 // ~/.local/share/opencode/auth.json.
 // ============================================================================
+import { PROBE_TIMEOUT_MS } from "./probe.mjs";
 
 function lineModels(text) {
     return String(text ?? "")
@@ -80,7 +81,7 @@ export function createOpenCodeAdapter({
     if (typeof readText !== "function") throw new Error("opencode readText is required");
 
     async function readModels() {
-        const result = await run(["models"], { timeoutMs: 5_000 });
+        const result = await run(["models"], { timeoutMs: PROBE_TIMEOUT_MS });
         if (result?.spawnError) {
             const err = new Error("opencode CLI not found");
             err.code = "ENOENT";
@@ -124,7 +125,7 @@ export function createOpenCodeAdapter({
     }
 
     async function readAuth() {
-        const result = await run(["auth", "list", "--format", "json"], { timeoutMs: 4_000 });
+        const result = await run(["auth", "list", "--format", "json"], { timeoutMs: PROBE_TIMEOUT_MS });
         if (result?.spawnError) {
             const err = new Error("opencode CLI not found");
             err.code = "ENOENT";

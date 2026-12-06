@@ -18,6 +18,7 @@
 // ============================================================================
 
 import { CLAUDE_MODELS } from "../app-settings-store.mjs";
+import { PROBE_TIMEOUT_MS } from "./probe.mjs";
 
 /** Fallback when `claude --help` cannot be read; kept in sync with the CLI. */
 export const CLAUDE_EFFORT_FALLBACK = Object.freeze(["low", "medium", "high", "xhigh", "max"]);
@@ -113,7 +114,7 @@ export function createClaudeAdapter({
     }
 
     async function readAuth() {
-        const status = await run(["auth", "status"], { timeoutMs: 4_000 });
+        const status = await run(["auth", "status"], { timeoutMs: PROBE_TIMEOUT_MS });
         if (status?.spawnError) {
             const err = new Error("claude CLI not found");
             err.code = "ENOENT";
@@ -133,7 +134,7 @@ export function createClaudeAdapter({
 
         let defaultEfforts = [...CLAUDE_EFFORT_FALLBACK];
         try {
-            const help = await run(["--help"], { timeoutMs: 4_000 });
+            const help = await run(["--help"], { timeoutMs: PROBE_TIMEOUT_MS });
             if (help?.code === 0) {
                 const parsedEfforts = parseClaudeEfforts(help.stdout);
                 if (parsedEfforts.length > 0) defaultEfforts = parsedEfforts;

@@ -20,6 +20,7 @@
 // Pi credentials live in ~/.pi/agent/auth.json; this module only watches that
 // path by mtime and never opens it.
 // ============================================================================
+import { PROBE_TIMEOUT_MS } from "./probe.mjs";
 
 export const PI_THINKING_LEVELS = Object.freeze([
     "off",
@@ -101,7 +102,7 @@ export function createPiAdapter({
     if (typeof run !== "function") throw new Error("pi run is required");
 
     async function readModels() {
-        const result = await run(["--list-models"], { timeoutMs: 10_000 });
+        const result = await run(["--list-models"], { timeoutMs: PROBE_TIMEOUT_MS });
         if (result?.spawnError) {
             const err = new Error("pi CLI not found");
             err.code = "ENOENT";
@@ -143,7 +144,7 @@ export function createPiAdapter({
         const results = await mapWithLimit(providers, AUTH_CONCURRENCY, async (provider) => {
             const result = await run(
                 ["auth", "check", "--provider", provider, "--json"],
-                { timeoutMs: 4_000 },
+                { timeoutMs: PROBE_TIMEOUT_MS },
             );
             if (result?.spawnError) {
                 const err = new Error("pi CLI not found");

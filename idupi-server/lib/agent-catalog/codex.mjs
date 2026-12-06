@@ -14,6 +14,7 @@
 // configured effort (no invented enum). Auth files are watched by mtime only;
 // this module never opens ~/.codex/auth.json.
 // ============================================================================
+import { PROBE_TIMEOUT_MS } from "./probe.mjs";
 
 function tomlString(text, key) {
     const pattern = new RegExp(`^${key}\\s*=\\s*["']([^"']+)["']`, "m");
@@ -66,7 +67,7 @@ export function createCodexAdapter({
     }
 
     async function readAuth() {
-        const result = await run(["login", "status"], { timeoutMs: 4_000 });
+        const result = await run(["login", "status"], { timeoutMs: PROBE_TIMEOUT_MS });
         if (result?.spawnError) {
             const err = new Error("codex CLI not found");
             err.code = "ENOENT";

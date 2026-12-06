@@ -270,3 +270,24 @@ test("codex reads the login state from stderr, where the CLI prints it", async (
     });
     assert.equal((await adapter.readAuth()).providers[0].keyActive, true);
 });
+
+test("catalog probes allow a cold CLI well past 5 s (OpenCode after a reboot took ~12 s)", async () => {
+    const { PROBE_TIMEOUT_MS } = await import("../lib/agent-catalog/probe.mjs");
+    assert.ok(PROBE_TIMEOUT_MS >= 20_000);
+    const seen = [];
+    const run = async (args, options = {}) => {
+        seen.push(options.timeoutMs);
+        return { code: 0, stdout: args[0] === "auth" ? "[]" : "", stderr: "" };
+    };
+    const adapter = createOpenCodeAdapter({
+        run,
+        readText: async () => "{}",
+        authCachePath: "C:/auth.json",
+        modelsCachePath: "C:/cache/models.json",
+        log: silentLog,
+    });
+    await adapter.readAuth().catch(() => {});
+    await adapter.readModels().catch(() => {});
+    assert.ok(seen.length >= 2);
+    for (const value of seen) assert.equal(value, PROBE_TIMEOUT_MS);
+});
