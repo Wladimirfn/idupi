@@ -25,6 +25,11 @@ Make the IDUPI Desk panel look and behave well at every size (420×640, ~900×72
 - [x] D2 (shell, work-1; ed02c22 + d773535, merged fb9c923; ghost cause: preserved GDI client surface under the translucent page, fixed with WM_ERASEBKGND fill + full RedrawWindow on WM_WINDOWPOSCHANGED) Remove the native terminal tab window and the panel-widening drawer dock; keep maximize/restore; fix the ghost paint after maximize/restore/resize.
 - [x] D3 (parent; full suite 1636/0 fail, go test ok, desk rebuilt; live: normal, maximized, terminals view, restore all clean, no window outside the panel; empty terminals card fix in the follow-up commit) Merge, full server suite, Go tests, rebuild desk, verify live at small and maximized sizes with screenshots, commit, report.
 
+- [x] D4 (parent; a71df5c) Owner correction 2026-12-06: they liked the previous design; only the terminal tab implementation was wrong. Web redesign reverted; shell changes kept.
+- [ ] D5 (web, design-2, run IDU-20261206214305-design-2-bfm0) Terminal entry point inside the existing layout (pill next to "En vivo"), drawer as an in-panel overlay sheet, edge pill removed, always a way back to chat.
+- [ ] D6 (server, work-3, run IDU-20261206214308-work-3-nsu2) Catalog adapters for gemini, qwen and cmdc so desk and phone pickers show their providers and models.
+- [ ] D7 (parent) Merge D5+D6, full suite, live check, new APK only if the phone needs a change.
+
 ## Acceptance
 - At 420×640: one-row header ≤ 56 px, no wrapped nav, no element covering messages, composer + model chip fully visible.
 - Maximized: no ghost frames; centered column; nothing pinned to screen edges.
