@@ -59,6 +59,13 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       never for turns that do not use the screen. First capture must not
       include the panel. The terminal tab must follow the panel z-order (not
       topmost on its own; owned by the panel).
+- [ ] R11 Theme loss (owner 2026-12-06): server app-settings started at
+      defaults and the phone's first sync pulled them over the owner's local
+      CUSTOM colours (stored custom = default #6366F1/#0B0F19/#161E2E/#F8FAFC).
+      Fix: server marks `seeded:false` until a client writes; on first sync a
+      client with a non-default local theme pushes it instead of pulling; never
+      overwrite local custom colours with the default block. Owner re-sets
+      colours once.
 - [ ] R9 Comet window was blocked by classifyBlockedWindow on first try (bug pass).
 - [x] R5 Phone (work-3 cf04; 3398 tests 0 fail; merged for 2.45): one selector; terminals lights + follow-in-chat view;
       notices delete one/all via server; create project; release APK.
