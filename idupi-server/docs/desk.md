@@ -94,8 +94,8 @@ interactive answer path. What **is** verified and used here:
 
 - `--permission-mode dontAsk` + `--permission-prompts none` denies every
   non-pre-approved tool itself. Nothing hangs waiting for an answer.
-- The desk profile therefore pre-approves only read-only file tools and the two
-  helper CLIs, and **every other command goes through
+- The Claude desk profile therefore pre-approves only read-only file tools and
+  the two helper CLIs, and **every other command goes through
   `idupi-desk run "<command>"`**.
 - `idupi-desk run` posts the command to `/api/v1/desk/actions/run`, the server
   parks an approval in the panel and the CLI blocks. The command executes only
@@ -112,9 +112,11 @@ interactive answer path. What **is** verified and used here:
   it off; "always" is kept in `data/desk-trust.json` across restarts. Token and
   secret read denials and log redaction apply in every mode.
 
-A file is therefore changed by an approved `idupi-desk run` command (for
-example PowerShell), never by a silent `Write`. This is deliberate: the owner
-sees the exact command before it executes.
+On the Claude desk profile a file is therefore changed by an approved
+`idupi-desk run` command (for example PowerShell), never by a silent `Write`.
+This is deliberate: the owner sees the exact command before it executes. The
+OpenCode profile follows the owner rule above instead: edit/write are
+pre-approved, and only raw shell is routed through `idupi-desk run`.
 
 ### Opening files and URLs (`open`)
 
