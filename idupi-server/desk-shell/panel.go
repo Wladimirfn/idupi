@@ -160,6 +160,7 @@ func (p *panel) run() {
 	_ = w.Bind("idupiPanelMessage", func(raw string) {
 		switch parsePanelMessage(raw) {
 		case panelMessageHide:
+			p.app.noteOwnerPanel(false)
 			p.app.hidePanel()
 		case panelMessageDrag:
 			p.beginDrag()
@@ -283,6 +284,7 @@ func panelWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		// The close button hides the panel instead of destroying the WebView,
 		// so reopening is instant. On quit the flag lets the real close through.
 		if !p.app.quitting.Load() {
+			p.app.noteOwnerPanel(false)
 			p.app.hidePanel()
 			return 0
 		}

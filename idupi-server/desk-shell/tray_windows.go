@@ -221,8 +221,10 @@ func (a *app) showTrayMenu() {
 
 	switch int(cmd) {
 	case menuOpen:
+		a.noteOwnerPanel(true)
 		a.showPanel()
 	case menuHide:
+		a.noteOwnerPanel(false)
 		a.hidePanel()
 	case menuStop:
 		a.stopComputerControl()
@@ -244,6 +246,7 @@ func trayWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		case wmRButtonUp, wmContextMenu:
 			a.showTrayMenu()
 		case ninBalloonUserClick:
+			a.noteOwnerPanel(true)
 			a.showPanel()
 		}
 		return 0

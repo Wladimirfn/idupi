@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+    DEFAULT_PANEL_SETTLE_MS,
     MAX_ACTIONS_PER_SECOND,
     MAX_BATCH_STEPS,
     _setAppCatalogSpawnerForTest,
@@ -158,6 +159,11 @@ async function makeService(t, { approvals = autoApprovals(), trust = () => false
         keepFile: rest.keepFile ?? null,
         tools: rest.tools ?? null,
         now: rest.now ?? (() => Date.now()),
+        // Deterministic: the structural waits (drag, panel settle) resolve
+        // immediately unless a test records them.
+        wait: rest.wait ?? (async () => {}),
+        panelSettleMs: rest.panelSettleMs,
+        hasPanelViewer: rest.hasPanelViewer ?? null,
     });
     service.dir = dir;
     service.helper = helper;
@@ -487,6 +493,75 @@ test("trust mode skips the card entirely", async (t) => {
     assert.equal(service.approvals.entries.length, 0);
 });
 
+// --- service: panel settle before the first capture ------------------------
+
+test("the first capture of a session waits for the shell to merge its panel", async (t) => {
+    const events = [];
+    const helper = fakeHelper({
+        screenshot: () => {
+            events.push("capture");
+            return { ok: true, width: 1280, height: 720, source: { x: 0, y: 0, width: 2560, height: 1440 } };
+        },
+    });
+    const service = await makeService(t, {
+        helper,
+        trust: () => true,
+        wait: async (ms) => {
+            events.push(`wait:${ms}`);
+        },
+    });
+
+    await service.screenshot(TURN, {});
+    assert.deepEqual(events, [`wait:${DEFAULT_PANEL_SETTLE_MS}`, "capture"]);
+    assert.equal(DEFAULT_PANEL_SETTLE_MS, 600);
+});
+
+test("only the first capture after each activation waits", async (t) => {
+    const waits = [];
+    const service = await makeService(t, {
+        trust: () => true,
+        wait: async (ms) => {
+            waits.push(ms);
+        },
+    });
+
+    await service.screenshot(TURN, {});
+    await service.screenshot(TURN, { desktop: true });
+    assert.deepEqual(waits, [DEFAULT_PANEL_SETTLE_MS], "one wait per activation");
+
+    service.endTurn(TURN);
+    await service.screenshot(TURN, {});
+    assert.deepEqual(
+        waits,
+        [DEFAULT_PANEL_SETTLE_MS, DEFAULT_PANEL_SETTLE_MS],
+        "a new session gets its own wait",
+    );
+});
+
+test("without a panel viewer, or with the wait disabled, the capture does not stall", async (t) => {
+    const noViewerWaits = [];
+    const noViewer = await makeService(t, {
+        trust: () => true,
+        hasPanelViewer: () => false,
+        wait: async (ms) => {
+            noViewerWaits.push(ms);
+        },
+    });
+    await noViewer.screenshot(TURN, {});
+    assert.deepEqual(noViewerWaits, []);
+
+    const disabledWaits = [];
+    const disabled = await makeService(t, {
+        trust: () => true,
+        panelSettleMs: 0,
+        wait: async (ms) => {
+            disabledWaits.push(ms);
+        },
+    });
+    await disabled.screenshot(TURN, {});
+    assert.deepEqual(disabledWaits, []);
+});
+
 test("the default screenshot follows the foreground window's monitor", async (t) => {
     const monitors = [
         { id: 0, primary: false, x: -1920, y: 0, width: 1920, height: 1080 },
@@ -798,6 +873,7 @@ test("keeping screenshots survives the turn end", async (t) => {
         trust: () => true,
         keepFile,
         publish: () => {},
+        wait: async () => {},
     });
     assert.equal(service.setKeep(true).keepScreenshots, true);
     const shot = await service.screenshot(TURN, {});

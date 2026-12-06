@@ -132,6 +132,7 @@ func (a *app) watchInstanceEvent() {
 		}
 		if r == 0 { // WAIT_OBJECT_0: another launch asked for the panel
 			a.logf("instancia: activación externa")
+			a.noteOwnerPanel(true)
 			a.showPanel()
 		}
 	}
@@ -157,6 +158,7 @@ func (a *app) shutdown() {
 		}
 	}
 	a.stopCellDivision()
+	a.retract.stop()
 	a.destroyTerminalTab()
 	a.stopBubbleAnimator()
 	a.unregisterHotkey()

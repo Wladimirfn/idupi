@@ -74,6 +74,10 @@ type app struct {
 	// dock owns the idle clock and the edge slide; see dock_windows.go.
 	dock dockRuntime
 
+	// retract hides an open panel while the agent drives the PC and brings it
+	// back when the session ends; see retract.go.
+	retract *panelRetract
+
 	// sprite is the liquid animator; nil until the bubble window exists. It is
 	// swapped atomically because the stream goroutine pokes it from a command
 	// callback while the window thread uploads frames.
@@ -111,6 +115,7 @@ func newApp(cfg Config, log *logger) *app {
 		statePath: filepath.Join(cfg.DataDir, "desk-shell.json"),
 	}
 	a.state = a.loadOrInitState()
+	a.retract = &panelRetract{app: a}
 	return a
 }
 
@@ -288,6 +293,24 @@ func (a *app) isControlling() bool {
 	return a.controlling
 }
 
+// panelShownOrAnimating reports a panel a capture would catch: it is visible,
+// or its cell-open animation is still landing under the blob.
+func (a *app) panelShownOrAnimating() bool {
+	if a.panel == nil {
+		return false
+	}
+	return a.panel.visibleNow() || a.cellBusy()
+}
+
+// noteOwnerPanel records an explicit owner show/hide of the panel, so the
+// auto-retract rules stop fighting them during a computer session. The shell's
+// own animation paths call showPanel/hidePanel directly and never reach here.
+func (a *app) noteOwnerPanel(open bool) {
+	if a.retract != nil {
+		a.retract.ownerToggle(open)
+	}
+}
+
 func (a *app) bumpUnread() {
 	a.uiMu.Lock()
 	a.unread++
@@ -319,6 +342,11 @@ func (a *app) getHover() bool {
 // applyDeskSignal folds one stream frame into the bubble's liquid state. Only
 // kinds, ids and counts are logged; the payload's text never leaves the stream.
 func (a *app) applyDeskSignal(sig deskSignal) {
+	// A finished turn is the safety net for a lost `computer` event: a session
+	// cannot outlive its turn, so the panel comes back on done/error/abort.
+	if sig.Kind == deskSignalTurn && !sig.Working && a.retract != nil {
+		a.retract.turnFinished()
+	}
 	newApproval := false
 	changed := false
 	a.uiMu.Lock()
@@ -665,13 +693,16 @@ func (a *app) togglePanel() {
 	if !a.panel.active() {
 		// Not ready yet (or failed): showPanel waits for readiness and reports
 		// a real failure with the install hint.
+		a.noteOwnerPanel(true)
 		a.showPanel()
 		return
 	}
 	if a.panel.visibleNow() {
+		a.noteOwnerPanel(false)
 		a.hidePanel()
 		return
 	}
+	a.noteOwnerPanel(true)
 	a.showPanel()
 }
 
@@ -1020,9 +1051,13 @@ func (a *app) runSSE() {
 				a.setTerminals(items)
 			}
 			// The computer-control state is its own signal: it decides the
-			// sky-blue ring and the tray tooltip.
+			// sky-blue ring and the tray tooltip. It also drives the panel
+			// auto-retract (R10).
 			if active, ok := classifyComputer(f); ok {
 				a.setControlling(active)
+				if a.retract != nil {
+					a.retract.computer(active)
+				}
 			}
 			// Turn/approval/trust frames move the liquid; the notification
 			// frames move the badge. Both are classified independently.
