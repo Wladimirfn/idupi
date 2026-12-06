@@ -8,6 +8,7 @@ import com.idupi.app.domain.model.PtyTextEvent
 import com.idupi.app.domain.repository.IduPiClientSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,36 +44,51 @@ class TerminalFollowViewModel(
 
     private var terminalId: String? = null
     private var streamJob: Job? = null
-    private var sendJob: Job? = null
+    private var senderJob: Job? = null
+
+    /** One sequential sender so a quick second line never cancels the first. */
+    private val inputChannel = Channel<String>(Channel.UNLIMITED)
 
     /** Starts following [id]; re-entering the same id keeps the live stream. */
     fun prepare(id: String) {
         if (terminalId == id && streamJob?.isActive == true) return
         streamJob?.cancel()
+        senderJob?.cancel()
+        while (inputChannel.tryReceive().isSuccess) {
+            // Stale composer lines must not reach the next terminal.
+        }
         terminalId = id
         _state.value = TerminalFollowState()
         streamJob = viewModelScope.launch { runStream(id) }
+        senderJob = viewModelScope.launch { runSender(id) }
     }
 
     /** Leaves the screen without touching the PC-side terminal. */
     fun detach() {
         streamJob?.cancel()
         streamJob = null
-        sendJob?.cancel()
-        sendJob = null
+        senderJob?.cancel()
+        senderJob = null
+        while (inputChannel.tryReceive().isSuccess) {
+            // No screen is draining; drop queued lines.
+        }
         terminalId = null
     }
 
     /**
-     * Sends one line and presses Enter (`text + "\r"`), which is what the
-     * server's input route expects for a shell/CLI. Blank input is ignored.
+     * Queues one line; the single sender posts it with a trailing `\r`, which
+     * is what the server's input route expects for a shell/CLI. Blank input is
+     * ignored.
      */
     fun send(text: String) {
-        val id = terminalId ?: return
+        if (terminalId == null) return
         val body = text.trimEnd('\n', '\r')
         if (body.isBlank()) return
-        sendJob?.cancel()
-        sendJob = viewModelScope.launch {
+        inputChannel.trySend(body)
+    }
+
+    private suspend fun runSender(id: String) {
+        for (body in inputChannel) {
             try {
                 client.ptyInput(id, body + "\r")
             } catch (e: CancellationException) {

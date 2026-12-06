@@ -72,6 +72,22 @@ class TerminalFollowViewModelTest {
     }
 
     @Test
+    fun `two quick sends both reach the terminal in order`() = runTest {
+        val viewModel = TerminalFollowViewModel(FakeClientSource(fake))
+        viewModel.prepare("pty-9")
+        advanceUntilIdle()
+
+        viewModel.send("one")
+        viewModel.send("two")
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("pty-9" to "one\r", "pty-9" to "two\r"),
+            fake.ptyInputs,
+        )
+    }
+
+    @Test
     fun `blank input is not sent`() = runTest {
         val viewModel = TerminalFollowViewModel(FakeClientSource(fake))
         viewModel.prepare("pty-9")
