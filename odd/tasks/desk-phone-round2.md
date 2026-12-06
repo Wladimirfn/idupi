@@ -53,6 +53,12 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       efforts, TTL + mtime watchers + SSE), T0 OpenCode allowlist spike (gate),
       T2 runners, T3 desk UI, T4 phone UI. Codex/Pi stay terminal-only (no
       enforceable command allowlist).
+- [ ] R10 Auto-retract (owner 2026-12-06): when the agent starts using the
+      screen (computer session active) the panel merges back into the bubble
+      (cell close) and reopens when the session/turn ends, only if it was open;
+      never for turns that do not use the screen. First capture must not
+      include the panel. The terminal tab must follow the panel z-order (not
+      topmost on its own; owned by the panel).
 - [ ] R9 Comet window was blocked by classifyBlockedWindow on first try (bug pass).
 - [x] R5 Phone (work-3 cf04; 3398 tests 0 fail; merged for 2.45): one selector; terminals lights + follow-in-chat view;
       notices delete one/all via server; create project; release APK.
@@ -63,6 +69,7 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
   can be followed in chat; deleting notices on one side clears the other.
 
 ## Progress
+- 2026-12-06: 2.45 (146) built 3398/0, pushed to /sdcard/Download/IDUPI-2.45.apk (adb re-paired, serial 100.102.144.122:39655).
 - 2026-12-06: R1 merged; server + desk shell restarted (0 PTYs). Owner to test "abre Brave" from desk and phone.
 - 2026-12-06: R3 merged + server restarted (0 PTYs) + desk shell restarted; live panel shows maximize, no approvals tab, notice delete. R4 dispatched (design-2 xu08, worktree desk-shell-dock).
 - 2026-12-06: R2 merged 25e9341. R5 phone dispatched (work-3 cf04, worktree phone-round2). Engram mirror pending (multi-session save conflict).
