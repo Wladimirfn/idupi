@@ -284,6 +284,9 @@ func panelWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		if panelRemovesNonClient(wp) {
 			return 0
 		}
+	case wmEraseBkgnd:
+		p.eraseBackground(hwnd, wp)
+		return 1
 	case wmNCHitTest:
 		if code, ok := p.hitTestAt(hwnd, lp); ok {
 			return code
@@ -312,7 +315,38 @@ func panelWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		p.app.persistPanelRect(hwnd)
 	}
 	r, _, _ := procCallWindowProcW.Call(p.prevProc, hwnd, msg, wp, lp)
+	if msg == wmWindowPosChanged && p.visibleNow() {
+		// Windows copies the client surface into the new position/size. The
+		// frameless panel has no opaque background and its page is
+		// translucent, so that preserved copy leaves the previous window's
+		// frame painted under the page as ghost lines. Invalidate the whole
+		// window, not just the newly exposed band, so eraseBackground clears
+		// it before the next composition.
+		p.settleSurface(hwnd)
+	}
 	return r
+}
+
+// eraseBackground fills the whole client with the DWM extended-frame glass
+// key. The panel class deliberately has no background brush (panel_glass.go),
+// so without this fill a WM_ERASEBKGND leaves the preserved surface in place.
+func (p *panel) eraseBackground(hwnd, hdc uintptr) {
+	if hwnd == 0 || hdc == 0 {
+		return
+	}
+	r := clientRectOf(hwnd)
+	brush, _, _ := procGetStockObject.Call(blackBrush)
+	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), brush)
+}
+
+// settleSurface forces a full-window erase and frame repaint after a move or
+// resize. RedrawWindow with a NULL rect invalidates the whole client; the
+// subsequent WM_PAINT erases it through eraseBackground.
+func (p *panel) settleSurface(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	procRedrawWindow.Call(hwnd, 0, 0, uintptr(rdwInvalidate|rdwErase|rdwFrame))
 }
 
 // hitTestAt converts a WM_NCHITTEST screen point to client coordinates and
