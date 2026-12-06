@@ -35,13 +35,15 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
 - [x] R2 Server APIs (work-3; merged 25e9341, suite 1544/0): PTY state/lastActivityAt + text stream +
       desk `terminals` event; inbox delete one/all; derive turn agent from
       terminalAgentId; POST /api/v1/projects/create.
-- [ ] R3 Desk web (design-2): one "Agente de terminal" selector; maximize
+- [x] R3 Desk web (design-2; merged 8d2a610, suite 1553/0, live verified): one "Agente de terminal" selector; maximize
       button message; terminal drawer + follow-in-chat; notice delete one/all;
       add/create project; remove Approvals tab (inline approval card in
       chat); remove filler headings; more translucency; "sin uso" copy.
 - [ ] R4 Desk shell Go: native tab glued outside the panel's left edge at
       chat height with aggregate light; click expands panel into the drawer;
       maximize/restore.
+- [ ] R6 Desk shell reloads the WebView when the server restarts (today a
+      server restart leaves the old page until the shell restarts).
 - [ ] R5 Phone: one selector; terminals lights + follow-in-chat view;
       notices delete one/all via server; create project; release APK.
 
@@ -51,5 +53,6 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
   can be followed in chat; deleting notices on one side clears the other.
 
 ## Progress
+- 2026-12-06: R3 merged + server restarted (0 PTYs) + desk shell restarted; live panel shows maximize, no approvals tab, notice delete. R4 dispatched (design-2 xu08, worktree desk-shell-dock).
 - 2026-12-06: R2 merged 25e9341. R5 phone dispatched (work-3 cf04, worktree phone-round2). Engram mirror pending (multi-session save conflict).
 - 2026-12-06: mapping done (work-1 rpa6, work-3 todk). Doc created.
