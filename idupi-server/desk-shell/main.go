@@ -79,6 +79,11 @@ func run() error {
 	if err := a.createBubble(); err != nil {
 		return fmt.Errorf("no se pudo crear la burbuja: %v", errKind(err))
 	}
+	// The terminal bookmark is optional too; the panel/drawer remain usable
+	// without its separate native window.
+	if err := a.createTerminalTab(); err != nil {
+		a.logf("terminal-tab: sin ventana (%v)", errKind(err))
+	}
 	// The cell-division overlay is optional: when it cannot be created the
 	// panel keeps opening and closing instantly, exactly as before.
 	if err := a.createCellOverlay(); err != nil {
@@ -152,6 +157,7 @@ func (a *app) shutdown() {
 		}
 	}
 	a.stopCellDivision()
+	a.destroyTerminalTab()
 	a.stopBubbleAnimator()
 	a.unregisterHotkey()
 	a.removeTray()

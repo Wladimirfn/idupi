@@ -94,6 +94,13 @@ test("terminal streaming follows snapshots, text events, input and exit state", 
     }
 });
 
+test("notices and settings omit filler headings while keeping their controls", () => {
+    assert.doesNotMatch(html, /TU TELÉFONO|Lo que merece tu atención|A TU MANERA|Control y tranquilidad/);
+    assert.match(html, /id="notices-count"/);
+    assert.match(html, /id="notifications-clear"/);
+    assert.match(html, /id="terminal-agent-settings"/);
+});
+
 test("notices support individual and confirmed bulk deletion plus removal events", () => {
     assert.match(html, /id="notifications-clear"/);
     assert.match(html, /id="notifications-clear-confirm"[^>]+hidden/);

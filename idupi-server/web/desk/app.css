@@ -933,6 +933,7 @@ html.in-shell .terminal-drawer { border: 0; border-right: 1px solid var(--rim); 
 .chat-approvals .approval h3 { margin-bottom: 6px; }
 .chat-approvals .approval pre { max-height: 88px; margin-bottom: 8px; }
 .section-actions { display: flex; align-items: center; gap: 6px; }
+.section-heading > .section-actions:only-child { margin-left: auto; }
 .section-actions .text-button { padding: 4px 8px; font-size: 9px; }
 .inline-confirm { margin: -4px 2px 12px; padding: 9px 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--text); border: 1px solid var(--red); border-radius: 12px; background: rgba(var(--card-rgb), 0.88); font-size: 10px; }
 .inline-confirm > div { display: flex; gap: 5px; }

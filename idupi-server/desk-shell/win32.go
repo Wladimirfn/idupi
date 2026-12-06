@@ -103,30 +103,31 @@ var (
 
 // Window messages and styles.
 const (
-	wmDestroy       = 0x0002
-	wmClose         = 0x0010
-	wmPaint         = 0x000F
-	wmSize          = 0x0005
-	wmGetMinMaxInfo = 0x0024
-	wmMouseMove     = 0x0200
-	wmLButtonDown   = 0x0201
-	wmLButtonUp     = 0x0202
-	wmRButtonUp     = 0x0205
-	wmMouseLeave    = 0x02A3
-	wmTimer         = 0x0113
-	wmDpiChanged    = 0x02E0
-	wmDisplayChange = 0x007E
-	wmHotkey        = 0x0312
-	wmExitSizeMove  = 0x0232
-	wmSetIcon       = 0x0080
-	wmDropFiles     = 0x0233
-	wmContextMenu   = 0x007B
-	wmNCCalcSize    = 0x0083
-	wmNCHitTest     = 0x0084
-	wmNCLButtonDown = 0x00A1
-	wmApp           = 0x8000 // jchv Dispatch uses WM_APP; our own messages start above it
-	msgRedraw       = wmApp + 10
-	trayCallbackMsg = wmApp + 11
+	wmDestroy          = 0x0002
+	wmClose            = 0x0010
+	wmPaint            = 0x000F
+	wmSize             = 0x0005
+	wmGetMinMaxInfo    = 0x0024
+	wmWindowPosChanged = 0x0047
+	wmMouseMove        = 0x0200
+	wmLButtonDown      = 0x0201
+	wmLButtonUp        = 0x0202
+	wmRButtonUp        = 0x0205
+	wmMouseLeave       = 0x02A3
+	wmTimer            = 0x0113
+	wmDpiChanged       = 0x02E0
+	wmDisplayChange    = 0x007E
+	wmHotkey           = 0x0312
+	wmExitSizeMove     = 0x0232
+	wmSetIcon          = 0x0080
+	wmDropFiles        = 0x0233
+	wmContextMenu      = 0x007B
+	wmNCCalcSize       = 0x0083
+	wmNCHitTest        = 0x0084
+	wmNCLButtonDown    = 0x00A1
+	wmApp              = 0x8000 // jchv Dispatch uses WM_APP; our own messages start above it
+	msgRedraw          = wmApp + 10
+	trayCallbackMsg    = wmApp + 11
 
 	// Hit-test results returned from WM_NCHITTEST. htTransparent makes the
 	// WebView2 child window step aside for the 6 px resize band so the panel

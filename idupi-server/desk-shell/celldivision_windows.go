@@ -325,6 +325,9 @@ func (c *cellDivision) finish() {
 	if !c.stopped.Load() {
 		c.busy.Store(false)
 	}
+	// The panel is sealed now (or the shell is stopping): only this transition
+	// boundary may reveal the terminal bookmark after the liquid overlay.
+	c.app.syncTerminalTab()
 }
 
 func (c *cellDivision) stop() {

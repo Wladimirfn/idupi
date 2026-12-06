@@ -202,11 +202,14 @@ const (
 	panelMessageNone panelMessage = iota
 	panelMessageHide
 	panelMessageDrag
+	panelMessageMaximize
+	panelMessageDrawerOpen
+	panelMessageDrawerClosed
 )
 
-// parsePanelMessage accepts exactly {"type":"hide"} and {"type":"drag"} (JSON
-// objects, whitespace tolerated). Unknown types, non-objects, malformed JSON
-// and oversized payloads are ignored.
+// parsePanelMessage accepts the native title-bar and terminal-dock vocabulary.
+// Drawer messages must carry a boolean open field; unknown types, non-objects,
+// malformed JSON and oversized payloads are ignored.
 func parsePanelMessage(raw string) panelMessage {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > 512 {
@@ -214,6 +217,7 @@ func parsePanelMessage(raw string) panelMessage {
 	}
 	var msg struct {
 		Type string `json:"type"`
+		Open *bool  `json:"open"`
 	}
 	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
 		return panelMessageNone
@@ -223,9 +227,28 @@ func parsePanelMessage(raw string) panelMessage {
 		return panelMessageHide
 	case "drag":
 		return panelMessageDrag
+	case "maximize":
+		return panelMessageMaximize
+	case "drawer":
+		if msg.Open == nil {
+			return panelMessageNone
+		}
+		if *msg.Open {
+			return panelMessageDrawerOpen
+		}
+		return panelMessageDrawerClosed
 	default:
 		return panelMessageNone
 	}
+}
+
+// panelDrawerScript emits the page's existing window message contract. It is
+// constant apart from the native boolean, so no page or server text is evaluated.
+func panelDrawerScript(open bool) string {
+	if open {
+		return `window.postMessage({type:"drawer",open:true},location.origin);`
+	}
+	return `window.postMessage({type:"drawer",open:false},location.origin);`
 }
 
 // panelChromeOutcome records which best-effort DWM/uxtheme calls succeeded.

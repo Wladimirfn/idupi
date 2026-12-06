@@ -14,7 +14,12 @@ func TestParsePanelMessage(t *testing.T) {
 	}{
 		{"hide", `{"type":"hide"}`, panelMessageHide},
 		{"drag", `{"type":"drag"}`, panelMessageDrag},
+		{"maximize", `{"type":"maximize"}`, panelMessageMaximize},
+		{"drawer open", `{"type":"drawer","open":true}`, panelMessageDrawerOpen},
+		{"drawer closed", `{"type":"drawer","open":false}`, panelMessageDrawerClosed},
 		{"whitespace around json", "  { \"type\" : \"hide\" }\n", panelMessageHide},
+		{"drawer missing open", `{"type":"drawer"}`, panelMessageNone},
+		{"drawer non-boolean open", `{"type":"drawer","open":"false"}`, panelMessageNone},
 		{"unknown type", `{"type":"minimize"}`, panelMessageNone},
 		{"missing type", `{"action":"hide"}`, panelMessageNone},
 		{"numeric type", `{"type":5}`, panelMessageNone},
@@ -32,6 +37,15 @@ func TestParsePanelMessage(t *testing.T) {
 				t.Errorf("parsePanelMessage(%q) = %v, want %v", tt.raw, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestPanelDrawerScript(t *testing.T) {
+	if got := panelDrawerScript(true); got != `window.postMessage({type:"drawer",open:true},location.origin);` {
+		t.Fatalf("open script = %q", got)
+	}
+	if got := panelDrawerScript(false); got != `window.postMessage({type:"drawer",open:false},location.origin);` {
+		t.Fatalf("close script = %q", got)
 	}
 }
 
@@ -186,6 +200,11 @@ func TestPanelInitScriptMarksGlassShell(t *testing.T) {
 	}
 	if strings.Index(script, "in-shell") > strings.Index(script, "__IDUPI_DESK_TOKEN__") {
 		t.Fatal("in-shell must be applied before the token/fetch plumbing")
+	}
+	for _, fragment := range []string{`value.type === "maximize"`, `kind === "drawer"`, `message.open = open === true`} {
+		if !strings.Contains(script, fragment) {
+			t.Errorf("init script is missing %q", fragment)
+		}
 	}
 }
 

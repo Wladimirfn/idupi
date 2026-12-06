@@ -51,19 +51,25 @@ type app struct {
 	// cell is the transient cell-division overlay; nil when it could not be
 	// created, in which case open/close keep the instant path.
 	cell *cellDivision
+	// terminalTab is the separate layered bookmark outside the panel. It is
+	// optional: a creation failure leaves the rest of the shell usable.
+	terminalTab *terminalTab
 
-	uiMu        sync.Mutex
-	unread      int
-	controlling bool
-	accent      rgba // shared theme accent, indigo until the server answers
-	status      serverState
-	hover       bool
-	flash       bubbleFlash
-	flashGen    int
-	flashEnd    time.Time
-	working     bool
-	approvals   map[string]struct{}
-	trust       bool
+	uiMu            sync.Mutex
+	terminals       []terminalRecord
+	terminalSummary terminalSummary
+	terminalKnown   bool
+	unread          int
+	controlling     bool
+	accent          rgba // shared theme accent, indigo until the server answers
+	status          serverState
+	hover           bool
+	flash           bubbleFlash
+	flashGen        int
+	flashEnd        time.Time
+	working         bool
+	approvals       map[string]struct{}
+	trust           bool
 
 	// dock owns the idle clock and the edge slide; see dock_windows.go.
 	dock dockRuntime
@@ -446,6 +452,36 @@ func (a *app) syncTheme() {
 	a.applyAccent(accent)
 }
 
+// syncTerminals takes an authoritative PTY list whenever the panel opens. The
+// desk stream keeps it live afterwards; only aggregate kinds/counts are logged.
+func (a *app) syncTerminals() {
+	client := newDeskSignalClient(a.cfg.BaseURL, a.token)
+	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+	defer cancel()
+	items, err := client.terminals(ctx)
+	if err != nil {
+		a.logf("terminales: no se pudo leer el estado (%v)", errKind(err))
+		return
+	}
+	a.setTerminals(items)
+}
+
+func (a *app) setTerminals(items []terminalRecord) {
+	owned := append([]terminalRecord(nil), items...)
+	summary := summarizeTerminals(owned, time.Now())
+	a.uiMu.Lock()
+	changed := !a.terminalKnown || a.terminalSummary != summary
+	a.terminals = owned
+	a.terminalSummary = summary
+	a.terminalKnown = true
+	a.uiMu.Unlock()
+	if changed {
+		a.logf("terminales: estado=%s total=%d trabajando=%d terminadas=%d fallidas=%d inactivas=%d",
+			summary.State, summary.Total, summary.Working, summary.Finished, summary.Crashed, summary.Idle)
+	}
+	a.syncTerminalTab()
+}
+
 // applyAccent stores the theme ink and repaints the bubble on a real change.
 // The log line carries only the event kind, never the colour.
 func (a *app) applyAccent(accent rgba) {
@@ -460,6 +496,7 @@ func (a *app) applyAccent(accent rgba) {
 	if changed {
 		a.logf("ajustes: tema actualizado")
 		a.requestRedraw()
+		a.syncTerminalTab()
 	}
 }
 
@@ -664,6 +701,9 @@ func (a *app) showPanel() {
 		return
 	}
 	wasVisible := a.panel.visibleNow()
+	if !wasVisible {
+		go a.syncTerminals()
+	}
 	// Expanding undocks first, like the phone: the panel anchors to a fully
 	// visible circle, never to a half-hidden one.
 	a.undockNow()
@@ -752,6 +792,9 @@ func (a *app) startCellOpen() bool {
 			a.updateTrayTip()
 		},
 	}
+	if a.terminalTab != nil {
+		a.terminalTab.hide()
+	}
 	return a.cell.start(spec, cellBoundsFor(bubble, target, dpi), a.cellAccent(), hooks)
 }
 
@@ -790,6 +833,9 @@ func (a *app) startCellClose() bool {
 			}
 		},
 	}
+	if a.terminalTab != nil {
+		a.terminalTab.hide()
+	}
 	return a.cell.start(spec, cellBoundsFor(bubble, panelRect, dpi), a.cellAccent(), hooks)
 }
 
@@ -799,6 +845,13 @@ func (a *app) anchorPanelIfVisible() {
 	if a.panel != nil {
 		a.panel.anchorIfVisible()
 	}
+}
+
+// panelOnBubbleRight reports which side of the bubble currently holds the
+// panel. The terminal bookmark uses the opposite/outer panel edge.
+func (a *app) panelOnBubbleRight(panel rect) bool {
+	bubble := windowRectOf(a.bubbleHWND.Load())
+	return bubble.valid() && panel.valid() && panel.X+panel.W/2 >= bubble.X+bubble.W/2
 }
 
 // panelWorkArea is the work area of the monitor that holds the bubble.
@@ -839,7 +892,11 @@ func (a *app) panelAnchorRect(panelHWND uintptr) (rect, bool) {
 	margin := scaleFor(dpi, panelMarginLogical)
 	gap := scaleFor(dpi, panelGapLogical)
 	x, y := anchoredPanelRect(bubble, size.W, size.H, work, margin, gap)
-	return rect{X: x, Y: y, W: size.W, H: size.H}, true
+	r := rect{X: x, Y: y, W: size.W, H: size.H}
+	if a.panel != nil {
+		r = a.panel.anchorWithDock(r, work)
+	}
+	return r, true
 }
 
 // panelInitialRect is the panel geometry at creation or first show. The
@@ -891,6 +948,7 @@ func (a *app) placePanel(panelHWND uintptr) {
 		r = a.panelInitialRect(panelHWND)
 	}
 	setWindowPos(panelHWND, 0, r, swpNoZOrder|swpNoActivate)
+	a.syncTerminalTab()
 }
 
 func (a *app) explainMissingPanel() {
@@ -955,6 +1013,11 @@ func (a *app) runSSE() {
 			// snapshot; applying it recolours the water on the next frame.
 			if accent, ok := classifyThemeSettings(f); ok {
 				a.applyAccent(accent)
+			}
+			// Terminal snapshots and updates replace the native bookmark's
+			// aggregate; titles, commands and output never reach the log.
+			if items, ok := classifyTerminalFrame(f); ok {
+				a.setTerminals(items)
 			}
 			// The computer-control state is its own signal: it decides the
 			// sky-blue ring and the tray tooltip.
