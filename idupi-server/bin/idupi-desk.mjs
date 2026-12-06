@@ -52,18 +52,22 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const TOKEN_PATH = resolvePath(SCRIPT_DIR, "..", "..", ".idupi-token");
 
 export const SCREEN_USAGE = `Comandos de idupi-desk screen:
-  screenshot [--window]        Captura la pantalla (o solo la ventana activa) en un PNG
+  screenshot [--window|--desktop|--monitor <n>]
+                               Captura en un PNG: por defecto el monitor de la
+                               ventana activa; --desktop toda la pantalla virtual;
+                               --monitor un monitor (0, 1, ...); --window la ventana activa
   click <x> <y> [--right] [--double]
   move <x> <y>
   drag <x1> <y1> <x2> <y2>
   type "<texto>"               Escribe texto en la ventana activa
-  key <combinación>            Una tecla o atajo: ctrl+s, alt+tab, enter
+  key <combinación>            Una tecla o atajo: ctrl+s, alt+tab, enter, win
   scroll <dx> <dy>             Rueda: dy positivo baja, dx positivo va a la derecha
-  open-app <nombre>            Abre una app del menú Inicio
+  open-app <nombre>            Abre una app del menú Inicio o instalada (solo el nombre)
   batch <json>                 Hasta ${MAX_BATCH_STEPS} pasos: [{"action":"click","x":10,"y":20}]
 
 Las coordenadas son las de la última captura. La primera acción de un pedido
-pide permiso una vez ("IDUPI quiere usar tu PC") salvo en Modo confianza.`;
+pide permiso una vez ("IDUPI quiere usar tu PC") salvo en Modo confianza.
+Los errores llegan como CÓDIGO: mensaje (INVALID_KEY, INVALID_POINT, ...).`;
 
 export const USAGE = `idupi-desk — acciones de la PC para el escritorio IDUPI
 
@@ -182,11 +186,37 @@ function parseScreenArgs(rest) {
 
     if (action === "screenshot") {
         let windowOnly = false;
-        for (const token of tail) {
-            if (token !== "--window") return { command: "error", error: SCREEN_USAGE };
-            windowOnly = true;
+        let desktop = false;
+        let monitor = null;
+        for (let index = 0; index < tail.length; index += 1) {
+            const token = tail[index];
+            if (token === "--window") {
+                windowOnly = true;
+                continue;
+            }
+            if (token === "--desktop") {
+                desktop = true;
+                continue;
+            }
+            if (token === "--monitor") {
+                const raw = tail[index + 1];
+                const value = screenNumber(raw);
+                if (value === null) return { command: "error", error: SCREEN_USAGE };
+                monitor = value;
+                index += 1;
+                continue;
+            }
+            return { command: "error", error: SCREEN_USAGE };
         }
-        return { command: "screen", action, window: windowOnly };
+        const choices = [windowOnly, desktop, monitor !== null].filter(Boolean).length;
+        if (choices > 1) return { command: "error", error: SCREEN_USAGE };
+        return {
+            command: "screen",
+            action,
+            window: windowOnly,
+            desktop,
+            ...(monitor !== null ? { monitor } : {}),
+        };
     }
 
     if (action === "click") {
@@ -631,9 +661,46 @@ const SCREENSHOT_TIMEOUT_MS = 30_000;
 // confirmation, each with a 120 s deadline. The Bash tool cap is 300 s.
 const COMPUTER_TIMEOUT_MS = 270_000;
 
+// Fixed fallbacks: the server normally sends its own Spanish message, and the
+// CLI prints "CODE: message" so the agent can correct the argument instead of
+// retrying a generic failure.
+const SCREEN_ERROR_DEFAULTS = Object.freeze({
+    INVALID_KEY: "La combinación de teclas no es válida.",
+    INVALID_TEXT: "El texto no es válido.",
+    INVALID_POINT: "Las coordenadas no son válidas.",
+    INVALID_APP: "El nombre de la app no es válido.",
+    INVALID_BATCH: "El lote de pasos no es válido.",
+    INPUT_FAILED: "No pude simular la entrada en la PC.",
+    APP_FAILED: "No pude abrir esa app.",
+    APP_NOT_FOUND: "No encontré esa app en el menú Inicio ni en las apps instaladas.",
+    INVALID_MONITOR: "Ese monitor no existe.",
+    INVALID_CAPTURE: "Elige una sola forma de captura.",
+});
+
+/**
+ * Typed screen error as the agent reads it: "CODE: fixed message". Returns
+ * null for codes this CLI does not map, so the caller keeps its own message.
+ *
+ * @param {string} code
+ * @param {string} [message] server-provided fixed message
+ * @returns {string | null}
+ */
+export function screenErrorText(code, message) {
+    if (typeof code !== "string" || !Object.prototype.hasOwnProperty.call(SCREEN_ERROR_DEFAULTS, code)) {
+        return null;
+    }
+    const detail = typeof message === "string" ? message.replace(/\s+/g, " ").trim() : "";
+    return `${code}: ${detail.length > 0 ? detail : SCREEN_ERROR_DEFAULTS[code]}`;
+}
+
 function screenFailure(res) {
     const code = res.json?.code;
     const decision = res.json?.decision;
+    const typed = screenErrorText(code, res.json?.error);
+    if (typed) {
+        fail(typed);
+        return;
+    }
     switch (code) {
         case "COMPUTER_DENIED":
             if (decision === "timeout") {
@@ -661,9 +728,6 @@ function screenFailure(res) {
             return;
         case "RATE_LIMIT":
             fail("Demasiadas acciones seguidas; espera un momento.");
-            return;
-        case "APP_NOT_FOUND":
-            fail("No encontré esa app en el menú Inicio.");
             return;
         case "SCREEN_UNAVAILABLE":
             fail("No pude ver la pantalla de la PC.");
@@ -708,19 +772,31 @@ function formatScale(value) {
 
 async function runScreen(parsed) {
     if (parsed.action === "screenshot") {
-        const res = await postComputer("screenshot", { window: parsed.window === true }, SCREENSHOT_TIMEOUT_MS);
+        const body = {
+            window: parsed.window === true,
+            desktop: parsed.desktop === true,
+            ...(parsed.monitor !== undefined ? { monitor: parsed.monitor } : {}),
+        };
+        const res = await postComputer("screenshot", body, SCREENSHOT_TIMEOUT_MS);
         if (!res) return;
         if (res.status !== 200) {
             screenFailure(res);
             return;
         }
-        const body = res.json ?? {};
-        const width = Number(body.width) || 0;
-        const height = Number(body.height) || 0;
-        const screen = body.screen && Number(body.screen.width) > 0 ? body.screen : null;
+        const result = res.json ?? {};
+        const width = Number(result.width) || 0;
+        const height = Number(result.height) || 0;
+        const screen = result.screen && Number(result.screen.width) > 0 ? result.screen : null;
         const screenText = screen ? `; pantalla ${screen.width}×${screen.height}` : "";
+        const where = result.mode === "window"
+            ? "; ventana activa"
+            : result.mode === "monitor" && Number.isInteger(result.monitor)
+                ? `; monitor ${result.monitor}`
+                : result.mode === "desktop"
+                    ? "; escritorio completo"
+                    : "";
         writeOut(
-            `Captura guardada: ${body.path} (${width}×${height} px${screenText}; escala ${formatScale(body.scale)}).\n`,
+            `Captura guardada: ${result.path} (${width}×${height} px${where}${screenText}; escala ${formatScale(result.scale)}).\n`,
         );
         return;
     }

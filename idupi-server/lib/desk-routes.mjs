@@ -1473,6 +1473,8 @@ export function createDeskRoutes({
                 if (action === "screenshot") {
                     const result = await computerService.screenshot(owner.id, {
                         window: body.window === true,
+                        desktop: body.desktop === true,
+                        ...(body.monitor !== undefined ? { monitor: body.monitor } : {}),
                     });
                     sendJson(res, 200, result);
                     return true;

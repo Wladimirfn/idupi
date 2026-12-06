@@ -8,6 +8,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,13 +17,18 @@ import { join } from "node:path";
 import {
     MAX_ACTIONS_PER_SECOND,
     MAX_BATCH_STEPS,
+    _setAppCatalogSpawnerForTest,
     classifyBlockedWindow,
     classifyRiskText,
     classifyRiskWindow,
     createActionLimiter,
+    createDefaultAppCatalog,
     createDeskComputer,
+    isLaunchableExePath,
     mapShotPoint,
     matchApp,
+    monitorForWindow,
+    parseAppCatalogJson,
     parseKeyCombo,
     validateBatchSteps,
     validateComputerStep,
@@ -202,6 +208,19 @@ test("window shots map against their own source rect", () => {
     assert.equal(point.physicalY, 521);
 });
 
+test("the foreground window picks its monitor, negative origin included", () => {
+    const monitors = [
+        { id: 0, primary: false, x: -1920, y: 0, width: 1920, height: 1080 },
+        { id: 1, primary: true, x: 0, y: 0, width: 2560, height: 1440 },
+    ];
+    assert.equal(monitorForWindow({ x: -1800, y: 100, width: 900, height: 700 }, monitors).id, 0);
+    // Straddling the seam: the larger visible area wins.
+    assert.equal(monitorForWindow({ x: 1650, y: 100, width: 800, height: 600 }, monitors).id, 1);
+    assert.equal(monitorForWindow(null, monitors).id, 1);
+    assert.equal(monitorForWindow({ width: 0, height: 0 }, monitors).id, 1);
+    assert.equal(monitorForWindow({}, []), null);
+});
+
 test("out-of-range and malformed coordinates are refused", () => {
     const shot = { shotWidth: 100, shotHeight: 100, source: { x: 0, y: 0, width: 100, height: 100 } };
     assert.equal(mapShotPoint({ x: 100, y: 10 }, shot, fakeMonitors()).code, "INVALID_POINT");
@@ -268,8 +287,29 @@ test("key combos parse to virtual-key chords", () => {
     assert.equal(parseKeyCombo("f12").vk, 0x7b);
 });
 
+test("a lone modifier is one atomic key tap", () => {
+    for (const [combo, vk] of [
+        ["win", 0x5b],
+        ["windows", 0x5b],
+        ["super", 0x5b],
+        ["meta", 0x5b],
+        ["ctrl", 0x11],
+        ["alt", 0x12],
+        ["shift", 0x10],
+    ]) {
+        assert.deepEqual(parseKeyCombo(combo), {
+            ok: true,
+            vk,
+            modifiers: [],
+            isEnter: false,
+            key: combo,
+        }, combo);
+    }
+    assert.equal(parseKeyCombo(" WIN ").vk, 0x5b);
+});
+
 test("key combos reject malformed or unknown chords", () => {
-    for (const combo of ["", "ctrl", "ctrl+alt", "ctrl++a", "ctrl+notakey", "ctrl+a+b", "a b"]) {
+    for (const combo of ["", "ctrl+alt", "ctrl+shift", "alt+win", "ctrl++a", "ctrl+notakey", "ctrl+a+b", "a b"]) {
         assert.equal(parseKeyCombo(combo).ok, false, combo);
     }
 });
@@ -334,6 +374,91 @@ test("app matching prefers exact, then prefix, then substring", () => {
     assert.equal(matchApp(apps, "note").appId, "C");
     assert.equal(matchApp(apps, "inexistente"), null);
     assert.equal(matchApp([], "x"), null);
+    // The agent may say the exe name; matching uses the base name.
+    assert.equal(matchApp([{ name: "brave", appId: null, exePath: "C:\\Brave\\brave.exe" }], "brave.exe").name, "brave");
+});
+
+// --- app catalog -----------------------------------------------------------
+
+function fakePowerShellChild(stdout, { code = 0 } = {}) {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => {};
+    queueMicrotask(() => {
+        if (stdout !== undefined) child.stdout.emit("data", Buffer.from(stdout));
+        child.emit("close", code);
+    });
+    return child;
+}
+
+test("only absolute .exe paths are launchable registered apps", () => {
+    assert.equal(isLaunchableExePath("C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"), true);
+    assert.equal(isLaunchableExePath("D:\\apps\\obs64.EXE"), true);
+    assert.equal(isLaunchableExePath("\\\\nas\\apps\\tool.exe"), true);
+    assert.equal(isLaunchableExePath("relative\\app.exe"), false);
+    assert.equal(isLaunchableExePath("C:\\apps\\setup.msi"), false);
+    assert.equal(isLaunchableExePath("C:\\apps\\bad\".exe"), false);
+    assert.equal(isLaunchableExePath(""), false);
+    assert.equal(isLaunchableExePath(null), false);
+});
+
+test("the catalog parser unions the Start menu with registered App Paths", () => {
+    const raw = JSON.stringify([
+        { Name: "Calculadora", AppID: "Calc" },
+        { Name: "Brave", AppID: "", ExePath: "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe" },
+        // Same exe name registered twice: HKLM wins because it is read first.
+        { Name: "brave", AppID: null, ExePath: "D:\\Otra\\brave.exe" },
+        { Name: "Relativa", AppID: null, ExePath: "evil\\evil.exe" },
+        { Name: "Instalador", AppID: null, ExePath: "C:\\apps\\setup.msi" },
+        { Name: "", AppID: "SinNombre" },
+    ]);
+    assert.deepEqual(parseAppCatalogJson(raw), [
+        { name: "Calculadora", appId: "Calc", exePath: null, kind: "start" },
+        {
+            name: "Brave",
+            appId: null,
+            exePath: "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+            kind: "app-path",
+        },
+    ]);
+    assert.deepEqual(parseAppCatalogJson("not json"), []);
+    assert.deepEqual(parseAppCatalogJson(""), []);
+});
+
+test("the default catalog launches an App Paths exe through the env, never the script", async (t) => {
+    const calls = [];
+    const previous = _setAppCatalogSpawnerForTest((command, args, env) => {
+        calls.push({ command, args, env });
+        const script = args[args.length - 1];
+        if (script.includes("Get-StartApps")) {
+            return fakePowerShellChild(JSON.stringify([
+                { Name: "Calculadora", AppID: "Calc" },
+                { Name: "brave", AppID: null, ExePath: "C:\\Brave\\brave.exe" },
+            ]));
+        }
+        return fakePowerShellChild(JSON.stringify({ ok: true }));
+    });
+    t.after(() => _setAppCatalogSpawnerForTest(previous));
+
+    const catalog = createDefaultAppCatalog();
+    const apps = await catalog.list();
+    assert.deepEqual(apps.map((app) => app.name), ["Calculadora", "brave"]);
+    assert.match(calls[0].args.join(" "), /Get-StartApps/);
+    assert.match(calls[0].args.join(" "), /App Paths/);
+    assert.match(calls[0].args.join(" "), /WOW6432Node/);
+
+    await catalog.launch(apps[1]);
+    const launchCall = calls[1];
+    assert.match(launchCall.args.join(" "), /\$env:IDUPI_APP_EXE/);
+    // The path travels in the environment; PowerShell never parses it.
+    assert.equal(launchCall.args.join(" ").includes("C:\\Brave"), false);
+    assert.equal(launchCall.env.IDUPI_APP_EXE, "C:\\Brave\\brave.exe");
+
+    await assert.rejects(
+        () => catalog.launch({ exePath: "relative\\brave.exe" }),
+        /launchable/,
+    );
 });
 
 // --- service: session grant ------------------------------------------------
@@ -360,6 +485,91 @@ test("trust mode skips the card entirely", async (t) => {
     const service = await makeService(t, { trust: () => true });
     await service.screenshot(TURN, {});
     assert.equal(service.approvals.entries.length, 0);
+});
+
+test("the default screenshot follows the foreground window's monitor", async (t) => {
+    const monitors = [
+        { id: 0, primary: false, x: -1920, y: 0, width: 1920, height: 1080 },
+        { id: 1, primary: true, x: 0, y: 0, width: 2560, height: 1440 },
+    ];
+    const helper = fakeHelper({
+        monitors,
+        windowInfo: {
+            window: { title: "Editor", process: "Code.exe" },
+            foreground: { x: -1800, y: 100, width: 900, height: 700 },
+        },
+        screenshot: () => ({
+            ok: true,
+            width: 1280,
+            height: 720,
+            source: { x: -1920, y: 0, width: 1920, height: 1080 },
+        }),
+    });
+    const service = await makeService(t, { helper, trust: () => true });
+    const shot = await service.screenshot(TURN, {});
+    const call = helper.calls.find((entry) => entry.kind === "screenshot");
+    assert.equal(call.options.mode, "monitor");
+    assert.equal(call.options.monitor, 0);
+    assert.deepEqual(shot.source, { x: -1920, y: 0, width: 1920, height: 1080 });
+    assert.equal(shot.mode, "monitor");
+    assert.equal(shot.monitor, 0);
+
+    // A click inside that shot maps to the negative-origin monitor.
+    await service.act(TURN, "click", { x: 0, y: 0 });
+    const input = helper.calls.filter((entry) => entry.kind === "input").at(-1);
+    assert.equal(input.payload.monitor, 0);
+    assert.ok(input.payload.x < 0.001);
+    assert.ok(input.payload.y < 0.001);
+});
+
+test("screenshot modes: desktop, explicit monitor and active window", async (t) => {
+    const monitors = [
+        { id: 0, primary: true, x: 0, y: 0, width: 2560, height: 1440 },
+        { id: 1, primary: false, x: 2560, y: 0, width: 1920, height: 1080 },
+    ];
+    const helper = fakeHelper({
+        monitors,
+        screenshot: (options) => ({
+            ok: true,
+            width: 1280,
+            height: 720,
+            source: options.mode === "monitor"
+                ? { x: 2560, y: 0, width: 1920, height: 1080 }
+                : { x: 0, y: 0, width: 4480, height: 1440 },
+        }),
+    });
+    const service = await makeService(t, { helper, trust: () => true });
+
+    await service.screenshot(TURN, { desktop: true });
+    let call = helper.calls.filter((entry) => entry.kind === "screenshot").at(-1);
+    assert.equal(call.options.mode, "desktop");
+    assert.equal(call.options.monitor, undefined);
+
+    const shot = await service.screenshot(TURN, { monitor: 1 });
+    call = helper.calls.filter((entry) => entry.kind === "screenshot").at(-1);
+    assert.equal(call.options.mode, "monitor");
+    assert.equal(call.options.monitor, 1);
+    assert.deepEqual(shot.source, { x: 2560, y: 0, width: 1920, height: 1080 });
+
+    await service.screenshot(TURN, { window: true });
+    call = helper.calls.filter((entry) => entry.kind === "screenshot").at(-1);
+    assert.equal(call.options.mode, "window");
+});
+
+test("conflicting screenshot choices and unknown monitors are refused", async (t) => {
+    const service = await makeService(t, { trust: () => true });
+    await assert.rejects(
+        () => service.screenshot(TURN, { window: true, desktop: true }),
+        (err) => err.code === "INVALID_CAPTURE",
+    );
+    await assert.rejects(
+        () => service.screenshot(TURN, { monitor: 4 }),
+        (err) => err.code === "INVALID_MONITOR",
+    );
+    await assert.rejects(
+        () => service.screenshot(TURN, { monitor: -1 }),
+        (err) => err.code === "INVALID_MONITOR",
+    );
 });
 
 test("a rejected grant refuses the action and runs nothing", async (t) => {
@@ -420,6 +630,17 @@ test("Enter on a risky window asks the owner; other keys do not", async (t) => {
     assert.equal(service.approvals.entries[1].approval.kind, "risk");
 });
 
+test("a lone modifier tap is one atomic keyvk with no half events", async (t) => {
+    const helper = fakeHelper();
+    const service = await makeService(t, { helper, trust: () => true });
+    await service.screenshot(TURN, {});
+    await service.act(TURN, "key", { combo: "win" });
+    const inputs = helper.calls
+        .filter((call) => call.kind === "input")
+        .map((call) => call.payload);
+    assert.deepEqual(inputs, [{ action: "keyvk", code: 0x5b }]);
+});
+
 // --- service: type, scroll, drag, open-app ---------------------------------
 
 test("type writes every UTF-16 unit through the helper", async (t) => {
@@ -456,7 +677,7 @@ test("scroll sends wheel deltas on the requested axes", async (t) => {
     ]);
 });
 
-test("open-app matches the Start menu and launches the AppID", async (t) => {
+test("open-app matches the catalog and launches its entry", async (t) => {
     const launched = [];
     const service = await makeService(t, {
         trust: () => true,
@@ -465,7 +686,7 @@ test("open-app matches the Start menu and launches the AppID", async (t) => {
                 { name: "Calculadora", appId: "Calc" },
                 { name: "Bloc de notas", appId: "Notepad" },
             ],
-            launchApp: async (appId) => launched.push(appId),
+            launchApp: async (app) => launched.push(app.appId),
         },
     });
     const result = await service.act(TURN, "open-app", { name: "bloc" });
@@ -476,6 +697,28 @@ test("open-app matches the Start menu and launches the AppID", async (t) => {
         () => service.act(TURN, "open-app", { name: "Photoshop" }),
         (err) => err.code === "APP_NOT_FOUND",
     );
+});
+
+test("open-app launches an App Paths entry by its catalog exe, never a model path", async (t) => {
+    const exePath = "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe";
+    const launched = [];
+    const service = await makeService(t, {
+        trust: () => true,
+        tools: {
+            listApps: async () => [{ name: "brave", appId: null, exePath, kind: "app-path" }],
+            launchApp: async (app) => launched.push(app),
+        },
+    });
+    const result = await service.act(TURN, "open-app", { name: "brave" });
+    assert.equal(result.app, "brave");
+    assert.deepEqual(launched, [{ name: "brave", appId: null, exePath, kind: "app-path" }]);
+});
+
+test("open-app refuses a path-shaped name before the catalog", () => {
+    const pathStep = validateComputerStep({ action: "open-app", name: "C:\\Windows\\notepad.exe" });
+    assert.equal(pathStep.code, "INVALID_APP");
+    assert.match(pathStep.error, /nombre/);
+    assert.equal(validateComputerStep({ action: "open-app", name: "\\\\nas\\share\\tool.exe" }).code, "INVALID_APP");
 });
 
 // --- service: rate limit + batch + panic stop ------------------------------

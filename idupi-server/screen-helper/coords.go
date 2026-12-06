@@ -36,6 +36,28 @@ func VirtualBounds(all []Bounds) Bounds {
 	return Bounds{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}
 }
 
+// SelectBounds picks one monitor rect for a per-monitor screenshot: the index
+// is clamped to the available list (older callers may send nothing) and a
+// degenerate rect is refused instead of producing an empty PNG. The returned
+// index is the one actually used.
+func SelectBounds(all []Bounds, index int) (Bounds, int, bool) {
+	if len(all) == 0 {
+		return Bounds{}, -1, false
+	}
+	idx := index
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(all) {
+		idx = len(all) - 1
+	}
+	b := all[idx]
+	if b.W <= 0 || b.H <= 0 {
+		return Bounds{}, -1, false
+	}
+	return b, idx, true
+}
+
 const pointerRange = 65535 // SendInput absolute range with MOUSEEVENTF_VIRTUALDESK
 
 // AbsolutePointer maps normalised coordinates (nx, ny in 0..1, clamped)

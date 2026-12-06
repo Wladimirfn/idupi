@@ -73,9 +73,10 @@ func windowCommand(out *bufio.Writer, req *request) {
 	})
 }
 
-// screenshotCommand captures the virtual desktop (default) or the foreground
-// window, downscales it to at most req.Width on the longest edge and saves a
-// PNG at req.Text. The PNG is what the desk agent Reads.
+// screenshotCommand captures the virtual desktop (mode "desktop", default),
+// the foreground window ("window") or one monitor ("monitor"), downscales it
+// to at most req.Width on the longest edge and saves a PNG at req.Text. The
+// PNG is what the desk agent Reads.
 func screenshotCommand(out *bufio.Writer, req *request) {
 	path := strings.TrimSpace(req.Text)
 	if path == "" {
@@ -102,9 +103,21 @@ func screenshotCommand(out *bufio.Writer, req *request) {
 		return
 	}
 
-	windowOnly := strings.EqualFold(strings.TrimSpace(req.Mode), "window")
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "desktop"
+	}
+	windowOnly := mode == "window"
+	monitorOnly := mode == "monitor"
+	if !windowOnly && !monitorOnly && mode != "desktop" {
+		writeError(out, req.ID, fmt.Errorf("unknown screenshot mode %q", mode))
+		return
+	}
+
 	source := virtual
 	var window windowSnapshot
+	monitorIndex := -1
+	var monitor Monitor
 	if windowOnly {
 		window = snapshotWindow(foregroundWindow())
 		if window.Width <= 0 || window.Height <= 0 {
@@ -119,6 +132,19 @@ func screenshotCommand(out *bufio.Writer, req *request) {
 			writeError(out, req.ID, fmt.Errorf("the foreground window is off screen"))
 			return
 		}
+	} else if monitorOnly {
+		if req.Monitor == nil {
+			writeError(out, req.ID, fmt.Errorf("screenshot monitor mode needs a monitor index"))
+			return
+		}
+		selected, idx, ok := SelectBounds(all, *req.Monitor)
+		if !ok {
+			writeError(out, req.ID, fmt.Errorf("no monitor to capture"))
+			return
+		}
+		source = selected
+		monitorIndex = idx
+		monitor = monitors[idx]
 	}
 
 	shotW, shotH := ShotSize(source.W, source.H, int32(maxLong))
@@ -177,6 +203,10 @@ func screenshotCommand(out *bufio.Writer, req *request) {
 	}
 	if windowOnly {
 		payload["window"] = window
+	}
+	if monitorOnly {
+		payload["monitorIndex"] = monitorIndex
+		payload["monitor"] = monitor
 	}
 	writeControl(out, req.ID, payload)
 }
