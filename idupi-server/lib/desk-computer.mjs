@@ -44,6 +44,13 @@ export const MAX_TYPE_CHARS = 2000;
 /** `open-app` accepts a name, never a path or arguments. */
 export const MAX_APP_NAME_CHARS = 120;
 export const MAX_KEY_COMBO_CHARS = 40;
+/**
+ * Bounded wait after a computer session starts, before the first capture. The
+ * desk shell merges its open panel back into the bubble when it hears the
+ * session start (~320 ms animation); a screenshot taken inside that window still
+ * contains the panel. 600 ms covers the merge without stalling the agent.
+ */
+export const DEFAULT_PANEL_SETTLE_MS = 600;
 
 /** Actions a computer route can run (batch shares the same set). */
 export const COMPUTER_ACTIONS = Object.freeze([
@@ -943,6 +950,8 @@ function delay(ms) {
  *   tools?: { listApps?: Function, launchApp?: Function } | null,
  *   now?: () => number | Date,
  *   wait?: (ms: number) => Promise<void>,
+ *   panelSettleMs?: number,
+ *   hasPanelViewer?: (() => boolean) | null,
  *   log?: { info?: Function, warn?: Function },
  * }} options
  */
@@ -956,6 +965,8 @@ export function createDeskComputer({
     tools = null,
     now = () => Date.now(),
     wait = delay,
+    panelSettleMs = DEFAULT_PANEL_SETTLE_MS,
+    hasPanelViewer = null,
     log = console,
 } = {}) {
     if (!helper || typeof helper.input !== "function") {
@@ -970,7 +981,7 @@ export function createDeskComputer({
 
     const computerDir = join(workspaceRoot, "computer");
     const limiter = createActionLimiter({ now: () => clockMs() });
-    /** @type {Map<string, { active: boolean, screenshots: string[], pendingApprovals: Set<string>, grantPromise: Promise<void> | null, counter: number }>} */
+    /** @type {Map<string, { active: boolean, screenshots: string[], pendingApprovals: Set<string>, grantPromise: Promise<void> | null, counter: number, settlePending: boolean }>} */
     const sessions = new Map();
     /** @type {Set<string>} */ const halted = new Set();
     let keepCache = null;
@@ -1000,6 +1011,7 @@ export function createDeskComputer({
                 pendingApprovals: new Set(),
                 grantPromise: null,
                 counter: 0,
+                settlePending: false,
             };
             sessions.set(turnId, session);
         }
@@ -1008,12 +1020,16 @@ export function createDeskComputer({
 
     function activate(turnId, session) {
         session.active = true;
+        // The shell hides its panel on this event; the next capture must not
+        // race the merge animation.
+        session.settlePending = true;
         notify("computer", { active: true, turnId });
     }
 
     function deactivate(turnId, session) {
         if (!session.active) return;
         session.active = false;
+        session.settlePending = false;
         notify("computer", { active: false, turnId });
     }
 
@@ -1281,6 +1297,24 @@ export function createDeskComputer({
     }
 
     /**
+     * One bounded wait per activation, right before the first capture: the desk
+     * shell animates its panel away when the session starts, and a screenshot
+     * taken inside that ~320 ms would contain the panel instead of the screen
+     * the agent is about to work on. Later captures of the same activation find
+     * the screen already clear.
+     */
+    async function settlePanelForCapture(session) {
+        if (!session.settlePending) return;
+        session.settlePending = false;
+        if (!(panelSettleMs > 0)) return;
+        // Without an injected viewer probe the shell is assumed present: the
+        // delay is bounded, once per session, and the only cost of a false
+        // positive is 600 ms on the first capture.
+        if (typeof hasPanelViewer === "function" && hasPanelViewer() !== true) return;
+        await wait(panelSettleMs);
+    }
+
+    /**
      * Captures one PNG. The default is the monitor that holds the foreground
      * window (a 4K desktop no longer collapses to an unreadable 1280x360);
      * `desktop: true` keeps the whole virtual desktop, `window: true` keeps the
@@ -1299,6 +1333,8 @@ export function createDeskComputer({
         // The foreground window also names the default monitor: the blocklist
         // query is reused instead of asking the helper twice.
         const info = await guardBlocklist();
+        // Let the shell finish merging its panel away before the capture.
+        await settlePanelForCapture(session);
         const monitors = await monitorList();
         const virtual = virtualBounds(monitors);
 

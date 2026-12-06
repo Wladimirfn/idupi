@@ -108,7 +108,10 @@ page that reads the fragment keeps working unchanged.
   `turn`/`turn_finished` (`turn.status`), `approval` (`id`) and
   `approval_resolved` (`id`), and `trust` (`trust.enabled`). The `computer`
   event (`{active, turnId}`) and the `snapshot` event's `computer.active`
-  drive the sky-blue controlling ring and the tray tooltip.
+  drive the sky-blue controlling ring, the tray tooltip and the panel
+  auto-retract below. When a computer session starts the server waits a
+  bounded 600 ms before the first screenshot so the capture never contains the
+  panel the shell is still merging into the bubble.
 - `GET /api/v1/desk/approvals` — `{approvals:[{id,…}]}`; read once per stream
   (re)connect so a shell restart starts with the real pending set.
 - `GET /api/v1/desk/trust` — `{trust:{enabled,…}}`; read on the same occasion.
@@ -213,6 +216,17 @@ page that reads the fragment keeps working unchanged.
     leaving the gap. It is placed every time the panel is shown and re-anchored
     while the bubble is dragged; the persisted panel position never overrides
     this (opening the panel also undocks a docked circle first).
+  - **Auto-retract while the agent uses the screen** — when the server's
+    `computer` event turns active and the panel is open, the panel merges back
+    into the bubble with the same cell-close animation, leaving the desktop
+    free for the agent. When the session ends (`active:false`, a finished turn,
+    an error or an abort) a panel the shell hid by itself reopens with the
+    cell-open animation. A short inactive→active flap within 1.5 s cancels the
+    reopen instead of bouncing the panel. Turns that never use the screen never
+    touch it. If the owner opens the panel by hand during a session, the shell
+    stops fighting them: the panel stays, no reopen is booked and it is not
+    hidden again until the next session starts. A hide or reopen that lands
+    during a cell-division transition retries briefly instead of being dropped.
   - **Cell-division transition** — the panel is split out of the bubble's water
     instead of appearing instantly. On open the water bulges toward the
     anchored rect; a metaball neck (the smooth union of the bubble's water disc
@@ -247,15 +261,18 @@ page that reads the fragment keeps working unchanged.
     non-client-region support, the init script also turns an actual mousedown
     over a `-webkit-app-region: drag` element into the same drag message.
     Unknown or malformed messages are ignored and never logged.
-  - **Terminal bookmark and drawer** — a 22×64 logical px layered, topmost,
+  - **Terminal bookmark and drawer** — a 22×64 logical px layered,
     non-activating tool window sticks out of the panel edge away from the
     bubble (left edge normally, mirrored on the bubble's right). Its centre is
     near the upper third below the header/tabs, and its rounded outer glass
     uses the shared theme accent. The aggregate light is red `#EF4444` for a
     crash, softly pulsing amber `#F59E0B` for work, green `#22C55E` for a clean
-    finish and grey `#9CA3AF` for idle/no terminals. The tab follows every
-    panel move, resize, re-anchor and DPI change, hides with the panel and
-    stays hidden throughout cell division until the runner seals. Clicking it
+    finish and grey `#9CA3AF` for idle/no terminals. It is an **owned window of
+    the panel** (`GWLP_HWNDPARENT`), not a topmost one, so it moves in z-order
+    with the panel and hides with it instead of floating over other
+    applications. The tab follows every panel move, resize, re-anchor and DPI
+    change and stays hidden throughout cell division until the runner seals.
+    Clicking it
     grows the panel 260 logical px outwards while preserving the inner edge
     and clamping to the monitor work area, then posts
     `{"type":"drawer","open":true}` to the page; another click or the page's
@@ -298,6 +315,7 @@ replies, file names, or notification content. Balloons report counts only.
 | `bubble_windows.go` | layered bubble window, drag/click, drop target |
 | `dock.go` | pure snap / dock / undock / idle / anchored-panel model ported from `BubbleOverlayModel.kt` |
 | `dock_windows.go` | idle timer, 250 ms dock slide, badge-side flag, snap on release |
+| `retract.go` | pure panel retract/reopen state machine (session events, owner override, 1.5 s flap debounce) and its timer/animation driver |
 | `animation.go` | frame driver: physics step, off-thread raster, one redraw at a time |
 | `celldivision.go` | pure split/merge timeline, metaball SDF, eased blob path, raster and glass material (no Win32) |
 | `celldivision_windows.go` | transient click-through layered overlay, off-thread frame runner, ULW surface, reduced-motion gate |
@@ -354,7 +372,13 @@ fallback and crashed > working > finished > idle precedence, the soft pulse,
 premultiplied outer-corner glass, left/right/DPI tab placement, inside-edge
 maximized fallback, drawer grow/shrink with clamping on primary and
 negative-origin monitors, and maximize/restore including drawer changes while
-maximized. The cell division has its own coverage: the open/close timelines, the
+maximized. Panel auto-retract has its own pure coverage: hide only an open
+panel, the owner's manual open cancelling the re-hide and the reopen, the 1.5 s
+debounce swallowing a flap, the deferred reopen after a session or turn end,
+and stale decisions being dropped. The bookmark's window plan is pinned too:
+layered/tool/no-activate without `WS_EX_TOPMOST`, and placements that keep
+`SWP_NOZORDER`. The cell division has its own coverage: the open/close
+timelines, the
 easing and damped wobble, the metaball neck (a real waist before the pinch, a
 real gap after it), the expansion landing exactly on the panel rect, the union
 bounds on negative-origin monitors, the texture budget, the state-colour

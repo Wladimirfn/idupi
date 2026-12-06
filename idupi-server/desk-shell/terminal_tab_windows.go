@@ -41,6 +41,7 @@ type terminalTab struct {
 	state    terminalState
 	accent   rgba
 	onRight  bool
+	owner    uintptr     // the panel window that owns this bookmark (0 = none yet)
 	surface  cellSurface // cached DIB; window thread only
 	ulwError bool        // window thread only
 }
@@ -64,7 +65,7 @@ func (a *app) createTerminalTab() error {
 	if r, _, callErr := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
 		a.logf("terminal-tab: RegisterClassExW falló (%v)", callErr)
 	}
-	exStyle := uintptr(wsExLayered | wsExTopmost | wsExToolWindow | wsExNoActivate)
+	exStyle := terminalTabExStyle()
 	hwnd, _, err := procCreateWindowExW.Call(
 		exStyle,
 		uintptr(unsafe.Pointer(className)),
@@ -110,13 +111,65 @@ func (t *terminalTab) sync(panel rect, panelOnRight bool, work rect, dpi uint32,
 		showWindow(hwnd, swHide)
 		return
 	}
-	setWindowPos(hwnd, hWndTopMost, tabRect, swpNoActivate|swpShowWindow)
+	// The bookmark is an owned window of the panel, so it shares the panel's
+	// z-order and disappears with it, instead of floating over every app as a
+	// topmost tool window.
+	if panelHWND := t.app.panelHandle(); panelHWND != 0 {
+		t.attachOwner(panelHWND)
+	}
+	setWindowPos(hwnd, 0, tabRect, terminalTabShowFlags())
 	if state == terminalStateWorking {
 		procSetTimer.Call(hwnd, terminalTabTimerID, terminalTabPulseMillis, 0)
 	} else {
 		procKillTimer.Call(hwnd, terminalTabTimerID)
 	}
 	procPostMessageW.Call(hwnd, msgTerminalTabRedraw, 0, 0)
+}
+
+// terminalTabExStyle is the bookmark's extended style: layered glass, no
+// taskbar/Alt-Tab entry, never activates, and deliberately NOT WS_EX_TOPMOST.
+// Its owner relationship, not a topmost band, is what keeps it with the panel.
+func terminalTabExStyle() uintptr {
+	return wsExLayered | wsExToolWindow | wsExNoActivate
+}
+
+// terminalTabShowFlags keeps the tab where the owner relationship placed it:
+// reveal it without taking the top of the z-order band.
+func terminalTabShowFlags() uint32 {
+	return swpNoZOrder | swpNoActivate | swpShowWindow
+}
+
+// attachOwner makes the panel the bookmark's owner the first time the panel
+// exists (it is created before WebView2 is ready). The tab is placed directly
+// above that owner once; later placements keep SWP_NOZORDER so the tab follows
+// the panel in z-order instead of jumping above other applications.
+func (t *terminalTab) attachOwner(owner uintptr) {
+	hwnd := t.hwnd.Load()
+	if hwnd == 0 || owner == 0 {
+		return
+	}
+	t.mu.Lock()
+	changed := t.owner != owner
+	if changed {
+		t.owner = owner
+	}
+	r := t.rect
+	t.mu.Unlock()
+	if !changed {
+		return
+	}
+	procSetWindowLongPtrW.Call(hwnd, winLongIndex(gwlpOwner), owner)
+	// insertAfter = the owner: the tab lands directly above the panel, not at
+	// the top of the whole z-order band.
+	setWindowPos(hwnd, owner, r, swpNoMove|swpNoSize|swpNoActivate)
+}
+
+// panelHandle is the panel's window handle, or 0 while it is not ready.
+func (a *app) panelHandle() uintptr {
+	if a.panel == nil {
+		return 0
+	}
+	return a.panel.handle()
 }
 
 func (t *terminalTab) hide() {
