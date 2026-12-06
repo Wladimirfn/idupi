@@ -18,17 +18,12 @@ const [html, app, css] = await Promise.all(
     ["index.html", "app.js", "app.css"].map((name) => readFile(join(WEB, name), "utf8")),
 );
 
-test("four header icons open in-panel views while chat stays the default surface", () => {
-    assert.deepEqual(PANEL_TABS, ["chat", "notices", "projects", "terminals", "settings"]);
+test("the visible panel omits approvals and keeps keyboard navigation coherent", () => {
+    assert.deepEqual(PANEL_TABS, ["chat", "notices", "projects", "settings"]);
     assert.equal(normalizePanelTab("approvals"), "chat");
-    assert.equal(normalizePanelTab("terminals"), "terminals");
     assert.equal(adjacentPanelTab("notices", 1), "projects");
-    assert.equal(adjacentPanelTab("projects", 1), "terminals");
-    assert.equal(adjacentPanelTab("terminals", -1), "projects");
-    assert.equal((html.match(/data-view="/g) || []).length, 4);
-    assert.doesNotMatch(html, /role="tab"|class="tabbar"|class="water-header"|id="tab-chat"/);
-    assert.match(html, /id="panel-chat"[^>]+data-panel="chat"/);
-    assert.match(html, /id="app-view"[^>]+data-current-view="chat"/);
+    assert.equal(adjacentPanelTab("projects", -1), "notices");
+    assert.equal((html.match(/role="tab"/g) || []).length, 4);
     assert.doesNotMatch(html, /id="tab-approvals"|id="panel-approvals"|>Aprobaciones</);
     assert.doesNotMatch(html, /TÚ DECIDES|Tienes el control/);
     assert.ok(html.indexOf('id="approvals"') > html.indexOf('class="content"'));
@@ -56,27 +51,14 @@ test("maximize is between minimize and close and is native-only", () => {
     assert.ok(actions && /align-items: center/.test(actions[1]));
 });
 
-test("header views return to chat with their back control or Escape", () => {
-    assert.equal((html.match(/data-back-chat/g) || []).length, 4);
-    assert.match(app, /button\.dataset\.view === activeTab/);
-    assert.match(app, /selectTab\(button\.dataset\.view\)/);
-    assert.match(app, /document\.querySelectorAll\("\[data-back-chat\]"\)/);
-    assert.match(app, /event\.key !== "Escape"/);
-    assert.match(app, /appView\.dataset\.currentView = activeTab/);
-    const header = css.match(/\.desk-header\s*\{([^}]*)\}/);
-    assert.ok(header && /flex: 0 0 52px/.test(header[1]) && /height: 52px/.test(header[1]));
-});
-
-test("terminals use an in-panel view and only legacy open messages select it", () => {
-    assert.doesNotMatch(html, /id="drawer-toggle"|id="terminal-drawer"|id="drawer-close"/);
-    assert.match(html, /id="view-terminals"[^>]+data-view="terminals"/);
-    assert.match(html, /id="panel-terminals"[^>]+data-panel="terminals"/);
-    assert.match(html, /id="drawer-toggle-light"/);
-    assert.match(html, /id="terminals-empty" class="empty-state compact terminal-empty"/);
-    assert.match(app, /data\.type !== "drawer" \|\| data\.open !== true/);
-    assert.match(app, /selectTab\("terminals"\)/);
-    assert.doesNotMatch(app, /postMessage\(\{ type: "drawer"/);
-    assert.doesNotMatch(app, /setDrawerOpen|drawerOpen/);
+test("the 260px drawer handles shell messages and has a browser toggle", () => {
+    const drawer = css.match(/\.terminal-drawer\s*\{([^}]*)\}/);
+    assert.ok(drawer && /flex: 0 0 260px/.test(drawer[1]) && /width: 260px/.test(drawer[1]));
+    assert.match(css, /html\[data-shell="browser"\]\[data-drawer="open"\] \.terminal-drawer/);
+    assert.match(html, /id="drawer-toggle"/);
+    assert.match(html, /id="drawer-close"/);
+    assert.match(app, /data\.type !== "drawer"/);
+    assert.match(app, /postMessage\(\{ type: "drawer", open: false \}\)/);
 });
 
 test("terminal state labels, relative times and bounded line aggregation are deterministic", () => {

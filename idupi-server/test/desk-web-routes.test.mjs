@@ -133,20 +133,18 @@ test("the module page only loads assets the route serves", async (t) => {
     }
 });
 
-test("the compact header and in-panel views are present in the markup", async (t) => {
+test("the ordered tab contract is present in the markup", async (t) => {
     const base = await startServer(t);
     const html = await (await fetch(base + "/desk/")).text();
-    const ids = ["view-notices", "view-projects", "view-terminals", "view-settings"];
+    const labels = ["Chat", "Avisos", "Proyectos", "Ajustes"];
     let cursor = -1;
-    for (const id of ids) {
-        const index = html.indexOf(`id="${id}"`, cursor + 1);
-        assert.ok(index > cursor, `${id} must follow the previous header action`);
+    for (const label of labels) {
+        const index = html.indexOf(`>${label}<`, cursor + 1);
+        assert.ok(index > cursor, `${label} must follow the previous tab`);
         cursor = index;
     }
-    assert.match(html, /class="desk-header"/);
-    assert.match(html, /data-current-view="chat"/);
-    assert.doesNotMatch(html, /role="tablist"|role="tab"|role="tabpanel"/);
-    assert.equal((html.match(/role="region"/g) || []).length, 5);
+    assert.match(html, /role="tablist"/);
+    assert.match(html, /role="tabpanel"/);
     assert.match(html, /aria-live="polite"/);
     assert.match(html, /id="close-window"/);
 });
@@ -220,19 +218,19 @@ test("every asset the panel references is served, and app.js imports resolve", a
     }
 });
 
-test("the panel markup keeps ordered views and no inline code", async (t) => {
+test("the panel markup keeps the required ordered tabs and no inline code", async (t) => {
     const base = await startServer(t);
     const html = await (await fetch(base + "/desk/")).text();
 
-    const panels = ["chat", "notices", "projects", "terminals", "settings"];
+    const labels = ["Chat", "Avisos", "Proyectos", "Ajustes"];
     let cursor = -1;
-    for (const panel of panels) {
-        const next = html.indexOf(`data-panel="${panel}"`, cursor + 1);
-        assert.ok(next > cursor, `${panel} must appear in order`);
+    for (const label of labels) {
+        const next = html.indexOf(`<span>${label}</span>`, cursor + 1);
+        assert.ok(next > cursor, `${label} must appear in order`);
         cursor = next;
     }
-    assert.equal((html.match(/data-view="/g) || []).length, 4);
-    assert.equal((html.match(/data-back-chat/g) || []).length, 4);
+    assert.equal((html.match(/role="tab"/g) || []).length, labels.length);
+    assert.match(html, /role="tablist"/);
     assert.match(html, /<script type="module" src="app\.js"><\/script>/);
     assert.doesNotMatch(html, /<style[\s>]/i);
     assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
