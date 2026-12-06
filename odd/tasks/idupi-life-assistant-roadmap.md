@@ -266,6 +266,9 @@ feat/iducar-projection; no push without the owner's request.
   - [ ] G5a computer use for the desk agent (work-1,
     IDU-20261205195616-work-1-66zu).
   - [ ] G5b PC voice (push-to-talk + spoken replies, local STT).
+  - [ ] G5g point at the screen (owner 2026-12-06): the owner marks a region
+    or element on the PC screen and asks about it; the agent can also
+    highlight where it will act (Gentle Dot parity).
   - [ ] G5c one continuous desk conversation with Engram memory and
     summary rollover (today: 6 turns / 4 h of context).
   - [ ] G5d connectors with send approvals (Gmail, Notion, Slack...).
