@@ -19,6 +19,12 @@ const (
 	bubbleLogicalSize = 60
 	panelLogicalW     = 460
 	panelLogicalH     = 720
+
+	// The panel opens beside the bubble, never over it. The margin is the
+	// slack to the work-area edge; the gap is the breathing room between the
+	// bubble and the panel, both logical px scaled by the monitor DPI.
+	panelMarginLogical = 12
+	panelGapLogical    = 8
 )
 
 // app owns every piece of live state: the two windows, the tray icon, the badge
@@ -49,6 +55,7 @@ type app struct {
 	uiMu        sync.Mutex
 	unread      int
 	controlling bool
+	accent      rgba // shared theme accent, indigo until the server answers
 	status      serverState
 	hover       bool
 	flash       bubbleFlash
@@ -91,6 +98,7 @@ func newApp(cfg Config, log *logger) *app {
 		cfg:       cfg,
 		log:       log,
 		readFile:  os.ReadFile,
+		accent:    colIndigo,
 		ctx:       ctx,
 		cancel:    cancel,
 		retryCh:   make(chan struct{}, 1),
@@ -422,6 +430,39 @@ func (a *app) syncDeskSignals() {
 	}
 }
 
+// syncTheme fetches the shared theme at startup and after a reconnect. Any
+// failure falls back to indigo instead of leaving a stale theme on screen; the
+// recovery is driven by the stream's own reconnect loop.
+func (a *app) syncTheme() {
+	client := newDeskSignalClient(a.cfg.BaseURL, a.token)
+	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+	defer cancel()
+	accent, err := client.appAccent(ctx)
+	if err != nil {
+		a.logf("ajustes: tema no disponible (%v); uso índigo", errKind(err))
+		a.applyAccent(colIndigo)
+		return
+	}
+	a.applyAccent(accent)
+}
+
+// applyAccent stores the theme ink and repaints the bubble on a real change.
+// The log line carries only the event kind, never the colour.
+func (a *app) applyAccent(accent rgba) {
+	if accent.a <= 0 {
+		accent = colIndigo
+	}
+	accent = withAlpha(accent, 1)
+	a.uiMu.Lock()
+	changed := a.accent != accent
+	a.accent = accent
+	a.uiMu.Unlock()
+	if changed {
+		a.logf("ajustes: tema actualizado")
+		a.requestRedraw()
+	}
+}
+
 func (a *app) startFlash(f bubbleFlash, d time.Duration) {
 	a.uiMu.Lock()
 	a.flash = f
@@ -495,6 +536,7 @@ func (a *app) bubbleOptionsLocked() bubbleOptions {
 		Trust:     a.trust,
 		Logo:      true,
 		DockRight: a.bubbleDockRight(),
+		Accent:    a.accent,
 	}
 }
 
@@ -768,9 +810,9 @@ func (a *app) panelWorkArea(bubble rect) rect {
 	return work
 }
 
-// panelAnchorRect places the panel for its CURRENT size: cling to the bubble's
-// side, interpolate vertically so the bubble stays enclosed, clamp into the
-// work area with a 12 dp margin (port of BubbleOverlayPosition.anchoredPanel).
+// panelAnchorRect places the panel for its CURRENT size: beside the bubble on
+// the side away from the nearest edge, horizontally interpolated and clamped to
+// the work area. The panel never covers the visible circle.
 func (a *app) panelAnchorRect(panelHWND uintptr) (rect, bool) {
 	if a.bubbleHWND.Load() == 0 || panelHWND == 0 {
 		return rect{}, false
@@ -793,15 +835,17 @@ func (a *app) panelAnchorRect(panelHWND uintptr) (rect, bool) {
 	if size.H > work.H {
 		size.H = work.H
 	}
-	margin := scaleFor(getDpiForWindow(panelHWND), 12)
-	x, y := anchoredPanelRect(bubble, size.W, size.H, work, margin)
+	dpi := getDpiForWindow(panelHWND)
+	margin := scaleFor(dpi, panelMarginLogical)
+	gap := scaleFor(dpi, panelGapLogical)
+	x, y := anchoredPanelRect(bubble, size.W, size.H, work, margin, gap)
 	return rect{X: x, Y: y, W: size.W, H: size.H}, true
 }
 
 // panelInitialRect is the panel geometry at creation or first show. The
 // persisted panel SIZE is honoured (a panel the owner resized stays resized),
-// but its position is always anchored to the bubble: the persisted position no
-// longer overrides the attachment.
+// but its position is always anchored beside the bubble: the persisted
+// position no longer overrides the attachment.
 func (a *app) panelInitialRect(panelHWND uintptr) rect {
 	dpi := getDpiForWindow(panelHWND)
 	size := a.stateSnapshot().Panel
@@ -823,8 +867,9 @@ func (a *app) panelInitialRect(panelHWND uintptr) rect {
 		size.H = work.H
 	}
 	if bubble.valid() {
-		margin := scaleFor(dpi, 12)
-		x, y := anchoredPanelRect(bubble, size.W, size.H, work, margin)
+		margin := scaleFor(dpi, panelMarginLogical)
+		gap := scaleFor(dpi, panelGapLogical)
+		x, y := anchoredPanelRect(bubble, size.W, size.H, work, margin, gap)
 		return rect{X: x, Y: y, W: size.W, H: size.H}
 	}
 	return rect{
@@ -906,6 +951,11 @@ func (a *app) runSSE() {
 			return
 		}
 		err := client.stream(a.ctx, func(f sseFrame) {
+			// The shared theme arrives on `settings` frames and in a fresh
+			// snapshot; applying it recolours the water on the next frame.
+			if accent, ok := classifyThemeSettings(f); ok {
+				a.applyAccent(accent)
+			}
 			// The computer-control state is its own signal: it decides the
 			// sky-blue ring and the tray tooltip.
 			if active, ok := classifyComputer(f); ok {
@@ -936,8 +986,10 @@ func (a *app) runSSE() {
 				attempt = 0
 				a.setStatus(serverOnline)
 				// The stream only reports changes; fetch the current pending
-				// approvals and trust mode so a reconnect starts in step.
+				// approvals, trust mode and theme so a reconnect starts in
+				// step.
 				go a.syncDeskSignals()
+				go a.syncTheme()
 			case sseUnauthorized:
 				a.setStatus(serverUnauthorized)
 			case sseDisconnected:

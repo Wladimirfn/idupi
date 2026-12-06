@@ -33,8 +33,7 @@ func rgb(hex uint32) rgba {
 var (
 	colObsidianTop    = rgb(0x1B253A) // surfaceElevated
 	colObsidianBottom = rgb(0x090D16) // bg
-	colIndigo         = rgb(0x6366F1) // primary
-	colIndigoLight    = rgb(0x818CF8) // secondary
+	colIndigo         = rgb(0x6366F1) // primary / default theme accent
 	colWhite          = rgb(0xF8FAFC)
 	colPureWhite      = rgb(0xFFFFFF) // Color.WHITE, used by the glass specular
 	colAmber          = rgb(0xF59E0B) // statusWorking / warnings
@@ -90,6 +89,9 @@ type bubbleOptions struct {
 	// DockRight mirrors the corner marks to the left half: while the circle is
 	// tucked into the right edge, that is its only visible half.
 	DockRight bool
+	// Accent is the shared theme accent. The zero value falls back to indigo,
+	// so renderers built without settings (icons, tests) keep the old palette.
+	Accent rgba
 }
 
 // Geometry, as fractions of the sprite size. The orb leaves a margin for the
@@ -124,17 +126,37 @@ type liquidPalette struct {
 	microBubble  rgba
 }
 
-func newLiquidPalette(glow float64) liquidPalette {
+// accentForOptions returns the shared theme ink, falling back to indigo when
+// the renderer was built without settings.
+func accentForOptions(opts bubbleOptions) rgba {
+	if opts.Accent.a > 0 {
+		return withAlpha(opts.Accent, 1)
+	}
+	return colIndigo
+}
+
+// accentLightFor is the highlight tone derived from an accent: a 28% lift
+// towards white, used by the working/hover ring and the water's secondary
+// layers. Deriving it keeps every preset palette coherent without porting the
+// phone's secondary tones.
+func accentLightFor(accent rgba) rgba {
+	return withAlpha(mix(accent, colPureWhite, 0.28), 1)
+}
+
+func newLiquidPalette(glow float64, accent rgba) liquidPalette {
+	accent = withAlpha(accent, 1)
+	light := accentLightFor(accent)
 	return liquidPalette{
-		// bg blended 18% towards primary at a glassy alpha, so the desktop shows through.
-		glassBody:    withAlpha(mix(colObsidianBottom, colIndigo, 0.18), 108.0/255),
-		backWave:     withAlpha(mix(colIndigoLight, colIndigo, 0.55), 66.0/255),
-		frontSurface: withAlpha(mix(colIndigo, colPureWhite, 0.16), 96.0/255),
-		frontDeep:    withAlpha(mix(colIndigo, colIndigoLight, 0.35), 142.0/255),
-		meniscus:     withAlpha(mix(colPureWhite, colIndigo, 0.24), 166.0/255),
-		caustic:      withAlpha(mix(colPureWhite, colIndigo, 0.52), 56.0/255),
+		// bg blended 18% towards the theme accent at a glassy alpha, so the
+		// desktop shows through.
+		glassBody:    withAlpha(mix(colObsidianBottom, accent, 0.18), 108.0/255),
+		backWave:     withAlpha(mix(light, accent, 0.55), 66.0/255),
+		frontSurface: withAlpha(mix(accent, colPureWhite, 0.16), 96.0/255),
+		frontDeep:    withAlpha(mix(accent, light, 0.35), 142.0/255),
+		meniscus:     withAlpha(mix(colPureWhite, accent, 0.24), 166.0/255),
+		caustic:      withAlpha(mix(colPureWhite, accent, 0.52), 56.0/255),
 		domeTop:      withAlpha(colPureWhite, 68.0/255*glow),
-		microBubble:  withAlpha(mix(colPureWhite, colIndigo, 0.25), 74.0/255),
+		microBubble:  withAlpha(mix(colPureWhite, accent, 0.25), 74.0/255),
 	}
 }
 
@@ -210,7 +232,7 @@ func newBubbleRenderer(size int, opts bubbleOptions) *bubbleRenderer {
 		cx:        fs / 2,
 		cy:        fs / 2,
 		ringWidth: math.Max(bubbleRimWidthMin, fs*bubbleRimWidthFactor),
-		pal:       newLiquidPalette(glow),
+		pal:       newLiquidPalette(glow, accentForOptions(opts)),
 		ring:      ringColorFor(opts),
 	}
 	if opts.Hover {
@@ -235,6 +257,10 @@ func newBubbleRenderer(size int, opts bubbleOptions) *bubbleRenderer {
 // ringColorFor picks the ring ink: transients first, then the agent state.
 // A lost server outranks everything; the agent driving the PC outranks the
 // softer signals, because the owner must notice it at a glance.
+//
+// The calm ink is the shared theme accent and the working/hover ink its light
+// tone. The amber/sky/grey state inks and the transient flash colours keep
+// their fixed values.
 func ringColorFor(opts bubbleOptions) rgba {
 	switch opts.Flash {
 	case flashUploading:
@@ -244,6 +270,7 @@ func ringColorFor(opts bubbleOptions) rgba {
 	case flashError:
 		return colRed
 	}
+	accent := accentForOptions(opts)
 	switch opts.State {
 	case bubbleUnavailable:
 		return withAlpha(colIndigo, 0.45)
@@ -252,12 +279,12 @@ func ringColorFor(opts bubbleOptions) rgba {
 	case bubbleNeedsYou:
 		return colAmber
 	case bubbleWorking:
-		return colIndigoLight
+		return accentLightFor(accent)
 	}
 	if opts.Hover {
-		return colIndigoLight
+		return accentLightFor(accent)
 	}
-	return colIndigo
+	return accent
 }
 
 // fillTargetForState is the resting water height for a state, before the

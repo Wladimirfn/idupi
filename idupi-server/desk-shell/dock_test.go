@@ -137,26 +137,40 @@ func TestDockUsesTheWorkAreaOfItsOwnMonitor(t *testing.T) {
 	}
 }
 
-func TestAnchoredPanelOpensAtTheBubbleCornerOnEverySide(t *testing.T) {
-	work := rect{X: 0, Y: 0, W: 1080, H: 2200}
-	const panelW, panelH, margin = 640, 880, 12
-	const size = 112 // the phone's case, kept so the port is checked against it
+func TestAnchoredPanelSitsBesideTheBubbleOnEveryCorner(t *testing.T) {
+	// Desktop geometry: the bubble stays visible, so the panel opens on the
+	// side away from the nearest edge, leaving one gap and never covering it.
+	work := rect{X: 0, Y: 0, W: 1920, H: 1080}
+	const panelW, panelH, margin, gap = 460, 720, 12, 8
+	const size = 60
 
-	// Top-left bubble -> opens rightward and downward from the top-left corner.
-	if x, y := anchoredPanelRect(rect{X: 0, Y: 60, W: size, H: size}, panelW, panelH, work, margin); x != margin || y > 60 || y+panelH < 60+size {
-		t.Errorf("top-left = (%d,%d)", x, y)
+	cases := []struct {
+		name   string
+		bubble rect
+		wantX  int32
+	}{
+		{"top-left", rect{X: 0, Y: 60, W: size, H: size}, size + gap},
+		{"top-right", rect{X: 1860, Y: 10, W: size, H: size}, 1860 - gap - panelW},
+		{"bottom-left", rect{X: 0, Y: 1020, W: size, H: size}, size + gap},
+		{"bottom-right", rect{X: 1860, Y: 1020, W: size, H: size}, 1860 - gap - panelW},
 	}
-	// Top-right bubble -> opens leftward and downward.
-	if x, y := anchoredPanelRect(rect{X: 1080 - size, Y: 60, W: size, H: size}, panelW, panelH, work, margin); x != 1080-panelW-margin || y > 60 || y+panelH < 60+size {
-		t.Errorf("top-right = (%d,%d)", x, y)
+	for _, tc := range cases {
+		x, y := anchoredPanelRect(tc.bubble, panelW, panelH, work, margin, gap)
+		if x != tc.wantX {
+			t.Errorf("%s: x = %d, want %d", tc.name, x, tc.wantX)
+		}
+		panel := rect{X: x, Y: y, W: panelW, H: panelH}
+		if rectsOverlap(panel, tc.bubble) {
+			t.Errorf("%s: panel %+v covers bubble %+v", tc.name, panel, tc.bubble)
+		}
+		if y < work.Y+margin || y+panelH > work.Y+work.H-margin {
+			t.Errorf("%s: y = %d escapes the work area", tc.name, y)
+		}
 	}
-	// Bottom-left bubble -> opens rightward and upward.
-	if x, y := anchoredPanelRect(rect{X: 0, Y: 2200 - size, W: size, H: size}, panelW, panelH, work, margin); x != margin || y != 2200-panelH-margin {
-		t.Errorf("bottom-left = (%d,%d)", x, y)
-	}
-	// Bottom-right bubble -> opens leftward and upward.
-	if x, y := anchoredPanelRect(rect{X: 1080 - size, Y: 2200 - size, W: size, H: size}, panelW, panelH, work, margin); x != 1080-panelW-margin || y != 2200-panelH-margin {
-		t.Errorf("bottom-right = (%d,%d)", x, y)
+	// The real-screen case that exposed the bug: the panel right edge stops
+	// one gap before the bubble instead of running under its close buttons.
+	if x, _ := anchoredPanelRect(rect{X: 1860, Y: 10, W: size, H: size}, panelW, panelH, work, margin, gap); x+panelW != 1860-gap {
+		t.Errorf("real-screen panel right = %d, want %d", x+panelW, 1860-gap)
 	}
 }
 
@@ -166,16 +180,16 @@ func TestAnchoredPanelVerticalInterpolationKeepsTheBubbleEnclosed(t *testing.T) 
 	const size = 60
 	for _, y := range []int32{0, 100, 400, 700, 900, 980} {
 		bubble := rect{X: 100, Y: y, W: size, H: size}
-		_, top := anchoredPanelRect(bubble, panelW, panelH, work, 12)
-		// The bubble stays enclosed or adjacent; only the 12 px work-area
-		// margin may win at the very top and bottom.
+		_, top := anchoredPanelRect(bubble, panelW, panelH, work, 12, 8)
+		// The panel stays vertically aligned with the bubble; only the 12 px
+		// work-area margin may win at the very top and bottom.
 		if top > y+12 || top+panelH+12 < y+size {
-			t.Errorf("bubble y=%d panel top=%d does not cover it", y, top)
+			t.Errorf("bubble y=%d panel top=%d does not track it", y, top)
 		}
 	}
 	// It moves down monotonically with the bubble.
-	_, low := anchoredPanelRect(rect{X: 100, Y: 100, W: size, H: size}, panelW, panelH, work, 12)
-	_, high := anchoredPanelRect(rect{X: 100, Y: 900, W: size, H: size}, panelW, panelH, work, 12)
+	_, low := anchoredPanelRect(rect{X: 100, Y: 100, W: size, H: size}, panelW, panelH, work, 12, 8)
+	_, high := anchoredPanelRect(rect{X: 100, Y: 900, W: size, H: size}, panelW, panelH, work, 12, 8)
 	if high <= low {
 		t.Errorf("panel top should follow the bubble: %d then %d", low, high)
 	}
@@ -183,29 +197,119 @@ func TestAnchoredPanelVerticalInterpolationKeepsTheBubbleEnclosed(t *testing.T) 
 
 func TestAnchoredPanelOnANegativeOriginMonitor(t *testing.T) {
 	work := rect{X: -1920, Y: 0, W: 1920, H: 1040}
-	const panelW, panelH, margin = 460, 720, 12
+	const panelW, panelH, margin, gap = 460, 720, 12, 8
 	const size = 60
-	// Left half of the secondary monitor: the panel starts at the bubble.
-	x, y := anchoredPanelRect(rect{X: -1820, Y: 300, W: size, H: size}, panelW, panelH, work, margin)
-	if x != -1820 {
-		t.Errorf("secondary x = %d, want -1820", x)
+	// Left half of the secondary monitor: the panel opens to its right.
+	bubble := rect{X: -1820, Y: 300, W: size, H: size}
+	x, y := anchoredPanelRect(bubble, panelW, panelH, work, margin, gap)
+	if want := bubble.X + size + gap; x != want {
+		t.Errorf("secondary x = %d, want %d", x, want)
 	}
-	if x < work.X+margin || x+panelW > work.X+work.W {
+	if x < work.X+margin || x+panelW > work.X+work.W-margin {
 		t.Errorf("secondary panel %d escapes the work area", x)
 	}
 	if y < work.Y+margin || y+panelH > work.Y+work.H-margin {
 		t.Errorf("secondary panel y = %d escapes the work area", y)
 	}
-	// Right half: it clings to the monitor's right edge minus the margin.
-	x, _ = anchoredPanelRect(rect{X: -60, Y: 300, W: size, H: size}, panelW, panelH, work, margin)
-	if want := work.X + work.W - panelW - margin; x != want {
+	if rectsOverlap(rect{X: x, Y: y, W: panelW, H: panelH}, bubble) {
+		t.Error("secondary panel covers the left-half bubble")
+	}
+	// Right half: its right edge stops one gap before the bubble.
+	bubble = rect{X: -60, Y: 300, W: size, H: size}
+	x, y = anchoredPanelRect(bubble, panelW, panelH, work, margin, gap)
+	if want := bubble.X - gap - panelW; x != want {
 		t.Errorf("secondary right x = %d, want %d", x, want)
+	}
+	if rectsOverlap(rect{X: x, Y: y, W: panelW, H: panelH}, bubble) {
+		t.Error("secondary panel covers the right-half bubble")
+	}
+}
+
+func TestAnchoredPanelNeverOverlapsAcrossCornersAndEdges(t *testing.T) {
+	// Property check over both a primary monitor and a left-hand monitor with
+	// a negative origin: every rest position, every corner and edge.
+	const panelW, panelH, margin, gap = 460, 720, 12, 8
+	const size = 60
+	monitors := []rect{
+		{X: 0, Y: 0, W: 1920, H: 1080},
+		{X: -1920, Y: 0, W: 1920, H: 1080},
+	}
+	for _, work := range monitors {
+		xs := []int32{work.X, work.X + (work.W-size)/2, work.X + work.W - size}
+		ys := []int32{work.Y, work.Y + (work.H-size)/2, work.Y + work.H - size}
+		for _, x := range xs {
+			for _, y := range ys {
+				bubble := rect{X: x, Y: y, W: size, H: size}
+				px, py := anchoredPanelRect(bubble, panelW, panelH, work, margin, gap)
+				panel := rect{X: px, Y: py, W: panelW, H: panelH}
+				if rectsOverlap(panel, bubble) {
+					t.Errorf("work %+v bubble (%d,%d): panel %+v overlaps", work, x, y, panel)
+				}
+				if px < work.X+margin || py < work.Y+margin ||
+					px+panelW > work.X+work.W-margin || py+panelH > work.Y+work.H-margin {
+					t.Errorf("work %+v bubble (%d,%d): panel %+v escapes", work, x, y, panel)
+				}
+			}
+		}
+	}
+}
+
+func TestAnchoredPanelStacksWhenThereIsNoRoomBeside(t *testing.T) {
+	// A narrow monitor: 460 px cannot fit beside a right-half bubble, but the
+	// panel can stack under it without touching the circle.
+	work := rect{X: 0, Y: 0, W: 900, H: 1200}
+	const panelW, panelH, margin, gap = 460, 720, 12, 8
+	const size = 60
+	bubble := rect{X: 450, Y: 300, W: size, H: size}
+	x, y := anchoredPanelRect(bubble, panelW, panelH, work, margin, gap)
+	panel := rect{X: x, Y: y, W: panelW, H: panelH}
+	if rectsOverlap(panel, bubble) {
+		t.Fatalf("stacked panel %+v covers bubble %+v", panel, bubble)
+	}
+	if y != bubble.Y+size+gap {
+		t.Errorf("stacked y = %d, want %d", y, bubble.Y+size+gap)
+	}
+	if want := bubble.X + bubble.W - panelW; x != want {
+		t.Errorf("stacked x = %d, want the bubble's right edge minus the panel %d", x, want)
+	}
+
+	// A bubble near the bottom stacks upward instead.
+	bubble = rect{X: 450, Y: 1100, W: size, H: size}
+	x, y = anchoredPanelRect(bubble, panelW, panelH, work, margin, gap)
+	panel = rect{X: x, Y: y, W: panelW, H: panelH}
+	if rectsOverlap(panel, bubble) {
+		t.Fatalf("upper stacked panel %+v covers bubble %+v", panel, bubble)
+	}
+	if y+panelH != bubble.Y-gap {
+		t.Errorf("upper stacked bottom = %d, want %d", y+panelH, bubble.Y-gap)
+	}
+}
+
+func TestAnchoredPanelUndocksFirst(t *testing.T) {
+	work := rect{X: 0, Y: 0, W: 1920, H: 1040}
+	const panelW, panelH, margin, gap = 460, 720, 12, 8
+	const size = 60
+	// The circle rests half-hidden on the right edge; expanding calls
+	// undockNow first, and the panel must anchor to that fully visible rect.
+	docked := rect{X: dockedBubbleX(work.W-size, size, work, dockPeekFraction), Y: 300, W: size, H: size}
+	undocked := docked
+	undocked.X = undockedBubbleX(docked.X, size, work)
+	if undocked.X != work.W-size {
+		t.Fatalf("undock x = %d, want %d", undocked.X, work.W-size)
+	}
+	x, y := anchoredPanelRect(undocked, panelW, panelH, work, margin, gap)
+	panel := rect{X: x, Y: y, W: panelW, H: panelH}
+	if rectsOverlap(panel, undocked) {
+		t.Fatalf("panel %+v covers the undocked bubble %+v", panel, undocked)
+	}
+	if panel.X+panel.W != undocked.X-gap {
+		t.Errorf("panel right = %d, want one gap from the undocked bubble %d", panel.X+panel.W, undocked.X-gap)
 	}
 }
 
 func TestAnchoredPanelNeverExceedsASmallWorkArea(t *testing.T) {
 	work := rect{X: 0, Y: 0, W: 400, H: 500}
-	x, y := anchoredPanelRect(rect{X: 0, Y: 0, W: 60, H: 60}, 640, 880, work, 12)
+	x, y := anchoredPanelRect(rect{X: 0, Y: 0, W: 60, H: 60}, 640, 880, work, 12, 8)
 	if x != 0 || y != 0 {
 		t.Errorf("oversized panel = (%d,%d), want (0,0)", x, y)
 	}
