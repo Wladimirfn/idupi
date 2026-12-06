@@ -990,52 +990,70 @@ i[data-icon] {
 .dropzone svg { width: 24px; height: 24px; }
 
 /* --- terminal drawer and follow view ------------------------------------ */
+.presence-copy { gap: 6px; }
 .drawer-toggle {
-  position: fixed;
-  z-index: 55;
-  left: 0;
-  top: 50%;
-  width: 30px;
-  height: 52px;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  transform: translateY(-50%);
-  color: var(--light);
-  border: 1px solid var(--rim);
-  border-left: 0;
-  border-radius: 0 12px 12px 0;
-  background: rgba(var(--card-rgb), 0.94);
-  box-shadow: 8px 0 24px rgba(2, 5, 12, 0.24);
+  flex: 0 0 auto;
+  padding: 3px 8px 3px 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(var(--card-rgb), 0.46);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  font-size: 9.5px;
+  line-height: 1.4;
+  white-space: nowrap;
 }
-.drawer-toggle svg { width: 16px; height: 16px; }
-.drawer-toggle .terminal-dot { position: absolute; top: 6px; right: 5px; }
-.terminal-drawer {
-  position: relative;
+.drawer-toggle:hover { color: var(--text); border-color: rgba(var(--primary-rgb), 0.5); background: rgba(var(--primary-rgb), 0.12); }
+.drawer-toggle svg { width: 11px; height: 11px; }
+.drawer-toggle .terminal-dot { width: 6px; height: 6px; flex-basis: 6px; }
+.drawer-toggle-count { font-size: 9px; font-weight: 650; line-height: 1; font-variant-numeric: tabular-nums; }
+.terminal-drawer-backdrop {
+  position: absolute;
   z-index: 50;
-  flex: 0 0 260px;
-  width: 260px;
-  min-width: 260px;
-  height: 100%;
-  padding: 14px 10px 10px;
-  overflow: hidden;
-  border-radius: 22px;
-  background: linear-gradient(155deg, rgba(var(--card-rgb), 0.9), rgba(var(--bg-rgb), 0.88));
+  top: 38px;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: rgba(2, 5, 12, 0.54);
+  animation: drawer-backdrop-enter 180ms var(--ease) both;
+  -webkit-app-region: no-drag;
 }
-html[data-shell="browser"][data-drawer="open"] .terminal-drawer {
-  position: fixed;
-  left: 8px;
-  top: 8px;
-  bottom: 8px;
+html[data-drawer="open"] .tabbar { z-index: 60; }
+.terminal-drawer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: min(340px, 88%);
+  min-width: 0;
   height: auto;
-  box-shadow: 18px 0 54px rgba(2, 5, 12, 0.55);
+  padding: 16px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 0 18px 18px 0;
+  background: linear-gradient(155deg, rgba(var(--card-rgb), 0.96), rgba(var(--bg-rgb), 0.94));
+  box-shadow: 18px 0 54px rgba(2, 5, 12, 0.48);
+  animation: drawer-sheet-enter 200ms var(--ease) both;
+  -webkit-app-region: no-drag;
 }
-html.in-shell .terminal-drawer { border: 0; border-right: 1px solid var(--rim); border-radius: 0; box-shadow: none; }
-.terminal-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 12px; }
+@keyframes drawer-backdrop-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes drawer-sheet-enter {
+  from { transform: translate3d(-100%, 0, 0); }
+  to { transform: translate3d(0, 0, 0); }
+}
+.terminal-drawer-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 12px; }
 .terminal-drawer-head h2 { margin: 2px 0 0; font: 650 17px/1.2 var(--font-display); }
 .terminal-drawer-head .icon-button { width: 28px; height: 28px; color: var(--muted); }
-.terminal-list { height: calc(100% - 54px); display: flex; flex-direction: column; gap: 7px; overflow-y: auto; scrollbar-width: thin; }
-.terminal-empty { margin: 18px 6px; color: var(--muted); font-size: 11px; }
+.terminal-drawer-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.terminal-list { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 7px; overflow-y: auto; scrollbar-width: thin; }
+.terminal-empty { flex: 0 0 auto; margin: 0 0 10px; padding: 14px 12px; color: var(--muted); border: 1px dashed var(--line); border-radius: 14px; background: rgba(var(--card-rgb), 0.3); font-size: 11px; text-align: center; }
 .terminal-item {
   width: 100%;
   padding: 10px;
@@ -1163,6 +1181,11 @@ html.in-shell .app {
   .tab { font-size: 11.5px; }
   .content { width: min(720px, 100%); margin: 0 auto; }
   .tab-panel { padding-left: 22px; padding-right: 22px; }
+}
+@media (max-width: 519px) {
+  .drawer-toggle-label,
+  .drawer-toggle-count { display: none; }
+  .drawer-toggle { padding-right: 7px; }
 }
 @media (max-width: 430px) {
   .tabs { flex-wrap: wrap; }

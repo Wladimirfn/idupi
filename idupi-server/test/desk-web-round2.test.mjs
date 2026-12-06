@@ -51,14 +51,33 @@ test("maximize is between minimize and close and is native-only", () => {
     assert.ok(actions && /align-items: center/.test(actions[1]));
 });
 
-test("the 260px drawer handles shell messages and has a browser toggle", () => {
+test("terminal access lives in the hero and the drawer is an in-panel overlay", () => {
+    const presence = html.match(/<div class="presence-copy">([\s\S]*?)<\/div>/);
+    assert.ok(presence && presence[1].includes('id="connection"') && presence[1].includes('id="drawer-toggle"'));
+    assert.doesNotMatch(html, /id="drawer-toggle"[^>]*hidden/);
+    assert.doesNotMatch(app, /drawerToggle\.hidden\s*=\s*WEBVIEW/);
+    assert.match(html, /id="drawer-toggle-count"/);
+    assert.ok(html.indexOf('id="app-view"') < html.indexOf('id="terminal-drawer-backdrop"'));
+    assert.ok(html.indexOf('id="terminal-drawer-backdrop"') < html.indexOf('</main>'));
+    const backdrop = css.match(/\.terminal-drawer-backdrop\s*\{([^}]*)\}/);
     const drawer = css.match(/\.terminal-drawer\s*\{([^}]*)\}/);
-    assert.ok(drawer && /flex: 0 0 260px/.test(drawer[1]) && /width: 260px/.test(drawer[1]));
-    assert.match(css, /html\[data-shell="browser"\]\[data-drawer="open"\] \.terminal-drawer/);
-    assert.match(html, /id="drawer-toggle"/);
+    assert.ok(backdrop && /position: absolute/.test(backdrop[1]) && /top: 38px/.test(backdrop[1]));
+    assert.ok(drawer && /position: absolute/.test(drawer[1]) && /width: min\(340px, 88%\)/.test(drawer[1]));
+    assert.doesNotMatch(css, /\.drawer-toggle\s*\{[^}]*position: fixed/s);
+    assert.doesNotMatch(css, /flex: 0 0 260px|width: 260px/);
+});
+
+test("terminal drawer closes locally, restores focus and honours legacy shell input", () => {
     assert.match(html, /id="drawer-close"/);
     assert.match(app, /data\.type !== "drawer"/);
-    assert.match(app, /postMessage\(\{ type: "drawer", open: false \}\)/);
+    assert.match(app, /setDrawerOpen\(data\.open === true\)/);
+    assert.match(app, /event\.target === drawerBackdrop/);
+    assert.match(app, /getElementById\("terminal-drawer-backdrop"\)/);
+    assert.match(app, /event\.key !== "Escape"/);
+    assert.match(app, /drawerClose\.focus\(\)/);
+    assert.match(app, /drawerToggle\.focus\(\)/);
+    assert.match(app, /if \(drawerOpen\) setDrawerOpen\(false\)/);
+    assert.doesNotMatch(app, /postMessage\(\{ type: "drawer"/);
 });
 
 test("terminal state labels, relative times and bounded line aggregation are deterministic", () => {
