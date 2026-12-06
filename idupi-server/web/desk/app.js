@@ -101,6 +101,7 @@ import { createWaterAnimation } from "./water.mjs";
   var agentTerminal = document.getElementById("agent-terminal");
   var agentTerminalNote = document.getElementById("agent-terminal-note");
   var agentCatalogFields = document.getElementById("agent-catalog-fields");
+  var agentSettingsCard = document.getElementById("agent-settings");
   var agentCatalogSkeleton = document.getElementById("agent-catalog-skeleton");
   var agentCatalogWarning = document.getElementById("agent-catalog-warning");
   var agentCatalogWarningText = document.getElementById("agent-catalog-warning-text");
@@ -331,6 +332,8 @@ import { createWaterAnimation } from "./water.mjs";
   terminalOutput.addEventListener("touchstart", function () { cancelSmoothJump(terminalScroll); }, { passive: true });
   jumpLatestButton.addEventListener("click", jumpToLatest);
   window.addEventListener("resize", updateJumpLatest);
+  window.addEventListener("resize", positionModelMenu);
+  document.getElementById("panel-settings").addEventListener("scroll", positionModelMenu, { passive: true });
 
   // --- accessible tabs and water state ------------------------------------
 
@@ -610,6 +613,26 @@ import { createWaterAnimation } from "./water.mjs";
     return ({ low: "Bajo", medium: "Medio", high: "Alto", max: "Máximo" })[id] || id;
   }
 
+  function positionModelMenu() {
+    if (!modelMenuOpen || agentModelMenu.hidden || agentModelMenu.offsetParent === null) return;
+    var panel = document.getElementById("panel-settings");
+    var panelRect = panel.getBoundingClientRect();
+    var triggerRect = agentModel.getBoundingClientRect();
+    var topEdge = Math.max(8, panelRect.top + 8);
+    var bottomEdge = Math.min(window.innerHeight - 8, panelRect.bottom - 8);
+
+    agentModelMenu.style.maxHeight = "none";
+    agentModelMenu.dataset.placement = "down";
+    var desiredHeight = agentModelMenu.scrollHeight;
+    var below = Math.max(0, Math.floor(bottomEdge - triggerRect.bottom - 5));
+    var above = Math.max(0, Math.floor(triggerRect.top - topEdge - 5));
+    var flip = desiredHeight > below && above > below;
+    var available = Math.min(desiredHeight, flip ? above : below);
+
+    agentModelMenu.dataset.placement = flip ? "up" : "down";
+    agentModelMenu.style.maxHeight = Math.max(0, available) + "px";
+  }
+
   function focusModelOption(modelId) {
     var options = Array.from(agentModelList.querySelectorAll(".model-picker-option"));
     var target = options.find(function (option) { return option.dataset.modelId === modelId; }) || options[0];
@@ -654,6 +677,7 @@ import { createWaterAnimation } from "./water.mjs";
     if (activeModelId) agentModelList.setAttribute("aria-activedescendant", "agent-model-option-" + filtered.findIndex(function (model) { return model.id === activeModelId; }));
     else agentModelList.removeAttribute("aria-activedescendant");
     if (restoreFocus && activeModelId) focusModelOption(activeModelId);
+    if (modelMenuOpen) positionModelMenu();
   }
 
   function renderAgentSettings() {
@@ -695,6 +719,7 @@ import { createWaterAnimation } from "./water.mjs";
     agentModelFilter.disabled = models.length === 0;
     agentModelMenu.hidden = !modelMenuOpen;
     agentModel.setAttribute("aria-expanded", String(modelMenuOpen));
+    agentSettingsCard.classList.toggle("model-menu-open", modelMenuOpen);
     renderModelOptions(models, binding.model);
 
     var efforts = selectedModel && Array.isArray(selectedModel.efforts) ? selectedModel.efforts : [];
@@ -726,7 +751,9 @@ import { createWaterAnimation } from "./water.mjs";
       renderAgentSettings();
     } else {
       agentModelMenu.hidden = true;
+      agentModelMenu.style.maxHeight = "";
       agentModel.setAttribute("aria-expanded", "false");
+      agentSettingsCard.classList.remove("model-menu-open");
     }
     if (!modelMenuOpen && focusTarget === "toggle") agentModel.focus();
     if (modelMenuOpen && focusTarget === "filter") agentModelFilter.focus();
