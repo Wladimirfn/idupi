@@ -197,15 +197,26 @@ test("PUT merges, returns the new revision and 400s a bad field by name", async 
     assert.equal(acceptedBody.theme.preset, "INDIGO");
     assert.equal(acceptedBody.agent.effort, "high");
 
-    const rejected = await api(base, "/api/v1/app-settings", {
+    // Round 2: agent.agent is derived from terminalAgentId, so a legacy PUT
+    // that disagrees is accepted and ignored instead of rejected.
+    const legacy = await api(base, "/api/v1/app-settings", {
         method: "PUT",
         body: { agent: { agent: "opencode" } },
+    });
+    assert.equal(legacy.status, 200);
+    const legacyBody = await legacy.json();
+    assert.equal(legacyBody.agent.agent, "claude");
+    assert.equal(legacyBody.agent.terminalAgentId, "claude");
+
+    const rejected = await api(base, "/api/v1/app-settings", {
+        method: "PUT",
+        body: { agent: { effort: "extreme" } },
     });
     assert.equal(rejected.status, 400);
     const error = await rejected.json();
     assert.equal(error.code, "INVALID_SETTINGS");
-    assert.equal(error.field, "agent.agent");
-    assert.ok(!JSON.stringify(error).includes("opencode"));
+    assert.equal(error.field, "agent.effort");
+    assert.ok(!JSON.stringify(error).includes("extreme"));
 
     const stale = await api(base, "/api/v1/app-settings", {
         method: "PUT",

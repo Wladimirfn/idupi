@@ -14,6 +14,7 @@ Everything except the loopback-only browser terminal page requires the bearer to
 | [`phone.md`](phone.md) | Phone agent contract for PC agents: status snapshot, command queue, `idupi-phone` CLI, screen dump format, calendar and health |
 | [`desk.md`](desk.md) | IDUPI Desk (G4a): `/desk` panel, desk agent profile, approval flow and `idupi-desk` CLI |
 | [`app-settings.md`](app-settings.md) | Shared phone + desk settings: storage, GET/PUT, validation, SSE change stream and default project agent |
+| [`round2-server-api.md`](round2-server-api.md) | Round 2 additions: terminal state/title and text SSE, desk `terminals` event, notice deletion, derived turn agent and `POST /projects/create` |
 | [`xiaomi-cloud.md`](xiaomi-cloud.md) | PC-assisted Xiaomi account link (T9): the signed RC4/QR port (MIT notice), the `/api/v1/xiaomi/link` contract, memory-only tokens |
 | [`sensors.md`](sensors.md) | Elevated sensor helper: install, uninstall, pinned hashes, version bumps |
 | [`../../README.md`](../../README.md) | Product overview, quick start, app screens, build |
@@ -46,9 +47,10 @@ Source: [`lib/pty-routes.mjs`](../lib/pty-routes.mjs), manager in
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| GET | `/api/v1/pty` | Bearer | List live terminals |
+| GET | `/api/v1/pty` | Bearer | List live terminals (each with `state`, `lastActivityAt` and `title`) |
 | POST | `/api/v1/pty` | Bearer | Create a terminal; body `{cols, rows, cwd?}`, answers `201 {id, pid, ...}` |
 | GET | `/api/v1/pty/{id}/stream` | Bearer | Chunked `application/octet-stream`: 256 KiB replay ring, then live output |
+| GET | `/api/v1/pty/{id}/text` | Bearer | SSE text view: `tail` (last ≤ 200 lines), `lines` (batched ≤ 250 ms), `exit`; ANSI stripped, CR/LF normalized |
 | POST | `/api/v1/pty/{id}/input` | Bearer | Send input; body `{data}` (UTF-8 string) |
 | POST | `/api/v1/pty/{id}/resize` | Bearer | Resize the PTY; body `{cols, rows}` |
 | DELETE | `/api/v1/pty/{id}` | Bearer | Kill the terminal and its whole process tree; `404` when unknown |
@@ -72,6 +74,14 @@ the `agent` running in it (`{id, name, pid}`, or `null` when only the shell is
 there). Source: [`lib/pty-context.mjs`](../lib/pty-context.mjs); it is sampled
 at most every 3 s, only while terminals exist, and any failure degrades to
 `null` fields instead of failing the list.
+
+Round 2 adds `state` (`working`/`idle`/`finished`/`crashed`), `lastActivityAt`
+(ISO time of the last output byte) and `title` (the context project, else the
+shell basename). The desk stream snapshot carries the same list and republishes
+a coalesced `terminals` event at most once per second. The `/text` SSE is the
+phone-friendly view: last ≤ 200 lines on connect, live lines batched every
+≤ 250 ms and a final `exit`, all ANSI-stripped. Details in
+[`round2-server-api.md`](round2-server-api.md).
 
 ### File deliveries
 
@@ -194,6 +204,7 @@ ANSI-stripped lines, ≤ 300 chars). One notification per quiet period.
 | GET | `/api/v1/projects` | Bearer | Registered projects |
 | POST | `/api/v1/projects/switch` | Bearer | Activate a project |
 | POST | `/api/v1/projects/add` | Bearer | Register a project |
+| POST | `/api/v1/projects/create` | Bearer | Create a folder under the projects root (`IDUPI_PROJECTS_ROOT` or `%USERPROFILE%\Projects`) and register it; body `{name}`, `201 {project}`, `409` when it exists |
 | POST | `/api/v1/projects/remove` (also `/delete`) | Bearer | Remove a project |
 | DELETE | `/api/v1/projects/{id}` | Bearer | Remove a project by id |
 | GET | `/api/v1/projects/{id}/files` | Bearer | List project files |
@@ -215,6 +226,8 @@ Source: [`lib/inbox-routes.mjs`](../lib/inbox-routes.mjs), store in
 |--------|------|------|---------|
 | POST | `/api/v1/inbox/messages` | Bearer | Accept a captured notification (`app`, `appLabel`, `packageName`, `sender`, `conversation`, `text`, `postedAt`, `notificationKey`, optional `digestOnly`, optional `isGroup`, optional `fromOwner`); `app` is any followed app (preset id or a package name matching `^[A-Za-z0-9_.]{1,120}$`); `appLabel` is the optional PackageManager display name (trimmed, clipped to 60 chars); `digestOnly: true` stores the item as `ready` / `low` / category `Silenciado` without running the per-message agent; `isGroup: true` does the same with category `Grupo` and keeps the item open for the group digest timer; `fromOwner: true` stores the line as an owner style sample (source `notification`) and creates no item, answering `200 {styleSample: true}`; `202` with the stored item, `200` when the same `notificationKey` + `text` already exists |
 | GET | `/api/v1/inbox?limit=50` | Bearer | Newest-first items; `limit` is 1..200. Each item carries `isGroup`, `stackCount` (open items of the same `app` + `conversation`) and, when the conversation has a ready digest, `digestSummary`, `digestSuggestedReply` and `digestImportance` |
+| DELETE | `/api/v1/inbox/{id}` | Bearer | Remove one notice: `200 {removed:1}`, or `404` when unknown |
+| DELETE | `/api/v1/inbox` | Bearer | Remove every notice: `200 {removed:n}` |
 | POST | `/api/v1/inbox/{id}/state` | Bearer | Set `state` to `open`, `handled`, `replied`, `auto_replied` or `dismissed`. `handled`/`replied` also close every other open item of that `app` + `conversation` (superseded stack entries included) and drop its cached digest; the answer is `{item, closed}` |
 | POST | `/api/v1/inbox/style-samples` | Bearer | `{app, conversation, text, sentAt?, source?}` stores one owner style sample. `text` <= 1000 chars; `source` is `notification`, `compose` or `reply` (default `notification`); identical text for the same chat within 10 minutes answers the existing sample (`duplicate: true`) |
 | GET | `/api/v1/inbox/style-samples?app=&conversation=` | Bearer | Debug view `{app, conversation, counts: {conversation, global}, samples: <last 5>}` |
@@ -449,6 +462,7 @@ is unreachable.
 | `IDUPI_SHOW_TOKEN` | unset | `1` prints the full token on every start instead of the masked value |
 | `IDUPI_REMOTE_INPUT` | enabled | `0` disables remote mouse/keyboard (`/screen/input` answers `403`) |
 | `IDUPI_PORT` | `8788` | Port used by the CLIs |
+| `IDUPI_PROJECTS_ROOT` | `%USERPROFILE%\Projects` | Root folder used by `POST /api/v1/projects/create` |
 | `IDUPI_CORS_ORIGIN` | unset | Single explicit origin allowed for a trusted local web client; never `*` |
 | `IDUPI_NO_LISTEN` | unset | `1` loads the server without listening (tests and tooling) |
 

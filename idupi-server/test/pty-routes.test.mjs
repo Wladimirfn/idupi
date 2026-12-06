@@ -10,6 +10,7 @@ import { PassThrough } from "node:stream";
 
 import { PtyManager } from "../lib/pty-manager.mjs";
 import { createPtyRoutes } from "../lib/pty-routes.mjs";
+import { shellBasename } from "../lib/pty-view.mjs";
 
 const silentLog = { log() {}, info() {}, warn() {}, error() {} };
 
@@ -50,7 +51,7 @@ function decodeFrames(frames) {
     }));
 }
 
-async function startHarness(t) {
+async function startHarness(t, options = {}) {
     const hosts = [];
     const manager = new PtyManager({
         spawnHost: (args) => {
@@ -63,7 +64,7 @@ async function startHarness(t) {
         killTree: (child) => child.exit(0),
         settleMs: 5,
     });
-    const handle = createPtyRoutes(manager);
+    const handle = createPtyRoutes(manager, options);
     const server = http.createServer(async (req, res) => {
         try {
             const pathname = new URL(req.url, "http://localhost").pathname;
@@ -330,6 +331,169 @@ test("stream on a recently exited terminal replays the tail then ends", async (t
 test("stream for an unknown id answers 404", async (t) => {
     const { base } = await startHarness(t);
     const res = await fetch(`${base}/api/v1/pty/pty-nope/stream`);
+    assert.equal(res.status, 404);
+    assert.deepEqual(await res.json(), { status: "error", message: "not found" });
+});
+
+// --- round 2: state, lastActivityAt, title --------------------------------
+
+test("GET /api/v1/pty adds state, lastActivityAt and title", async (t) => {
+    const context = {
+        get: async (items) => new Map(items.map((item) => [
+            item.id,
+            { cwd: "C:\proj", project: "Mi Proyecto", branch: "main", agent: null },
+        ])),
+    };
+    const { base, hosts } = await startHarness(t, { context });
+    const info = await createViaApi(base);
+
+    hosts[0].emitStdout("hola\r\n");
+
+    let res = await fetch(base + "/api/v1/pty");
+    let body = await res.json();
+    let item = body.terminals.find((entry) => entry.id === info.id);
+    assert.equal(item.state, "working");
+    assert.match(item.lastActivityAt, /^\d{4}-\d{2}-\d{2}T/);
+    assert.equal(item.title, "Mi Proyecto");
+    assert.equal(item.context.project, "Mi Proyecto");
+
+    // No project in the context: the title is the shell executable.
+    const plain = await startHarness(t);
+    const plainInfo = await createViaApi(plain.base);
+    res = await fetch(plain.base + "/api/v1/pty");
+    body = await res.json();
+    item = body.terminals.find((entry) => entry.id === plainInfo.id);
+    assert.equal(item.title, shellBasename(item.shell));
+
+    // Exited cleanly -> finished; nonzero -> crashed.
+    plain.hosts[0].emitStderr('{"exit":0}\n');
+    plain.hosts[0].exit(0);
+    await waitFor(() => plain.manager.get(plainInfo.id)?.alive === false);
+    res = await fetch(plain.base + "/api/v1/pty");
+    item = (await res.json()).terminals.find((entry) => entry.id === plainInfo.id);
+    assert.equal(item.state, "finished");
+
+    const crashed = await startHarness(t);
+    const crashedInfo = await createViaApi(crashed.base);
+    crashed.hosts[0].exit(3);
+    await waitFor(() => crashed.manager.get(crashedInfo.id)?.alive === false);
+    res = await fetch(crashed.base + "/api/v1/pty");
+    item = (await res.json()).terminals.find((entry) => entry.id === crashedInfo.id);
+    assert.equal(item.state, "crashed");
+    assert.equal(item.exitCode, 3);
+});
+
+// --- round 2: GET /api/v1/pty/{id}/text SSE -------------------------------
+
+function openSse(url) {
+    const controller = new AbortController();
+    const events = [];
+    const listeners = new Set();
+    let closed = false;
+    let failure = null;
+
+    const done = (async () => {
+        const res = await fetch(url, { signal: controller.signal });
+        if (res.status !== 200) {
+            closed = true;
+            failure = `status ${res.status}`;
+            return;
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        try {
+            for (;;) {
+                const step = await reader.read();
+                if (step.done) break;
+                buffer += decoder.decode(step.value, { stream: true }).replace(/\r\n/g, "\n");
+                let index;
+                while ((index = buffer.indexOf("\n\n")) >= 0) {
+                    const block = buffer.slice(0, index);
+                    buffer = buffer.slice(index + 2);
+                    let event = "message";
+                    const data = [];
+                    for (const line of block.split("\n")) {
+                        if (!line || line.startsWith(":")) continue;
+                        const colon = line.indexOf(":");
+                        const field = colon >= 0 ? line.slice(0, colon) : line;
+                        let value = colon >= 0 ? line.slice(colon + 1) : "";
+                        if (value.startsWith(" ")) value = value.slice(1);
+                        if (field === "event") event = value;
+                        else if (field === "data") data.push(value);
+                    }
+                    if (data.length === 0) continue;
+                    events.push({ event, data: JSON.parse(data.join("\n")) });
+                    for (const listener of [...listeners]) listener();
+                }
+            }
+        } catch (err) {
+            if (!controller.signal.aborted) failure = err?.message || String(err);
+        } finally {
+            closed = true;
+            for (const listener of [...listeners]) listener();
+        }
+    })();
+
+    function waitFor(event, timeoutMs = 3000) {
+        return new Promise((resolve, reject) => {
+            const check = () => {
+                const found = events.find((entry) => entry.event === event);
+                if (found) {
+                    cleanup();
+                    resolve(found.data);
+                } else if (closed) {
+                    cleanup();
+                    reject(new Error(`stream closed before ${event}${failure ? `: ${failure}` : ""}`));
+                }
+            };
+            const timer = setTimeout(() => {
+                cleanup();
+                reject(new Error(`timed out waiting for ${event}`));
+            }, timeoutMs);
+            const cleanup = () => {
+                clearTimeout(timer);
+                listeners.delete(check);
+            };
+            listeners.add(check);
+            check();
+        });
+    }
+
+    return {
+        events,
+        waitFor,
+        close: () => controller.abort(),
+        done,
+    };
+}
+
+test("text stream replays the last lines and batches live lines", async (t) => {
+    const { base, hosts } = await startHarness(t);
+    const info = await createViaApi(base);
+
+    hosts[0].emitStdout("\x1b[32mone\x1b[0m\r\ntwo\r\npartial");
+    const sse = openSse(`${base}/api/v1/pty/${info.id}/text`);
+    t.after(() => sse.close());
+
+    const tail = await sse.waitFor("tail");
+    assert.deepEqual(tail.lines, ["one", "two"]);
+
+    // Complete the partial line and add another one: they arrive batched.
+    hosts[0].emitStdout(" rest\r\nthree\r\n");
+    const lines = await sse.waitFor("lines");
+    assert.deepEqual(lines.lines, ["partial rest", "three"]);
+
+    hosts[0].emitStderr('{"exit":7}\n');
+    hosts[0].exit(7);
+    const exit = await sse.waitFor("exit");
+    assert.deepEqual(exit, { exitCode: 7 });
+    await sse.done;
+});
+
+test("text stream answers 404 for an unknown id", async (t) => {
+    const { base } = await startHarness(t);
+    const res = await fetch(`${base}/api/v1/pty/pty-nope/text`);
     assert.equal(res.status, 404);
     assert.deepEqual(await res.json(), { status: "error", message: "not found" });
 });

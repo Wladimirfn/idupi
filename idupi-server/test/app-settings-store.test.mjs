@@ -90,7 +90,6 @@ test("every invalid field is reported by name and never by value", async (t) => 
         [{ theme: { custom: { accentArgb: "not-a-color" } } }, "theme.custom.accentArgb"],
         [{ theme: { custom: { cardArgb: 1.5 } } }, "theme.custom.cardArgb"],
         [{ theme: { wat: true } }, "theme.wat"],
-        [{ agent: { agent: "opencode" } }, "agent.agent"],
         [{ agent: { provider: "openai" } }, "agent.provider"],
         [{ agent: { model: "no-such-model" } }, "agent.model"],
         [{ agent: { effort: "extreme" } }, "agent.effort"],
@@ -118,20 +117,57 @@ test("every invalid field is reported by name and never by value", async (t) => 
     assert.equal(store.getRevision(), 0);
 });
 
-test("an available non-turn agent may be the terminal agent but not the turn agent", async (t) => {
+test("the turn agent is derived from the terminal agent", async (t) => {
     const { store } = await makeStore(t);
 
     const updated = store.update({ agent: { terminalAgentId: "opencode" } });
     assert.equal(updated.agent.terminalAgentId, "opencode");
+    // opencode is not a turn agent, so the derived turn agent stays claude.
+    assert.equal(updated.agent.agent, "claude");
 
-    assert.throws(
-        () => store.update({ agent: { agent: "opencode" } }),
-        (error) => error.field === "agent.agent",
-    );
+    // A PUT that carries agent.agent is accepted but ignored when it
+    // disagrees with the derivation.
+    const compat = store.update({ agent: { agent: "opencode" } });
+    assert.equal(compat.agent.agent, "claude");
+    assert.equal(compat.agent.terminalAgentId, "opencode");
+
     assert.throws(
         () => store.update({ agent: { terminalAgentId: "codex" } }),
         (error) => error.field === "agent.terminalAgentId",
     );
+});
+
+test("a terminal agent that is also a turn agent drives agent.agent", async (t) => {
+    // A catalog where opencode can run turns too: the selector wins.
+    const options = {
+        ...OPTIONS,
+        agents: [
+            { id: "claude", label: "Claude Code", turnSupported: true },
+            { id: "opencode", label: "OpenCode", turnSupported: true },
+        ],
+        providers: { claude: ["anthropic"], opencode: ["openai"] },
+        models: {
+            claude: ["claude-sonnet-5-5"],
+            opencode: ["gpt-5"],
+        },
+    };
+    const dir = await mkdtemp(join(tmpdir(), "idupi-app-settings-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const store = createAppSettingsStore({
+        dataDir: dir,
+        options,
+        defaults: { agent: { model: "claude-sonnet-5-5" } },
+        log: silentLog,
+    });
+
+    const updated = store.update({ agent: { terminalAgentId: "opencode" } });
+    assert.equal(updated.agent.agent, "opencode");
+    assert.equal(updated.agent.provider, "openai");
+    assert.equal(updated.agent.model, "gpt-5");
+
+    // A legacy PUT that disagrees with the derivation is ignored.
+    const legacy = store.update({ agent: { agent: "claude" } });
+    assert.equal(legacy.agent.agent, "opencode");
 });
 
 test("a partial theme update keeps the untouched fields", async (t) => {

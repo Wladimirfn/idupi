@@ -42,10 +42,14 @@ The body accepts `theme`, `agent` and `baseRevision`. Every field is checked
 against `options`:
 
 - `theme.mode`, `theme.preset`, and 32-bit ARGB values in `theme.custom`.
-- `agent.agent` must be `turnSupported`; `agent.provider`, `agent.model` and
-  `agent.effort` must exist for that harness.
-- `agent.terminalAgentId` must be an available terminal agent. A non-turn agent
-  may still be the terminal agent; it may not run bubble/desk turns.
+- `agent.terminalAgentId` must be an available terminal agent. The visible
+  selector is **"Agente de terminal"**; `agent.agent` is derived from it: it
+  equals `terminalAgentId` when that agent is also a turn agent, otherwise
+  `"claude"`. A PUT that carries `agent.agent` is still accepted for
+  compatibility, but ignored when it disagrees with this derivation.
+- `agent.provider`, `agent.model` and `agent.effort` must exist for the derived
+  turn agent. A non-turn agent may still be the terminal agent; it may not run
+  bubble/desk turns.
 - `baseRevision`, when present, must match the stored revision; otherwise the
   answer is `409 STALE_REVISION`.
 
@@ -63,7 +67,9 @@ name. The rejected value is never echoed or logged.
 
 - Phone bubble turns and desk turns call the settings getter at turn start, so
   a PUT applies to the next turn without a server restart.
-- Renderer: theme edits apply to CSS variables; agent controls edit `agent`.
+- Renderer: theme edits apply to CSS variables; the "Agente de terminal"
+  selector edits `agent.terminalAgentId`, and the server derives `agent.agent`
+  from it. "Modelo del chat" edits `agent.model` (provider/effort stay).
 - Project terminal and project handoff use `agent.terminalAgentId` when the
   request does not name an agent.
 - Desk shell (Go) reads the theme on startup and again on `settings`.
