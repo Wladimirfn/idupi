@@ -43,8 +43,13 @@ import { createWaterAnimation } from "./water.mjs";
   var tokenError = document.getElementById("token-error");
   var appView = document.getElementById("app-view");
   var drawerEl = document.getElementById("terminal-drawer");
+  var drawerBackdrop = document.getElementById("terminal-drawer-backdrop");
+  var drawerClose = document.getElementById("drawer-close");
+  var drawerBody = document.querySelector(".terminal-drawer-body");
+  var tabBar = document.querySelector(".tabbar");
   var drawerToggle = document.getElementById("drawer-toggle");
   var drawerToggleLight = document.getElementById("drawer-toggle-light");
+  var drawerToggleCount = document.getElementById("drawer-toggle-count");
   var terminalsEl = document.getElementById("terminals");
   var terminalsEmpty = document.getElementById("terminals-empty");
   var maximizeButton = document.getElementById("maximize");
@@ -338,6 +343,7 @@ import { createWaterAnimation } from "./water.mjs";
   terminalOutput.addEventListener("wheel", function () { cancelSmoothJump(terminalScroll); }, { passive: true });
   terminalOutput.addEventListener("touchstart", function () { cancelSmoothJump(terminalScroll); }, { passive: true });
   jumpLatestButton.addEventListener("click", jumpToLatest);
+  window.addEventListener("resize", positionDrawerBody);
   window.addEventListener("resize", updateJumpLatest);
   window.addEventListener("resize", positionModelMenu);
   document.getElementById("panel-settings").addEventListener("scroll", positionModelMenu, { passive: true });
@@ -349,6 +355,7 @@ import { createWaterAnimation } from "./water.mjs";
   }
 
   function selectTab(value, focus) {
+    if (drawerOpen) setDrawerOpen(false);
     activeTab = normalizePanelTab(value);
     tabButtons.forEach(function (button) {
       var active = button.dataset.tab === activeTab;
@@ -495,7 +502,7 @@ import { createWaterAnimation } from "./water.mjs";
     stopTerminalFollow();
     terminals = [];
     renderTerminals();
-    setDrawerOpen(false, false);
+    setDrawerOpen(false);
     stopStream();
     approvals.clear();
     notifications.clear();
@@ -1753,14 +1760,36 @@ import { createWaterAnimation } from "./water.mjs";
 
   // --- terminal drawer + follow-in-chat -----------------------------------
 
-  function setDrawerOpen(open, notifyShell) {
+  function updateDrawerToggle() {
+    var count = terminals.length;
+    drawerToggleCount.hidden = count === 0;
+    drawerToggleCount.textContent = count > 0 ? String(count) : "";
+    var label = (drawerOpen ? "Ocultar terminales" : "Mostrar terminales")
+      + (count > 0 ? ", " + count + (count === 1 ? " abierta" : " abiertas") : "");
+    drawerToggle.setAttribute("aria-label", label);
+    drawerToggle.title = label;
+  }
+
+  function positionDrawerBody() {
+    if (!drawerOpen) return;
+    // Keep the persistent tab bar clear of the list without moving the sheet.
+    drawerBody.style.paddingTop = "0px";
+    var bodyTop = drawerBody.getBoundingClientRect().top;
+    var clearance = Math.max(0, Math.ceil(tabBar.getBoundingClientRect().bottom + 8 - bodyTop));
+    drawerBody.style.paddingTop = clearance + "px";
+  }
+
+  function setDrawerOpen(open) {
+    var wasOpen = drawerOpen;
     drawerOpen = open === true;
     document.documentElement.dataset.drawer = drawerOpen ? "open" : "closed";
+    drawerBackdrop.hidden = !drawerOpen;
     drawerEl.hidden = !drawerOpen;
-    drawerToggle.hidden = WEBVIEW || drawerOpen;
-    if (notifyShell && WEBVIEW && !drawerOpen) {
-      window.chrome.webview.postMessage({ type: "drawer", open: false });
-    }
+    drawerToggle.setAttribute("aria-expanded", String(drawerOpen));
+    updateDrawerToggle();
+    positionDrawerBody();
+    if (drawerOpen && !wasOpen) drawerClose.focus();
+    if (!drawerOpen && wasOpen) drawerToggle.focus();
   }
 
   function followedTerminal() {
@@ -1798,6 +1827,7 @@ import { createWaterAnimation } from "./water.mjs";
     clear(terminalsEl);
     terminalsEmpty.hidden = terminals.length > 0;
     drawerToggleLight.dataset.state = aggregateTerminalState();
+    updateDrawerToggle();
     terminals.forEach(function (terminal) {
       if (!terminal || !terminal.id) return;
       var state = terminalState(terminal);
@@ -2013,14 +2043,23 @@ import { createWaterAnimation } from "./water.mjs";
   }
 
   document.getElementById("terminal-return").addEventListener("click", stopTerminalFollow);
-  drawerToggle.addEventListener("click", function () { setDrawerOpen(true, false); });
-  document.getElementById("drawer-close").addEventListener("click", function () { setDrawerOpen(false, true); });
+  drawerToggle.addEventListener("click", function () { setDrawerOpen(!drawerOpen); });
+  drawerClose.addEventListener("click", function () { setDrawerOpen(false); });
+  drawerBackdrop.addEventListener("click", function (event) {
+    if (event.target === drawerBackdrop) setDrawerOpen(false);
+  });
+  document.addEventListener("keydown", function (event) {
+    if (!drawerOpen || event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setDrawerOpen(false);
+  });
   window.addEventListener("message", function (event) {
     var data = event.data;
     if (!data || data.type !== "drawer") return;
-    setDrawerOpen(data.open === true, false);
+    setDrawerOpen(data.open === true);
   });
-  setDrawerOpen(false, false);
+  setDrawerOpen(false);
 
   // --- rendering: attachments --------------------------------------------
 

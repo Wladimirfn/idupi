@@ -12,18 +12,6 @@
   <div class="ambient ambient-one" aria-hidden="true"></div>
   <div class="ambient ambient-two" aria-hidden="true"></div>
 
-  <button id="drawer-toggle" class="drawer-toggle" type="button" aria-label="Mostrar terminales" title="Mostrar terminales" hidden>
-    <i data-icon="terminal"></i><span id="drawer-toggle-light" class="terminal-dot" data-state="idle" aria-hidden="true"></span>
-  </button>
-  <aside id="terminal-drawer" class="terminal-drawer glass" aria-label="Terminales" hidden>
-    <div class="terminal-drawer-head">
-      <div><span class="eyebrow">EN TU PC</span><h2>Terminales</h2></div>
-      <button id="drawer-close" class="icon-button" type="button" aria-label="Ocultar terminales" title="Ocultar terminales"><i data-icon="close"></i></button>
-    </div>
-    <p id="terminals-empty" class="terminal-empty">No hay terminales abiertas.</p>
-    <div id="terminals" class="terminal-list"></div>
-  </aside>
-
   <section id="token-view" class="token-view" hidden>
     <form id="token-form" class="token-card glass" autocomplete="off">
       <span class="water-orb token-orb" aria-hidden="true">
@@ -58,6 +46,9 @@
         <div class="presence-copy">
           <p id="presence-title" class="sr-only" aria-live="polite">La conexión está en pausa.</p>
           <span id="connection" class="connection" data-state="unavailable"><span class="status-dot" aria-hidden="true"></span>Sin conexión</span>
+          <button id="drawer-toggle" class="drawer-toggle" type="button" aria-label="Mostrar terminales" title="Mostrar terminales" aria-controls="terminal-drawer" aria-expanded="false">
+            <i data-icon="terminal" aria-hidden="true"></i><span class="drawer-toggle-label">Terminales</span><span id="drawer-toggle-light" class="terminal-dot" data-state="idle" aria-hidden="true"></span><span id="drawer-toggle-count" class="drawer-toggle-count" aria-hidden="true" hidden></span>
+          </button>
         </div>
         <div class="water-orb" aria-hidden="true">
           <span class="orb-shine"></span><span class="orb-water"></span><span class="orb-meniscus"></span><span class="orb-bubble"></span>
@@ -66,6 +57,19 @@
       </div>
       <div class="water" aria-hidden="true"><canvas id="water-canvas" class="water-canvas"></canvas></div>
     </header>
+
+    <div id="terminal-drawer-backdrop" class="terminal-drawer-backdrop" hidden>
+      <aside id="terminal-drawer" class="terminal-drawer glass" role="dialog" aria-labelledby="terminal-drawer-title" tabindex="-1" hidden>
+        <div class="terminal-drawer-head">
+          <div><span class="eyebrow">EN TU PC</span><h2 id="terminal-drawer-title">Terminales</h2></div>
+          <button id="drawer-close" class="icon-button" type="button" aria-label="Ocultar terminales" title="Ocultar terminales"><i data-icon="close"></i></button>
+        </div>
+        <div class="terminal-drawer-body">
+          <p id="terminals-empty" class="terminal-empty">Aún no hay terminales abiertas.</p>
+          <div id="terminals" class="terminal-list"></div>
+        </div>
+      </aside>
+    </div>
 
     <nav class="tabbar" aria-label="Secciones del panel">
       <div class="tabs" role="tablist" aria-label="Panel IDUPI">
