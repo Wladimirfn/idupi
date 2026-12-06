@@ -35,10 +35,10 @@ settings sync (app/, Kotlin) where shared settings require it.
 
 ## Tasks
 
-- [ ] P1 Bubble parity: 60 px, IDUPI logo, edge snap + half-tuck after 2.5 s idle,
-      panel anchored to the bubble (port `anchoredPanel`). (work-1, running)
-- [ ] P2 Shared settings map: phone theme + agent selection storage, server
-      endpoints, sync events (read-only mapping, work-3, running).
+- [x] P1 Bubble parity: 60 px, IDUPI logo, edge snap + half-tuck after 2.5 s idle,
+      panel anchored to the bubble (port `anchoredPanel`). Merged ea9e739; real screen: 60 px with mark, half-docked at the right edge.
+- [x] P2 Shared settings map: phone theme + agent selection storage, server
+      endpoints, sync events. Done: theme is phone-local, turn model/effort hardcoded server-side; contract written.
 - [ ] P3 Shared settings: one server-side source of truth for model / provider /
       terminal / effort and theme; GET/PUT + SSE; phone and desk read/write it.
 - [ ] P4 Panel visual pass: compact header without the "Tu asistente personal"
@@ -75,6 +75,7 @@ Mode: off (no project/session TDD configuration). Ordinary functional checks.
 ## Progress
 
 - 2026-12-05: document created; P1 and P2 dispatched.
+- 2026-12-06: P1 merged (ea9e739) and verified on screen; P2 mapped; P3a server settings (work-3), P4 panel v2 (design-2 on opencode) and P5 cell division (work-1) dispatched.
 
 ## Next step
 
