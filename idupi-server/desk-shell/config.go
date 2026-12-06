@@ -25,6 +25,9 @@ type Config struct {
 	Hotkey string
 	// StopHotkey is the panic stop for computer control, e.g. "ctrl+alt+esc".
 	StopHotkey string
+	// Backdrop is the DWM system backdrop material on Windows 11 22H2+:
+	// Mica (default) or acrylic.
+	Backdrop panelBackdrop
 	// Token is the bearer token resolved at startup. It may be empty when no
 	// token file exists yet; the shell shows a hint and still starts.
 	Token string
@@ -61,6 +64,7 @@ func parseConfig(in configInput) (Config, error) {
 		Port:       defaultPort,
 		Hotkey:     defaultHotkey,
 		StopHotkey: defaultStopHotkey,
+		Backdrop:   panelBackdropMica,
 	}
 
 	if raw := strings.TrimSpace(in.getenv("IDUPI_PORT")); raw != "" {
@@ -83,6 +87,7 @@ func parseConfig(in configInput) (Config, error) {
 	if stopHotkey != "" {
 		cfg.StopHotkey = stopHotkey
 	}
+	backdrop := strings.TrimSpace(in.getenv("IDUPI_DESK_BACKDROP"))
 
 	fs := flag.NewFlagSet("idupi-desk", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -92,6 +97,7 @@ func parseConfig(in configInput) (Config, error) {
 	tokenFile := fs.String("token-file", tokenFileFlag, "ruta del archivo con el token")
 	hotkeyFlag := fs.String("hotkey", cfg.Hotkey, "atajo global (por defecto ctrl+alt+space)")
 	stopHotkeyFlag := fs.String("stop-hotkey", cfg.StopHotkey, "atajo global para detener el control de la PC (por defecto ctrl+alt+esc)")
+	backdropFlag := fs.String("backdrop", backdrop, "fondo del panel: mica (por defecto) o acrylic")
 	if err := fs.Parse(in.args); err != nil {
 		return Config{}, err
 	}
@@ -104,6 +110,11 @@ func parseConfig(in configInput) (Config, error) {
 	cfg.Port = *port
 	cfg.Hotkey = strings.TrimSpace(*hotkeyFlag)
 	cfg.StopHotkey = strings.TrimSpace(*stopHotkeyFlag)
+	pref, err := parseBackdropPreference(*backdropFlag)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Backdrop = pref
 
 	// Base URL: an explicit override wins, otherwise derive from the port.
 	base := strings.TrimSpace(*urlFlag)
@@ -148,6 +159,20 @@ func parseConfig(in configInput) (Config, error) {
 
 	cfg.DataDir = filepath.Join(userConfigDirOrDefault(in), appDirName)
 	return cfg, nil
+}
+
+// parseBackdropPreference accepts the -backdrop / IDUPI_DESK_BACKDROP values.
+// Empty means the default (Mica); acrylic is the opt-in alternative that keeps
+// the older blur material.
+func parseBackdropPreference(raw string) (panelBackdrop, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "mica":
+		return panelBackdropMica, nil
+	case "acrylic", "transient":
+		return panelBackdropAcrylic, nil
+	default:
+		return panelBackdropMica, fmt.Errorf("IDUPI_DESK_BACKDROP inválido: %q", raw)
+	}
 }
 
 // userConfigDirOrDefault keeps parseConfig pure: it uses the injected

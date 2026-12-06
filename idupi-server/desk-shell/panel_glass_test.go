@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -188,18 +189,107 @@ func TestPanelInitScriptMarksGlassShell(t *testing.T) {
 	}
 }
 
-func TestFramelessPanelStyle(t *testing.T) {
-	style := framelessPanelStyle()
-	if style&wsPopup == 0 {
-		t.Error("panel style is not a popup")
+func TestPanelWindowStyle(t *testing.T) {
+	base := panelWindowStyle(0)
+	if base != wsPopup|wsThickFrame {
+		t.Errorf("panel style = %#x, want only WS_POPUP|WS_THICKFRAME", base)
 	}
-	if style&wsThickFrame == 0 {
-		t.Error("panel style lost the resize frame")
+
+	overlapped := panelWindowStyle(wsOverlappedWndow | wsVisible)
+	want := uintptr(wsPopup | wsThickFrame | wsVisible)
+	if overlapped != want {
+		t.Errorf("panel style = %#x, want %#x (popup+thickframe+visible)", overlapped, want)
 	}
-	if style&wsCaption != 0 {
-		t.Error("panel style still has a caption")
+	for _, bit := range []struct {
+		name  string
+		value uintptr
+	}{
+		{"caption", wsCaption},
+		{"system menu", wsSysMenu},
+		{"dialog frame", wsDlgFrame},
+		{"border", wsBorder},
+		{"minimize box", wsMinimizeBox},
+		{"maximize box", wsMaximizeBox},
+	} {
+		if overlapped&bit.value != 0 {
+			t.Errorf("panel style still carries the %s bit (%#x)", bit.name, bit.value)
+		}
 	}
-	if style != wsPopup|wsThickFrame {
-		t.Errorf("panel style = %#x, want only WS_POPUP|WS_THICKFRAME", style)
+}
+
+func TestPanelNonClientThemeOptions(t *testing.T) {
+	opts := panelNonClientThemeOptions()
+	want := uint32(wtncaNoDrawCaption | wtncaNoDrawIcon | wtncaNoSysMenu)
+	if opts.Flags != want {
+		t.Errorf("theme flags = %#x, want %#x", opts.Flags, want)
+	}
+	if opts.Mask != opts.Flags {
+		t.Errorf("theme mask = %#x, want the same bits as flags (%#x)", opts.Mask, opts.Flags)
+	}
+}
+
+func TestPanelDwmAttributes(t *testing.T) {
+	got := panelDwmAttributes(22621, true, true, true, panelBackdropMica)
+	want := []panelDwmAttribute{
+		{Attribute: dwmwaUseImmersiveDarkMode, Value: 1},
+		{Attribute: dwmwaWindowCornerPreference, Value: dwmcpRound},
+		{Attribute: dwmwaSystemBackdropType, Value: dwmsbtMainWindow},
+		{Attribute: dwmwaCaptionColor, Value: dwmwaColorNone},
+		{Attribute: dwmwaBorderColor, Value: panelBorderColor},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("panelDwmAttributes(22621) = %+v, want %+v", got, want)
+	}
+	// The backdrop must never precede dark mode: DWM composes the material
+	// from the window's dark variant.
+	if got[0].Attribute != dwmwaUseImmersiveDarkMode {
+		t.Error("dark mode must be the first attribute")
+	}
+}
+
+func TestPanelDwmAttributesAcrylicSwitch(t *testing.T) {
+	got := panelDwmAttributes(22621, true, true, true, panelBackdropAcrylic)
+	var backdrop int32
+	for _, attr := range got {
+		if attr.Attribute == dwmwaSystemBackdropType {
+			backdrop = attr.Value
+		}
+	}
+	if backdrop != dwmsbtTransientWindow {
+		t.Errorf("acrylic backdrop = %d, want DWMSBT_TRANSIENTWINDOW (%d)", backdrop, dwmsbtTransientWindow)
+	}
+}
+
+func TestPanelDwmAttributesBuildGates(t *testing.T) {
+	// Windows 10 20H1 knows dark mode only; no corners, backdrop or colors.
+	old := panelDwmAttributes(19044, true, false, false, panelBackdropMica)
+	want := []panelDwmAttribute{{Attribute: dwmwaUseImmersiveDarkMode, Value: 1}}
+	if !reflect.DeepEqual(old, want) {
+		t.Errorf("19044 attributes = %+v, want %+v", old, want)
+	}
+
+	// Windows 11 21H2 has corners and colors but no system backdrop.
+	win11 := panelDwmAttributes(22000, true, true, false, panelBackdropMica)
+	if len(win11) != 4 {
+		t.Fatalf("22000 attributes = %+v, want dark+corners+caption+border", win11)
+	}
+	for _, attr := range win11 {
+		if attr.Attribute == dwmwaSystemBackdropType {
+			t.Error("22000 must not request a system backdrop")
+		}
+	}
+
+	// A build without immersive dark mode gets an empty plan.
+	if got := panelDwmAttributes(17762, false, false, false, panelBackdropMica); len(got) != 0 {
+		t.Errorf("17762 attributes = %+v, want none", got)
+	}
+}
+
+func TestPanelBackdropType(t *testing.T) {
+	if got := panelBackdropType(panelBackdropMica); got != dwmsbtMainWindow {
+		t.Errorf("mica = %d, want %d", got, dwmsbtMainWindow)
+	}
+	if got := panelBackdropType(panelBackdropAcrylic); got != dwmsbtTransientWindow {
+		t.Errorf("acrylic = %d, want %d", got, dwmsbtTransientWindow)
 	}
 }

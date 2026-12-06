@@ -164,6 +164,78 @@ func TestConfigURLOverride(t *testing.T) {
 	}
 }
 
+func TestConfigBackdropDefaultAndSwitch(t *testing.T) {
+	cfg, err := parseConfig(baseInput(t))
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if cfg.Backdrop != panelBackdropMica {
+		t.Errorf("Backdrop = %v, want mica", cfg.Backdrop)
+	}
+
+	in := baseInput(t)
+	in.getenv = testEnv(map[string]string{
+		"APPDATA":             t.TempDir(),
+		"IDUPI_DESK_BACKDROP": "acrylic",
+	})
+	envCfg, err := parseConfig(in)
+	if err != nil {
+		t.Fatalf("parseConfig env: %v", err)
+	}
+	if envCfg.Backdrop != panelBackdropAcrylic {
+		t.Errorf("env Backdrop = %v, want acrylic", envCfg.Backdrop)
+	}
+
+	flagCfg, err := parseConfig(baseInput(t, "-backdrop", "mica"))
+	if err != nil {
+		t.Fatalf("parseConfig flag: %v", err)
+	}
+	if flagCfg.Backdrop != panelBackdropMica {
+		t.Errorf("flag Backdrop = %v, want mica", flagCfg.Backdrop)
+	}
+
+	if _, err := parseConfig(baseInput(t, "-backdrop", "glass")); err == nil {
+		t.Fatal("expected an error for an unknown backdrop material")
+	}
+}
+
+func TestConfigBackdropFlagWinsOverEnv(t *testing.T) {
+	in := baseInput(t, "-backdrop", "acrylic")
+	in.getenv = testEnv(map[string]string{
+		"APPDATA":             t.TempDir(),
+		"IDUPI_DESK_BACKDROP": "mica",
+	})
+	cfg, err := parseConfig(in)
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if cfg.Backdrop != panelBackdropAcrylic {
+		t.Errorf("Backdrop = %v, want the acrylic flag", cfg.Backdrop)
+	}
+}
+
+func TestParseBackdropPreference(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want panelBackdrop
+	}{
+		{"", panelBackdropMica},
+		{"  MICA ", panelBackdropMica},
+		{"Acrylic", panelBackdropAcrylic},
+		{"transient", panelBackdropAcrylic},
+	}
+	for _, tt := range tests {
+		got, err := parseBackdropPreference(tt.raw)
+		if err != nil {
+			t.Errorf("parseBackdropPreference(%q) error: %v", tt.raw, err)
+			continue
+		}
+		if got != tt.want {
+			t.Errorf("parseBackdropPreference(%q) = %v, want %v", tt.raw, got, tt.want)
+		}
+	}
+}
+
 func TestResolveTokenRereadsFile(t *testing.T) {
 	cfg := Config{Token: "stale", TokenFile: "token.txt"}
 	got := cfg.resolveToken(func(string) ([]byte, error) { return []byte("fresh\n"), nil })

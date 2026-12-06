@@ -28,7 +28,38 @@ const (
 	dwmRoundedBuild      = 22000 // Windows 11 21H2: DWMWA_WINDOW_CORNER_PREFERENCE
 	dwmDarkModeBuild     = 17763 // Windows 10 1809: immersive dark mode
 	dwmDarkModeAttrBuild = 19041 // Windows 10 20H1 moved the dark-mode attribute from 19 to 20
+	dwmColorBuild        = 22000 // Windows 11: DWMWA_BORDER_COLOR / DWMWA_CAPTION_COLOR
 )
+
+// panelBorderColor is a subtle dark indigo for DWMWA_BORDER_COLOR, expressed
+// as a COLORREF (0x00BBGGRR): RGB(45, 50, 90) = #2D325A.
+const panelBorderColor int32 = 0x005A322D
+
+// panelBackdrop selects the DWM system backdrop material used on Windows 11
+// 22H2+. Mica (DWMSBT_MAINWINDOW) follows the window's immersive dark mode
+// reliably, so it is the default; acrylic (DWMSBT_TRANSIENTWINDOW) stays
+// available behind the -backdrop switch.
+type panelBackdrop int
+
+const (
+	panelBackdropMica panelBackdrop = iota
+	panelBackdropAcrylic
+)
+
+func (b panelBackdrop) String() string {
+	if b == panelBackdropAcrylic {
+		return "acrylic"
+	}
+	return "mica"
+}
+
+// panelBackdropType maps the preference to its DWMSBT_* value.
+func panelBackdropType(pref panelBackdrop) int32 {
+	if pref == panelBackdropAcrylic {
+		return dwmsbtTransientWindow
+	}
+	return dwmsbtMainWindow
+}
 
 // panelChromePlan is the target look for one OS build. Transparent backgrounds
 // only make sense where DWM can extend the frame, so Windows 10 keeps an opaque
@@ -74,12 +105,40 @@ func darkModeAttribute(build uint32) uintptr {
 	return dwmwaUseImmersiveDarkModeOld
 }
 
-// framelessPanelStyle is a popup with a sizing frame: no caption, no menu, no
-// visible border, still resizable. DWM hangs the rounded corners and the
-// backdrop on that frame. The frame's non-client area is removed separately in
-// WM_NCCALCSIZE; only its resize semantics survive, restored by WM_NCHITTEST.
-func framelessPanelStyle() uintptr {
-	return wsPopup | wsThickFrame
+// panelWindowStyle replaces whatever style the host window was created with
+// (go-webview2 creates it as WS_OVERLAPPEDWINDOW) by the frameless panel style:
+// WS_POPUP | WS_THICKFRAME plus only the visibility bit the window already
+// carried. Caption, system-menu and dialog-frame bits never survive, so DWM has
+// no caption of its own to paint. DWM still hangs the rounded corners and the
+// backdrop on the sizing frame; its non-client area is removed in
+// WM_NCCALCSIZE and only its resize semantics survive, restored by
+// WM_NCHITTEST.
+func panelWindowStyle(current uintptr) uintptr {
+	return wsPopup | wsThickFrame | (current & wsVisible)
+}
+
+// uxtheme's non-client attribute vocabulary. WTA_NONCLIENT tells uxtheme not to
+// draw a caption, an icon or a system menu for the window even though DWM
+// extends the frame over the whole client area.
+const (
+	wtaNonClient = 1
+
+	wtncaNoDrawCaption = 0x00000001
+	wtncaNoDrawIcon    = 0x00000002
+	wtncaNoSysMenu     = 0x00000004
+)
+
+// wtaOptions mirrors WTA_OPTIONS from uxtheme.h.
+type wtaOptions struct {
+	Flags uint32
+	Mask  uint32
+}
+
+// panelNonClientThemeOptions is the SetWindowThemeAttribute plan: suppress the
+// native caption, icon and system menu, with the same bits in Flags and Mask.
+func panelNonClientThemeOptions() wtaOptions {
+	flags := uint32(wtncaNoDrawCaption | wtncaNoDrawIcon | wtncaNoSysMenu)
+	return wtaOptions{Flags: flags, Mask: flags}
 }
 
 // panelEdgeLogical is the width of the invisible resize band, in 96-DPI
@@ -169,12 +228,45 @@ func parsePanelMessage(raw string) panelMessage {
 	}
 }
 
-// panelChromeOutcome records which best-effort DWM calls succeeded.
+// panelChromeOutcome records which best-effort DWM/uxtheme calls succeeded.
 type panelChromeOutcome struct {
 	Dark     bool
+	Theme    bool
 	Corners  bool
 	Backdrop bool
 	Frame    bool
+}
+
+// panelDwmAttribute is one DwmSetWindowAttribute request in plan order.
+type panelDwmAttribute struct {
+	Attribute uintptr
+	Value     int32
+}
+
+// panelDwmAttributes is the ordered attribute plan for the panel. Immersive
+// dark mode comes first: the system backdrop and any caption/border color are
+// composed from the window's dark variant, so it must already be in place.
+// Rounded corners come next, then the backdrop material, then the caption and
+// border colors. Only attributes the running build understands are named; every
+// call stays best-effort, so an unsupported one simply has no effect.
+func panelDwmAttributes(build uint32, dark, rounded, backdrop bool, pref panelBackdrop) []panelDwmAttribute {
+	var attrs []panelDwmAttribute
+	if dark {
+		attrs = append(attrs, panelDwmAttribute{Attribute: darkModeAttribute(build), Value: 1})
+	}
+	if rounded && build >= dwmRoundedBuild {
+		attrs = append(attrs, panelDwmAttribute{Attribute: dwmwaWindowCornerPreference, Value: dwmcpRound})
+	}
+	if backdrop && build >= dwmBackdropBuild {
+		attrs = append(attrs, panelDwmAttribute{Attribute: dwmwaSystemBackdropType, Value: panelBackdropType(pref)})
+	}
+	if build >= dwmColorBuild {
+		attrs = append(attrs,
+			panelDwmAttribute{Attribute: dwmwaCaptionColor, Value: dwmwaColorNone},
+			panelDwmAttribute{Attribute: dwmwaBorderColor, Value: panelBorderColor},
+		)
+	}
+	return attrs
 }
 
 type dwmMargins struct {
@@ -201,10 +293,10 @@ func windowsBuildNumber() uint32 {
 	return info.BuildNumber
 }
 
-// applyPanelChrome turns the plan into DWM calls. Every call is best-effort:
-// an unsupported attribute simply leaves its outcome false and the window
-// keeps working as a plain frameless panel.
-func applyPanelChrome(hwnd uintptr, build uint32, plan panelChromePlan) panelChromeOutcome {
+// applyPanelChrome turns the plan into DWM/uxtheme calls. Every call is
+// best-effort: an unsupported attribute simply leaves its outcome false and the
+// window keeps working as a plain frameless panel.
+func applyPanelChrome(hwnd uintptr, build uint32, pref panelBackdrop, plan panelChromePlan) panelChromeOutcome {
 	var out panelChromeOutcome
 	if hwnd == 0 {
 		return out
@@ -212,29 +304,56 @@ func applyPanelChrome(hwnd uintptr, build uint32, plan panelChromePlan) panelChr
 	// The DWM backdrop only shows where the window itself paints nothing
 	// opaque. Clearing the class brush keeps every DWM-managed pixel as glass.
 	clearClassBackground(hwnd)
-	// Dark mode must be in place BEFORE the backdrop is requested. If DWM is
-	// still in its light variant when the acrylic is composed it renders the
-	// greyish frame the owner saw; there is no separate "dark acrylic" enum,
-	// the immersive dark-mode attribute is the dark variant.
-	if plan.DarkMode {
-		attr := darkModeAttribute(build)
-		out.Dark = dwmSetWindowInt(hwnd, attr, 1)
-		if !out.Dark && attr != dwmwaUseImmersiveDarkModeOld {
-			out.Dark = dwmSetWindowInt(hwnd, dwmwaUseImmersiveDarkModeOld, 1)
-		}
-	}
+	// uxtheme gets the first word: it stops DWM from painting the native
+	// caption, icon and system menu over the extended frame.
+	out.Theme = suppressPanelNonClient(hwnd)
 	if plan.ExtendFrame {
 		out.Frame = dwmExtendFrame(hwnd)
 	}
-	if plan.Rounded {
-		out.Corners = dwmSetWindowInt(hwnd, dwmwaWindowCornerPreference, dwmcpRound)
-	}
-	if plan.Backdrop {
-		// DWMSBT_TRANSIENTWINDOW is the acrylic backdrop; composed after dark
-		// mode it is the dark acrylic.
-		out.Backdrop = dwmSetWindowInt(hwnd, dwmwaSystemBackdropType, dwmsbtTransientWindow)
+	for _, attr := range panelDwmAttributes(build, plan.DarkMode, plan.Rounded, plan.Backdrop, pref) {
+		switch attr.Attribute {
+		case dwmwaUseImmersiveDarkMode, dwmwaUseImmersiveDarkModeOld:
+			// Fall back to the pre-20H1 attribute number when the running
+			// build rejects the current one.
+			out.Dark = applyPanelDarkMode(hwnd, build)
+		case dwmwaWindowCornerPreference:
+			out.Corners = dwmSetWindowInt(hwnd, attr.Attribute, attr.Value) || out.Corners
+		case dwmwaSystemBackdropType:
+			out.Backdrop = dwmSetWindowInt(hwnd, attr.Attribute, attr.Value) || out.Backdrop
+		default:
+			dwmSetWindowInt(hwnd, attr.Attribute, attr.Value)
+		}
 	}
 	return out
+}
+
+// applyPanelDarkMode asks for the immersive dark variant of the window, which
+// tints the system backdrop and any residual caption/border. It must run before
+// the backdrop is requested, both on the first show and whenever it is
+// re-applied. Best effort: some builds only know the old attribute number.
+func applyPanelDarkMode(hwnd uintptr, build uint32) bool {
+	attr := darkModeAttribute(build)
+	if dwmSetWindowInt(hwnd, attr, 1) {
+		return true
+	}
+	if attr != dwmwaUseImmersiveDarkModeOld {
+		return dwmSetWindowInt(hwnd, dwmwaUseImmersiveDarkModeOld, 1)
+	}
+	return false
+}
+
+// suppressPanelNonClient calls SetWindowThemeAttribute(WTA_NONCLIENT) so
+// uxtheme draws no caption, icon or system menu for the panel. Success is any
+// non-negative HRESULT (S_OK is zero).
+func suppressPanelNonClient(hwnd uintptr) bool {
+	opts := panelNonClientThemeOptions()
+	r, _, _ := procSetWindowThemeAttribute.Call(
+		hwnd,
+		wtaNonClient,
+		uintptr(unsafe.Pointer(&opts)),
+		unsafe.Sizeof(opts),
+	)
+	return int32(r) >= 0
 }
 
 func dwmSetWindowInt(hwnd, attr uintptr, value int32) bool {

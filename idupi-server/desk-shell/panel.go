@@ -34,8 +34,9 @@ type panel struct {
 	running   bool
 	failure   string
 
-	build  uint32
-	chrome panelChromePlan
+	build    uint32
+	chrome   panelChromePlan
+	backdrop panelBackdrop
 
 	ready     chan struct{}
 	readyOnce sync.Once
@@ -89,6 +90,7 @@ func (p *panel) run() {
 	// (or opaque on Windows 10) host background is in effect from the start.
 	p.build = windowsBuildNumber()
 	p.chrome = planPanelChrome(p.build)
+	p.backdrop = p.app.cfg.Backdrop
 	backgroundKind := "oscuro"
 	if p.chrome.Background == webviewBackgroundTransparent {
 		backgroundKind = "transparente"
@@ -118,7 +120,9 @@ func (p *panel) run() {
 		DataPath:  p.app.webviewDataDir(),
 		AutoFocus: true,
 		WindowOptions: webview2.WindowOptions{
-			Title:  "IDUPI Desk",
+			// No native title: the panel draws its own header. It is cleared
+			// again after Init in case the binding touched it.
+			Title:  "",
 			Width:  1, // created hidden; real geometry is applied below
 			Height: 1,
 		},
@@ -135,6 +139,14 @@ func (p *panel) run() {
 	p.running = true
 	p.mu.Unlock()
 	activePanel = p
+
+	// The binding creates the window visible, so it already flashed its
+	// creation frame. Ask for immersive dark mode right away, before the panel
+	// is restyled, hidden and shown again: DWM composes the caption and the
+	// system backdrop from this variant.
+	if p.chrome.DarkMode {
+		p.app.logf("panel: modo oscuro temprano=%t", applyPanelDarkMode(hwnd, p.build))
+	}
 
 	p.installChrome(hwnd)
 	_ = w.Bind("idupiRetry", func() {
@@ -154,6 +166,9 @@ func (p *panel) run() {
 		}
 	})
 	w.Init(panelInitScript(p.app.token()))
+	// The panel has no native title (the page draws its own header), so drop
+	// the creation title as well; the tray tooltip keeps the product name.
+	clearWindowTitle(hwnd)
 	showWindow(hwnd, swHide)
 	p.app.logf("panel: listo")
 
@@ -186,12 +201,14 @@ func (p *panel) installChrome(hwnd uintptr) {
 
 	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, winLongIndex(gwlExStyle))
 	procSetWindowLongPtrW.Call(hwnd, winLongIndex(gwlExStyle), exStyle|wsExToolWindow)
-	// Drop the caption and menu by replacing the whole style: WS_POPUP +
-	// WS_THICKFRAME is frameless and keeps the resizing semantics. Its visible
-	// non-client band is removed in WM_NCCALCSIZE, so DWM's rounded corners and
-	// acrylic backdrop are the only chrome left.
-	procSetWindowLongPtrW.Call(hwnd, winLongIndex(gwlStyle), framelessPanelStyle())
-	procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(utf16Ptr("IDUPI Desk"))))
+	// Drop the caption, system menu and dialog frame by replacing the whole
+	// style: WS_POPUP + WS_THICKFRAME (plus any visibility bit already set) is
+	// frameless and keeps the resizing semantics. Its visible non-client band
+	// is removed in WM_NCCALCSIZE, so DWM's rounded corners and backdrop are
+	// the only chrome left.
+	currentStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, winLongIndex(gwlStyle))
+	procSetWindowLongPtrW.Call(hwnd, winLongIndex(gwlStyle), panelWindowStyle(currentStyle))
+	clearWindowTitle(hwnd)
 
 	iconSize := int(metric(smCxSmIcon))
 	if iconSize <= 0 {
@@ -213,9 +230,9 @@ func (p *panel) installChrome(hwnd uintptr) {
 	// Best-effort glass: an attribute the running build does not know about
 	// simply fails, leaving the plain dark frameless panel. Only outcome kinds
 	// are logged, never API text.
-	out := applyPanelChrome(hwnd, p.build, p.chrome)
-	p.app.logf("panel: cristal oscuro=%t esquinas=%t fondo=%t marco=%t",
-		out.Dark, out.Corners, out.Backdrop, out.Frame)
+	out := applyPanelChrome(hwnd, p.build, p.backdrop, p.chrome)
+	p.app.logf("panel: cristal oscuro=%t tema=%t esquinas=%t fondo=%t material=%s marco=%t",
+		out.Dark, out.Theme, out.Corners, out.Backdrop, p.backdrop, out.Frame)
 	// Force a frame/NC recalc so WM_NCCALCSIZE applies the empty non-client
 	// area and the extended frame/backdrop repaint even though the window was
 	// created visible a moment ago.
