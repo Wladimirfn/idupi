@@ -556,8 +556,25 @@ import { createWaterAnimation } from "./water.mjs";
     select.disabled = entries.length === 0;
   }
 
-  function selectedAgentId() {
+  function terminalAgentIdValue() {
     return appSettings.agent.terminalAgentId || appSettings.agent.agent || "claude";
+  }
+
+  function hasCatalogEntry(agentId) {
+    var stored = appSettings.options.agentCatalogs;
+    return Boolean(fetchedCatalogs[agentId] || (stored && stored[agentId]));
+  }
+
+  // The agent whose catalog "Modelo del chat" edits: the terminal agent when
+  // the server has a catalog for it, otherwise the turn agent (Claude), which
+  // is the one that actually answers the chat (e.g. Command Code, Gemini).
+  function selectedAgentId() {
+    var terminal = terminalAgentIdValue();
+    if (hasCatalogEntry(terminal)) return terminal;
+    var stored = appSettings.options.agentCatalogs;
+    var catalogKnown = Object.keys(fetchedCatalogs).length > 0
+      || Boolean(stored && Object.keys(stored).length > 0);
+    return catalogKnown ? (appSettings.agent.agent || "claude") : terminal;
   }
 
   function bindingFor(agentId) {
@@ -694,10 +711,11 @@ import { createWaterAnimation } from "./water.mjs";
       return { value: entry.id, label: entry.label || entry.id, disabled: entry.available === false };
     }), agent.terminalAgentId);
 
-    var definition = agentDefinition(agentId);
-    var terminalOnly = definition && definition.turnSupportedBySurface && definition.turnSupportedBySurface.desk === false;
+    var terminalId = terminalAgentIdValue();
+    var definition = agentDefinition(terminalId);
+    var terminalOnly = Boolean(definition && definition.turnSupportedBySurface && definition.turnSupportedBySurface.desk === false);
     agentTerminalNote.hidden = !terminalOnly;
-    agentTerminalNote.textContent = terminalOnly ? "El chat usa Claude; " + label + " trabaja en su terminal." : "";
+    agentTerminalNote.textContent = terminalOnly ? "El chat usa Claude; " + agentLabel(terminalId) + " trabaja en su terminal." : "";
     agentCatalogSkeleton.hidden = !loading;
     agentCatalogFields.hidden = loading;
     agentCatalogWarning.hidden = !warning;
