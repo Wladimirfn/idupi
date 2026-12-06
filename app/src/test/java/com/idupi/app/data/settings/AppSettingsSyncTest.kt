@@ -9,8 +9,13 @@ import com.idupi.app.domain.model.AppSettingsOptions
 import com.idupi.app.domain.model.AppTerminalAgentOption
 import com.idupi.app.domain.model.AppTheme
 import com.idupi.app.domain.model.AppThemePartial
+import com.idupi.app.domain.model.TerminalAgentPreferences
+import com.idupi.app.domain.model.ThemeColors
 import com.idupi.app.domain.model.ThemeMode
 import com.idupi.app.domain.model.ThemePreset
+import com.idupi.app.domain.model.ThemeSettings
+import com.idupi.app.domain.model.toAppThemeColors
+import com.idupi.app.domain.model.toThemeColors
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
@@ -66,6 +71,18 @@ class AppSettingsSyncTest {
 
     private fun sync(repository: SettingsRepository): AppSettingsSync =
         AppSettingsSync(FakeClientSource(fake), repository)
+
+    /** R11: the owner's palette, deliberately different from the factory default. */
+    private fun customLocal(): ThemeSettings = ThemeSettings(
+        mode = ThemeMode.CUSTOM,
+        preset = ThemePreset.INDIGO,
+        custom = ThemeColors(
+            accentArgb = 0xFF22C55E.toInt(),
+            backgroundArgb = 0xFF101820.toInt(),
+            cardArgb = 0xFF1C2A36.toInt(),
+            textArgb = 0xFFE2E8F0.toInt(),
+        ),
+    )
 
     /** Subscribes eagerly so a synthetic frame reaches the collector at once. */
     private fun TestScope.startSync(sync: AppSettingsSync): AppSettingsSync {
@@ -188,5 +205,131 @@ class AppSettingsSyncTest {
         assertEquals("high", fake.appSettingsPuts.last().agent?.effort)
         assertNull(fake.appSettingsPuts.last().theme)
         assertEquals(ThemeMode.DARK, repository.themeSettings.first().mode)
+    }
+
+    // --- R11 theme loss -----------------------------------------------------
+
+    @Test
+    fun `first sync at revision 0 seeds the server with the local custom theme`() = runTest {
+        val local = customLocal()
+        val repository = InMemorySettingsRepository(initial = local)
+        val sync = sync(repository)
+        startSync(sync)
+        advanceUntilIdle()
+
+        fake.emitAppSettings(server(revision = 0))
+        advanceUntilIdle()
+
+        val put = fake.appSettingsPuts.single()
+        assertEquals(0, put.baseRevision)
+        assertEquals("CUSTOM", put.theme?.mode)
+        assertEquals(local.custom.toAppThemeColors(), put.theme?.custom)
+        assertEquals(local, repository.themeSettings.first())
+        assertTrue(repository.appSettingsSeeded.first())
+        assertEquals(1, sync.settings.value.revision)
+    }
+
+    @Test
+    fun `first sync at revision 0 seeds a non-default local terminal agent`() = runTest {
+        val repository = InMemorySettingsRepository(
+            initialTerminalAgentPreferences = TerminalAgentPreferences(defaultAgentId = "opencode"),
+        )
+        val sync = sync(repository)
+        startSync(sync)
+        advanceUntilIdle()
+
+        fake.emitAppSettings(server(revision = 0))
+        advanceUntilIdle()
+
+        val put = fake.appSettingsPuts.single()
+        assertEquals("opencode", put.agent?.terminalAgentId)
+        assertNull(put.theme)
+        assertEquals("opencode", sync.settings.value.agent.terminalAgentId)
+    }
+
+    @Test
+    fun `a revision above zero still applies the server mode and preset`() = runTest {
+        val local = customLocal()
+        val repository = InMemorySettingsRepository(initial = local)
+        val sync = sync(repository)
+        startSync(sync)
+        advanceUntilIdle()
+
+        fake.emitAppSettings(server(revision = 3, mode = "LIGHT", preset = "AMBER"))
+        advanceUntilIdle()
+
+        assertTrue(fake.appSettingsPuts.isEmpty())
+        assertEquals(ThemeMode.LIGHT, repository.themeSettings.first().mode)
+        assertEquals(ThemePreset.AMBER, repository.themeSettings.first().preset)
+        // The palette is kept for the next switch back to CUSTOM.
+        assertEquals(local.custom, repository.themeSettings.first().custom)
+    }
+
+    @Test
+    fun `a non-CUSTOM server theme never overwrites the local custom ARGB values`() = runTest {
+        val local = customLocal()
+        val repository = InMemorySettingsRepository(initial = local)
+        val sync = sync(repository)
+        startSync(sync)
+        advanceUntilIdle()
+
+        fake.emitAppSettings(server(revision = 2, mode = "DARK", preset = "INDIGO"))
+        advanceUntilIdle()
+
+        assertEquals(ThemeMode.DARK, repository.themeSettings.first().mode)
+        assertEquals(local.custom, repository.themeSettings.first().custom)
+        assertEquals(local.custom, sync.settings.value.theme.custom.toThemeColors())
+    }
+
+    @Test
+    fun `switching back to CUSTOM pushes the local palette`() = runTest {
+        val local = customLocal()
+        val repository = InMemorySettingsRepository(initial = local)
+        val sync = sync(repository)
+        startSync(sync)
+        advanceUntilIdle()
+
+        // The desk wrote a non-CUSTOM theme to the server first.
+        fake.appSettingsToReturn = server(revision = 2, mode = "LIGHT", preset = "AMBER")
+        fake.emitAppSettings(fake.appSettingsToReturn)
+        advanceUntilIdle()
+        assertEquals(ThemeMode.LIGHT, repository.themeSettings.first().mode)
+
+        sync.updateTheme(AppThemePartial(mode = "CUSTOM"))
+        advanceUntilIdle()
+
+        val put = fake.appSettingsPuts.last()
+        assertEquals("CUSTOM", put.theme?.mode)
+        assertEquals(local.custom.toAppThemeColors(), put.theme?.custom)
+        assertEquals(ThemeMode.CUSTOM, repository.themeSettings.first().mode)
+        assertEquals(local.custom, repository.themeSettings.first().custom)
+    }
+
+    @Test
+    fun `a first sync while offline seeds when the stream reconnects`() = runTest {
+        val local = customLocal()
+        val repository = InMemorySettingsRepository(initial = local)
+        val sync = sync(repository)
+        startSync(sync)
+        advanceUntilIdle()
+
+        fake.appSettingsPutFailures += IOException("offline")
+        fake.emitAppSettings(server(revision = 0))
+        advanceUntilIdle()
+
+        assertTrue(sync.offline.value)
+        assertEquals(1, fake.appSettingsPuts.size)
+        assertEquals(local, repository.themeSettings.first())
+
+        fake.emitAppSettings(server(revision = 0))
+        advanceUntilIdle()
+
+        assertEquals(2, fake.appSettingsPuts.size)
+        assertEquals(0, fake.appSettingsPuts.last().baseRevision)
+        assertEquals("CUSTOM", fake.appSettingsPuts.last().theme?.mode)
+        assertEquals(local, repository.themeSettings.first())
+        assertFalse(sync.offline.value)
+        assertTrue(repository.appSettingsSeeded.first())
+        assertEquals(1, sync.settings.value.revision)
     }
 }

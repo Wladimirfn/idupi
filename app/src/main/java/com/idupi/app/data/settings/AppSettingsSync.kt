@@ -3,14 +3,18 @@ package com.idupi.app.data.settings
 import android.util.Log
 import com.idupi.app.data.remote.IduPiHttpException
 import com.idupi.app.domain.model.AppAgentPartial
+import com.idupi.app.domain.model.AppAgentSettings
 import com.idupi.app.domain.model.AppSettings
 import com.idupi.app.domain.model.AppSettingsPartial
+import com.idupi.app.domain.model.AppTheme
 import com.idupi.app.domain.model.AppThemePartial
+import com.idupi.app.domain.model.TerminalAgentPreferences
 import com.idupi.app.domain.model.ThemeMode
 import com.idupi.app.domain.model.ThemePreset
 import com.idupi.app.domain.model.ThemeSettings
 import com.idupi.app.domain.model.mergedWith
 import com.idupi.app.domain.model.toAppTheme
+import com.idupi.app.domain.model.toAppThemeColors
 import com.idupi.app.domain.model.toThemeColors
 import com.idupi.app.domain.model.toThemeSettings
 import com.idupi.app.domain.repository.IduPiClientSource
@@ -44,6 +48,26 @@ import kotlinx.serialization.json.Json
  *
  * Injected [clientSource] and [repository] keep this testable on the JVM: no
  * Android type is touched here, and no setting value ever reaches the log.
+ *
+ * ## Theme-loss guard (R11)
+ *
+ * Installing 2.44/2.45 erased the owner's CUSTOM colours: the server's
+ * `app-settings.json` was brand new (revision 0) and the first frame applied
+ * its factory defaults over the local DataStore theme. Two deterministic rules
+ * prevent it from happening again:
+ *
+ * 1. **Revision 0 is never authoritative.** A body at revision 0 has never
+ *    been written by a client, so it only holds the server's factory defaults.
+ *    When the local theme or agent is non-default, the local values are PUT
+ *    instead of applied (first-sync seeding), and the phone records the seeding
+ *    in DataStore. The rule reads the revision itself rather than the recorded
+ *    flag, so a later server wipe is protected too.
+ * 2. **A non-CUSTOM theme never carries the custom palette.** When the server
+ *    mode is DARK or LIGHT, its `custom` block is whatever the server last
+ *    stored (factory defaults on a fresh server). The local custom colours are
+ *    kept, so the owner's last CUSTOM palette survives switching modes, and
+ *    switching back to CUSTOM pushes that palette so the server cannot answer
+ *    with its factory block.
  */
 class AppSettingsSync(
     private val clientSource: IduPiClientSource,
@@ -144,6 +168,7 @@ class AppSettingsSync(
             _offline.value = false
             revision = server.revision
             if (pending == null) {
+                if (adoptLocalFirstLocked(server)) return@withLock
                 applyServerLocked(server)
                 return@withLock
             }
@@ -163,15 +188,32 @@ class AppSettingsSync(
             val agentBefore = _settings.value.agent
             val pendingBefore = pending
 
-            if (theme != null && themeBefore != null) {
-                repository.setThemeSettings(themeBefore.mergedWith(theme))
-                _settings.update { it.copy(theme = it.theme.mergedWith(theme)) }
+            // R11 rule 2b: switching to CUSTOM sends the phone's palette with
+            // it, so the server can never answer the request with its factory
+            // custom block and overwrite the last colours the owner picked.
+            val effectiveTheme = theme?.let { patch ->
+                if (patch.mode == ThemeMode.CUSTOM.name &&
+                    patch.custom == null &&
+                    themeBefore != null
+                ) {
+                    patch.copy(custom = themeBefore.custom.toAppThemeColors())
+                } else {
+                    patch
+                }
+            }
+
+            if (effectiveTheme != null && themeBefore != null) {
+                repository.setThemeSettings(themeBefore.mergedWith(effectiveTheme))
+                _settings.update { it.copy(theme = it.theme.mergedWith(effectiveTheme)) }
             }
             if (agent != null) {
                 _settings.update { it.copy(agent = it.agent.mergedWith(agent)) }
             }
 
-            pending = mergePending(pendingBefore, AppSettingsPartial(theme = theme, agent = agent))
+            pending = mergePending(
+                pendingBefore,
+                AppSettingsPartial(theme = effectiveTheme, agent = agent),
+            )
             // While the stream is down every tap must stay instant: the local
             // value is already applied and the queued patch goes out when the
             // settings stream reconnects.
@@ -199,6 +241,61 @@ class AppSettingsSync(
         throw cancelled
     } catch (_: Exception) {
         _settings.value.theme.toThemeSettings()
+    }
+
+    private suspend fun currentAgentPreferences(): TerminalAgentPreferences = try {
+        repository.terminalAgentPreferences.first()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        TerminalAgentPreferences()
+    }
+
+    /**
+     * R11 rule 1: a body at revision 0 was never written by a client, so its
+     * theme and agent are the server's factory defaults and say nothing about
+     * this phone. When the local choices are non-default, the phone PUTs them
+     * (first-sync seeding) instead of pulling the defaults.
+     *
+     * Returns true when the frame was handled locally and must not be applied.
+     * The check reads the revision rather than the DataStore seeding flag, so
+     * the same rule protects a later server wipe. A queued or rejected seed
+     * keeps the local values either way; a rejection is retried on the next
+     * frame instead of overwriting the palette.
+     */
+    private suspend fun adoptLocalFirstLocked(server: AppSettings): Boolean {
+        if (server.revision != 0) return false
+        // Only the theme decides this guard: a client never wrote here, so a
+        // factory-default theme carries no palette. The agent is seeded too,
+        // but only when the server is still on its factory agent as well.
+        if (server.theme != AppTheme()) return false
+
+        val localTheme = currentTheme()
+        val localAgent = currentAgentPreferences()
+        val themePatch = localTheme.takeIf { it != ThemeSettings() }?.let { theme ->
+            val wire = theme.toAppTheme()
+            AppThemePartial(mode = wire.mode, preset = wire.preset, custom = wire.custom)
+        }
+        val agentPatch = localAgent.defaultAgentId
+            .takeIf {
+                server.agent == AppAgentSettings() &&
+                    it.isNotBlank() &&
+                    it != AppAgentSettings().terminalAgentId
+            }
+            ?.let { id -> AppAgentPartial(terminalAgentId = id) }
+        if (themePatch == null && agentPatch == null) return false
+
+        pending = AppSettingsPartial(theme = themePatch, agent = agentPatch)
+        // Recorded when the decision is made: the rule itself is stateless, so
+        // a process that dies before the flush is still protected.
+        repository.setAppSettingsSeeded()
+        return when (pushLocked()) {
+            PushResult.PUSHED, PushResult.QUEUED -> true
+            PushResult.REJECTED -> {
+                pending = null
+                true
+            }
+        }
     }
 
     private suspend fun pushLocked(): PushResult {
@@ -248,9 +345,13 @@ class AppSettingsSync(
 
     private suspend fun applyServerLocked(server: AppSettings) {
         revision = server.revision
-        _settings.value = server
-        repository.setThemeSettings(server.theme.toThemeSettings())
-        repository.setAppSettingsCache(json.encodeToString(AppSettings.serializer(), server))
+        // R11 rule 2: a non-CUSTOM server mode carries no custom palette, so
+        // the owner's last CUSTOM colours survive mode switches.
+        val theme = server.theme.withLocalCustomWhenNotCustom(currentTheme())
+        val applied = server.copy(theme = theme)
+        _settings.value = applied
+        repository.setThemeSettings(theme.toThemeSettings())
+        repository.setAppSettingsCache(json.encodeToString(AppSettings.serializer(), applied))
         _error.value = null
     }
 
@@ -313,3 +414,11 @@ internal fun ThemeSettings.mergedWith(patch: AppThemePartial): ThemeSettings = c
         ?: preset,
     custom = patch.custom?.toThemeColors() ?: custom,
 )
+
+/**
+ * R11 rule 2: keeps the local custom palette when the server mode is not
+ * CUSTOM. A server that never received a CUSTOM write answers its factory
+ * defaults in that block, and those must never replace the owner's colours.
+ */
+internal fun AppTheme.withLocalCustomWhenNotCustom(local: ThemeSettings): AppTheme =
+    if (mode == ThemeMode.CUSTOM.name) this else copy(custom = local.custom.toAppThemeColors())
