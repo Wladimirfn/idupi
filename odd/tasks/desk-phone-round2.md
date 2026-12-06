@@ -66,7 +66,7 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
       never for turns that do not use the screen. First capture must not
       include the panel. The terminal tab must follow the panel z-order (not
       topmost on its own; owned by the panel).
-- [ ] R11 Theme loss (owner 2026-12-06): server app-settings started at
+- [x] R11 Theme loss (merged 326d4e9; 3404 tests 0 fail; ships next APK) (owner 2026-12-06): server app-settings started at
       defaults and the phone's first sync pulled them over the owner's local
       CUSTOM colours (stored custom = default #6366F1/#0B0F19/#161E2E/#F8FAFC).
       Fix: server marks `seeded:false` until a client writes; on first sync a
