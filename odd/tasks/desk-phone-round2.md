@@ -32,7 +32,7 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
 - [ ] R1 PC control (work-1, server): App Paths catalog, modifier-only key
       taps, typed CLI errors, per-monitor screenshot default, phone `desk ask`
       forwarder with provenance wrapping.
-- [ ] R2 Server APIs (work-3): PTY state/lastActivityAt + text stream +
+- [x] R2 Server APIs (work-3; merged 25e9341, suite 1544/0): PTY state/lastActivityAt + text stream +
       desk `terminals` event; inbox delete one/all; derive turn agent from
       terminalAgentId; POST /api/v1/projects/create.
 - [ ] R3 Desk web (design-2): one "Agente de terminal" selector; maximize
@@ -51,4 +51,5 @@ See scratchpad contract copied to each worktree as .brief/round2-contract.md.
   can be followed in chat; deleting notices on one side clears the other.
 
 ## Progress
+- 2026-12-06: R2 merged 25e9341. R5 phone dispatched (work-3 cf04, worktree phone-round2). Engram mirror pending (multi-session save conflict).
 - 2026-12-06: mapping done (work-1 rpa6, work-3 todk). Doc created.
