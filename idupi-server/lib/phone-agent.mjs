@@ -682,6 +682,9 @@ export function createPhoneAgentRunner({
             next.OPENCODE_CONFIG_CONTENT = buildPhoneOpenCodePermissions({
                 phoneCliPath: cliPath,
             });
+            // `desk ask` may wait on the desk; keep the shell timeout in line
+            // with the desk profile instead of OpenCode's two-minute default.
+            next.OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS = "300000";
         }
         return next;
     }

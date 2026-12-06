@@ -601,6 +601,10 @@ export function createDeskAgentRunner({
                 tokenPath,
                 dataDir,
             });
+            // `idupi-desk run` may wait 120 s for the owner plus 60 s of work.
+            // OpenCode's shell tool defaults to a two-minute foreground timeout;
+            // raise it the same way the Claude branch raises its Bash timeout.
+            next.OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS = "300000";
         }
         // `idupi-desk run` may wait for the owner's approval, so the CLI's own
         // Bash tool needs more than the two-minute default. The approval

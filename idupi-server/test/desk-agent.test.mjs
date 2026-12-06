@@ -443,6 +443,7 @@ test("opencode desk turns carry the owner permission profile", { timeout: 5_000 
     assert.equal(call.options.env.IDUPI_DESK_TOKEN, undefined);
     assert.equal(call.options.env.IDUPI_DESK_TURN_ID, "dst-000000000002");
     assert.equal(call.options.env.IDUPI_PHONE_TURN_GRANT, "grant-secret");
+    assert.equal(call.options.env.OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS, "300000");
 
     const config = JSON.parse(call.options.env.OPENCODE_CONFIG_CONTENT);
     assert.deepEqual(config.permissions[0], { action: "*", resource: "*", effect: "deny" });

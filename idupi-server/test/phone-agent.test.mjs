@@ -1309,5 +1309,6 @@ test("opencode phone turns run the phone CLI profile in a temp dir", { timeout: 
     assert.equal(call.options.env.IDUPI_TOKEN, undefined);
     assert.equal(call.options.env.IDUPI_PHONE_TOKEN, undefined);
     assert.equal(call.options.env.IDUPI_PORT, "8799");
+    assert.equal(call.options.env.OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS, "300000");
     assert.equal(removed.filter((entry) => entry.path).length, 1);
 });
