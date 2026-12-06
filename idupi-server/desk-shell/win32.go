@@ -177,6 +177,7 @@ const (
 	swpShowWindow   = 0x0040
 
 	gwlpWndProc       int32 = -4
+	gwlpOwner         int32 = -8 // GWLP_HWNDPARENT: the owner of a top-level window
 	gwlExStyle        int32 = -20
 	gwlStyle          int32 = -16
 	gwChild           int32 = 5
