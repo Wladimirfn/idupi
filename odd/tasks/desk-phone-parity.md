@@ -45,9 +45,10 @@ settings sync (app/, Kotlin) where shared settings require it.
       copy, real IDUPI logo centered in the title bar with − / ✕ centered,
       orb with logo, phone theme, translucent glass (replace the opaque tint),
       smooth waves (rAF sine paths, no jumpy CSS loops), agent picker UI.
-- [ ] P5 Cell-division transition: liquid metaball animation in a transient
+- [x] P5 Cell-division transition: liquid metaball animation in a transient
       layered window from the bubble to the panel rect on open, and reverse
-      merge on close; panel fades in/out in sync.
+      merge on close; panel fades in/out in sync. (see
+      `odd/tasks/desk-cell-division.md`)
 - [ ] P6 Owner bug pass (2.42/2.43 list) and release.
 
 ## Acceptance criteria
@@ -75,7 +76,12 @@ Mode: off (no project/session TDD configuration). Ordinary functional checks.
 ## Progress
 
 - 2026-12-05: document created; P1 and P2 dispatched.
+- 2026-12-05: P1 (bubble parity) and P4 (panel visual pass) merged in ea9e739
+  and verified on the real screen.
+- 2026-12-05: P5 implemented in the `desk-cell-division` worktree: pure
+  metaball timeline/raster, transient layered overlay, open/close integration,
+  frame strip and benchmark (see `desk-cell-division.md`).
 
 ## Next step
 
-P2 map → design P3; P1 result → verify and merge; then P4 and P5.
+Merge P5; P3/P6 remain.
