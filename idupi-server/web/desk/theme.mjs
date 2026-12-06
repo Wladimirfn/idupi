@@ -49,6 +49,7 @@ export const DEFAULT_CUSTOM = Object.freeze({
 
 export const DEFAULT_APP_SETTINGS = Object.freeze({
     revision: 0,
+    catalogRevision: 0,
     theme: Object.freeze({ mode: "DARK", preset: "INDIGO", custom: DEFAULT_CUSTOM }),
     agent: Object.freeze({
         agent: "claude",
@@ -56,12 +57,16 @@ export const DEFAULT_APP_SETTINGS = Object.freeze({
         model: "claude-sonnet-5-5",
         effort: "medium",
         terminalAgentId: "claude",
+        bindings: Object.freeze({
+            claude: Object.freeze({ provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" }),
+        }),
     }),
     options: Object.freeze({
         agents: Object.freeze([{ id: "claude", label: "Claude Code", turnSupported: true }]),
         terminalAgents: Object.freeze([{ id: "claude", label: "Claude Code", available: true }]),
         providers: Object.freeze({ claude: Object.freeze(["anthropic"]) }),
         models: Object.freeze({ claude: Object.freeze(["claude-sonnet-5-5"]) }),
+        agentCatalogs: Object.freeze({}),
         efforts: Object.freeze(["low", "medium", "high", "max"]),
         modes: THEME_MODES,
         presets: THEME_PRESETS,
@@ -76,6 +81,22 @@ function validEnum(value, allowed, fallback) {
     return allowed.includes(value) ? value : fallback;
 }
 
+function normalizeBindings(agent, fallback) {
+    const runner = typeof agent.agent === "string" && agent.agent ? agent.agent : fallback.agent;
+    const legacy = {
+        provider: typeof agent.provider === "string" && agent.provider ? agent.provider : fallback.provider,
+        model: typeof agent.model === "string" && agent.model ? agent.model : fallback.model,
+        effort: typeof agent.effort === "string" && agent.effort ? agent.effort : fallback.effort,
+    };
+    const bindings = agent.bindings && typeof agent.bindings === "object" && !Array.isArray(agent.bindings)
+        ? clone(agent.bindings)
+        : clone(fallback.bindings);
+    if (!bindings[runner] || typeof bindings[runner] !== "object" || Array.isArray(bindings[runner])) {
+        bindings[runner] = legacy;
+    }
+    return bindings;
+}
+
 export function normalizeAppSettings(value) {
     const fallback = clone(DEFAULT_APP_SETTINGS);
     const body = value && typeof value === "object" ? value : {};
@@ -85,6 +106,7 @@ export function normalizeAppSettings(value) {
     const options = body.options && typeof body.options === "object" ? body.options : {};
     const normalized = {
         revision: Number.isFinite(body.revision) ? body.revision : fallback.revision,
+        catalogRevision: Number.isFinite(body.catalogRevision) ? body.catalogRevision : fallback.catalogRevision,
         theme: {
             mode: validEnum(theme.mode, THEME_MODES, fallback.theme.mode),
             preset: validEnum(theme.preset, THEME_PRESETS, fallback.theme.preset),
@@ -103,6 +125,7 @@ export function normalizeAppSettings(value) {
             terminalAgentId: typeof agent.terminalAgentId === "string" && agent.terminalAgentId
                 ? agent.terminalAgentId
                 : fallback.agent.terminalAgentId,
+            bindings: normalizeBindings(agent, fallback.agent),
         },
         options: {
             agents: Array.isArray(options.agents) && options.agents.length > 0 ? clone(options.agents) : fallback.options.agents,
@@ -111,6 +134,9 @@ export function normalizeAppSettings(value) {
                 : fallback.options.terminalAgents,
             providers: options.providers && typeof options.providers === "object" ? clone(options.providers) : fallback.options.providers,
             models: options.models && typeof options.models === "object" ? clone(options.models) : fallback.options.models,
+            agentCatalogs: options.agentCatalogs && typeof options.agentCatalogs === "object" && !Array.isArray(options.agentCatalogs)
+                ? clone(options.agentCatalogs)
+                : fallback.options.agentCatalogs,
             efforts: Array.isArray(options.efforts) && options.efforts.length > 0 ? options.efforts.slice() : fallback.options.efforts,
             modes: Array.isArray(options.modes) && options.modes.length > 0
                 ? options.modes.filter((mode) => THEME_MODES.includes(mode))
@@ -128,7 +154,20 @@ export function normalizeAppSettings(value) {
 export function mergeAppSettings(current, section, patch) {
     const next = normalizeAppSettings(current);
     if (section !== "theme" && section !== "agent") return next;
-    next[section] = Object.assign({}, next[section], clone(patch || {}));
+    const source = clone(patch || {});
+    const bindingPatch = section === "agent" && source.bindings && typeof source.bindings === "object"
+        ? source.bindings
+        : null;
+    if (bindingPatch) delete source.bindings;
+    next[section] = Object.assign({}, next[section], source);
+    if (bindingPatch) {
+        const bindings = Object.assign({}, next.agent.bindings);
+        Object.entries(bindingPatch).forEach(([agentId, binding]) => {
+            if (!binding || typeof binding !== "object" || Array.isArray(binding)) return;
+            bindings[agentId] = Object.assign({}, bindings[agentId], clone(binding));
+        });
+        next.agent.bindings = bindings;
+    }
     return normalizeAppSettings(next);
 }
 
