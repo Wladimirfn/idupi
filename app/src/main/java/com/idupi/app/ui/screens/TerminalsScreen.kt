@@ -55,7 +55,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.idupi.app.domain.model.PtyInfo
+import com.idupi.app.domain.model.PtyLiveState
 import com.idupi.app.domain.model.ptyDisplay
+import com.idupi.app.domain.model.ptyLiveStateOf
+import com.idupi.app.domain.model.relativeLastActivity
 import com.idupi.app.ui.theme.AccentPurple
 import com.idupi.app.ui.theme.AppShapes
 import com.idupi.app.ui.theme.AppSpacing
@@ -273,6 +276,9 @@ private fun ColumnScope.ErrorState(onRetry: () -> Unit) {
 @Composable
 private fun PtyListItem(pty: PtyInfo, onClick: () -> Unit) {
     val display = ptyDisplay(pty)
+    val liveState = ptyLiveStateOf(pty)
+    val stateColor = ptyStateColor(liveState)
+    val lastActivity = relativeLastActivity(pty.lastActivityAt)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -347,12 +353,9 @@ private fun PtyListItem(pty: PtyInfo, onClick: () -> Unit) {
                     Text(
                         text = buildString {
                             append("PID ${pty.pid} · ${pty.cols} x ${pty.rows}")
-                            if (pty.alive) {
-                                append(" · Activa")
-                            } else {
-                                append(" · Finalizada")
-                                pty.exitCode?.let { append(" (código $it)") }
-                            }
+                            append(" · ")
+                            append(ptyStateLabel(liveState))
+                            lastActivity?.let { append(" · $it") }
                         },
                         modifier = Modifier.weight(1f),
                         style = AppTypography.labelSmall.copy(fontSize = 9.sp),
@@ -372,14 +375,32 @@ private fun PtyListItem(pty: PtyInfo, onClick: () -> Unit) {
                 }
             }
 
+            // Round 2 state light: working / crashed / finished / idle.
             Box(
                 modifier = Modifier
                     .size(8.dp)
                     .clip(CircleShape)
-                    .background(if (pty.alive) StatusConnected else StatusError)
+                    .background(stateColor)
             )
         }
     }
+}
+
+/** Round 2 light colours, exactly as the server contract spells them. */
+@Composable
+private fun ptyStateColor(state: PtyLiveState): Color = when (state) {
+    PtyLiveState.WORKING -> Color(0xFFF59E0B)
+    PtyLiveState.CRASHED -> Color(0xFFEF4444)
+    PtyLiveState.FINISHED -> Color(0xFF22C55E)
+    PtyLiveState.IDLE -> Color(0xFF9CA3AF)
+}
+
+/** Neutral-Spanish label for the card's state line. */
+private fun ptyStateLabel(state: PtyLiveState): String = when (state) {
+    PtyLiveState.WORKING -> "Trabajando"
+    PtyLiveState.IDLE -> "Inactiva"
+    PtyLiveState.FINISHED -> "Finalizada"
+    PtyLiveState.CRASHED -> "Caída"
 }
 
 /**

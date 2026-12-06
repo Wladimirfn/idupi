@@ -1,5 +1,8 @@
 package com.idupi.app.domain.model
 
+import java.time.Duration
+import java.time.Instant
+
 /**
  * Longest cwd tail a card keeps before the leading ellipsis. The card's inner
  * width on a ~412 dp phone fits roughly 45-50 characters at 10sp mono; 42
@@ -45,6 +48,52 @@ data class PtyDisplay(
 /** Title and subtitle of the full-screen terminal's top bar. */
 data class PtyHeaderDisplay(val title: String, val subtitle: String)
 
+/**
+ * The four live states the server decorates each terminal with (round 2). The
+ * wire sends a lowercase string; an unknown or absent value falls back to a
+ * value derived from [PtyInfo.alive]/[PtyInfo.exitCode]/[PtyInfo.error], so an
+ * older server still gets a sensible light.
+ */
+enum class PtyLiveState { WORKING, IDLE, FINISHED, CRASHED }
+
+/** Maps a terminal to its live state, preferring the server's `state`. */
+fun ptyLiveStateOf(pty: PtyInfo): PtyLiveState = when (pty.state.lowercase()) {
+    "working" -> PtyLiveState.WORKING
+    "idle" -> PtyLiveState.IDLE
+    "finished" -> PtyLiveState.FINISHED
+    "crashed" -> PtyLiveState.CRASHED
+    else -> when {
+        pty.alive -> PtyLiveState.WORKING
+        pty.error != null || (pty.exitCode != null && pty.exitCode != 0) ->
+            PtyLiveState.CRASHED
+        else -> PtyLiveState.FINISHED
+    }
+}
+
+/**
+ * "hace 5 s" / "hace 3 min" / "hace 2 h" / "hace 4 d" for the card subtitle, or
+ * null when the server sent no timestamp (older server or no output yet).
+ * [nowMillis] is injected so the mapping is unit-testable without a clock.
+ */
+fun relativeLastActivity(iso: String?, nowMillis: Long = System.currentTimeMillis()): String? {
+    val text = iso?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val instant = try {
+        Instant.parse(text)
+    } catch (_: Exception) {
+        return null
+    }
+    val seconds = Duration.between(instant, Instant.ofEpochMilli(nowMillis)).seconds
+    return when {
+        seconds <= 0 -> NOW_LABEL
+        seconds < 60 -> "hace $seconds s"
+        seconds < 3_600 -> "hace ${seconds / 60} min"
+        seconds < 86_400 -> "hace ${seconds / 3_600} h"
+        else -> "hace ${seconds / 86_400} d"
+    }
+}
+
+private const val NOW_LABEL = "ahora"
+
 /** One card's display strings, with every server-optional piece falling back. */
 fun ptyDisplay(pty: PtyInfo): PtyDisplay {
     val context = pty.context
@@ -54,7 +103,8 @@ fun ptyDisplay(pty: PtyInfo): PtyDisplay {
     val agentName = agent?.name?.takeIf { it.isNotBlank() }
     val agentId = agent?.id?.takeIf { it.isNotBlank() }
     return PtyDisplay(
-        title = context?.project?.takeIf { it.isNotBlank() }
+        title = pty.title?.takeIf { it.isNotBlank() }
+            ?: context?.project?.takeIf { it.isNotBlank() }
             ?: lastPathSegment(liveCwd)
             ?: lastPathSegment(launchCwd)
             ?: shellNameOf(pty),
