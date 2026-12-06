@@ -276,8 +276,8 @@ func (a *app) quit() {
 	a.unregisterHotkey()
 	a.removeTray()
 	a.cancel()
-	if a.bubbleHWND != 0 {
-		procDestroyWindow.Call(a.bubbleHWND)
+	if hwnd := a.bubbleHWND.Load(); hwnd != 0 {
+		procDestroyWindow.Call(hwnd)
 	}
 	if a.hotkeyWindow != 0 {
 		procDestroyWindow.Call(a.hotkeyWindow)

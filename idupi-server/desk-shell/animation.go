@@ -34,13 +34,15 @@ const (
 	animPanelOpened
 	animPanelClosed
 	animDrag
+	animSnap
 )
 
 type animCommand struct {
-	kind     animCommandKind
-	strength float64
-	dx, dy   float64
-	dt       float64
+	kind          animCommandKind
+	strength      float64
+	edgeDirection float64
+	dx, dy        float64
+	dt            float64
 }
 
 type bubbleAnimator struct {
@@ -133,6 +135,12 @@ func (an *bubbleAnimator) splash(strength float64) {
 func (an *bubbleAnimator) panelOpened() { an.send(animCommand{kind: animPanelOpened}, true) }
 func (an *bubbleAnimator) panelClosed() { an.send(animCommand{kind: animPanelClosed}, true) }
 
+// snapImpact sloshes the water when the circle lands on a screen edge, the
+// desktop equivalent of onSnapImpact on the phone.
+func (an *bubbleAnimator) snapImpact(edgeDirection float64) {
+	an.send(animCommand{kind: animSnap, edgeDirection: edgeDirection}, true)
+}
+
 // drag feeds the liquid the window movement's inertia in pixels and seconds.
 // It does not wake the loop: a drag arrives at the pointer's rate, while the
 // water only needs the frame cadence, and waking per move would burn CPU.
@@ -177,6 +185,8 @@ func (an *bubbleAnimator) applyCommand(cmd animCommand) {
 		an.physics.splash(0.82)
 	case animDrag:
 		an.physics.dragImpulse(cmd.dx, cmd.dy, cmd.dt)
+	case animSnap:
+		an.physics.snapImpact(cmd.edgeDirection)
 	}
 }
 

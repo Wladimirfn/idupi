@@ -6,6 +6,11 @@ round bubble with the IDUPI water drop sits on the desktop; clicking it (or
 `/desk` page. The shell owns no product logic: the server (G4a) does the work,
 the bubble only hosts the page, uploads dropped files and counts notifications.
 
+The bubble is the phone bubble's desktop twin: half its former size, the IDUPI
+mark embedded inside the glass, snap-to-edge on release, an idle dock that
+leaves half the circle peeking, and a panel that opens from the bubble and
+follows it.
+
 ## Build and launch
 
 ```powershell
@@ -109,18 +114,32 @@ page that reads the fragment keeps working unchanged.
 
 ## Behaviour
 
-- **Bubble** — layered popup (`UpdateLayeredWindow`), per-pixel alpha, soft
-  shadow, and a living glass orb: a translucent indigo-glass vessel holding
-  water with a back wave, a gradient front body, a bottom caustic, three rising
-  micro-bubbles, a luminous meniscus, a dome specular and a rim gradient. It is
-  a Go port of the phone's `BubbleLiquidFill` / `BubbleLiquidPhysics`, so the
-  desk orb and the phone bubble share the same liquid. Always on top, no
-  taskbar entry, never steals focus. While the desk agent controls the PC
-  (server SSE event `computer` with `{active}`) the ring turns sky blue
-  `#38BDF8` and the tray tooltip says “controlando la PC”.
-  - left click → toggle the panel; drag → move (with liquid inertia), the
-    position is saved;
+- **Bubble** — a 60 logical px sprite (DPI-scaled; half the original 120) in a
+  layered popup (`UpdateLayeredWindow`), per-pixel alpha, soft shadow, and a
+  living glass orb: a translucent indigo-glass vessel holding water with a back
+  wave, a gradient front body, a bottom caustic, three rising micro-bubbles, a
+  luminous meniscus, a dome specular and a rim gradient. The IDUPI mark
+  (`assets/idupi_mark.png`, the phone's `R.drawable.idupi_mark`, embedded with
+  `go:embed`, decoded once and box-filtered to the sprite) is composited over
+  the liquid at the phone's 0.85 mark alpha. The rim width, waves,
+  micro-bubbles, badge and hover rim are retuned for 60 px. It is a Go port of
+  the phone's `BubbleLiquidFill` / `BubbleLiquidPhysics`, so the desk orb and
+  the phone bubble share the same liquid. Always on top, no taskbar entry,
+  never steals focus. While the desk agent controls the PC (server SSE event
+  `computer` with `{active}`) the ring turns sky blue `#38BDF8` and the tray
+  tooltip says “controlando la PC”.
+  - left click → toggle the panel; drag → move (with liquid inertia); release
+    snaps to the nearest vertical edge of the monitor's work area and saves the
+    resting position;
   - right click → the tray menu;
+  - **edge dock** — after 2.5 s with no hover, no drag and the panel closed, the
+    circle slides in 250 ms until only half of it stays visible
+    (`peekFraction` 0.5): left edge → negative x, right edge → past the work
+    area. Hovering or clicking it slides it back fully visible on the same
+    edge. A pending approval never blocks the dock; while docked on the right
+    the badge, status dot and trust bolt mirror to the visible left half. The
+    work area is the one of the monitor under the bubble, so a secondary
+    monitor at `X=-1920` docks at its own edge;
   - files dropped on it → a splash, then uploaded to the attachments endpoint,
     with an amber ring while uploading, green/red flash after, and a balloon
     with counts only;
@@ -145,8 +164,8 @@ page that reads the fragment keeps working unchanged.
   (atomic pending flag) and double-buffering the frame. It runs at ~30 fps while
   the water moves, drops to ~10 fps when idle and calm, and stops rendering
   while the window is hidden. `go test -bench BenchmarkRenderFrame` reports the
-  per-frame cost; on a Ryzen 5 5600X it is ~0.26 ms at the 150 px bubble, which
-  is ~0.8 % of a core at 30 fps and ~0.26 % at the idle cadence.
+  per-frame cost; on a Ryzen 5 5600X it is ~68 µs at the 75 px (125% DPI)
+  bubble, which is ~0.2 % of a core at 30 fps and ~0.07 % at the idle cadence.
 - **Panel** — a frameless WebView2 window drawn like a glass panel:
   `WS_POPUP | WS_THICKFRAME` (plus any visibility bit already set) drops the
   caption, system menu and dialog frame while keeping resize, and the style is
@@ -168,9 +187,17 @@ page that reads the fragment keeps working unchanged.
   documented `WEBVIEW2_DEFAULT_BACKGROUND_COLOR=00000000` variable (the bundled
   `go-webview2` binding does not expose
   `ICoreWebView2Controller2.put_DefaultBackgroundColor` or Settings9). Tool
-  window (no taskbar/Alt-Tab), minimum 380×520 logical px, position/size
-  remembered; the close path still hides it (WebView2 stays warm) instead of
-  destroying it.
+  window (no taskbar/Alt-Tab), minimum 380×520 logical px; its size is
+  remembered, but the position is always anchored to the bubble. The close path
+  still hides it (WebView2 stays warm) instead of destroying it.
+  - **Opens from the bubble** — a port of the phone's
+    `BubbleOverlayPosition.anchoredPanel`: horizontally the panel clings to the
+    bubble's side (its left edge on the left half, its right edge on the right
+    half); vertically it interpolates from top-aligned to bottom-aligned so the
+    bubble stays enclosed or adjacent, clamped into the bubble's monitor work
+    area with a 12 dp margin. It is placed every time the panel is shown and
+    re-anchored while the bubble is dragged; the persisted panel position never
+    overrides this (opening the panel also undocks a docked circle first).
   - **Custom title bar** — the page's close/minimise buttons post
     `{"type":"hide"}` and its `-webkit-app-region: drag` header posts
     `{"type":"drag"}`; the injected init script forwards both to Go. `hide`
@@ -213,10 +240,14 @@ replies, file names, or notification content. Balloons report counts only.
 | `config.go` | flags/env/token resolution, panel backdrop switch, navigation URL, URL redaction |
 | `app.go` | shared state, badge/status/liquid state, probe and SSE watchers, uploads |
 | `bubble_windows.go` | layered bubble window, drag/click, drop target |
+| `dock.go` | pure snap / dock / undock / idle / anchored-panel model ported from `BubbleOverlayModel.kt` |
+| `dock_windows.go` | idle timer, 250 ms dock slide, badge-side flag, snap on release |
 | `animation.go` | frame driver: physics step, off-thread raster, one redraw at a time |
 | `liquid.go` | pure liquid physics ported from the phone (`step`, `splash`, `drain`, `absorb`) |
+| `logo.go` | embedded IDUPI mark: decode once, box-filtered coverage mask |
 | `signals.go` | turn/approval/trust signal parsing and the two read endpoints |
 | `sprite.go` | pure-Go glass orb raster (static layer cache + per-frame water) |
+| `assets/idupi_mark.png` | the phone's mark, embedded into the exe with `go:embed` |
 | `tray_windows.go` | tray icon, menu, global hotkey |
 | `panel.go` | WebView2 panel, runtime check, offline page, init script |
 | `panel_glass.go` | frameless style plan, uxtheme non-client suppression, DWM attribute plan, web-message parsing |
@@ -240,16 +271,23 @@ go build -o idupi-desk.exe .
 Tests cover the pure parts: liquid physics (phases, splash, spring settle, fill
 glide, drain/absorb), the live sprite (alpha, ring per state including the
 controlling ring, water level, badge, status dot, trust bolt, unpremultiply),
-the animation cadence, the signal classifier and its HTTP client, hotkey
-parsing, state persistence (including legacy/partial JSON), rectangle clamping,
-SSE parsing plus notification and computer classification, the panic-stop HTTP
-request, the attachment multipart upload, token/config precedence and
-reachability, plus the glass panel decisions: the `hide`/`drag` message parser,
-the per-build DWM attribute plan (dark mode first, corners, Mica/acrylic
-backdrop, caption/border colors), the uxtheme non-client suppression flags, the
-WebView background colors and the frameless window style (with and without
-visibility bits). Set `IDUPI_SPRITE_PREVIEW=<dir>` when
-running `go test` to dump three PNG frames per bubble state.
+the 60 px renderer (alpha coverage, the embedded logo pixels, state rings, the
+docked badge on the visible half), the dock model (snap, dock/undock with a 0.5
+peek, the 2.5 s idle rule with hover/panel/drag, the decelerating and spring
+slide, anchored panels on every corner and on a negative-origin monitor), the
+logo mask (decoded once, aspect kept, cached per size), the animation cadence,
+the signal classifier and its HTTP client, hotkey parsing, state persistence
+(including legacy/partial JSON), rectangle clamping, SSE parsing plus
+notification and computer classification, the panic-stop HTTP request, the
+attachment multipart upload, token/config precedence and reachability, plus the
+glass panel decisions: the `hide`/`drag` message parser, the per-build DWM
+attribute plan (dark mode first, corners, Mica/acrylic backdrop,
+caption/border colors), the uxtheme non-client suppression flags, the WebView
+background colors and the frameless window style (with and without visibility
+bits). Set `IDUPI_SPRITE_PREVIEW=<dir>` when running `go test` to dump three PNG
+frames per state at 60 and 90 px, the icon and a dock sheet that shows the
+peeking circle at each edge (`idupi-server/desk-shell/.previews/` is the local,
+git-ignored folder used for the visual review).
 
 The benchmark `BenchmarkRenderFrame` is the CPU budget check: it rasterises one
 150 px frame with the water in motion. At 30 fps, `ns/op / 33333333` is the
@@ -261,6 +299,5 @@ fraction of one core the animation uses.
   it to logon is a deliberate owner decision (see
   `scripts/install-autostart.ps1` for the server and extend it yourself if you
   want the shell there too).
-- No voice input. The desk orb now mirrors the phone bubble's glass and liquid
-  (G4c); the phone-specific behaviours (voice, notices panel, swipe rows) stay
-  on the phone.
+- No voice input, notices panel or swipe rows; the desk orb mirrors the phone
+  bubble's glass, liquid, embedded mark, edge dock and anchored panel (G4c).

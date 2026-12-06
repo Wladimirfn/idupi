@@ -63,6 +63,8 @@ var (
 	procGetDC               = user32.NewProc("GetDC")
 	procReleaseDC           = user32.NewProc("ReleaseDC")
 	procTrackMouseEvent     = user32.NewProc("TrackMouseEvent")
+	procSetTimer            = user32.NewProc("SetTimer")
+	procKillTimer           = user32.NewProc("KillTimer")
 	procCreateIconIndirect  = user32.NewProc("CreateIconIndirect")
 	procDestroyIcon         = user32.NewProc("DestroyIcon")
 	procMessageBoxW         = user32.NewProc("MessageBoxW")
@@ -111,6 +113,7 @@ const (
 	wmLButtonUp     = 0x0202
 	wmRButtonUp     = 0x0205
 	wmMouseLeave    = 0x02A3
+	wmTimer         = 0x0113
 	wmDpiChanged    = 0x02E0
 	wmDisplayChange = 0x007E
 	wmHotkey        = 0x0312

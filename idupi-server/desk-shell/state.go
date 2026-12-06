@@ -55,6 +55,10 @@ func normalizeState(s deskState, work rect, bubbleSize, panelW, panelH int32) de
 	if !s.Bubble.valid() {
 		s.Bubble = def.Bubble
 	}
+	// The circle is square by definition: a legacy file may carry the old
+	// 120 px sprite (or another DPI's size), and the persisted W/H must never
+	// win over the current logical size.
+	s.Bubble.W, s.Bubble.H = bubbleSize, bubbleSize
 	if !s.Panel.valid() {
 		s.Panel = def.Panel
 	}

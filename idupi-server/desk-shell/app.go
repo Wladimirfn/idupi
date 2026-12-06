@@ -14,7 +14,9 @@ import (
 )
 
 const (
-	bubbleLogicalSize = 120
+	// bubbleLogicalSize is the circle's size at 96 DPI: half of the original
+	// 120 px sprite, matching the phone's compact collapsed pill.
+	bubbleLogicalSize = 60
 	panelLogicalW     = 460
 	panelLogicalH     = 720
 )
@@ -31,8 +33,11 @@ type app struct {
 	stateMu   sync.Mutex
 	state     deskState
 
-	bubbleHWND uintptr
-	bubbleSize int32
+	// bubbleHWND and bubbleSize are read from the animator, the panel and the
+	// dock callbacks as well as the window thread; a DPI/display change writes
+	// them, so they are atomic rather than plain fields.
+	bubbleHWND atomic.Uintptr
+	bubbleSize atomic.Int32
 	dpi        uint32
 
 	panel *panel
@@ -50,6 +55,9 @@ type app struct {
 	approvals   map[string]struct{}
 	trust       bool
 
+	// dock owns the idle clock and the edge slide; see dock_windows.go.
+	dock dockRuntime
+
 	// sprite is the liquid animator; nil until the bubble window exists. It is
 	// swapped atomically because the stream goroutine pokes it from a command
 	// callback while the window thread uploads frames.
@@ -58,6 +66,11 @@ type app struct {
 	// ulwFailureLogged bounds the UpdateLayeredWindow failure log to a single
 	// line. The window thread is the only reader and writer.
 	ulwFailureLogged bool
+
+	// placeMu serializes panel placement: the bubble window thread re-anchors
+	// during drags and dock slides while the panel/instance threads may place it
+	// on show, so the two SetWindowPos calls must not interleave.
+	placeMu sync.Mutex
 
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -104,7 +117,7 @@ func (a *app) webviewDataDir() string {
 
 func (a *app) loadOrInitState() deskState {
 	a.dpi = systemDPI()
-	a.bubbleSize = scaleFor(a.dpi, bubbleLogicalSize)
+	a.bubbleSize.Store(scaleFor(a.dpi, bubbleLogicalSize))
 	work := primaryWorkArea()
 	panelW := scaleFor(a.dpi, panelLogicalW)
 	panelH := scaleFor(a.dpi, panelLogicalH)
@@ -114,7 +127,7 @@ func (a *app) loadOrInitState() deskState {
 		a.logf("estado: no se pudo leer (%v); uso los valores por defecto", errKind(err))
 		loaded = deskState{}
 	}
-	s := normalizeState(loaded, work, a.bubbleSize, panelW, panelH)
+	s := normalizeState(loaded, work, a.bubbleSize.Load(), panelW, panelH)
 	s.Bubble = clampRect(s.Bubble, work)
 	s.Panel = clampRect(s.Panel, work)
 	return s
@@ -135,13 +148,14 @@ func (a *app) saveState() {
 	}
 }
 
-// persistBubbleRect stores the bubble's current screen position. It is called
-// after a drag and never during it.
+// persistBubbleRect stores the bubble's resting screen position. It is called
+// after a drag and never during it, and saves the undocked x so a restart does
+// not restore a half-hidden circle.
 func (a *app) persistBubbleRect() {
-	if a.bubbleHWND == 0 {
+	if a.bubbleHWND.Load() == 0 {
 		return
 	}
-	r := windowRectOf(a.bubbleHWND)
+	r := a.bubblePersistRect()
 	if !r.valid() {
 		return
 	}
@@ -168,15 +182,20 @@ func (a *app) persistPanelRect(hwnd uintptr) {
 // reflowAfterDisplayChange clamps both windows into the new work areas after a
 // monitor is plugged, unplugged or rescaled.
 func (a *app) reflowAfterDisplayChange() {
-	if a.bubbleHWND == 0 {
+	if a.bubbleHWND.Load() == 0 {
 		return
 	}
-	a.dpi = getDpiForWindow(a.bubbleHWND)
-	a.bubbleSize = scaleFor(a.dpi, bubbleLogicalSize)
-	r := windowRectOf(a.bubbleHWND)
+	// A dock was measured against the old work area; drop it before the new
+	// clamp so the next layout is always fully valid on the new display.
+	a.resetDockForDisplay()
+	a.markBubbleActivity()
+	a.dpi = getDpiForWindow(a.bubbleHWND.Load())
+	a.bubbleSize.Store(scaleFor(a.dpi, bubbleLogicalSize))
+	r := windowRectOf(a.bubbleHWND.Load())
 	work := workAreaFor(point32{X: r.X + r.W/2, Y: r.Y + r.H/2})
+	r.W, r.H = a.bubbleSize.Load(), a.bubbleSize.Load()
 	r = clampRect(r, work)
-	setWindowPos(a.bubbleHWND, hWndTopMost, r, swpNoActivate)
+	setWindowPos(a.bubbleHWND.Load(), hWndTopMost, r, swpNoActivate)
 	a.stateMu.Lock()
 	a.state.Bubble = r
 	a.stateMu.Unlock()
@@ -270,6 +289,12 @@ func (a *app) setHover(v bool) {
 	if changed {
 		a.requestRedraw()
 	}
+}
+
+func (a *app) getHover() bool {
+	a.uiMu.Lock()
+	defer a.uiMu.Unlock()
+	return a.hover
 }
 
 // --- desk signals (turns, approvals, trust) --------------------------------
@@ -458,13 +483,15 @@ func (a *app) bubbleOptionsLocked() bubbleOptions {
 		badge = 1
 	}
 	return bubbleOptions{
-		Hover:  a.hover,
-		Unread: badge,
-		Status: a.status,
-		Flash:  flash,
-		Shadow: true,
-		State:  state,
-		Trust:  a.trust,
+		Hover:     a.hover,
+		Unread:    badge,
+		Status:    a.status,
+		Flash:     flash,
+		Shadow:    true,
+		State:     state,
+		Trust:     a.trust,
+		Logo:      true,
+		DockRight: a.bubbleDockRight(),
 	}
 }
 
@@ -474,8 +501,7 @@ func (a *app) bubbleFrameStateNow() bubbleFrameState {
 	a.uiMu.Lock()
 	opts := a.bubbleOptionsLocked()
 	a.uiMu.Unlock()
-	p := a.panel
-	return bubbleFrameState{opts: opts, panelOpen: p != nil && p.visibleNow()}
+	return bubbleFrameState{opts: opts, panelOpen: a.panelOpenNow()}
 }
 
 func (a *app) requestRedraw() {
@@ -488,8 +514,8 @@ func (a *app) requestRedraw() {
 // postBubbleRedraw asks the window thread to upload the newest frame. The
 // animator calls it after publishing, without waking itself again.
 func (a *app) postBubbleRedraw() {
-	if a.bubbleHWND != 0 {
-		procPostMessageW.Call(a.bubbleHWND, msgRedraw, 0, 0)
+	if hwnd := a.bubbleHWND.Load(); hwnd != 0 {
+		procPostMessageW.Call(hwnd, msgRedraw, 0, 0)
 	}
 }
 
@@ -498,7 +524,7 @@ func (a *app) postBubbleRedraw() {
 // so a slow upload never blocks the next raster.
 func (a *app) drawBubble() {
 	sprite := a.sprite.Load()
-	if sprite == nil || a.bubbleHWND == 0 {
+	if sprite == nil || a.bubbleHWND.Load() == 0 {
 		return
 	}
 	var frame []byte
@@ -518,10 +544,11 @@ func (a *app) drawBubble() {
 // startBubbleAnimator (re)builds the frame driver for the current DPI size.
 func (a *app) startBubbleAnimator() {
 	a.stopBubbleAnimator()
-	animator := newBubbleAnimator(int(a.bubbleSize),
+	animator := newBubbleAnimator(int(a.bubbleSize.Load()),
 		a.postBubbleRedraw,
 		func() bool {
-			return !a.quitting.Load() && a.bubbleHWND != 0 && isWindowVisible(a.bubbleHWND)
+			hwnd := a.bubbleHWND.Load()
+			return !a.quitting.Load() && hwnd != 0 && isWindowVisible(hwnd)
 		},
 		a.bubbleFrameStateNow,
 	)
@@ -584,6 +611,10 @@ func (a *app) showPanel() {
 		return
 	}
 	wasVisible := a.panel.visibleNow()
+	// Expanding undocks first, like the phone: the panel anchors to a fully
+	// visible circle, never to a half-hidden one.
+	a.undockNow()
+	a.markBubbleActivity()
 	a.panel.show()
 	if !wasVisible {
 		if sprite := a.sprite.Load(); sprite != nil {
@@ -601,6 +632,9 @@ func (a *app) hidePanel() {
 	}
 	wasVisible := a.panel.visibleNow()
 	a.panel.hide()
+	// A fresh idle window starts at close: the circle does not dive back the
+	// instant the panel disappears.
+	a.markBubbleActivity()
 	if wasVisible {
 		if sprite := a.sprite.Load(); sprite != nil {
 			// The window flows back into the orb with a soft ripple.
@@ -608,6 +642,103 @@ func (a *app) hidePanel() {
 		}
 	}
 	a.updateTrayTip()
+}
+
+// anchorPanelIfVisible keeps the open panel glued to the bubble while the owner
+// drags it or the bubble is snapped/docked.
+func (a *app) anchorPanelIfVisible() {
+	if a.panel != nil {
+		a.panel.anchorIfVisible()
+	}
+}
+
+// panelWorkArea is the work area of the monitor that holds the bubble.
+func (a *app) panelWorkArea(bubble rect) rect {
+	work := workAreaFor(point32{X: bubble.X + bubble.W/2, Y: bubble.Y + bubble.H/2})
+	if work.W <= 0 || work.H <= 0 {
+		work = primaryWorkArea()
+	}
+	return work
+}
+
+// panelAnchorRect places the panel for its CURRENT size: cling to the bubble's
+// side, interpolate vertically so the bubble stays enclosed, clamp into the
+// work area with a 12 dp margin (port of BubbleOverlayPosition.anchoredPanel).
+func (a *app) panelAnchorRect(panelHWND uintptr) (rect, bool) {
+	if a.bubbleHWND.Load() == 0 || panelHWND == 0 {
+		return rect{}, false
+	}
+	bubble := windowRectOf(a.bubbleHWND.Load())
+	if !bubble.valid() {
+		return rect{}, false
+	}
+	size := windowRectOf(panelHWND)
+	if !size.valid() || size.W < 200 || size.H < 200 {
+		return rect{}, false
+	}
+	work := a.panelWorkArea(bubble)
+	if work.W <= 0 || work.H <= 0 {
+		return rect{}, false
+	}
+	if size.W > work.W {
+		size.W = work.W
+	}
+	if size.H > work.H {
+		size.H = work.H
+	}
+	margin := scaleFor(getDpiForWindow(panelHWND), 12)
+	x, y := anchoredPanelRect(bubble, size.W, size.H, work, margin)
+	return rect{X: x, Y: y, W: size.W, H: size.H}, true
+}
+
+// panelInitialRect is the panel geometry at creation or first show. The
+// persisted panel SIZE is honoured (a panel the owner resized stays resized),
+// but its position is always anchored to the bubble: the persisted position no
+// longer overrides the attachment.
+func (a *app) panelInitialRect(panelHWND uintptr) rect {
+	dpi := getDpiForWindow(panelHWND)
+	size := a.stateSnapshot().Panel
+	if !size.valid() || size.W < 200 || size.H < 200 {
+		size = rect{W: scaleFor(dpi, panelLogicalW), H: scaleFor(dpi, panelLogicalH)}
+	}
+	bubble := windowRectOf(a.bubbleHWND.Load())
+	work := primaryWorkArea()
+	if bubble.valid() {
+		work = a.panelWorkArea(bubble)
+	}
+	if work.W <= 0 || work.H <= 0 {
+		return size
+	}
+	if size.W > work.W {
+		size.W = work.W
+	}
+	if size.H > work.H {
+		size.H = work.H
+	}
+	if bubble.valid() {
+		margin := scaleFor(dpi, 12)
+		x, y := anchoredPanelRect(bubble, size.W, size.H, work, margin)
+		return rect{X: x, Y: y, W: size.W, H: size.H}
+	}
+	return rect{
+		X: work.X + (work.W-size.W)/2,
+		Y: work.Y + (work.H-size.H)/2,
+		W: size.W,
+		H: size.H,
+	}
+}
+
+// placePanel moves the panel to its anchored spot for its current size. The
+// placement mutex keeps a drag/slide re-anchor from interleaving with the show
+// path on another thread.
+func (a *app) placePanel(panelHWND uintptr) {
+	a.placeMu.Lock()
+	defer a.placeMu.Unlock()
+	r, ok := a.panelAnchorRect(panelHWND)
+	if !ok {
+		r = a.panelInitialRect(panelHWND)
+	}
+	setWindowPos(panelHWND, 0, r, swpNoZOrder|swpNoActivate)
 }
 
 func (a *app) explainMissingPanel() {
