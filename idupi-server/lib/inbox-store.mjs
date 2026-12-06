@@ -544,6 +544,23 @@ export function createInboxStore({
         return item ? clone(item) : null;
     }
 
+    /** Removes one item; returns the removed item or null when unknown. */
+    function remove(id) {
+        const index = items.findIndex((candidate) => candidate.id === id);
+        if (index < 0) return null;
+        const [removed] = items.splice(index, 1);
+        persistItems({ prune: false });
+        return clone(removed);
+    }
+
+    /** Removes every item; returns the removed items (empty when none). */
+    function removeAll() {
+        const removed = items.map((item) => clone(item));
+        items.length = 0;
+        persistItems({ prune: false });
+        return removed;
+    }
+
     /** Newest first, insertion order as the tie-breaker. */
     function list({ limit = 50 } = {}) {
         if (pruneClosed()) {
@@ -831,6 +848,8 @@ export function createInboxStore({
         add,
         get,
         list,
+        remove,
+        removeAll,
         related,
         openByConversation,
         recentByConversation,

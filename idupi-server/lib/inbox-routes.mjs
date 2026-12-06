@@ -1170,6 +1170,41 @@ export function createInboxRoutes({
         sendJson(res, 200, { items: store.list({ limit }).map(itemWithDigest) });
     }
 
+    // --- Delete notices (round 2) ----------------------------------------
+
+    /** Deletes one notice: 200 {removed:1} or 404 when unknown. */
+    function deleteMessage(req, res, id) {
+        if (!ITEM_ID_PATTERN.test(id)) {
+            sendError(res, 404, "inbox item not found", "NOT_FOUND");
+            return;
+        }
+        let removed = null;
+        try {
+            removed = store.remove(id);
+        } catch (err) {
+            sendError(res, 500, shortError(err), "INTERNAL");
+            return;
+        }
+        if (!removed) {
+            sendError(res, 404, "inbox item not found", "NOT_FOUND");
+            return;
+        }
+        sendJson(res, 200, { removed: 1 });
+    }
+
+    /** Deletes every notice: 200 {removed:n}. */
+    function deleteAllMessages(req, res) {
+        let removed = [];
+        try {
+            removed = store.removeAll();
+        } catch (err) {
+            sendError(res, 500, shortError(err), "INTERNAL");
+            return;
+        }
+        const count = Array.isArray(removed) ? removed.length : 0;
+        sendJson(res, 200, { removed: count });
+    }
+
     // --- Owner style samples (notify-flow T10) ---------------------------
 
     async function postStyleSample(req, res) {
@@ -1974,10 +2009,14 @@ export function createInboxRoutes({
         const parts = pathname.slice(PREFIX.length).split("/").filter(Boolean);
         if (parts.length > 2) return false;
 
-        // Collection: list.
+        // Collection: list or delete every notice.
         if (parts.length === 0) {
+            if (req.method === "DELETE") {
+                deleteAllMessages(req, res);
+                return true;
+            }
             if (req.method !== "GET" && req.method !== "HEAD") {
-                methodNotAllowed(res, "GET, HEAD");
+                methodNotAllowed(res, "GET, HEAD, DELETE");
                 return true;
             }
             listMessages(req, res);
@@ -2103,6 +2142,12 @@ export function createInboxRoutes({
                 await interact(req, res, id);
                 return true;
             }
+        }
+
+        // DELETE /inbox/{id}: remove one notice.
+        if (parts.length === 1 && req.method === "DELETE") {
+            deleteMessage(req, res, parts[0]);
+            return true;
         }
 
         return false;
