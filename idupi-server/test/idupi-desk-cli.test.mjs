@@ -28,6 +28,19 @@ test("open-terminal takes a project id and an optional agent", () => {
     assert.equal(parseDeskArgs(["open-terminal", "a", "b"]).command, "error");
 });
 
+test("add-project takes the whole path, quotes included", () => {
+    assert.deepEqual(
+        parseDeskArgs(["add-project", "C:\\Mis proyectos\\Programa musica live.dj"]),
+        { command: "add-project", target: "C:\\Mis proyectos\\Programa musica live.dj" },
+    );
+    assert.deepEqual(
+        parseDeskArgs(["add-project", "\"C:\\Mis proyectos\\Programa musica live.dj\""]),
+        { command: "add-project", target: "\"C:\\Mis proyectos\\Programa musica live.dj\"" },
+    );
+    assert.equal(parseDeskArgs(["add-project"]).command, "error");
+    assert.equal(parseDeskArgs(["add-project", "   "]).command, "error");
+});
+
 test("open keeps the whole path or URL", () => {
     assert.deepEqual(parseDeskArgs(["open", "https://example.com/x?a=1"]), {
         command: "open",
@@ -68,7 +81,7 @@ test("the live turn id travels only through the env header", () => {
 });
 
 test("the usage lists every command", () => {
-    for (const command of ["open-terminal", "open", "copy", "run", "present"]) {
+    for (const command of ["open-terminal", "add-project", "open", "copy", "run", "present"]) {
         assert.ok(USAGE.includes(`idupi-desk ${command}`), command);
     }
 });

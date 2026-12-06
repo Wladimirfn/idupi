@@ -283,6 +283,9 @@ test("desk prompt carries the project, attachments and approval contract", () =>
     assert.match(prompt, /BLOCKED_TYPE/);
     assert.match(prompt, /NEEDS_APPROVAL/);
     assert.match(prompt, /idupi-desk run/);
+    // P2: the agent is told it can register an existing folder by path.
+    assert.match(prompt, /idupi-desk add-project/);
+    assert.match(prompt, /needs no approval/);
     assert.match(prompt, /neutral Latin American Spanish/);
     assert.match(prompt, /<owner_request>\nabre mi proyecto y mira el logo\n<\/owner_request>/);
 });

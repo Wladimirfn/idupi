@@ -443,6 +443,7 @@ export function buildDeskPrompt({
             ? "  - The shell tool may run ONLY the two helper CLIs below, never anything else. Any other shell command is refused by the tool runner: route it through `idupi-desk run \"<command>\"` instead of failing."
             : "  - Bash may run ONLY the two helper CLIs below, never anything else:",
         `      ${desk} open-terminal <projectId> [--agent <agentId>]`,
+        `      ${desk} add-project "<ruta>"`,
         `      ${desk} open <path-or-https-url>`,
         `      ${desk} copy "<text>"`,
         `      ${desk} run "<command>"`,
@@ -461,6 +462,7 @@ export function buildDeskPrompt({
         "- `open` and `open-terminal` and `copy` are pre-approved visible PC actions. Use them for what the owner asked; never as a way to run something else.",
         "- `open` never runs code: executable, script and shortcut files are refused (`BLOCKED_TYPE`), and a non-loopback URL with a query string or fragment is refused (`NEEDS_APPROVAL`). For either, use `idupi-desk run` so the owner approves it. Folders, plain documents and localhost URLs are fine.",
         "- When the owner asks you to open a project terminal, use the exact project id from <projects>. `--agent` is reserved for the agent-aware terminals task: omit it.",
+        "- When the owner gives the path of an existing folder to work in (\"agrega este proyecto\", \"trabajemos acá\", \"abre este proyecto\"), register it first with `idupi-desk add-project \"<ruta>\"`. A path copied from Explorer may come with quotes: pass it as it is. Registering an existing folder needs no approval. The command prints the project name and id; use that id with open-terminal.",
         "",
         "Phone rules:",
         "- \"En mi teléfono\", \"manda un mensaje\" or any phone action goes through idupi-phone, the same tool the phone bubble uses.",

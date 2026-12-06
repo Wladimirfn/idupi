@@ -9,6 +9,7 @@
 //
 // Commands:
 //   idupi-desk open-terminal <projectId> [--agent <agentId>]
+//   idupi-desk add-project "<path>"
 //   idupi-desk open <path|url>
 //   idupi-desk copy "<text>"
 //   idupi-desk run "<command>"
@@ -74,6 +75,7 @@ export const USAGE = `idupi-desk — acciones de la PC para el escritorio IDUPI
 Uso:
   idupi-desk open-terminal <projectId> [--agent <agentId>]
                                         Abre una terminal en ese proyecto
+  idupi-desk add-project "<ruta>"       Registra una carpeta existente como proyecto
   idupi-desk open <ruta|url>             Abre un archivo, carpeta o página con la app predeterminada
   idupi-desk copy "<texto>"              Copia el texto al portapapeles
   idupi-desk run "<comando>"             Ejecuta un comando (pide aprobación en el escritorio)
@@ -134,6 +136,12 @@ export function parseDeskArgs(argv = []) {
             return { command: "error", error: "Uso: idupi-desk open-terminal <projectId> [--agent <agentId>]" };
         }
         return { command: "open-terminal", projectId, ...(agentId ? { agentId } : {}) };
+    }
+
+    if (head === "add-project") {
+        const target = rest.join(" ").trim();
+        if (!target) return { command: "error", error: "Uso: idupi-desk add-project \"<ruta>\"" };
+        return { command: "add-project", target };
     }
 
     if (head === "open") {
@@ -535,6 +543,34 @@ async function runOpenTerminal(parsed) {
     writeOut(`Terminal abierta en ${project}${terminalId ? ` (${terminalId})` : ""}.\n`);
 }
 
+async function runAddProject(parsed) {
+    const res = await postAction("/api/v1/desk/actions/add-project", { path: parsed.target });
+    if (!res) return;
+    if (res.status !== 200) {
+        const code = res.json?.code;
+        if (code === "MISSING_PATH") {
+            fail("Escribe o elige una carpeta.");
+            return;
+        }
+        if (code === "NOT_DIRECTORY") {
+            fail("La ruta no es una carpeta.");
+            return;
+        }
+        if (code === "NOT_FOUND") {
+            fail("La ruta no existe en tu PC.");
+            return;
+        }
+        fail("No pude registrar el proyecto.");
+        return;
+    }
+    const name = res.json?.project?.name || parsed.target;
+    const id = res.json?.project?.id || "";
+    const label = id ? `${name} (${id})` : name;
+    writeOut(res.json?.created === false
+        ? `El proyecto ${label} ya estaba registrado; actualicé sus datos.\n`
+        : `Proyecto agregado: ${label}.\n`);
+}
+
 async function runOpen(parsed) {
     const res = await postAction("/api/v1/desk/actions/open", { target: parsed.target });
     if (!res) return;
@@ -843,6 +879,7 @@ async function main() {
     }
 
     if (parsed.command === "open-terminal") return runOpenTerminal(parsed);
+    if (parsed.command === "add-project") return runAddProject(parsed);
     if (parsed.command === "open") return runOpen(parsed);
     if (parsed.command === "copy") return runCopy(parsed);
     if (parsed.command === "run") return runCommand(parsed);

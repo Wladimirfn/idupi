@@ -81,6 +81,8 @@ async function startHarness(t, {
     terminalsPollMs = 20,
     approvalTimeoutMs = 5000,
     trustFile = null,
+    projects = null,
+    registerProject = null,
 } = {}) {
     const dir = await mkdtemp(join(tmpdir(), "idupi-desk-routes-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
@@ -127,14 +129,17 @@ async function startHarness(t, {
         store,
         runner,
         getConfig: () => ({ agent: "claude", model: "claude-sonnet-5-5", effort: "medium" }),
-        projects: () => [
-            { id: "mi-proyecto", name: "Mi Proyecto", path: projectDir, isActive: true },
-        ],
+        projects: typeof projects === "function"
+            ? projects
+            : () => projects ?? [
+                { id: "mi-proyecto", name: "Mi Proyecto", path: projectDir, isActive: true },
+            ],
         attachments,
         inbox,
         phoneCommands,
         workspaceRoot,
         openProjectTerminal: terminalOpener,
+        registerProject,
         openExternal: typeof openExternal === "function" ? openExternal : async () => {},
         copyText: typeof copyText === "function" ? copyText : async () => {},
         runCommand: commandRunner,
@@ -631,6 +636,80 @@ test("open-terminal, open and copy call their injected implementations", async (
     const copy = await postJson(h.base, "/api/v1/desk/actions/copy", { text: "hola" });
     assert.equal(copy.status, 200);
     assert.deepEqual(copied, ["hola"]);
+});
+
+test("add-project registers through the injected core and refreshes the panel", async (t) => {
+    const list = [
+        { id: "mi-proyecto", name: "Mi Proyecto", path: "C:/proyectos/mi-proyecto", isActive: true },
+    ];
+    const calls = [];
+    const h = await startHarness(t, {
+        projects: () => list,
+        registerProject: async (input) => {
+            calls.push(input);
+            const project = {
+                id: "programa_musica_live_dj",
+                name: "Programa musica live.dj",
+                path: "C:\\proyectos\\Programa musica live.dj",
+                isActive: false,
+            };
+            list.push(project);
+            return { ok: true, project, created: true };
+        },
+    });
+    const sse = createSseClient(h.base);
+    t.after(() => sse.close());
+    await sse.waitFor("snapshot");
+
+    const res = await postJson(h.base, "/api/v1/desk/actions/add-project", {
+        path: "C:\\proyectos\\Programa musica live.dj",
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.status, "ok");
+    assert.equal(body.created, true);
+    assert.equal(body.project.id, "programa_musica_live_dj");
+    assert.deepEqual(calls, [{ name: "", path: "C:\\proyectos\\Programa musica live.dj" }]);
+
+    // The panel's Proyectos list is fed by the stream snapshot: the successful
+    // registration publishes one, so the project appears without a reload.
+    const snapshot = await sse.waitFor(
+        "snapshot",
+        (data) => Array.isArray(data.projects)
+            && data.projects.some((project) => project.id === "programa_musica_live_dj"),
+    );
+    assert.ok(snapshot.projects.length >= 2);
+});
+
+test("add-project maps the core outcome to Spanish errors", async (t) => {
+    const h = await startHarness(t, {
+        projects: () => [],
+        registerProject: async ({ path }) => {
+            if (path === "archivo") return { ok: false, kind: "not_directory" };
+            if (path === "perdido") return { ok: false, kind: "not_found" };
+            return { ok: false, kind: "missing_path" };
+        },
+    });
+
+    const cases = [
+        ["", "MISSING_PATH", "Escribe o elige una carpeta."],
+        ["perdido", "NOT_FOUND", "La ruta no existe en tu PC"],
+        ["archivo", "NOT_DIRECTORY", "La ruta no es una carpeta"],
+    ];
+    for (const [path, code, message] of cases) {
+        const res = await postJson(h.base, "/api/v1/desk/actions/add-project", { path });
+        assert.equal(res.status, 400, path);
+        const body = await res.json();
+        assert.equal(body.code, code);
+        assert.equal(body.error, message);
+    }
+});
+
+test("add-project answers 503 when the core is not wired", async (t) => {
+    const h = await startHarness(t);
+    const res = await postJson(h.base, "/api/v1/desk/actions/add-project", { path: "C:\\x" });
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).code, "ACTION_UNAVAILABLE");
 });
 
 test("open refuses executables and non-local URLs with a query (H1/H2)", async (t) => {
