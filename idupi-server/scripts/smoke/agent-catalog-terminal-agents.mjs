@@ -1,8 +1,8 @@
 // ============================================================================
 // idupi-server/scripts/smoke/agent-catalog-terminal-agents.mjs
 //
-// Smoke check for the gemini, qwen and cmdc catalog adapters against the real
-// CLIs and settings installed on this PC.
+// Smoke check for the gemini, qwen, cmdc, kimi and mcode catalog adapters
+// against the real CLIs and settings installed on this PC.
 //
 // It runs the same catalog service the server uses (stale-while-revalidate,
 // provider filtering included) but never imports or starts the IDUPI server.
@@ -24,6 +24,8 @@ import { join } from "node:path";
 import { createAgentCatalog } from "../../lib/agent-catalog.mjs";
 import { createCmdcAdapter } from "../../lib/agent-catalog/cmdc.mjs";
 import { createGeminiAdapter } from "../../lib/agent-catalog/gemini.mjs";
+import { createKimiAdapter } from "../../lib/agent-catalog/kimi.mjs";
+import { createMcAdapter } from "../../lib/agent-catalog/mcode.mjs";
 import { createQwenAdapter } from "../../lib/agent-catalog/qwen.mjs";
 import { PROBE_TIMEOUT_MS } from "../../lib/agent-catalog/probe.mjs";
 
@@ -76,6 +78,21 @@ const adapters = [
     }),
     createCmdcAdapter({
         run: runCli(join(npmRoot, "command-code", "dist", "index.mjs"), "cmdc"),
+    }),
+    createKimiAdapter({
+        readText,
+        configPath: join(home, ".kimi-code", "config.toml"),
+        log: silentLog,
+    }),
+    createMcAdapter({
+        readText,
+        configPath: join(home, ".minimax", "config.yaml"),
+        authPaths: [
+            join(home, ".minimax", "auth", "prod", "en", "mcode-public", "auth.json"),
+            join(home, ".minimax", "auth", "prod", "cn", "mcode-public", "auth.json"),
+        ],
+        exists: existsSync,
+        log: silentLog,
     }),
 ];
 
