@@ -42,11 +42,11 @@ import androidx.compose.ui.unit.dp
 import com.idupi.app.data.settings.AgentCatalogReadState
 import com.idupi.app.domain.model.AppCatalogModel
 import com.idupi.app.domain.model.AppSettings
-import com.idupi.app.domain.model.agentCatalogFor
+import com.idupi.app.domain.model.ProviderModels
+import com.idupi.app.domain.model.agentPickerCatalog
 import com.idupi.app.domain.model.bindingFor
 import com.idupi.app.domain.model.filterCatalogModels
-import com.idupi.app.domain.model.modelsForProvider
-import com.idupi.app.domain.model.providersWithActiveKeys
+import com.idupi.app.domain.model.groupedProviderModels
 import com.idupi.app.domain.model.selectedTerminalSupportsPhoneTurns
 import com.idupi.app.domain.model.terminalAgentLabelOr
 import com.idupi.app.ui.screens.SettingsSection
@@ -63,8 +63,10 @@ import com.idupi.app.ui.theme.TextSecondary
 
 /**
  * Ajustes > Agente: the selected terminal agent owns one catalog binding.
- * Changes apply immediately through the shared settings PUT. Old servers use
- * the legacy options and legacy fields, while catalog fetches never touch the
+ * One model picker lists its active-key providers' models grouped by provider;
+ * the chosen model carries its own provider, so no separate provider step is
+ * needed. Changes apply immediately through the shared settings PUT. Old
+ * servers use the legacy options, while catalog fetches never touch the
  * independently synchronized theme.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -74,7 +76,6 @@ internal fun AgentSettingsSection(
     offline: Boolean,
     error: String?,
     catalogReadState: AgentCatalogReadState,
-    onProviderSelect: (String) -> Unit,
     onModelSelect: (String) -> Unit,
     onEffortSelect: (String) -> Unit,
     onTerminalSelect: (String) -> Unit,
@@ -83,21 +84,17 @@ internal fun AgentSettingsSection(
     val options = settings.options
     val selectedAgentId = settings.agent.terminalAgentId
     val binding = settings.agent.bindingFor(selectedAgentId)
-    val usesBindings = !catalogReadState.unsupported &&
-        options.agentCatalogs.containsKey(selectedAgentId)
-    val catalogAgentId = if (usesBindings) selectedAgentId else settings.agent.agent
-    val catalog = settings.agentCatalogFor(catalogAgentId)
+    val catalog = settings.agentPickerCatalog(selectedAgentId)
+    val groups = groupedProviderModels(catalog)
+    val models = groups.flatMap { it.models }
+    val selectedModel = catalog.models.firstOrNull { it.id == binding.model }
+    val currentModelLabel = selectedModel?.let { it.label.ifBlank { it.id } } ?: binding.model
+    val efforts = selectedModel?.efforts.orEmpty()
     val catalogError = !catalogReadState.unsupported &&
         (catalogReadState.errorAgentId == selectedAgentId ||
             catalog.status == "degraded" || catalog.status == "error")
-    val loading = !catalogReadState.unsupported && !catalogError &&
+    val loading = models.isEmpty() && !catalogError && !catalogReadState.unsupported &&
         (catalog.status == "loading" || catalogReadState.loading)
-    val providers = providersWithActiveKeys(catalog)
-    val providerId = binding.provider.takeIf { current -> providers.any { it.id == current } }
-        ?: providers.firstOrNull()?.id.orEmpty()
-    val models = modelsForProvider(catalog, providerId)
-    val selectedModel = catalog.models.firstOrNull { it.id == binding.model }
-    val efforts = if (usesBindings) selectedModel?.efforts.orEmpty() else options.efforts
     val agentLabel = settings.terminalAgentLabelOr(selectedAgentId)
     var modelSheetOpen by rememberSaveable { mutableStateOf(false) }
     var modelFilter by rememberSaveable { mutableStateOf("") }
@@ -162,7 +159,7 @@ internal fun AgentSettingsSection(
                         .background(SlateBorder),
                 )
 
-                Text("Modelo del chat", style = AppTypography.bodySmall, color = TextPrimary)
+                Text("Modelo", style = AppTypography.bodySmall, color = TextPrimary)
                 when {
                     loading -> CatalogSkeleton()
                     else -> {
@@ -180,16 +177,6 @@ internal fun AgentSettingsSection(
                             }
                         }
 
-                        SectionLabel("Proveedor")
-                        ChoiceChips(
-                            options = providers.map {
-                                Choice(it.id, it.label.ifBlank { it.id })
-                            },
-                            selected = providerId,
-                            onSelect = onProviderSelect,
-                        )
-
-                        SectionLabel("Modelo")
                         if (models.isEmpty()) {
                             Text(
                                 text = binding.model.ifBlank { "No hay modelos disponibles" },
@@ -204,7 +191,7 @@ internal fun AgentSettingsSection(
                                 border = BorderStroke(1.dp, SlateBorder),
                             ) {
                                 Text(
-                                    text = binding.model.ifBlank { "Elige un modelo" },
+                                    text = currentModelLabel.ifBlank { "Elige un modelo" },
                                     style = AppTypography.bodySmall,
                                     color = TextPrimary,
                                     maxLines = 1,
@@ -248,7 +235,7 @@ internal fun AgentSettingsSection(
 
     if (modelSheetOpen && models.isNotEmpty()) {
         ModelPickerSheet(
-            models = models,
+            groups = groups,
             selectedModelId = binding.model,
             query = modelFilter,
             onQueryChange = { modelFilter = it },
@@ -278,7 +265,7 @@ private fun CatalogSkeleton() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ModelPickerSheet(
-    models: List<AppCatalogModel>,
+    groups: List<ProviderModels>,
     selectedModelId: String,
     query: String,
     onQueryChange: (String) -> Unit,
@@ -313,32 +300,52 @@ private fun ModelPickerSheet(
                     unfocusedLabelColor = TextSecondary,
                 ),
             )
-            val filtered = filterCatalogModels(models, query)
-            if (filtered.isEmpty()) {
+            val filteredGroups = groups
+                .map { group -> group to filterCatalogModels(group.models, query) }
+                .filter { (_, models) -> models.isNotEmpty() }
+            if (filteredGroups.isEmpty()) {
                 Text(
                     "No hay modelos que coincidan con la búsqueda.",
                     style = AppTypography.bodySmall,
                     color = TextSecondary,
                 )
             } else {
+                val showHeaders = filteredGroups.size > 1
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 480.dp),
                     verticalArrangement = Arrangement.spacedBy(AppSpacing.xs),
                 ) {
-                    items(filtered, key = { it.id }) { model ->
-                        ModelPickerRow(
-                            model = model,
-                            selected = model.id == selectedModelId,
-                            onClick = { onSelect(model.id) },
-                        )
+                    filteredGroups.forEach { (group, models) ->
+                        if (showHeaders) {
+                            item(key = "provider:${group.provider.id}") {
+                                ProviderHeader(group.provider.label.ifBlank { group.provider.id })
+                            }
+                        }
+                        items(models, key = { it.id }) { model ->
+                            ModelPickerRow(
+                                model = model,
+                                selected = model.id == selectedModelId,
+                                onClick = { onSelect(model.id) },
+                            )
+                        }
                     }
                 }
             }
             Box(modifier = Modifier.height(AppSpacing.md))
         }
     }
+}
+
+@Composable
+private fun ProviderHeader(label: String) {
+    Text(
+        text = label,
+        style = AppTypography.labelSmall,
+        color = TextSecondary,
+        modifier = Modifier.padding(top = AppSpacing.xs),
+    )
 }
 
 @Composable

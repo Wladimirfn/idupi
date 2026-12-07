@@ -116,18 +116,16 @@ class MainViewModelTest {
         val viewModel = MainViewModel(FakeClientSource(fake), settings, sync)
         advanceUntilIdle()
 
-        viewModel.setAgentModel("claude-opus-5-5")
         viewModel.setAgentEffort("high")
         viewModel.setTerminalAgent("opencode")
         advanceUntilIdle()
 
-        assertEquals("claude-opus-5-5", fake.appSettingsPuts[0].agent?.model)
-        assertEquals("high", fake.appSettingsPuts[1].agent?.effort)
-        assertEquals("opencode", fake.appSettingsPuts[2].agent?.terminalAgentId)
+        assertEquals("high", fake.appSettingsPuts[0].agent?.effort)
+        assertEquals("opencode", fake.appSettingsPuts[1].agent?.terminalAgentId)
     }
 
     @Test
-    fun `provider and model choices update the selected terminal binding immediately`() = runTest {
+    fun `model choices write the selected model's own provider and effort`() = runTest {
         val catalog = AppAgentCatalog(
             id = "opencode",
             label = "OpenCode",
@@ -163,23 +161,19 @@ class MainViewModelTest {
         val viewModel = MainViewModel(FakeClientSource(fake), repository, sync)
         advanceUntilIdle()
 
-        viewModel.setAgentProvider("openai")
-        advanceUntilIdle()
+        // A model of another active provider is one picker tap; the provider
+        // travels with the model instead of being a separate choice.
         viewModel.setAgentModel("openai/gpt-5.5")
         advanceUntilIdle()
 
-        assertEquals(listOf(7, 8), fake.appSettingsPuts.map { it.baseRevision })
-        val providerPatch = fake.appSettingsPuts[0].agent!!
-        assertEquals("openai", providerPatch.bindings?.get("opencode")?.provider)
-        assertEquals("openai/gpt-5.4", providerPatch.bindings?.get("opencode")?.model)
-        assertEquals("high", providerPatch.bindings?.get("opencode")?.effort)
-        val modelPatch = fake.appSettingsPuts[1].agent!!
-        assertEquals("openai/gpt-5.5", modelPatch.bindings?.get("opencode")?.model)
-        assertEquals("high", modelPatch.bindings?.get("opencode")?.effort)
-        assertNull(providerPatch.provider)
-        assertNull(modelPatch.provider)
-        assertNull(modelPatch.model)
-        assertNull(modelPatch.effort)
+        assertEquals(1, fake.appSettingsPuts.size)
+        val patch = fake.appSettingsPuts.single().agent!!
+        assertEquals("openai", patch.bindings?.get("opencode")?.provider)
+        assertEquals("openai/gpt-5.5", patch.bindings?.get("opencode")?.model)
+        assertEquals("high", patch.bindings?.get("opencode")?.effort)
+        assertNull(patch.provider)
+        assertNull(patch.model)
+        assertNull(patch.effort)
         assertEquals("anthropic", sync.settings.value.agent.provider)
         assertEquals("claude-sonnet-5-5", sync.settings.value.agent.model)
     }
