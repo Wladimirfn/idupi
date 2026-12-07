@@ -26,6 +26,8 @@ import {
     parseQwenBundleModels,
     parseQwenSettings,
 } from "../lib/agent-catalog/qwen.mjs";
+import { createKimiAdapter, parseKimiConfig } from "../lib/agent-catalog/kimi.mjs";
+import { createMcAdapter, parseMcConfig } from "../lib/agent-catalog/mcode.mjs";
 import {
     AGENT_CATALOG_ORDER,
     createDefaultAgentCatalog,
@@ -598,4 +600,212 @@ test("the default catalog wires the three new adapters in catalog order", async 
     await catalog.refresh();
     const ids = catalog.getSnapshot().agents.map((agent) => agent.id);
     assert.deepEqual(ids, [...AGENT_CATALOG_ORDER]);
+});
+
+// --- kimi -------------------------------------------------------------------
+
+/** Shape of ~/.kimi-code/config.toml, with two providers and one key only. */
+const KIMI_CONFIG = `
+default_model = "kimi-code/k3" # the configured model
+default_thinking = true
+
+[providers."managed:kimi-code"]
+type = "kimi"
+base_url = "https://api.kimi.com/coding/v1"
+api_key = "SECRET-kimi-api-key"
+
+[providers."managed:kimi-code".oauth]
+storage = "file"
+key = "SECRET-kimi-oauth-key"
+
+[providers.nan]
+type = "openai"
+base_url = "https://api.nan.builders/v1"
+
+[models."kimi-code/k3"]
+provider = "managed:kimi-code"
+model = "k3"
+display_name = "K3"
+support_efforts = [ "low", "high", "max" ]
+
+[models."kimi-code/kimi-for-coding"]
+provider = "managed:kimi-code"
+model = "kimi-for-coding"
+display_name = "K2.7 Coding"
+
+[models."nan/deepseek-v4-flash"]
+provider = "nan"
+model = "deepseek-v4-flash"
+display_name = "DeepSeek V4.1 Flash (nan)"
+`.trim();
+
+test("kimi reads its configured providers, models and efforts without exposing keys", async () => {
+    const readText = fakeReadText({ "C:/home/.kimi-code/config.toml": KIMI_CONFIG });
+    const adapter = createKimiAdapter({
+        readText,
+        configPath: "C:/home/.kimi-code/config.toml",
+        log: silentLog,
+    });
+
+    const { models } = await adapter.readModels();
+    assert.deepEqual(models.map((model) => [model.id, model.provider, model.label]), [
+        ["kimi-code/k3", "managed:kimi-code", "K3"],
+        ["kimi-code/kimi-for-coding", "managed:kimi-code", "K2.7 Coding"],
+        ["nan/deepseek-v4-flash", "nan", "DeepSeek V4.1 Flash (nan)"],
+    ]);
+    assert.deepEqual(models.map((model) => model.efforts), [
+        ["low", "high", "max"],
+        [],
+        [],
+    ]);
+
+    const auth = await adapter.readAuth();
+    assert.deepEqual(auth.providers, [
+        { id: "managed:kimi-code", label: "Kimi", keyActive: true },
+        { id: "nan", label: "nan", keyActive: false },
+    ]);
+
+    const serialized = JSON.stringify({ models, auth });
+    assert.ok(!serialized.includes("SECRET"));
+    // The configured default is available to callers without inventing models.
+    assert.equal(parseKimiConfig(KIMI_CONFIG).defaultModel, "kimi-code/k3");
+});
+
+test("kimi answers empty data when the config file is absent", async () => {
+    const adapter = createKimiAdapter({
+        readText: fakeReadText({}),
+        configPath: "C:/nohome/.kimi-code/config.toml",
+        log: silentLog,
+    });
+    assert.deepEqual((await adapter.readModels()).models, []);
+    assert.deepEqual((await adapter.readAuth()).providers, []);
+});
+
+// --- mcode ------------------------------------------------------------------
+
+/** Shape of ~/.minimax/config.yaml, including a disabled custom provider. */
+const MCODE_CONFIG = `
+logLevel: info
+provider:
+  minimax:
+    name: MiniMax
+    models:
+      MiniMax-M3.1-Flash:
+        name: M3.1-Flash
+        limit:
+          context: 512000
+        thinking:
+          effortOptions:
+            - low
+            - medium
+            - high
+          defaultEffort: high
+      MiniMax-M4:
+        name: M4
+    options:
+      apiKey: "SECRET-mc-key"
+      baseURL: https://agent.minimax.io/mavis/api/v1/llm/v1
+defaultModel: custom_provider:nan/glm5.3
+custom_provider:
+  nan:
+    name: nan
+    kind: custom
+    enabled: true
+    options:
+      apiKey: SECRET-mc-custom-key
+      authMode: api-key
+    models:
+      glm5.3:
+        reasoning: true
+        thinking:
+          effortOptions:
+            - default
+            - max
+      glm5.3-flash:
+        reasoning: true
+  off:
+    name: off
+    enabled: false
+    options:
+      apiKey: SECRET-off-key
+    models:
+      dead-model:
+        reasoning: true
+notes: |
+  block scalars are ignored by the reader
+  even when they contain "key: value" text
+`.trim();
+
+test("mcode reads built-in and custom providers from config.yaml without exposing keys", async () => {
+    const readText = fakeReadText({ "C:/home/.minimax/config.yaml": MCODE_CONFIG });
+    const adapter = createMcAdapter({
+        readText,
+        configPath: "C:/home/.minimax/config.yaml",
+        authPaths: ["C:/home/.minimax/auth/prod/en/mcode-public/auth.json"],
+        exists: async (path) => path.endsWith("auth.json"),
+        log: silentLog,
+    });
+
+    const { models } = await adapter.readModels();
+    assert.deepEqual(models.map((model) => [model.id, model.provider, model.label]), [
+        ["minimax/MiniMax-M3.1-Flash", "minimax", "M3.1-Flash"],
+        ["minimax/MiniMax-M4", "minimax", "M4"],
+        ["custom_provider:nan/glm5.3", "custom_provider:nan", "glm5.3"],
+        ["custom_provider:nan/glm5.3-flash", "custom_provider:nan", "glm5.3-flash"],
+    ]);
+    assert.deepEqual(models.map((model) => model.efforts), [
+        ["low", "medium", "high"],
+        [],
+        ["default", "max"],
+        [],
+    ]);
+
+    const auth = await adapter.readAuth();
+    assert.deepEqual(auth.providers, [
+        { id: "minimax", label: "MiniMax", keyActive: true },
+        { id: "custom_provider:nan", label: "nan", keyActive: true },
+    ]);
+    // A disabled custom provider contributes neither a provider nor models.
+    assert.ok(!models.some((model) => model.provider === "custom_provider:off"));
+
+    const serialized = JSON.stringify({ models, auth });
+    assert.ok(!serialized.includes("SECRET"));
+    assert.deepEqual(parseMcConfig(MCODE_CONFIG).providers.map((provider) => provider.id), [
+        "minimax",
+        "custom_provider:nan",
+    ]);
+});
+
+test("mcode treats the login store as the built-in provider credential", async () => {
+    const config = MCODE_CONFIG.replace('    apiKey: "SECRET-mc-key"\n', "");
+    const readText = fakeReadText({ "C:/home/.minimax/config.yaml": config });
+    const loggedIn = createMcAdapter({
+        readText,
+        configPath: "C:/home/.minimax/config.yaml",
+        authPaths: ["C:/home/.minimax/auth/prod/en/mcode-public/auth.json"],
+        exists: async () => true,
+        log: silentLog,
+    });
+    const loggedOut = createMcAdapter({
+        readText,
+        configPath: "C:/home/.minimax/config.yaml",
+        authPaths: ["C:/home/.minimax/auth/prod/en/mcode-public/auth.json"],
+        exists: async () => false,
+        log: silentLog,
+    });
+
+    const on = await loggedIn.readAuth();
+    assert.equal(on.providers.find((provider) => provider.id === "minimax").keyActive, true);
+    const off = await loggedOut.readAuth();
+    assert.equal(off.providers.find((provider) => provider.id === "minimax").keyActive, false);
+});
+
+test("mcode answers empty data when the config file is absent", async () => {
+    const adapter = createMcAdapter({
+        readText: fakeReadText({}),
+        configPath: "C:/nohome/.minimax/config.yaml",
+        log: silentLog,
+    });
+    assert.deepEqual((await adapter.readModels()).models, []);
+    assert.deepEqual((await adapter.readAuth()).providers, []);
 });

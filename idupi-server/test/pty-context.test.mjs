@@ -68,6 +68,7 @@ test("agent matcher recognises names, node packages and skips the shell", () => 
         [{ name: "cmdc.exe", commandLine: null }, "cmdc"],
         [{ name: "node", commandLine: "node C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js" }, "codex"],
         [{ name: "node", commandLine: "node C:\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js" }, "claude"],
+        [{ name: "node", commandLine: "node C:\\npm\\node_modules\\@minimax-ai\\code\\cli.js" }, "mcode"],
         [{ name: "node", commandLine: "node C:\\npm\\node_modules\\opencode-ai\\bin\\opencode" }, "opencode"],
         [{ name: "bun", commandLine: "bun C:\\tools\\gemini" }, "gemini"],
         [{ name: "node", commandLine: "node C:\\tools\\mcp-server.js" }, null],

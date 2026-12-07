@@ -3,9 +3,9 @@
 //
 // Per-agent provider/model/effort catalog for the shared app settings.
 //
-// Every terminal agent (claude, opencode, pi, codex, gemini, qwen, cmdc) has a
-// small adapter under lib/agent-catalog/ that answers two questions with CLI
-// probes and plain config files:
+// Every terminal agent (claude, opencode, pi, codex, gemini, qwen, cmdc, kimi,
+// mcode) has a small adapter under lib/agent-catalog/ that answers two
+// questions with CLI probes and plain config files:
 //
 //   readModels(ctx) -> { models: [{ id, provider, label, efforts[] }] }
 //   readAuth(ctx)   -> { providers: [{ id, label, keyActive }], defaultEfforts? }
@@ -24,7 +24,11 @@
 // fake watchers. No real CLI or file is touched by the unit tests.
 // ============================================================================
 
-import { watchFile as nodeWatchFile, unwatchFile as nodeUnwatchFile } from "node:fs";
+import {
+    watchFile as nodeWatchFile,
+    unwatchFile as nodeUnwatchFile,
+    existsSync as nodeExistsSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -35,6 +39,8 @@ import { createCodexAdapter } from "./agent-catalog/codex.mjs";
 import { createGeminiAdapter } from "./agent-catalog/gemini.mjs";
 import { createQwenAdapter } from "./agent-catalog/qwen.mjs";
 import { createCmdcAdapter } from "./agent-catalog/cmdc.mjs";
+import { createKimiAdapter } from "./agent-catalog/kimi.mjs";
+import { createMcAdapter } from "./agent-catalog/mcode.mjs";
 
 /** Models are cheap to list (cached CLI call); auth flips far less often. */
 export const AGENT_CATALOG_TTL_MS = Object.freeze({
@@ -61,6 +67,8 @@ export const AGENT_CATALOG_ORDER = Object.freeze([
     "gemini",
     "qwen",
     "cmdc",
+    "kimi",
+    "mcode",
 ]);
 
 function positiveNumber(value, fallback) {
@@ -280,7 +288,19 @@ export function createAgentCatalog({
         return at <= 0 || now() - at >= ttlMs;
     }
 
+    /** Live install state, false when the registry probe failed or threw. */
+    function agentAvailable(agentId) {
+        try {
+            return isAgentAvailable(agentId) === true;
+        } catch {
+            return false;
+        }
+    }
+
     function statusFor(entry) {
+        // An agent whose CLI is not on this PC reports that instead of a
+        // probe error: there is nothing to probe until it is installed.
+        if (!agentAvailable(entry.id)) return "not_installed";
         if (entry.modelsOk && entry.authOk) return "ok";
         // A probe failed but the last good data is still being served.
         if (entry.models.length > 0 || entry.providers.length > 0) return "degraded";
@@ -295,13 +315,7 @@ export function createAgentCatalog({
         return {
             id: entry.id,
             label: entry.label,
-            available: (() => {
-                try {
-                    return isAgentAvailable(entry.id) === true;
-                } catch {
-                    return false;
-                }
-            })(),
+            available: agentAvailable(entry.id),
             status: statusFor(entry),
             stale: !entry.modelsOk || !entry.authOk
                 || isStale(entry.modelsAt, modelsTtlMs)
@@ -402,6 +416,8 @@ export function createAgentCatalog({
 
     function maybeRefresh(entry) {
         if (stopped) return;
+        // No CLI on the PC means no probe: keep the entry cheap and honest.
+        if (!agentAvailable(entry.id)) return;
         if (!entry.modelsOk || isStale(entry.modelsAt, modelsTtlMs)) scheduleResource(entry, "models");
         if (!entry.authOk || isStale(entry.authAt, authTtlMs)) scheduleResource(entry, "auth");
     }
@@ -528,6 +544,7 @@ export function createAgentCatalog({
  *   readText: (path: string) => Promise<string>,
  *   home?: string,
  *   paths?: object,
+ *   exists?: (path: string) => boolean,
  *   log?: object,
  *   now?: Function,
  *   ttlMs?: object,
@@ -543,6 +560,7 @@ export function createDefaultAgentCatalog({
     readText,
     home = homedir(),
     paths = {},
+    exists = nodeExistsSync,
     ...rest
 } = {}) {
     if (typeof runFor !== "function") throw new Error("runFor is required");
@@ -598,6 +616,21 @@ export function createDefaultAgentCatalog({
         }),
         createCmdcAdapter({
             run: run("cmdc"),
+        }),
+        createKimiAdapter({
+            readText,
+            configPath: paths.kimiConfig ?? join(home, ".kimi-code", "config.toml"),
+            log: rest.log,
+        }),
+        createMcAdapter({
+            readText,
+            configPath: paths.mcodeConfig ?? join(home, ".minimax", "config.yaml"),
+            authPaths: paths.mcodeAuth ?? [
+                join(home, ".minimax", "auth", "prod", "en", "mcode-public", "auth.json"),
+                join(home, ".minimax", "auth", "prod", "cn", "mcode-public", "auth.json"),
+            ],
+            exists,
+            log: rest.log,
         }),
     ];
 

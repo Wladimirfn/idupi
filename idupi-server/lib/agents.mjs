@@ -26,6 +26,8 @@ export const AGENT_CATALOG = [
     { id: "qwen", label: "Qwen", command: "qwen" },
     { id: "pi", label: "Pi", command: "pi" },
     { id: "cmdc", label: "Command Code", command: "cmdc" },
+    { id: "kimi", label: "Kimi Code", command: "kimi" },
+    { id: "mcode", label: "MiniMax Code", command: "mcode" },
 ];
 
 /**
