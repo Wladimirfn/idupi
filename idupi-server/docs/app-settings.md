@@ -46,6 +46,9 @@ per-surface object keeps the phone/desk truth separate.
 key is active, and `agentCatalogs` carries the full entry (providers with
 `keyActive`, models with per-model `efforts`). Without catalog data (boot
 before the first probe) the historical Claude static list is the fallback.
+An agent whose CLI is not installed reports `available: false` there and
+`status: "not_installed"` in its catalog entry; no probe is attempted until
+the CLI appears.
 
 The settings body also carries a top-level `catalogRevision`. It changes when
 the catalog's provider/model data changes, without changing the settings

@@ -256,6 +256,25 @@ test("a failed probe keeps the last good data and reports degraded", async (t) =
     assert.deepEqual(entry.models.map((model) => model.id), ["a/one"]);
 });
 
+test("an agent whose CLI is not installed reports not_installed and is not probed", async () => {
+    const alpha = adapter("alpha");
+    const beta = adapter("beta");
+    const catalog = createAgentCatalog({
+        adapters: [alpha, beta],
+        isAgentAvailable: (agentId) => agentId === "alpha",
+        watch: false,
+        log: silentLog,
+    });
+    const snapshot = catalog.getSnapshot();
+    const entry = snapshot.agents.find((agent) => agent.id === "beta");
+    assert.equal(entry.available, false);
+    assert.equal(entry.status, "not_installed");
+    // No install means no probe: the counts stay at zero.
+    assert.equal(beta.counts.models, 0);
+    assert.equal(beta.counts.auth, 0);
+    catalog.stop();
+});
+
 test("unknown agents are null and stop() closes the catalog", async () => {
     const catalog = createAgentCatalog({
         adapters: [adapter("alpha")],

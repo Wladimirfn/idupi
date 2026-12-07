@@ -83,6 +83,7 @@ const AGENT_PACKAGE_TOKENS = [
     ["@qwen-code/qwen-code", "qwen"],
     ["opencode-ai", "opencode"],
     ["@opencode-ai/", "opencode"],
+    ["@minimax-ai/code", "mcode"],
     ["kimi-cli", "kimi"],
 ];
 
@@ -96,7 +97,8 @@ export function matchAgentName(name) {
 
 /** Agent named by a node/bun command line, or null. */
 export function agentFromCommandLine(commandLine) {
-    const text = String(commandLine ?? "").toLowerCase();
+    // Slashes are normalised so npm package needles match Windows paths too.
+    const text = String(commandLine ?? "").toLowerCase().replace(/\\/g, "/");
     if (!text) return null;
 
     for (const rawToken of text.split(/\s+/)) {

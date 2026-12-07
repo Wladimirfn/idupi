@@ -1997,9 +1997,9 @@ function resolveClaudeSpawnTarget() {
  * Resolves WHAT to spawn for an inbox agent without a shell. Mirrors the
  * existing engine spawning rules: opencode has a real .exe behind its shim;
  * claude is either the native .exe or a JS entry point run through node; codex,
- * pi, gemini, qwen and cmdc are Node entry points. A missing install falls back
- * to the bare name so the run fails with a short "executable not found"
- * instead of a crash.
+ * pi, gemini, qwen, cmdc and mcode are Node entry points; kimi is a native
+ * .exe under its own install dir. A missing install falls back to the bare name
+ * so the run fails with a short "executable not found" instead of a crash.
  */
 function resolveInboxAgentCommand(agent) {
     if (agent === "opencode") {
@@ -2057,6 +2057,20 @@ function resolveInboxAgentCommand(agent) {
         );
         if (existsSync(script)) return { command: process.execPath, prefixArgs: [script] };
         return { command: "cmdc", prefixArgs: [] };
+    }
+    // kimi ships a native .exe inside its own install dir (no npm shim).
+    if (agent === "kimi") {
+        const exe = join(homedir(), ".kimi-code", "bin", "kimi.exe");
+        if (existsSync(exe)) return { command: exe, prefixArgs: [] };
+        return { command: "kimi", prefixArgs: [] };
+    }
+    if (agent === "mcode") {
+        const script = join(
+            homedir(), "AppData", "Roaming", "npm", "node_modules",
+            "@minimax-ai", "code", "cli.js",
+        );
+        if (existsSync(script)) return { command: process.execPath, prefixArgs: [script] };
+        return { command: "mcode", prefixArgs: [] };
     }
     throw new Error(`unknown agent: ${agent}`);
 }
