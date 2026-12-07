@@ -18,11 +18,7 @@ import com.idupi.app.domain.model.ThemeMode
 import com.idupi.app.domain.model.ThemePreset
 import com.idupi.app.domain.model.ThemeSettings
 import com.idupi.app.domain.model.agentBindingPatch
-import com.idupi.app.domain.model.agentCatalogFor
-import com.idupi.app.domain.model.bindingFor
-import com.idupi.app.domain.model.effortForModelChange
-import com.idupi.app.domain.model.modelsForProvider
-import com.idupi.app.domain.model.providersWithActiveKeys
+import com.idupi.app.domain.model.bindingPatchForModel
 import com.idupi.app.domain.model.toAppThemeColors
 import com.idupi.app.domain.repository.IduPiClientSource
 import kotlinx.coroutines.CancellationException
@@ -83,10 +79,6 @@ class MainViewModel(
         sync?.retryAgentCatalog()
     }
 
-    private fun usesAgentBindings(settings: AppSettings): Boolean =
-        sync?.catalogReadState?.value?.unsupported == false &&
-            settings.options.agentCatalogs.containsKey(settings.agent.terminalAgentId)
-
     fun clearError() {
         _errorMessage.value = null
     }
@@ -127,61 +119,14 @@ class MainViewModel(
         updateAgent(AppAgentPartial(agent = agent, provider = provider, model = model))
     }
 
-    fun setAgentProvider(provider: String) {
-        val current = appSettings.value
-        if (!usesAgentBindings(current)) {
-            updateAgent(AppAgentPartial(provider = provider))
-            return
-        }
-        val agentId = current.agent.terminalAgentId
-        val catalog = current.agentCatalogFor(agentId)
-        if (providersWithActiveKeys(catalog).none { it.id == provider }) return
-        val binding = current.agent.bindingFor(agentId)
-        val model = modelsForProvider(catalog, provider).let { models ->
-            models.firstOrNull { it.id == binding.model } ?: models.firstOrNull()
-        }
-        updateAgent(
-            agentBindingPatch(
-                agent = current.agent,
-                agentId = agentId,
-                provider = provider,
-                model = model?.id,
-                effort = model?.let { effortForModelChange(it) }?.takeIf { it.isNotEmpty() },
-            ),
-        )
-    }
-
     fun setAgentModel(model: String) {
         val current = appSettings.value
-        if (!usesAgentBindings(current)) {
-            updateAgent(AppAgentPartial(model = model))
-            return
-        }
-        val agentId = current.agent.terminalAgentId
-        val catalog = current.agentCatalogFor(agentId)
-        val binding = current.agent.bindingFor(agentId)
-        val activeProviders = providersWithActiveKeys(catalog).map { it.id }
-        val providerId = binding.provider.takeIf { it in activeProviders }
-            ?: activeProviders.firstOrNull()
-            ?: return
-        val selected = modelsForProvider(catalog, providerId).firstOrNull { it.id == model } ?: return
-        updateAgent(
-            agentBindingPatch(
-                agent = current.agent,
-                agentId = agentId,
-                provider = selected.provider,
-                model = selected.id,
-                effort = effortForModelChange(selected).takeIf { it.isNotEmpty() },
-            ),
-        )
+        val patch = current.bindingPatchForModel(current.agent.terminalAgentId, model) ?: return
+        updateAgent(patch)
     }
 
     fun setAgentEffort(effort: String) {
         val current = appSettings.value
-        if (!usesAgentBindings(current)) {
-            updateAgent(AppAgentPartial(effort = effort))
-            return
-        }
         updateAgent(
             agentBindingPatch(
                 agent = current.agent,

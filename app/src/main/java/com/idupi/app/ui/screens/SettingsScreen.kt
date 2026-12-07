@@ -176,7 +176,6 @@ fun SettingsScreen(
                 offline = appSettingsOffline,
                 error = appSettingsError,
                 catalogReadState = agentCatalogReadState,
-                onProviderSelect = mainViewModel::setAgentProvider,
                 onModelSelect = mainViewModel::setAgentModel,
                 onEffortSelect = mainViewModel::setAgentEffort,
                 onTerminalSelect = mainViewModel::setTerminalAgent,
