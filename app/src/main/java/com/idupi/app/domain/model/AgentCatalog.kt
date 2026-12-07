@@ -99,9 +99,64 @@ fun agentBindingPatch(
     )
 }
 
+/** One provider header and its models, in the picker's order. */
+data class ProviderModels(
+    val provider: AppCatalogProvider,
+    val models: List<AppCatalogModel>,
+)
+
+/** Active-key providers that actually offer models, in catalog order. */
+fun groupedProviderModels(catalog: AppAgentCatalog): List<ProviderModels> =
+    providersWithActiveKeys(catalog).mapNotNull { provider ->
+        modelsForProvider(catalog, provider.id)
+            .takeIf { it.isNotEmpty() }
+            ?.let { models -> ProviderModels(provider, models) }
+    }
+
+/**
+ * The catalog the model picker shows for the selected terminal agent.
+ *
+ * The picker is owned by the terminal agent, never by `agent.agent` (the turn
+ * runner): Gemini, Qwen, Command Code and Pi run their chat turns through
+ * Claude, so borrowing the runner's catalog would show only Anthropic. When the
+ * stored entry is missing or still empty (an older server, a fetch that raced
+ * the first probe, a cache written before the entry existed) the agent's own
+ * legacy options answer instead of another agent's catalog.
+ */
+fun AppSettings.agentPickerCatalog(selectedAgentId: String): AppAgentCatalog {
+    val stored = options.agentCatalogs[selectedAgentId]
+    if (stored != null && (stored.providers.isNotEmpty() || stored.models.isNotEmpty())) {
+        return stored
+    }
+    val legacy = legacyAgentCatalog(selectedAgentId)
+    if (legacy.providers.isNotEmpty() || legacy.models.isNotEmpty()) return legacy
+    return stored ?: legacy
+}
+
+/**
+ * The binding patch a picker selection writes: provider and effort belong to
+ * the chosen model, so a model from any active provider of the selected agent
+ * can be picked. Null when the model is not offered by that agent.
+ */
+fun AppSettings.bindingPatchForModel(agentId: String, modelId: String): AppAgentPartial? {
+    val catalog = agentPickerCatalog(agentId)
+    val activeProviders = providersWithActiveKeys(catalog).map { it.id }.toSet()
+    val model = catalog.models.firstOrNull { it.id == modelId && it.provider in activeProviders }
+        ?: return null
+    return agentBindingPatch(
+        agent = agent,
+        agentId = agentId,
+        provider = model.provider,
+        model = model.id,
+        effort = effortForModelChange(model).takeIf { it.isNotEmpty() },
+    )
+}
+
 /** A real catalog entry, or the legacy options shape rendered through the same picker. */
-fun AppSettings.agentCatalogFor(agentId: String): AppAgentCatalog {
-    options.agentCatalogs[agentId]?.let { return it }
+fun AppSettings.agentCatalogFor(agentId: String): AppAgentCatalog =
+    options.agentCatalogs[agentId] ?: legacyAgentCatalog(agentId)
+
+private fun AppSettings.legacyAgentCatalog(agentId: String): AppAgentCatalog {
     val providerIds = options.providers[agentId].orEmpty()
     val modelIds = options.models[agentId].orEmpty()
     if (providerIds.isNotEmpty() || modelIds.isNotEmpty()) {
