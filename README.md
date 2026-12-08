@@ -51,7 +51,7 @@ En resumen:
 |---|-----------|----------|---------------|
 | 1 | Un teléfono Android 10+ (64 bits) | App IDUPI, burbuja y asistente offline (6 GB RAM para modelos pequeños; 8–12 GB para modelos Pro 4B) | Sí |
 | 2 | Windows 10 u 11 | Servidor y helper de pantalla/PTY | Solo si conectas con tu PC |
-| 3 | [Node.js](https://nodejs.org/) 22+ (probado con 24) | Ejecuta el servidor (sin dependencias: no hay `npm install`) | Solo con PC |
+| 3 | [Node.js](https://nodejs.org/) 22+ (probado con 24 y 26) | Ejecuta el servidor (sin dependencias: no hay `npm install`) | Solo con PC |
 | 4 | [Go](https://go.dev/dl/) 1.21+ | Compila el helper de captura y PTY automáticamente al primer uso | Solo para terminales y pantalla |
 | 5 | [Tailscale](https://tailscale.com/) (gratis) | Conecta teléfono y PC fuera de casa sin abrir puertos del router | Recomendado con PC |
 | 6 | Un agente de IA en la terminal (OpenCode, Claude Code, Codex o Pi) | Análisis avanzado de Alertas y resúmenes de Salud en el PC (sin PC, la IA offline del teléfono lo cubre) | Opcional |

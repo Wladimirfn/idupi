@@ -31,7 +31,7 @@ Esta guía deja IDUPI funcionando de punta a punta: la PC, la app del teléfono,
 | Programa | Para qué | Cómo instalarlo | ¿Obligatorio? |
 |---|---|---|---|
 | Windows 10 u 11 | El servidor y sus helpers son solo para Windows | — | Sí |
-| [Node.js](https://nodejs.org/) 22 o superior (probado con 24) | Ejecuta el servidor (sin `npm install`) | Instalador de nodejs.org | Sí |
+| [Node.js](https://nodejs.org/) 22 o superior (probado con 24 y 26) | Ejecuta el servidor (sin `npm install`) | Instalador de nodejs.org | Sí |
 | [Go](https://go.dev/dl/) 1.21+ | Compila el helper de pantalla y terminales la primera vez | Instalador de go.dev | Sí, para terminales y pantalla |
 | Un agente de IA en la línea de comandos: [OpenCode](https://opencode.ai/), Claude Code, Codex o Pi | Analiza los mensajes de Alertas y escribe los resúmenes | Según cada herramienta. Debe quedar con la sesión iniciada | Sí, para Alertas y resúmenes |
 | Android SDK Platform-Tools (`adb`) | Conexión inalámbrica con el teléfono para leer Huawei Health | Android Studio (queda en `%LOCALAPPDATA%\Android\Sdk\platform-tools`) o `winget install --id Google.PlatformTools -e` | Solo si usas Huawei/Honor Health |
