@@ -14,18 +14,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Adb
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -33,7 +23,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import com.idupi.app.ui.icons.IdupiIcons
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +40,7 @@ import com.idupi.app.data.connection.ConnectionStorage
 import com.idupi.app.data.inbox.isInboxListenerEnabled
 import com.idupi.app.data.phone.shell.phoneShellStatusLabel
 import com.idupi.app.domain.model.MIN_READABLE_CONTRAST_RATIO
+import com.idupi.app.domain.model.AppSettings
 import com.idupi.app.domain.model.ThemeColors
 import com.idupi.app.domain.model.ThemeMode
 import com.idupi.app.domain.model.ThemePreset
@@ -58,12 +51,16 @@ import com.idupi.app.domain.model.relativeLuminance
 import com.idupi.app.ui.screens.settings.ACTIONS_CATEGORY_SUMMARY
 import com.idupi.app.ui.screens.settings.AccountProviderKind
 import com.idupi.app.ui.screens.settings.AccountsSection
+import com.idupi.app.ui.screens.settings.AgentSettingsSection
 import com.idupi.app.ui.screens.settings.COLORS_EXPANDED_ON_ENTRY
 import com.idupi.app.ui.screens.settings.HELP_CATEGORY_SUMMARY
+import com.idupi.app.ui.screens.settings.PC_SERVER_CATEGORY_SUMMARY
+import com.idupi.app.ui.screens.settings.PcServerSection
 import com.idupi.app.ui.screens.settings.SettingsCategoryRow
 import com.idupi.app.ui.screens.settings.SettingsRoute
 import com.idupi.app.ui.screens.settings.SettingsSubScreen
 import com.idupi.app.ui.screens.settings.accountsHubRows
+import com.idupi.app.ui.screens.settings.agentSettingsSummary
 import com.idupi.app.ui.screens.settings.accountsHubSummary
 import com.idupi.app.ui.screens.settings.alertsSummary
 import com.idupi.app.ui.screens.settings.appearanceSummary
@@ -87,6 +84,7 @@ import com.idupi.app.ui.theme.ThemePalettes
 import com.idupi.app.viewmodel.InboxSettingsViewModel
 import com.idupi.app.viewmodel.MainViewModel
 import com.idupi.app.viewmodel.CalendarSettingsViewModel
+import com.idupi.app.viewmodel.FinanceSettingsViewModel
 import com.idupi.app.viewmodel.HealthSettingsViewModel
 import com.idupi.app.viewmodel.PhoneAgentSettingsViewModel
 import com.idupi.app.viewmodel.PhoneShellViewModel
@@ -106,6 +104,7 @@ fun SettingsScreen(
     phoneShellViewModel: PhoneShellViewModel,
     calendarViewModel: CalendarSettingsViewModel,
     healthViewModel: HealthSettingsViewModel,
+    financeViewModel: FinanceSettingsViewModel,
     xiaomiViewModel: XiaomiAccountViewModel,
     onMenuClick: () -> Unit,
     onNavigateToConnection: () -> Unit,
@@ -114,6 +113,10 @@ fun SettingsScreen(
     onNavigateToHome: () -> Unit
 ) {
     val themeSettings by mainViewModel.themeSettings.collectAsState()
+    val appSettings by mainViewModel.appSettings.collectAsState()
+    val appSettingsOffline by mainViewModel.appSettingsOffline.collectAsState()
+    val appSettingsError by mainViewModel.appSettingsError.collectAsState()
+    val agentCatalogReadState by mainViewModel.agentCatalogReadState.collectAsState()
     val xiaomiState by xiaomiViewModel.state.collectAsState()
 
     val context = LocalContext.current
@@ -141,6 +144,7 @@ fun SettingsScreen(
     when (route) {
         SettingsRoute.Hub -> SettingsHub(
             themeSettings = themeSettings,
+            appSettings = appSettings,
             savedProfileName = savedProfile?.name,
             savedProfileHost = savedProfile?.let { "${it.host}:${it.port}" },
             inboxViewModel = inboxViewModel,
@@ -148,18 +152,34 @@ fun SettingsScreen(
             phoneShellViewModel = phoneShellViewModel,
             calendarViewModel = calendarViewModel,
             healthViewModel = healthViewModel,
+            financeViewModel = financeViewModel,
             xiaomiViewModel = xiaomiViewModel,
             onMenuClick = onMenuClick,
             onNavigateToConnection = onNavigateToConnection,
             onNavigateToCommands = onNavigateToCommands,
             onOpenRoute = openRoute,
         )
+        SettingsRoute.PcServer -> SettingsSubScreen("Servidor del PC", onBack = goBack) {
+            PcServerSection()
+        }
         SettingsRoute.Appearance -> SettingsSubScreen("Apariencia", onBack = goBack) {
             AppearanceSection(
                 settings = themeSettings,
                 onModeSelect = { mainViewModel.setThemeMode(it) },
                 onPresetSelect = { mainViewModel.setThemePreset(it) },
                 onCustomColorsChange = { mainViewModel.setCustomThemeColors(it) }
+            )
+        }
+        SettingsRoute.Agent -> SettingsSubScreen("Agente", onBack = goBack) {
+            AgentSettingsSection(
+                settings = appSettings,
+                offline = appSettingsOffline,
+                error = appSettingsError,
+                catalogReadState = agentCatalogReadState,
+                onModelSelect = mainViewModel::setAgentModel,
+                onEffortSelect = mainViewModel::setAgentEffort,
+                onTerminalSelect = mainViewModel::setTerminalAgent,
+                onCatalogRetry = mainViewModel::retryAgentCatalog,
             )
         }
         SettingsRoute.Alerts -> SettingsSubScreen(
@@ -189,6 +209,9 @@ fun SettingsScreen(
         }
         SettingsRoute.Health -> SettingsSubScreen("Salud", onBack = goBack) {
             HealthSection(healthViewModel)
+        }
+        SettingsRoute.Finance -> SettingsSubScreen("Finanzas", onBack = goBack) {
+            FinanceSettingsSection(financeViewModel)
         }
         SettingsRoute.Accounts -> SettingsSubScreen("Cuentas", onBack = goBack) {
             // Agent-started PC links (T9) are discovered when Cuentas opens, so
@@ -255,6 +278,7 @@ fun SettingsScreen(
 @Composable
 private fun SettingsHub(
     themeSettings: ThemeSettings,
+    appSettings: AppSettings,
     savedProfileName: String?,
     savedProfileHost: String?,
     inboxViewModel: InboxSettingsViewModel,
@@ -262,6 +286,7 @@ private fun SettingsHub(
     phoneShellViewModel: PhoneShellViewModel,
     calendarViewModel: CalendarSettingsViewModel,
     healthViewModel: HealthSettingsViewModel,
+    financeViewModel: FinanceSettingsViewModel,
     xiaomiViewModel: XiaomiAccountViewModel,
     onMenuClick: () -> Unit,
     onNavigateToConnection: () -> Unit,
@@ -275,6 +300,7 @@ private fun SettingsHub(
     val calendarShareEnabled by calendarViewModel.shareEnabled.collectAsState()
     val calendarPermission by calendarViewModel.permission.collectAsState()
     val healthState by healthViewModel.state.collectAsState()
+    val financeSettings by financeViewModel.financeSettings.collectAsState()
     val xiaomiState by xiaomiViewModel.state.collectAsState()
     val notificationAccess = rememberNotificationAccess()
 
@@ -305,56 +331,77 @@ private fun SettingsHub(
             verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
         ) {
             SettingsCategoryRow(
-                icon = Icons.Default.Dns,
+                icon = IdupiIcons.Connection,
                 title = "Conexión",
                 summary = connectionSummary(savedProfileName, savedProfileHost),
                 onClick = onNavigateToConnection,
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.Palette,
+                icon = IdupiIcons.Terminal,
+                title = "Servidor del PC",
+                summary = PC_SERVER_CATEGORY_SUMMARY,
+                onClick = { onOpenRoute(SettingsRoute.PcServer) },
+            )
+
+            SettingsCategoryRow(
+                icon = IdupiIcons.Appearance,
                 title = "Apariencia",
                 summary = appearanceSummary(themeSettings),
                 onClick = { onOpenRoute(SettingsRoute.Appearance) },
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.Notifications,
+                icon = IdupiIcons.PhoneAssistant,
+                title = "Agente",
+                summary = agentSettingsSummary(appSettings),
+                onClick = { onOpenRoute(SettingsRoute.Agent) },
+            )
+
+            SettingsCategoryRow(
+                icon = IdupiIcons.Alerts,
                 title = "Alertas",
                 summary = alertsSummary(inboxSettings, notificationAccess),
                 onClick = { onOpenRoute(SettingsRoute.Alerts) },
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.PhoneAndroid,
+                icon = IdupiIcons.PhoneAssistant,
                 title = "Asistente del teléfono",
                 summary = phoneAssistantSummary(phoneControlEnabled, pendingApprovals.pending.size),
                 onClick = { onOpenRoute(SettingsRoute.PhoneAssistant) },
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.Adb,
+                icon = IdupiIcons.PhoneShell,
                 title = "Acceso avanzado del teléfono",
                 summary = phoneShellStatusLabel(phoneShellState.stage),
                 onClick = { onOpenRoute(SettingsRoute.PhoneShell) },
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.CalendarMonth,
+                icon = IdupiIcons.Agenda,
                 title = "Calendario",
                 summary = calendarSummary(calendarShareEnabled, calendarPermission),
                 onClick = { onOpenRoute(SettingsRoute.Calendar) },
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.Favorite,
+                icon = IdupiIcons.Health,
                 title = "Salud",
                 summary = healthSummary(healthState),
                 onClick = { onOpenRoute(SettingsRoute.Health) },
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.AccountCircle,
+                icon = IdupiIcons.Finance,
+                title = "Finanzas",
+                summary = financeSummary(financeSettings.enabled),
+                onClick = { onOpenRoute(SettingsRoute.Finance) },
+            )
+
+            SettingsCategoryRow(
+                icon = IdupiIcons.Accounts,
                 title = "Cuentas",
                 summary = accountsHubSummary(
                     accountsHubRows(
@@ -368,7 +415,7 @@ private fun SettingsHub(
             )
 
             SettingsCategoryRow(
-                icon = Icons.Default.Terminal,
+                icon = IdupiIcons.Terminal,
                 title = "Ayuda y comandos",
                 summary = HELP_CATEGORY_SUMMARY,
                 onClick = onNavigateToCommands,
@@ -377,7 +424,7 @@ private fun SettingsHub(
             AboutSection()
 
             SettingsCategoryRow(
-                icon = Icons.Default.Security,
+                icon = IdupiIcons.Shield,
                 title = "Acciones y seguridad",
                 summary = ACTIONS_CATEGORY_SUMMARY,
                 onClick = { onOpenRoute(SettingsRoute.Actions) },
@@ -576,7 +623,7 @@ private fun ModeSelector(
                 shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
                 colors = SegmentedButtonDefaults.colors(
                     activeContainerColor = PrimaryIndigo,
-                    activeContentColor = Color.White,
+                    activeContentColor = MaterialTheme.colorScheme.onPrimary,
                     activeBorderColor = PrimaryIndigo,
                     inactiveContainerColor = SlateBg,
                     inactiveContentColor = TextSecondary,
@@ -596,21 +643,23 @@ private fun ModeSelector(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun PresetRow(
     selected: ThemePreset,
     onSelect: (ThemePreset) -> Unit
 ) {
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
     ) {
         ThemePalettes.presets.forEach { option ->
             val isSelected = option.preset == selected
             FilterChip(
                 selected = isSelected,
                 onClick = { onSelect(option.preset) },
+                shape = AppShapes.chip,
                 label = {
                     Text(
                         text = option.label,
@@ -621,16 +670,26 @@ private fun PresetRow(
                 leadingIcon = {
                     Box(
                         modifier = Modifier
-                            .size(10.dp)
+                            .size(12.dp)
                             .clip(CircleShape)
-                            .background(option.accent)
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(option.accent, option.secondary)
+                                )
+                            )
                     )
                 },
                 colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = PrimaryIndigo.copy(alpha = 0.15f),
-                    selectedLabelColor = PrimaryIndigo,
-                    selectedLeadingIconColor = PrimaryIndigo,
+                    selectedContainerColor = option.accent.copy(alpha = 0.16f),
+                    selectedLabelColor = option.accent,
+                    selectedLeadingIconColor = option.accent,
                     labelColor = TextSecondary
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isSelected,
+                    borderColor = SlateBorder,
+                    selectedBorderColor = option.accent.copy(alpha = 0.55f)
                 )
             )
         }

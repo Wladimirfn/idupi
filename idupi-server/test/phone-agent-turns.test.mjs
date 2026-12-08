@@ -47,6 +47,24 @@ async function makeStore(t, options = {}) {
     return { dir, clock, store };
 }
 
+test("create keeps a short provenance origin and reload restores it", async (t) => {
+    const { dir, store } = await makeStore(t);
+    const turn = store.create({ text: "abre Brave en mi computador", agent: "claude", origin: "phone" });
+    assert.equal(turn.origin, "phone");
+    assert.equal(turn.text, "abre Brave en mi computador");
+
+    const reopened = createPhoneAgentTurnStore({ dataDir: dir, log: silentLog });
+    assert.equal(reopened.get(turn.id).origin, "phone");
+
+    const direct = store.create({ text: "hola", agent: "claude" });
+    assert.equal(direct.origin, null);
+    assert.equal(store.create({ text: "hola", origin: "desk-remote" }).origin, "desk-remote");
+    assert.throws(
+        () => store.create({ text: "hola", origin: "  " }),
+        (err) => err.code === "INVALID_ORIGIN",
+    );
+});
+
 test("create trims the text, starts queued and persists the turn", async (t) => {
     const { dir, store } = await makeStore(t);
 
@@ -228,4 +246,69 @@ test("subscribers are notified on changes and can unsubscribe", async (t) => {
     unsubscribe();
     store.create({ text: "otra", agent: "claude" });
     assert.equal(calls, 4);
+});
+
+// --- R10h: liveness --------------------------------------------------------
+
+test("touchActivity counts every event and moves lastActivityAt at most once per second", async (t) => {
+    const { dir, clock, store } = await makeStore(t);
+    const turn = store.create({ text: "piensa un rato", agent: "claude" });
+    store.update(turn.id, { status: "running" });
+    const updatedAtBefore = store.get(turn.id).updatedAt;
+
+    clock.advance(200);
+    const first = store.touchActivity(turn.id);
+    assert.equal(first.activity, 1);
+    assert.equal(first.lastActivityAt, "2026-11-26T12:00:00.000Z");
+
+    const second = store.touchActivity(turn.id);
+    assert.equal(second.activity, 2);
+    assert.equal(second.lastActivityAt, first.lastActivityAt, "throttled inside the window");
+
+    clock.advance(1000);
+    const third = store.touchActivity(turn.id);
+    assert.equal(third.activity, 3);
+    assert.equal(third.lastActivityAt, "2026-11-26T12:00:01.200Z");
+    assert.equal(third.updatedAt, updatedAtBefore, "updatedAt keeps its original meaning");
+
+    const file = JSON.parse(await readFile(join(dir, "phone-agent-turns.json"), "utf8"));
+    assert.equal(file.turns[0].activity, 3);
+    assert.equal(file.turns[0].lastActivityAt, "2026-11-26T12:00:01.200Z");
+});
+
+test("touchActivity ignores unknown and terminal turns", async (t) => {
+    const { store } = await makeStore(t);
+    assert.equal(store.touchActivity("pat-000000000000"), null);
+
+    const turn = store.create({ text: "x", agent: "claude" });
+    store.update(turn.id, { status: "done", answer: "listo" });
+    assert.equal(store.touchActivity(turn.id), null);
+    assert.equal(store.get(turn.id).activity, 0);
+    assert.equal(store.get(turn.id).lastActivityAt, turn.createdAt);
+});
+
+test("records from an older build load with liveness defaults", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "idupi-phone-turns-legacy-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(
+        join(dir, "phone-agent-turns.json"),
+        JSON.stringify({
+            version: 1,
+            turns: [{
+                id: "pat-000000000001",
+                text: "viejo",
+                status: "done",
+                answer: "ok",
+                createdAt: "2026-11-26T12:00:00.000Z",
+                updatedAt: "2026-11-26T12:00:01.000Z",
+            }],
+        }),
+        "utf8",
+    );
+
+    const store = createPhoneAgentTurnStore({ dataDir: dir, log: silentLog });
+    const loaded = store.get("pat-000000000001");
+    assert.equal(loaded.activity, 0);
+    assert.equal(loaded.lastActivityAt, "2026-11-26T12:00:00.000Z");
 });

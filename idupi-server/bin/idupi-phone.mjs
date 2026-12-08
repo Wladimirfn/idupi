@@ -61,10 +61,16 @@ import {
     MIN_SYSTEM_TIMER_SECONDS,
     MAX_SYSTEM_TIMER_SECONDS,
     MESSAGE_APPS,
+    MEDIA_FILTERS,
+    MAX_MEDIA_LIST_LIMIT,
+    MAX_MEDIA_PULL_IDS,
+    MAX_MEDIA_SINCE_MINUTES,
     isProtectedShellPackage,
     isValidPackageName,
 } from "../lib/phone-store.mjs";
 import { TURN_GRANT_ENV, TURN_GRANT_HEADER } from "../lib/phone-turn-grants.mjs";
+import { MAX_TURN_TEXT_CHARS } from "../lib/phone-agent-turns.mjs";
+import { DESK_TURN_ID_ENV } from "../lib/desk-agent.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 // Same layout as bin/idupi-term.mjs and bin/idupi-push.mjs: the token file
@@ -108,6 +114,11 @@ Uso:
                                         Envía un mensaje a un contacto (la app:
                                         whatsapp|telegram|messenger|instagram|sms)
   idupi-phone contacts <query>          Busca contactos y chats por nombre
+  idupi-phone media list [--app whatsapp|camera|all] [--since <30m|2h|minutos>] [--limit N]
+                                        Lista las imágenes recientes del teléfono
+  idupi-phone media pull <ids...>       Sube esas imágenes a la PC y devuelve sus rutas
+  idupi-phone desk ask "<texto>"        Reenvía el pedido al escritorio IDUPI de la PC
+                                        y espera la respuesta (si tarda, queda en el panel)
   idupi-phone shell info <storage|memory|battery|packages|processes>
                                         Lee el estado del dispositivo con la shell del teléfono
   idupi-phone shell scan                Analiza apps, caché, uso y candidatas a limpiar
@@ -202,6 +213,10 @@ const NO_RESPONSE =
     "El teléfono no respondió: ¿está activo el control desde la PC?";
 const EXPIRED = "El comando expiró sin ejecutarse: el teléfono no lo tomó a tiempo.";
 const DEADLINE_MS = 65_000;
+// Uploading pulled images takes longer than a tap: the CLI waits up to four
+// minutes for a media pull (the phone keeps uploading, the command is already
+// delivered so its queue TTL does not apply).
+const MEDIA_PULL_BUDGET_MS = 4 * 60 * 1000;
 const WAIT_BUDGET_SECONDS = 30;
 const HTTP_TIMEOUT_MS = 40_000;
 
@@ -267,6 +282,24 @@ function parseTargetCommand(type, rest) {
     if (id !== null) return { command: type, target: { id } };
     if (xy) return { command: type, target: xy };
     return { command: type, target: { text: words.join(" ") } };
+}
+
+const DESK_USAGE = 'Uso: idupi-phone desk ask "<texto>"';
+const DESK_ASK_TIMEOUT_MESSAGE = "Enviado. Sigue en el panel del escritorio.";
+const DESK_ASK_BUDGET_MS = 90_000;
+const DESK_ASK_POLL_WAIT_SECONDS = 20;
+
+/** Parses the single forwarding verb the phone bubble may use. */
+function parseDeskArgs(rest) {
+    const args = Array.isArray(rest) ? rest : [];
+    const [action, ...words] = args;
+    if (action !== "ask") return { command: "help", error: DESK_USAGE };
+    const text = words.join(" ").trim();
+    if (text.length === 0) return { command: "help", error: DESK_USAGE };
+    if (text.length > MAX_TURN_TEXT_CHARS) {
+        return { command: "help", error: `El pedido supera ${MAX_TURN_TEXT_CHARS} caracteres.` };
+    }
+    return { command: "desk", action: "ask", text };
 }
 
 /**
@@ -350,6 +383,8 @@ export function parseArgs(argv = []) {
     if (head === "open-alert") return parseOpenAlertArgs(rest);
     if (head === "message") return parseMessageArgs(rest);
     if (head === "contacts") return parseContactsArgs(rest);
+    if (head === "media") return parseMediaArgs(rest);
+    if (head === "desk") return parseDeskArgs(rest);
 
     if (head === "wait") {
         if (rest.length !== 1 || !/^\d+$/.test(rest[0])) {
@@ -928,6 +963,96 @@ function parseContactsArgs(rest) {
     return { command: "contacts", query };
 }
 
+const MEDIA_USAGE =
+    "Uso: idupi-phone media list [" +
+    "--app " + MEDIA_FILTERS.join("|") + "] [--since <30m|2h|minutos>] [--limit N] | " +
+    "idupi-phone media pull <ids...>";
+
+/** `--since`: plain minutes, or `30m` / `2h`. Returns minutes or null. */
+function mediaSinceMinutes(raw) {
+    const match = /^(\d+)(m|h)?$/.exec(String(raw ?? "").trim().toLowerCase());
+    if (!match) return null;
+    const value = Number(match[1]);
+    const minutes = match[2] === "h" ? value * 60 : value;
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_MEDIA_SINCE_MINUTES) {
+        return null;
+    }
+    return minutes;
+}
+
+/**
+ * `media list|pull` (presentations F1): list reads the images the phone has
+ * (WhatsApp folders and/or camera roll), newest first; pull uploads the chosen
+ * ids to the PC and prints the local paths. A pull takes 1..30 ids.
+ */
+function parseMediaArgs(rest) {
+    const args = Array.isArray(rest) ? rest : [];
+    const [action, ...tail] = args;
+    if (action === "pull") {
+        if (tail.length < 1 || tail.length > MAX_MEDIA_PULL_IDS) {
+            return { command: "help", error: MEDIA_USAGE };
+        }
+        const ids = [];
+        for (const token of tail) {
+            if (!/^\d{1,20}$/.test(token)) {
+                return { command: "help", error: MEDIA_USAGE };
+            }
+            if (!ids.includes(token)) ids.push(token);
+        }
+        return { command: "media", action: "pull", ids };
+    }
+    if (action !== undefined && action !== "list") {
+        return { command: "help", error: MEDIA_USAGE };
+    }
+
+    let app = "all";
+    let since = undefined;
+    let limit;
+    for (let index = 0; index < tail.length; index += 1) {
+        const token = tail[index];
+        if (token === "--app") {
+            const value = tail[index + 1];
+            if (typeof value !== "string" || !MEDIA_FILTERS.includes(value)) {
+                return { command: "help", error: MEDIA_USAGE };
+            }
+            app = value;
+            index += 1;
+            continue;
+        }
+        if (token === "--since") {
+            const minutes = mediaSinceMinutes(tail[index + 1]);
+            if (minutes === null) {
+                return { command: "help", error: MEDIA_USAGE };
+            }
+            since = minutes;
+            index += 1;
+            continue;
+        }
+        if (token === "--limit") {
+            const value = tail[index + 1];
+            if (!/^\d+$/.test(String(value ?? ""))) {
+                return { command: "help", error: MEDIA_USAGE };
+            }
+            const parsedLimit = Number(value);
+            if (
+                !Number.isInteger(parsedLimit) || parsedLimit < 1 ||
+                parsedLimit > MAX_MEDIA_LIST_LIMIT
+            ) {
+                return { command: "help", error: MEDIA_USAGE };
+            }
+            limit = parsedLimit;
+            index += 1;
+            continue;
+        }
+        return { command: "help", error: MEDIA_USAGE };
+    }
+
+    const parsed = { command: "media", action: "list", app };
+    if (since !== undefined) parsed.since = since;
+    if (limit !== undefined) parsed.limit = limit;
+    return parsed;
+}
+
 const CALENDAR_USAGE =
     "Uso: idupi-phone calendar [agenda] [--days N] [--json] | " +
     "idupi-phone calendar free [--days N] [--min M] | " +
@@ -1457,6 +1582,55 @@ export function formatDeviceList(text) {
         }
     }
     return rows.join("\n");
+}
+
+/**
+ * `media list` result: one line per image with the id the pull needs, the
+ * size and when it was taken. Names come from the filesystem (the phone has no
+ * chat names there). Newest first, as the phone sends them.
+ */
+export function formatMediaList(payload) {
+    const images = payload && Array.isArray(payload.images) ? payload.images : [];
+    if (images.length === 0) return "No hay imágenes con ese filtro.";
+    const lines = [`Imágenes (${images.length}):`];
+    for (const image of images) {
+        if (!image || typeof image !== "object") continue;
+        const id = String(image.id ?? "?");
+        const name = typeof image.name === "string" ? image.name : "?";
+        const size = formatBytes(image.size);
+        const taken = typeof image.takenAt === "string" ? image.takenAt : "?";
+        lines.push(`  ${id.padEnd(14)}  ${size.padStart(9)}  ${taken}  ${name}`);
+    }
+    return lines.join("\n");
+}
+
+/**
+ * `media pull` result: the local paths the PC agent can read, then the ids
+ * that failed with their short reason. Never invents a path for a failed id.
+ */
+export function formatMediaPull(payload) {
+    const uploaded = payload && Array.isArray(payload.uploaded) ? payload.uploaded : [];
+    const failed = payload && Array.isArray(payload.failed) ? payload.failed : [];
+    const total = uploaded.length + failed.length;
+    const lines = [`Imágenes en la PC: ${uploaded.length} de ${total}.`];
+    for (const entry of uploaded) {
+        if (!entry || typeof entry !== "object") continue;
+        if (typeof entry.path === "string" && entry.path.length > 0) {
+            lines.push(entry.path);
+        }
+    }
+    if (failed.length > 0) {
+        lines.push("No se pudieron subir:");
+        for (const entry of failed) {
+            if (!entry || typeof entry !== "object") continue;
+            const id = String(entry.id ?? "?");
+            const error = typeof entry.error === "string" && entry.error
+                ? entry.error
+                : "error";
+            lines.push(`  ${id} — ${error}`);
+        }
+    }
+    return lines.join("\n");
 }
 
 /** Recent-command log from GET /api/v1/phone/commands. */
@@ -2238,8 +2412,8 @@ async function enqueue(type, args) {
     return res.json.command;
 }
 
-async function waitForCommand(id) {
-    let deadline = Date.now() + DEADLINE_MS;
+async function waitForCommand(id, budgetMs = DEADLINE_MS) {
+    let deadline = Date.now() + budgetMs;
     for (;;) {
         const remaining = deadline - Date.now();
         if (remaining <= 0) return null;
@@ -2276,6 +2450,125 @@ async function waitForCommand(id) {
         }
         await sleep(200);
     }
+}
+
+/**
+ * Refuses the forwarder when this CLI is running inside a desk turn: the desk
+ * agent must never bounce its own request back into the desk.
+ */
+export function deskForwardRefusal(env = process.env) {
+    const turnId = env && typeof env === "object" ? env[DESK_TURN_ID_ENV] : undefined;
+    if (typeof turnId === "string" && turnId.trim().length > 0) {
+        return "No puedo reenviar al escritorio desde un pedido del escritorio.";
+    }
+    return null;
+}
+
+/**
+ * Polls a forwarded desk turn with a bounded budget. Long polls (wait=N) keep
+ * the loop cheap; the moment the budget runs out the caller says the honest
+ * "sent, follow it in the panel" line instead of pretending it finished.
+ *
+ * @param {{
+ *   id: string,
+ *   getTurn: (id: string, waitSeconds: number) => Promise<{ status: number, json?: object }>,
+ *   budgetMs?: number,
+ *   now?: () => number,
+ *   sleep?: (ms: number) => Promise<void>,
+ * }} options
+ */
+export async function waitForDeskTurn({
+    id,
+    getTurn,
+    budgetMs = DESK_ASK_BUDGET_MS,
+    now = Date.now,
+    sleep: sleepFn = sleep,
+} = {}) {
+    const deadline = now() + Math.max(1, Number(budgetMs) || DESK_ASK_BUDGET_MS);
+    for (;;) {
+        const remaining = deadline - now();
+        if (remaining <= 0) return { state: "timeout" };
+        const wait = Math.max(1, Math.min(DESK_ASK_POLL_WAIT_SECONDS, Math.ceil(remaining / 1000)));
+        let res;
+        try {
+            res = await getTurn(id, wait);
+        } catch {
+            return { state: "lost" };
+        }
+        if (res?.status === 401) return { state: "unauthorized" };
+        if (!res || res.status !== 200 || !res.json?.turn) {
+            return { state: "lost" };
+        }
+        const turn = res.json.turn;
+        if (turn.status === "done") return { state: "done", turn };
+        if (turn.status === "failed") return { state: "failed", turn };
+        if (turn.status === "cancelled") return { state: "cancelled", turn };
+        await sleepFn(200);
+    }
+}
+
+/** Owner-facing text for one forwarded-turn outcome. */
+export function formatDeskForwardResult(result) {
+    switch (result?.state) {
+        case "done": {
+            const answer = typeof result.turn?.answer === "string" ? result.turn.answer.trim() : "";
+            return answer.length > 0 ? answer : "El escritorio terminó el pedido sin respuesta.";
+        }
+        case "failed": {
+            const error = typeof result.turn?.error === "string" ? result.turn.error.trim() : "";
+            return error.length > 0
+                ? `El pedido falló en el escritorio: ${error}`
+                : "El pedido falló en el escritorio.";
+        }
+        case "cancelled":
+            return "El pedido se canceló en el escritorio.";
+        case "unauthorized":
+            return TOKEN_REJECTED;
+        case "lost":
+            return "El pedido se envió al escritorio, pero ya no está disponible.";
+        case "timeout":
+            return DESK_ASK_TIMEOUT_MESSAGE;
+        default:
+            return "El pedido se envió al escritorio, pero no pude leer la respuesta.";
+    }
+}
+
+async function runDeskAsk(parsed) {
+    const refusal = deskForwardRefusal(process.env);
+    if (refusal) {
+        fail(refusal);
+        return;
+    }
+    let res;
+    try {
+        res = await apiRequest(
+            "POST",
+            "/api/v1/desk/turns",
+            { text: parsed.text, relayedFrom: "phone" },
+        );
+    } catch {
+        fail(serverUnreachable());
+        return;
+    }
+    if (res.status === 401) fail(TOKEN_REJECTED);
+    if (res.status === 503) {
+        fail("IDUPI Desk no está disponible en este equipo; activa el agente del escritorio en la PC.");
+    }
+    if (res.status !== 202 || typeof res.json?.turn?.id !== "string") {
+        const detail = res.json && typeof res.json.error === "string" ? `: ${res.json.error}` : "";
+        fail(`No pude enviar el pedido al escritorio (HTTP ${res.status})${detail}.`);
+    }
+    const id = res.json.turn.id;
+    const result = await waitForDeskTurn({
+        id,
+        getTurn: (turnId, wait) => apiRequest(
+            "GET",
+            `/api/v1/desk/turns/${encodeURIComponent(turnId)}?wait=${wait}`,
+            undefined,
+            HTTP_TIMEOUT_MS,
+        ),
+    });
+    writeOut(formatDeskForwardResult(result) + "\n");
 }
 
 function requireFinished(command) {
@@ -2665,6 +2958,14 @@ export function actionFor(parsed) {
             };
         case "contacts":
             return { type: "contacts", args: { query: parsed.query } };
+        case "media": {
+            const args = { action: parsed.action };
+            if (parsed.app) args.app = parsed.app;
+            if (parsed.since !== undefined) args.since = parsed.since;
+            if (parsed.limit !== undefined) args.limit = parsed.limit;
+            if (Array.isArray(parsed.ids)) args.ids = parsed.ids;
+            return { type: "media", args };
+        }
         case "wait":
             return { type: "wait", args: { ms: parsed.ms } };
         case "screen":
@@ -2737,6 +3038,11 @@ async function main() {
         return;
     }
 
+    if (parsed.command === "desk") {
+        await runDeskAsk(parsed);
+        return;
+    }
+
     const action = actionFor(parsed);
     if (!action) fail("Comando no reconocido.");
 
@@ -2744,7 +3050,10 @@ async function main() {
     if (created.state === "awaiting_approval") {
         writeOut(formatApprovalWait(created) + "\n");
     }
-    const finished = requireFinished(await waitForCommand(created.id));
+    const waitBudget = parsed.command === "media" && parsed.action === "pull"
+        ? MEDIA_PULL_BUDGET_MS
+        : DEADLINE_MS;
+    const finished = requireFinished(await waitForCommand(created.id, waitBudget));
 
     if (parsed.command === "screen") {
         if (parsed.json) {
@@ -2771,6 +3080,17 @@ async function main() {
             writeOut(formatDeviceList(text) + "\n");
             return;
         }
+    }
+
+    if (parsed.command === "media") {
+        const result = finished.result && typeof finished.result === "object"
+            ? finished.result
+            : null;
+        if (!result) fail("El teléfono no devolvió la lista de imágenes.");
+        writeOut(
+            (parsed.action === "pull" ? formatMediaPull(result) : formatMediaList(result)) + "\n",
+        );
+        return;
     }
 
     writeOut(formatCommandResult(finished) + "\n");

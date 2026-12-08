@@ -229,6 +229,15 @@ class IdupiAccessibilityService : AccessibilityService() {
         // offer stored while accessibility was off.
         SuggestionBubbleHost.attach { bubbleOverlay.onSuggestionAvailable() }
         InboxAlertHost.attach { bubbleOverlay.onAlertsAvailable() }
+
+        // Keep bubble visibility synchronized when returning from Android Auto.
+        scope.launch {
+            com.idupi.app.data.car.CarConnectionMonitor.isCarConnected.collect { connected ->
+                if (!connected) {
+                    refreshKeyguardLocked()
+                }
+            }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {

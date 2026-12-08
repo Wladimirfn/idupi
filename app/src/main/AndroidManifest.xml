@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -21,6 +22,14 @@
          signal.networkType (4G/5G) only when this runtime permission is granted;
          Ajustes requests it. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- Presentations F1: `media list|pull` reads the WhatsApp image folders
+         and the camera roll through MediaStore. Android 13+ uses the scoped
+         media permission; older releases keep the storage one. Ajustes asks
+         for it; without it the command answers the fixed relay message. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <!-- LAN devices (lan-devices T1): NsdManager mDNS discovery, the SSDP
          multicast lock and the UPnP/LG sockets. NEARBY_WIFI_DEVICES is the
@@ -78,10 +87,17 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" tools:targetApi="31" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <uses-permission
-        android:name="android.permission.ACCESS_FINE_LOCATION"
-        android:maxSdkVersion="30" />
+    <!-- Fine location used to be capped at API 30 because only the Android
+         10-11 BLE scan (Xiaomi S200) needed it; Android 12+ uses
+         BLUETOOTH_SCAN with neverForLocation. IDUCar now also offers an
+         optional GPS speed fallback and AUTO sunrise/sunset, so fine+coarse
+         stay declared on every SDK. The phone settings ask for it; the car
+         screen never does, and no background location is requested. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <!-- Android Auto parked-app manifest metadata (Android 15+ CAR_LAUNCHER). -->
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
 
     <!-- Additional access (Android 14+): the 3 h report runs while the app is
          in the background. It is requested with the rest but not counted as a
@@ -168,6 +184,40 @@
         <!-- Server link (phone-shell T9): TailscaleLink checks that the VPN app
              is installed before sending its explicit CONNECT_VPN broadcast. -->
         <package android:name="com.tailscale.ipn" />
+        <!-- IDUCar web app tiles (T4i): read the installed app icon for the
+             known YouTube/Maps/Waze/Google hosts on Android 11+. -->
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.waze" />
+        <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.google.android.apps.magazines" />
+        <!-- R10f documents: "Abrir Alerta Vehículo" checks whether the paid
+             report app is installed before launching it, and falls back to its
+             Play Store page. Android 11+ hides the package without this. -->
+        <package android:name="cl.dsu.alertavehiculo" />
+        <!-- Finance ledger (S6): Ajustes lists the finance apps installed on
+             this phone, one package per registry entry. New bank entries in
+             FinanceAppRegistry also declare their packages here. -->
+        <package android:name="cl.bancofalabella.mobile" />
+        <package android:name="cl.bancofalabella.mobile.priv" />
+        <package android:name="cl.bancoestado.android" />
+        <package android:name="cl.bancoestado.app" />
+        <package android:name="cl.bancochile.mi.bancochile" />
+        <package android:name="cl.bancochile.mobile" />
+        <package android:name="cl.santander.santanderchile" />
+        <package android:name="cl.santander.mobile" />
+        <package android:name="cl.bci.bci" />
+        <package android:name="cl.bci.mobile" />
+        <package android:name="com.bci.personas" />
+        <package android:name="cl.scotiabank.mobile" />
+        <package android:name="com.scotiabank.chile" />
+        <package android:name="com.mercadopago.wallet" />
+        <package android:name="com.tenpo.app" />
+        <package android:name="cl.tenpo.app" />
+        <package android:name="cl.mach.app" />
+        <package android:name="cl.mach.mach" />
+        <package android:name="com.mach.mach" />
     </queries>
 
     <!-- Phone status reporting (phone-agent T2): usage minutes per app and the
@@ -195,6 +245,7 @@
     <application
         android:name=".IduPiApp"
         android:allowBackup="false"
+        android:appCategory="game"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -208,6 +259,18 @@
         <uses-native-library android:name="libvndksupport.so" android:required="false" />
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+
+        <!-- Task D2: the food log keeps its photos in app-private files and
+             hands the camera a content URI for the temporary capture. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/idupi_file_paths" />
+        </provider>
 
         <!-- Phase 3: Android Auto capabilities (sideload-compatible media + messaging notifications). -->
         <meta-data
@@ -227,6 +290,67 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- IDUCar Phase 1: Full-screen landscape driving cockpit designed for
+             800x480 / 1280x720 automotive screens (AI Box / Android head unit)
+             and landscape phones, with steering-wheel key capture and live alerts. -->
+        <activity
+            android:name="com.idupi.app.ui.iducar.IduCarActivity"
+            android:exported="false"
+            android:label="IDUCar"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:taskAffinity="com.idupi.app.iducar"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden" />
+
+        <!-- IDUCar Camino B (Android 15+): Official Android Auto Parked App entry point.
+             Shows IDUCar fullscreen on the car display while parked (covered by Android
+             Auto Developer Mode "Unknown sources" and auto-closed when driving). -->
+        <activity-alias
+            android:name="com.idupi.app.ui.iducar.IduCarAutoParkedAlias"
+            android:targetActivity="com.idupi.app.ui.iducar.IduCarActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:label="IDUCar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.CAR_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- IDUCar Phase 2: Explicit foreground service hosting the local-only
+             Phone Host bridge when started by the owner in Vehículo. -->
+        <service
+            android:name="com.idupi.app.data.vehicle.bridge.IduCarBridgeService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- IDUCar Phase 2: Optional automotive Home/Car-Dock launcher alias.
+             Disabled by default so standard phones are never prompted with a
+             launcher chooser; enabled explicitly on an AI Box or car screen
+             via Vehículo > Modo Launcher del auto. -->
+        <activity-alias
+            android:name="com.idupi.app.ui.iducar.IduCarLauncherAlias"
+            android:targetActivity="com.idupi.app.ui.iducar.IduCarActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="IDUCar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.CAR_DOCK" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Offers 1-tap IDUCar launch when the owner's configured vehicle Bluetooth connects. -->
+        <receiver
+            android:name="com.idupi.app.data.vehicle.VehicleBluetoothReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name="com.idupi.app.service.IduPiForegroundService"
@@ -303,6 +427,13 @@
              notice saves in the background, then opens or posts the follow-up. -->
         <receiver
             android:name="com.idupi.app.data.notification.DeliverySaveAndOpenReceiver"
+            android:exported="false" />
+
+        <!-- Task H1: "No me sugieras esto" on a routine suggestion. The
+             PendingIntent is immutable and targets this component explicitly,
+             so it stays unexported. -->
+        <receiver
+            android:name="com.idupi.app.data.routines.RoutineSuggestionActionReceiver"
             android:exported="false" />
 
         <!-- Phone shell (phone-shell T3/T3b). Short-lived foreground service:
@@ -404,6 +535,28 @@
              hint. Transparent, history-free and with its own empty task
              affinity so it never drags MainActivity up behind the bubble
              (phone-bubble T20). -->
+        <!-- Phone-side Google/YouTube sign-in for the projected car web apps
+             (T4h). Internal, full screen, and it only hosts the standard
+             Google sign-in page with the shared CookieManager. -->
+        <activity
+            android:name="com.idupi.app.ui.iducar.IduCarWebAccountActivity"
+            android:exported="false"
+            android:label="Conectar cuenta"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- R9c: typed prompt input on the phone. The car display has no
+             practical keyboard, so the voice dock's keyboard button opens this
+             small screen on the phone's default display. It finishes as soon
+             as the text is handed to the cockpit; never exported, never in
+             recents, and the keyboard comes up with the field. -->
+        <activity
+            android:name="com.idupi.app.ui.iducar.IduCarTypePromptActivity"
+            android:exported="false"
+            android:label="Escribir al asistente"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
+
         <activity
             android:name="com.idupi.app.data.phone.bubble.AssistEntryActivity"
             android:exported="true"
@@ -431,6 +584,26 @@
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+
+        <!-- IDUCar Android Auto PROJECTION (T1): opt-in personal build only.
+             The projection SDK is the unpublished aauto.aar, which lives in
+             the git-ignored local-libs/ directory and exists only on this
+             machine. The build sets iducarProjectionEnabled from that file:
+             with it the service is enabled and Android Auto starts the
+             full-screen IDUCar activity on the car display (and keeps it
+             alive while driving); without it the entry is inert. -->
+        <service
+            android:name="com.idupi.app.iducar.projection.IduCarProjectionService"
+            android:enabled="${iducarProjectionEnabled}"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="IDUCar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="com.google.android.gms.car.category.CATEGORY_PROJECTION" />
+                <category android:name="com.google.android.gms.car.category.CATEGORY_PROJECTION_OEM" />
             </intent-filter>
         </service>
 

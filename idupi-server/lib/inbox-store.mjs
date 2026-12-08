@@ -89,6 +89,19 @@ const MAX_CATEGORY_CHARS = 60;
 const MAX_ERROR_CHARS = 300;
 const MAX_CONFIG_MODEL_CHARS = 200;
 const MAX_RELATED_ITEMS = 5;
+/** B5: bounded VIP names carried as classifier context. */
+const MAX_VIP_CONTEXT_ITEMS = 20;
+const MAX_VIP_CONTEXT_CHARS = 80;
+
+/** B5: bounded VIP names (classifier context only, never message text). */
+function sanitizeVipContext(value) {
+    if (!Array.isArray(value)) return [];
+    return value
+        .filter((entry) => typeof entry === "string")
+        .map((entry) => singleLine(entry, MAX_VIP_CONTEXT_CHARS))
+        .filter((entry) => entry.length > 0)
+        .slice(0, MAX_VIP_CONTEXT_ITEMS);
+}
 
 const BIDI_MARKS = /[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 const SPECIAL_SPACES = /[\u00A0\u2007\u202F]/g;
@@ -377,6 +390,9 @@ export function createInboxStore({
                 // decode as not-group / no pointer.
                 isGroup: candidate.isGroup === true,
                 supersededBy: singleLine(candidate.supersededBy, MAX_FIELD_CHARS) || null,
+                // B5: VIP names survive a restart so pending items keep their
+                // classifier context; older items decode as empty.
+                vipContext: sanitizeVipContext(candidate.vipContext),
                 event: sanitizeStoredEvent(candidate.event),
                 eventConflicts: sanitizeEventConflicts(candidate.eventConflicts),
                 error: candidate.error ? clip(candidate.error, MAX_ERROR_CHARS) : null,
@@ -476,6 +492,9 @@ export function createInboxStore({
         // visible; the group digest timer summarizes it every N minutes.
         const isGroup = input.isGroup === true;
         const digestOnly = input.digestOnly === true;
+        // B5: bounded names of the owner's important people/apps, classifier
+        // context only. Never message text; empty for older clients.
+        const vipContext = sanitizeVipContext(input.vipContext);
         const normalizedConversation = normalizeConversationName(input.conversation) || String(input.conversation ?? "");
         const item = {
             id: `inb-${randomBytes(6).toString("hex")}`,
@@ -503,6 +522,8 @@ export function createInboxStore({
             // older messages of a stack).
             isGroup,
             supersededBy: null,
+            // B5: names only, used as classifier context for this capture.
+            vipContext,
             event: null,
             eventConflicts: [],
             error: null,
@@ -521,6 +542,23 @@ export function createInboxStore({
     function get(id) {
         const item = items.find((candidate) => candidate.id === id);
         return item ? clone(item) : null;
+    }
+
+    /** Removes one item; returns the removed item or null when unknown. */
+    function remove(id) {
+        const index = items.findIndex((candidate) => candidate.id === id);
+        if (index < 0) return null;
+        const [removed] = items.splice(index, 1);
+        persistItems({ prune: false });
+        return clone(removed);
+    }
+
+    /** Removes every item; returns the removed items (empty when none). */
+    function removeAll() {
+        const removed = items.map((item) => clone(item));
+        items.length = 0;
+        persistItems({ prune: false });
+        return removed;
     }
 
     /** Newest first, insertion order as the tie-breaker. */
@@ -810,6 +848,8 @@ export function createInboxStore({
         add,
         get,
         list,
+        remove,
+        removeAll,
         related,
         openByConversation,
         recentByConversation,

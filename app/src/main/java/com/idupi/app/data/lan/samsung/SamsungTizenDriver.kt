@@ -8,8 +8,9 @@ import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanDriver
 import com.idupi.app.data.lan.LanDriverResult
 import com.idupi.app.data.lan.LanKind
+import com.idupi.app.data.lan.LanPowerOn
 import com.idupi.app.data.lan.LanSecretStore
-import com.idupi.app.data.lan.WakeOnLan
+import com.idupi.app.data.lan.PowerOnPlan
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
@@ -31,7 +32,10 @@ import okhttp3.WebSocketListener
  * the TV's own allow prompt on the first connection, key clicks and app launch.
  * Public protocol, marked untested-live until a real unit proves it.
  */
-class SamsungTizenDriver(context: Context) : LanDriver {
+class SamsungTizenDriver(
+    context: Context,
+    private val powerOn: LanPowerOn = LanPowerOn(context),
+) : LanDriver {
 
     override val id: String = SamsungProtocol.DRIVER_ID
     override val untestedLive: Boolean = true
@@ -54,6 +58,7 @@ class SamsungTizenDriver(context: Context) : LanDriver {
         LanAction.Play,
         LanAction.Pause,
         LanAction.Info,
+        LanAction.TvSearch,
         LanAction.Launch(""),
     )
 
@@ -122,15 +127,13 @@ class SamsungTizenDriver(context: Context) : LanDriver {
                 return@withContext fail("La dirección de la TV no es de la red local.")
             }
             if (action == LanAction.PowerOn) {
-                val mac = device.mac
-                    ?: return@withContext fail(
-                        "No tengo la MAC de esta TV. Enciéndela y vuelve a buscarla."
-                    )
-                return@withContext if (WakeOnLan.send(mac)) {
-                    LanDriverResult(true, "Encendiendo «${device.name}».")
-                } else {
-                    fail("No pude enviar el encendido. Revisa que el teléfono esté en la misma Wi-Fi.")
-                }
+                return@withContext powerOn.powerOn(
+                    name = device.name,
+                    mac = device.mac,
+                    ip = device.ip,
+                    ports = PowerOnPlan.probePorts(device),
+                    hint = PowerOnPlan.hint(id),
+                )
             }
             if (action == LanAction.Info) {
                 return@withContext LanDriverResult(true, "TV Samsung «${device.name}».")
@@ -222,6 +225,7 @@ class SamsungTizenDriver(context: Context) : LanDriver {
         LanAction.MuteOn, LanAction.MuteOff -> "Silencio alternado."
         LanAction.Home -> "Inicio."
         LanAction.Back -> "Atrás."
+        LanAction.TvSearch -> "Abriendo la búsqueda de la TV."
         is LanAction.Launch -> "Abriendo «${action.query}»."
         else -> "Tecla enviada."
     }

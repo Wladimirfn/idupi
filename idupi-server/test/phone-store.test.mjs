@@ -1879,6 +1879,29 @@ test("devices pair/pin/do are device-category gates and list/scan are free", asy
     assert.equal(approvals.getApproval(auto.approvalId).state, "approved");
 });
 
+test("adb-shell is never auto-approved by an owner turn (M3)", async (t) => {
+    const dir = await makeDir(t);
+    const clock = makeClock();
+    const { store, approvals } = approvalHarness(dir, clock);
+
+    const command = store.createCommand({
+        type: "devices",
+        args: { action: "adb-shell", id: "dev1", cmd: "getprop ro.build.version.release" },
+        ownerTurnId: OWNER_TURN,
+    });
+    assert.equal(command.state, "awaiting_approval");
+    assert.equal(command.approvalReason, "device_control");
+    const approval = approvals.getApproval(command.approvalId);
+    assert.equal(approval.state, "pending");
+    assert.equal(approval.decidedBy ?? null, null);
+    assert.equal(store.takeNext(), null);
+
+    // The owner can still approve it by hand.
+    const decided = store.decideApproval(command.approvalId, "approve");
+    assert.equal(decided.ok, true);
+    assert.equal(store.takeNext().id, command.id);
+});
+
 test("devices get is free and a Xiaomi do is gated then auto-approved in a turn (T5)", async (t) => {
     const dir = await makeDir(t);
     const clock = makeClock();

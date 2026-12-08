@@ -8,6 +8,7 @@ import http from "node:http";
 import { spawn, execSync, execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { readdirSync, statSync, readFileSync, writeFileSync, existsSync, rmSync, mkdirSync, unlinkSync, openSync, readSync, closeSync } from "node:fs";
+import { readFile as readFileAsync } from "node:fs/promises";
 import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { join, basename, relative, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -52,14 +53,43 @@ import { handleScreenRoute, shutdownScreen } from "./lib/screen-routes.mjs";
 // authenticated choke point as every other route.
 import { PtyManager } from "./lib/pty-manager.mjs";
 import { createPtyRoutes } from "./lib/pty-routes.mjs";
+// G3: "Continuar en PC" opens a console window on the PC attached to the same
+// live PTY, so the owner can sit down and keep working there.
+import { createOpenOnPcLauncher } from "./lib/open-on-pc.mjs";
 // Live PTY context (cwd, project, branch, running agent) for the terminal
 // list: process tree + PEB cwd through the helper + git, sampled lazily and
 // never fatal to the route.
 import { createPtyContext } from "./lib/pty-context.mjs";
+// CLI agent discovery for "open a project terminal with the preferred agent"
+// (G1): PATH probe of the known CLIs, cached, behind the same token.
+import { createAgentRegistry } from "./lib/agents.mjs";
+import { createAgentRoutes } from "./lib/agent-routes.mjs";
+// Shared app settings (phone + desk): one store, one revision, one SSE stream.
+import { createAppSettingsStore } from "./lib/app-settings-store.mjs";
+import {
+    createAppSettingsOptions,
+    createAppSettingsRoutes,
+} from "./lib/app-settings-routes.mjs";
+// R8-T1: per-agent provider/model/effort catalog. Probes the installed CLIs
+// and non-auth config files; auth files are watched by mtime only.
+import { createDefaultAgentCatalog } from "./lib/agent-catalog.mjs";
+import { createAgentCatalogRoutes } from "./lib/agent-catalog-routes.mjs";
+// Project doors (G5e): resume a registered project with its Engram memory and
+// hand the work off to that project's agent. The routes live in
+// lib/project-routes.mjs, the brief in lib/project-memory.mjs and the idle
+// notification in lib/project-idle.mjs.
+import { createProjectRoutes } from "./lib/project-routes.mjs";
+import { createProjectCreateRoute } from "./lib/project-create-routes.mjs";
+import { resumeBrief, saveHandoffObservation } from "./lib/project-memory.mjs";
+import { createIdleNotifier, createIdleNotifierRegistry } from "./lib/project-idle.mjs";
 // PC -> phone APK deliveries (T1): register() snapshots each APK into
 // idupi-server/deliveries/, so a rebuild cannot change bytes mid-download.
 import { createDeliveryRegistry } from "./lib/delivery-registry.mjs";
 import { createDeliveryRoutes } from "./lib/delivery-routes.mjs";
+import { createPhoneMediaStore } from "./lib/phone-media-store.mjs";
+import { createPhoneMediaRoutes } from "./lib/phone-media-routes.mjs";
+import { createPresentationBuilder } from "./lib/presentation-builder.mjs";
+import { createPresentationRoutes } from "./lib/presentation-routes.mjs";
 // Live PC metrics for the dashboard (app-redesign, T3): CPU/RAM from os, GPU
 // from nvidia-smi, and optional CPU temperature/power from LibreHardwareMonitor.
 import { createSystemMetrics } from "./lib/system-metrics.mjs";
@@ -91,6 +121,21 @@ import { createPhoneAgentTurnStore } from "./lib/phone-agent-turns.mjs";
 import { createPhoneAgentRoutes } from "./lib/phone-agent-routes.mjs";
 import { createPhoneTurnGrants } from "./lib/phone-turn-grants.mjs";
 import { createPhoneAgentRunner } from "./lib/phone-agent.mjs";
+// IDUPI Desk (G4a): a PC assistant at /desk with its own profile, approval
+// queue, attachments and SSE panel. It reuses the PTY manager and the phone
+// command queue; nothing here loosens the phone profile.
+import { createDeskAgentRunner } from "./lib/desk-agent.mjs";
+import { createDeskAttachmentStore, MAX_DESK_ATTACHMENT_BYTES } from "./lib/desk-workspace.mjs";
+import { createProjectTerminalOpener, createDefaultAppOpener } from "./lib/desk-actions.mjs";
+import { createDeskRoutes, DESK_TURN_ID_PATTERN } from "./lib/desk-routes.mjs";
+// Project registration (P1/P2): one core behind the projects route the phone
+// and the desk form use, and behind the desk action the chat agent calls.
+import { registerProject } from "./lib/project-register.mjs";
+import {
+    ensureDeskComputerReady,
+    getDeskComputerHelper,
+} from "./lib/desk-computer-helper.mjs";
+import { createDeskWebRoutes } from "./lib/desk-web-routes.mjs";
 // PC-assisted Xiaomi account link (odd/tasks/xiaomi-home.md, T9): the primary
 // route is the official extractor driven on the PC (engine A), with the native
 // password/QR port as the fallback (engine B). The phone supplies the
@@ -1332,7 +1377,110 @@ const ptyManager = new PtyManager();
 const ptyContext = createPtyContext({
     log: (...args) => console.log(...args),
 });
-const handlePtyRoute = createPtyRoutes(ptyManager, { context: ptyContext });
+// G1: detected CLIs on the PC (cached PATH probe) and the create-time guard
+// that turns an agentId into a server-side launch argv.
+const agentRegistry = createAgentRegistry({ log: console });
+const handleAgentRoute = createAgentRoutes(agentRegistry);
+// G3: opens a visible console window on the PC attached to the same live PTY.
+const openPtyOnPc = createOpenOnPcLauncher({ log: console });
+const handlePtyRoute = createPtyRoutes(ptyManager, {
+    context: ptyContext,
+    // The known project paths gate an explicit cwd; the registry stays the
+    // source of truth for what may be opened from the phone.
+    projects: () => registeredProjects,
+    // agentId -> server-side launch argv; the command never comes from the app.
+    resolveAgent: (agentId) => agentRegistry.commandFor(agentId),
+    // "Continuar en PC": the window attaches to the manager's terminal entry.
+    openOnPc: (target) => openPtyOnPc(target),
+});
+
+// Shared app settings: the theme and turn agent used by the phone bubble and
+// desk turns. One JSON file in data/, read once and written atomically. The
+// agent registry feeds the terminal picker's availability; until the first
+// probe finishes a catalog entry is treated as available, and the catalog is
+// the only source for terminal agent ids either way.
+const APP_SETTINGS_DATA_DIR = fileURLToPath(new URL("./data", import.meta.url));
+/** @type {Map<string, boolean> | null} */
+let agentAvailability = null;
+void agentRegistry.list().then((agents) => {
+    agentAvailability = new Map(agents.map((agent) => [agent.id, agent.available === true]));
+}).catch(() => {
+    agentAvailability = null;
+});
+const isAgentAvailable = (agentId) => (
+    agentAvailability ? agentAvailability.get(agentId) === true : true
+);
+// R8-T1: one provider/model/effort catalog for every terminal agent. Probes
+// go through the same no-shell CLI resolver the inbox runner uses, so npm
+// .cmd shims never reach cmd.exe. Adapters parse only names/booleans; raw
+// probe output never reaches the log.
+function runCatalogProcess(agentId, args, { timeoutMs = 5_000 } = {}) {
+    return new Promise((resolve) => {
+        let target;
+        try {
+            target = resolveInboxAgentCommand(agentId);
+        } catch {
+            resolve({ code: 1, stdout: "", stderr: "", spawnError: true });
+            return;
+        }
+        try {
+            execFile(
+                target.command,
+                [...target.prefixArgs, ...args],
+                {
+                    windowsHide: true,
+                    timeout: timeoutMs,
+                    maxBuffer: EXEC_MAX_BUFFER,
+                    encoding: "utf8",
+                },
+                (err, stdout, stderr) => {
+                    const code = !err ? 0 : (Number.isInteger(err.code) ? err.code : 1);
+                    resolve({
+                        code,
+                        stdout: String(stdout ?? ""),
+                        stderr: String(stderr ?? ""),
+                        spawnError: Boolean(err && (err.code === "ENOENT" || err.code === "EACCES")),
+                    });
+                },
+            );
+        } catch {
+            resolve({ code: 1, stdout: "", stderr: "", spawnError: true });
+        }
+    });
+}
+
+const agentCatalog = createDefaultAgentCatalog({
+    runFor: (agentId) => (args, probeOptions = {}) => runCatalogProcess(agentId, args, probeOptions),
+    readText: (path) => readFileAsync(path, "utf8"),
+    isAgentAvailable,
+    log: console,
+});
+// Pre-warm in the background; GET handlers keep stale-while-revalidate.
+// Deferred so module-scope constants used by the probes are initialised.
+setImmediate(() => { void agentCatalog.refresh().catch(() => {}); });
+const handleAgentCatalogRoute = createAgentCatalogRoutes({
+    catalog: agentCatalog,
+    log: console,
+});
+const appSettingsStore = createAppSettingsStore({
+    dataDir: APP_SETTINGS_DATA_DIR,
+    options: () => createAppSettingsOptions({
+        availability: isAgentAvailable,
+        catalog: agentCatalog,
+    }),
+    isTerminalAgentAvailable: isAgentAvailable,
+    catalog: agentCatalog,
+    log: console,
+});
+const handleAppSettingsRoute = createAppSettingsRoutes({
+    store: appSettingsStore,
+    log: console,
+});
+
+// Project doors (G5e): resume a registered project from its Engram memory and
+// hand the work off to that project's agent. The inbox store is created below,
+// so the idle notifier's `notify` closure reads it at fire time.
+const projectIdleNotifiers = createIdleNotifierRegistry({ log: console });
 
 // PC -> phone file deliveries: the snapshot store lives next to this file and
 // travels with the server checkout. The registry loads its index synchronously
@@ -1341,6 +1489,14 @@ const deliveryRegistry = createDeliveryRegistry({
     storeDir: fileURLToPath(new URL("./deliveries", import.meta.url)),
 });
 const handleDeliveryRoute = createDeliveryRoutes(deliveryRegistry);
+
+// Phone media pull (presentations F1): the phone uploads each image it pulls
+// into data/media/<command id>, and the PC agent reads those local paths from
+// the command result. Names are sanitized and both size and count are capped.
+const phoneMediaStore = createPhoneMediaStore({
+    dataDir: fileURLToPath(new URL("./data", import.meta.url)),
+});
+const handlePhoneMediaRoute = createPhoneMediaRoutes(phoneMediaStore);
 
 // Dashboard metrics: one sampler for the whole process, so its ~1.5 s cache
 // and the previous CPU delta sample are shared by every poller instead of
@@ -1404,6 +1560,46 @@ const handleInboxRoute = createInboxRoutes({
 const inboxGroupDigestScheduler = createInboxGroupDigestScheduler({
     runGroupDigests: () => handleInboxRoute.runGroupDigests(),
     getIntervalMs: () => inboxStore.getConfig().groupDigestMinutes * 60 * 1000,
+});
+
+// Project doors (G5e): resume/handoff for a registered project. The brief comes
+// from Engram plus the newest odd/tasks document; the handoff writes
+// data/handoffs/<id>.md, opens the project terminal with the chosen agent and
+// waits for its first line. Once the terminal exists an idle watcher adds one
+// inbox notification per quiet period ("terminó o te necesita").
+const projectDataDir = fileURLToPath(new URL("./data", import.meta.url));
+const handleProjectRoute = createProjectRoutes({
+    projects: () => registeredProjects,
+    getBrief: (project) => resumeBrief(project),
+    saveMemory: ({ project, request }) => saveHandoffObservation({
+        projectName: project.name ?? project.id,
+        projectPath: typeof project.path === "string" ? project.path : null,
+        request,
+    }),
+    dataDir: projectDataDir,
+    manager: ptyManager,
+    // Same server-side agent table the project terminal uses.
+    resolveAgent: (agentId) => agentRegistry.commandFor(agentId),
+    // No agentId in the body: the shared settings pick the project agent.
+    defaultAgentId: () => appSettingsStore.getAgent().terminalAgentId,
+    openOnPc: (target) => openPtyOnPc(target),
+    onHandoff: ({ ptyId, project }) => {
+        projectIdleNotifiers.track(createIdleNotifier({
+            ptyId,
+            projectName: project.name ?? project.id,
+            subscribe: (id, onData, onExit) => ptyManager.subscribe(id, onData, onExit),
+            isAlive: (id) => ptyManager.get(id)?.alive === true,
+            notify: (notification) => inboxStore.add(notification),
+        }), ptyId);
+    },
+});
+
+// Round 2: create a project folder under the projects root and register it.
+// The root is IDUPI_PROJECTS_ROOT when set, else %USERPROFILE%\Projects.
+const handleProjectCreateRoute = createProjectCreateRoute({
+    projects: () => registeredProjects,
+    saveProjects,
+    log: console,
 });
 
 // Phone agent: the phone reports status and collects queued commands here; the
@@ -1479,12 +1675,32 @@ const handlePhoneCalendarRoute = createPhoneCalendarRoutes({
 
 // Phone bubble turns (phone-bubble, T1/T2): the owner request and its answer
 // are persisted; the agent runs with a single-command Bash allowlist for
-// idupi-phone, a throwaway cwd and an env without the server token.
-const PHONE_AGENT_CONFIG = Object.freeze({
-    agent: "claude",
-    model: process.env.IDUPI_PHONE_AGENT_MODEL?.trim() || "claude-sonnet-5-5",
-    effort: "medium",
-});
+// idupi-phone, a throwaway cwd and an env without the server token. The turn
+// agent is read from the shared app settings at turn start, so a PUT applies
+// to the next turn without a restart.
+
+/**
+ * The turn runner config: the persisted agent plus the catalog's effort list
+ * for the selected model. The OpenCode runner appends `#variant` only when the
+ * list contains the configured effort (an empty list means the model
+ * advertises no variants).
+ */
+function turnRunnerConfig() {
+    const agent = appSettingsStore.getAgent();
+    let efforts = [];
+    try {
+        const entry = agentCatalog.getAgent(agent.agent);
+        const model = Array.isArray(entry?.models)
+            ? entry.models.find((item) => item && item.id === agent.model)
+            : null;
+        efforts = Array.isArray(model?.efforts) ? model.efforts : [];
+    } catch {
+        // A catalog probe failure never blocks a turn: omit the variant.
+        efforts = [];
+    }
+    return { ...agent, efforts };
+}
+
 const phoneAgentTurnStore = createPhoneAgentTurnStore({
     dataDir: fileURLToPath(new URL("./data", import.meta.url)),
 });
@@ -1494,10 +1710,131 @@ const phoneAgentRunner = createPhoneAgentRunner({
 const handlePhoneAgentRoute = createPhoneAgentRoutes({
     store: phoneAgentTurnStore,
     runner: phoneAgentRunner,
-    // Bubble turns have their own agent: only the claude profile can be limited
-    // to the single idupi-phone command, while the inbox may run on opencode.
-    getConfig: () => PHONE_AGENT_CONFIG,
+    // The bubble turn runs on the configured turn agent (Claude or OpenCode);
+    // each profile decides which tools the child may use.
+    getConfig: () => turnRunnerConfig(),
     turnGrants: phoneTurnGrants,
+});
+
+// IDUPI Desk (G4a): the PC assistant behind /desk. Turns are persisted in
+// their own file and id space; attachments live under data/desk; the agent
+// profile is lib/desk-agent.mjs. Everything either reads registered projects,
+// creates PTYs through the existing manager, or enqueues phone commands
+// through the existing queue — no second implementation of those.
+const DESK_DATA_DIR = fileURLToPath(new URL("./data", import.meta.url));
+// The workspace is the desk turn's default cwd; attachments live inside it, so
+// a turn with no named project can reach both with relative paths.
+const DESK_WORKSPACE_ROOT = join(DESK_DATA_DIR, "desk");
+const deskTurnStore = createPhoneAgentTurnStore({
+    dataDir: DESK_DATA_DIR,
+    fileName: "desk-agent-turns.json",
+    idPrefix: "dst",
+    idPattern: DESK_TURN_ID_PATTERN,
+});
+const deskAgentRunner = createDeskAgentRunner({
+    resolveCommand: resolveInboxAgentCommand,
+});
+const deskAttachments = createDeskAttachmentStore({ dataDir: DESK_DATA_DIR });
+const deskOpenExternal = createDefaultAppOpener();
+const deskProjectTerminal = createProjectTerminalOpener({
+    projects: () => registeredProjects,
+    createTerminal: (input) => ptyManager.create(input),
+    resolveAgent: (agentId) => agentRegistry.commandFor(agentId),
+    // No picker choice: the shared settings decide the project agent.
+    defaultAgentId: () => appSettingsStore.getAgent().terminalAgentId,
+    openOnPc: (target) => openPtyOnPc(target),
+    openExternal: deskOpenExternal,
+    terminalPageUrl: () => `http://127.0.0.1:${PORT}/terminal/`,
+});
+// P2: the chat agent registers an existing folder by path through the same
+// core the projects route uses.
+const deskRegisterProject = (input) => registerProject(input, {
+    projects: () => registeredProjects,
+    save: saveProjects,
+});
+// Computer use (G5a): one long-lived screen helper instance, driven through
+// the same Go binary the phone remote screen uses. Everything else (session
+// grant, blocklist, risk cards, rate limit, panic stop, cleanup) lives in
+// lib/desk-computer.mjs behind this thin transport.
+const deskComputerHelper = {
+    monitors: async () => (await ensureDeskComputerReady()).list(),
+    window: async (options = {}) => {
+        const helper = await ensureDeskComputerReady();
+        return helper.request({
+            cmd: "window",
+            ...(Number.isFinite(options.x) && Number.isFinite(options.y)
+                ? { x: options.x, y: options.y }
+                : {}),
+        });
+    },
+    input: async (payload) => (await ensureDeskComputerReady()).request({
+        cmd: "input",
+        ...payload,
+    }),
+    screenshot: async ({ path, maxLongSide, mode, monitor }) => (await ensureDeskComputerReady()).request({
+        cmd: "screenshot",
+        text: path,
+        width: maxLongSide,
+        mode,
+        ...(Number.isInteger(monitor) ? { monitor } : {}),
+    }),
+};
+
+// One boot id per server process. The desk page echoes it in its ready
+// handshake; a different id on a stream reconnect tells the shell its page is
+// running the previous process's JS and must reload.
+const DESK_BOOT_ID = randomUUID();
+
+const handleDeskRoute = createDeskRoutes({
+    store: deskTurnStore,
+    runner: deskAgentRunner,
+    // The shell reloads a page whose reported boot id no longer matches the
+    // running process.
+    bootId: DESK_BOOT_ID,
+    // Read at turn start, so a settings PUT reaches the next turn.
+    getConfig: () => turnRunnerConfig(),
+    // The panel shows the settings in its snapshot and recolors on `settings`.
+    settings: appSettingsStore,
+    // A desk turn is also the owner's own turn, so it gets the same per-turn
+    // grant as a bubble turn: phone messaging steps run without a second card.
+    turnGrants: phoneTurnGrants,
+    projects: () => registeredProjects,
+    attachments: deskAttachments,
+    terminals: {
+        list: () => ptyManager.list(),
+        context: ptyContext,
+    },
+    inbox: {
+        list: (options) => inboxStore.list(options),
+        get: (id) => inboxStore.get(id),
+    },
+    phoneCommands: {
+        create: (input) => phoneStore.createCommand({ ...input, requestedBy: "desk" }),
+    },
+    workspaceRoot: DESK_WORKSPACE_ROOT,
+    openProjectTerminal: deskProjectTerminal,
+    registerProject: deskRegisterProject,
+    openExternal: deskOpenExternal,
+    trustFile: join(DESK_DATA_DIR, "desk-trust.json"),
+    computer: {
+        helper: deskComputerHelper,
+        keepFile: join(DESK_DATA_DIR, "desk-keep-screenshots.json"),
+    },
+    now: () => new Date(),
+});
+
+// Presentations F1: `idupi-desk present` builds a .pptx from pulled images
+// inside the desk workspace and hands it to the delivery registry, so it
+// arrives on the phone through Entregas. The templates folder is data (ignored
+// by git); the neutral "idupi" template is generated there on first use.
+const presentationBuilder = createPresentationBuilder({
+    templatesDir: fileURLToPath(new URL("./data/presentation-templates", import.meta.url)),
+});
+const handlePresentationRoute = createPresentationRoutes({
+    builder: presentationBuilder,
+    registry: deliveryRegistry,
+    workspaceRoot: DESK_WORKSPACE_ROOT,
+    now: () => new Date(),
 });
 
 // Phone health (phone-health, T1/T3/T4): the ADB link, the hidden-display
@@ -1659,8 +1996,9 @@ function resolveClaudeSpawnTarget() {
 /**
  * Resolves WHAT to spawn for an inbox agent without a shell. Mirrors the
  * existing engine spawning rules: opencode has a real .exe behind its shim;
- * claude is either the native .exe or a JS entry point run through node; codex
- * and pi are Node entry points. A missing install falls back to the bare name
+ * claude is either the native .exe or a JS entry point run through node; codex,
+ * pi, gemini, qwen, cmdc and mcode are Node entry points; kimi is a native
+ * .exe under its own install dir. A missing install falls back to the bare name
  * so the run fails with a short "executable not found" instead of a crash.
  */
 function resolveInboxAgentCommand(agent) {
@@ -1694,6 +2032,46 @@ function resolveInboxAgentCommand(agent) {
         if (existsSync(script)) return { command: process.execPath, prefixArgs: [script] };
         return { command: "pi", prefixArgs: [] };
     }
+    // gemini, qwen and cmdc are @google/gemini-cli, @qwen-code/qwen-code and
+    // command-code: Node entry points behind an npm .cmd shim, same as codex.
+    if (agent === "gemini") {
+        const script = join(
+            homedir(), "AppData", "Roaming", "npm", "node_modules",
+            "@google", "gemini-cli", "bundle", "gemini.js",
+        );
+        if (existsSync(script)) return { command: process.execPath, prefixArgs: [script] };
+        return { command: "gemini", prefixArgs: [] };
+    }
+    if (agent === "qwen") {
+        const script = join(
+            homedir(), "AppData", "Roaming", "npm", "node_modules",
+            "@qwen-code", "qwen-code", "cli.js",
+        );
+        if (existsSync(script)) return { command: process.execPath, prefixArgs: [script] };
+        return { command: "qwen", prefixArgs: [] };
+    }
+    if (agent === "cmdc") {
+        const script = join(
+            homedir(), "AppData", "Roaming", "npm", "node_modules",
+            "command-code", "dist", "index.mjs",
+        );
+        if (existsSync(script)) return { command: process.execPath, prefixArgs: [script] };
+        return { command: "cmdc", prefixArgs: [] };
+    }
+    // kimi ships a native .exe inside its own install dir (no npm shim).
+    if (agent === "kimi") {
+        const exe = join(homedir(), ".kimi-code", "bin", "kimi.exe");
+        if (existsSync(exe)) return { command: exe, prefixArgs: [] };
+        return { command: "kimi", prefixArgs: [] };
+    }
+    if (agent === "mcode") {
+        const script = join(
+            homedir(), "AppData", "Roaming", "npm", "node_modules",
+            "@minimax-ai", "code", "cli.js",
+        );
+        if (existsSync(script)) return { command: process.execPath, prefixArgs: [script] };
+        return { command: "mcode", prefixArgs: [] };
+    }
     throw new Error(`unknown agent: ${agent}`);
 }
 
@@ -1705,6 +2083,12 @@ const handleTerminalWebRoute = createTerminalWebRoutes({
     vendorRoot: fileURLToPath(
         new URL("../app/src/main/assets/terminal/vendor", import.meta.url),
     ),
+});
+
+// Desk panel: the same loopback-only static-page model as /terminal. The page
+// holds no secrets; every API call it makes carries the bearer token.
+const handleDeskWebRoute = createDeskWebRoutes({
+    webRoot: fileURLToPath(new URL("./web/desk", import.meta.url)),
 });
 
 // Mapa global en memoria para resolver sessionId -> filePath en <1ms
@@ -3581,25 +3965,48 @@ const handleRequest = async (req, res) => {
     // are loopback-only, so they answer before the token check; every API
     // route below still requires the bearer token.
     if (await handleTerminalWebRoute(req, res, pathname)) return;
+    // Desk panel page: loopback-only and secret-free, same model as /terminal.
+    if (await handleDeskWebRoute(req, res, pathname)) return;
 
     // Every endpoint below can read files or spawn shells, so nothing is
     // reachable before the bearer token is verified.
     if (!requireAuth(req, res)) return;
 
+    // Shared app settings (phone + desk): GET/PUT and the change stream.
+    if (await handleAppSettingsRoute(req, res, pathname)) return;
+    // Per-agent provider/model/effort catalog (R8-T1); reads are SWR.
+    if (handleAgentCatalogRoute(req, res, pathname)) return;
+
+    // IDUPI Desk: turns, SSE, approvals, attachments and PC actions
+    // (lib/desk-routes.mjs), behind the same token as everything below.
+    // Presentations are mounted first so /desk/presentations never reaches the
+    // desk turn matcher.
+    if (await handlePresentationRoute(req, res, pathname)) return;
+    if (await handleDeskRoute(req, res, pathname)) return;
+
     // Remote screen routes live in lib/screen-routes.mjs; it answers true when
     // the path is theirs. Still behind requireAuth like everything below.
     if (await handleScreenRoute(req, res, pathname)) return;
+    // Detected CLI agents for the project terminal picker (lib/agent-routes.mjs).
+    if (await handleAgentRoute(req, res, pathname)) return;
     // Interactive PTY terminals live in lib/pty-routes.mjs; it answers true
     // when the path is theirs. Still behind requireAuth like everything below.
     if (await handlePtyRoute(req, res, pathname)) return;
     // File deliveries live in lib/delivery-routes.mjs; behind the same token.
     if (await handleDeliveryRoute(req, res, pathname)) return;
+    // Phone media uploads live in lib/phone-media-routes.mjs; behind the same token.
+    if (await handlePhoneMediaRoute(req, res, pathname)) return;
     // Dashboard metrics live in lib/system-metrics-routes.mjs; behind the same token.
     if (await handleSystemMetricsRoute(req, res, pathname)) return;
     // PC process list and end-process live in lib/os-processes-routes.mjs.
     if (await handleOsProcessesRoute(req, res, pathname)) return;
     // Phone inbox items, agent config and model catalog (lib/inbox-routes.mjs).
     if (await handleInboxRoute(req, res, pathname)) return;
+    // Project doors (G5e): resume and handoff for a registered project
+    // (lib/project-routes.mjs). Mounted before the legacy /projects/:id routes
+    // so /resume and /handoff never fall through to them.
+    if (await handleProjectCreateRoute(req, res, pathname)) return;
+    if (await handleProjectRoute(req, res, pathname)) return;
     // Phone bubble turns: POST a request, long-poll its answer
     // (lib/phone-agent-routes.mjs). Mounted before the phone agent so
     // /agent/turns is never mistaken for a command path.
@@ -4204,41 +4611,26 @@ const handleRequest = async (req, res) => {
         req.on("end", () => {
             try {
                 const parsed = JSON.parse(body);
-                const { name, path } = parsed;
-
-                if (!name || !path) {
+                const result = registerProject(parsed, {
+                    projects: () => registeredProjects,
+                    save: saveProjects,
+                });
+                // Privacy: the log carries the outcome kind only; paths and
+                // names never reach it.
+                console.log(`[Projects Add] outcome=${result.ok ? "ok" : result.kind}`);
+                if (!result.ok) {
+                    const message = result.kind === "missing_path"
+                        ? "Escribe o elige una carpeta."
+                        : result.kind === "not_directory"
+                            ? "La ruta no es una carpeta"
+                            : "La ruta no existe en tu PC";
                     res.writeHead(400, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: "Nombre y Ruta son obligatorios" }));
+                    res.end(JSON.stringify({ error: message }));
                     return;
                 }
 
-                if (!existsSync(path)) {
-                    res.writeHead(400, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ error: `La ruta '${path}' no existe en tu PC` }));
-                    return;
-                }
-
-                const slugId = name.toLowerCase().trim().replace(/[^a-z0-9]/g, "_");
-                const existingIdx = registeredProjects.findIndex(p => p.id === slugId || p.path.toLowerCase() === path.toLowerCase());
-
-                const newProject = {
-                    id: existingIdx >= 0 ? registeredProjects[existingIdx].id : slugId,
-                    name: name.trim(),
-                    path: path.trim(),
-                    isActive: false,
-                    status: "Disponible",
-                    lastActivity: "Recién agregado"
-                };
-
-                if (existingIdx >= 0) {
-                    registeredProjects[existingIdx] = newProject;
-                } else {
-                    registeredProjects.push(newProject);
-                }
-
-                saveProjects();
                 res.writeHead(200, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ status: "ok", project: newProject }));
+                res.end(JSON.stringify({ status: "ok", project: result.project }));
             } catch (err) {
                 console.error(`[IDUPI 500] ${req.method} ${pathname}`, err);
                 res.writeHead(500, { "Content-Type": "application/json" });
@@ -5768,6 +6160,23 @@ async function runOpenCodeCli(projPath, sessionId, message, openCodeModel = null
 };
 
 /**
+ * Body cap for one request. Attachments are the one route that legitimately
+ * carries up to 50 MB; every other route keeps the server-wide 1 MiB cap.
+ */
+function requestBodyLimit(req) {
+    let pathname = "";
+    try {
+        pathname = new URL(req.url || "", "http://localhost").pathname;
+    } catch {
+        pathname = String(req.url || "").split("?")[0];
+    }
+    if (pathname.replace(/\/+$/, "") === "/api/v1/desk/attachments") {
+        return MAX_DESK_ATTACHMENT_BYTES + 64 * 1024;
+    }
+    return undefined;
+}
+
+/**
  * Never rejects. http.createServer does not await its handler, so a throw
  * inside an async one becomes an unhandled rejection -- fatal in Node 24. The
  * process exits, taking every SSE subscriber and the persistent Pi subprocess
@@ -5783,7 +6192,7 @@ async function runOpenCodeCli(projPath, sessionId, message, openCodeModel = null
  */
 export async function guardedRequest(req, res) {
     try {
-        const limitError = checkBodyLimits(req);
+        const limitError = checkBodyLimits(req, requestBodyLimit(req));
         if (limitError) {
             // Connection: close so Node does not keep reading the rejected body.
             res.writeHead(limitError.status, { "Content-Type": "application/json", "Connection": "close" });
@@ -5814,6 +6223,15 @@ process.on("exit", shutdownScreen);
 // stdin synchronously (the Go job object reaps the tree) before its promise.
 process.on("exit", () => {
     ptyManager.shutdownAll().catch(() => {});
+});
+// Project door idle watchers hold timers and PTY subscriptions; drop them
+// before the PTYs they watch go away.
+process.on("exit", () => {
+    try {
+        projectIdleNotifiers.stopAll();
+    } catch {
+        /* process is exiting */
+    }
 });
 
 

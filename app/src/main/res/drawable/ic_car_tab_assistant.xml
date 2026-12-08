@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome IDUPI 4-point neural spark silhouette for Android Auto tab bar -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11,2L13.15,8.85L20,11L13.15,13.15L11,20L8.85,13.15L2,11L8.85,8.85L11,2Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18.5,14L19.4,16.6L22,17.5L19.4,18.4L18.5,21L17.6,18.4L15,17.5L17.6,16.6L18.5,14Z" />
+</vector>

@@ -36,12 +36,12 @@ object AppSpacing {
 }
 
 object AppShapes {
-    val card = RoundedCornerShape(12.dp)
-    val chip = RoundedCornerShape(8.dp)
+    val card = RoundedCornerShape(16.dp)
+    val chip = RoundedCornerShape(10.dp)
     val pill = RoundedCornerShape(24.dp)
     val button = RoundedCornerShape(12.dp)
     val input = RoundedCornerShape(24.dp)
-    val dialog = RoundedCornerShape(16.dp)
-    val bubble = RoundedCornerShape(16.dp)
-    val small = RoundedCornerShape(6.dp)
+    val dialog = RoundedCornerShape(20.dp)
+    val bubble = RoundedCornerShape(18.dp)
+    val small = RoundedCornerShape(8.dp)
 }

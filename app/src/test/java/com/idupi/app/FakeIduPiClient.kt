@@ -1,7 +1,11 @@
 package com.idupi.app
 
 import com.idupi.app.domain.model.ChatEvent
+import com.idupi.app.domain.model.AppSettings
+import com.idupi.app.domain.model.AppSettingsPartial
+import com.idupi.app.domain.model.AppAgentCatalogResponse
 import com.idupi.app.domain.model.FileNode
+import com.idupi.app.domain.model.mergedWith
 import com.idupi.app.domain.model.InboxConfig
 import com.idupi.app.domain.model.InboxConversationStateResult
 import com.idupi.app.domain.model.InboxDigest
@@ -14,6 +18,7 @@ import com.idupi.app.domain.model.KillProcessOutcome
 import com.idupi.app.domain.model.OsProcessSample
 import com.idupi.app.domain.model.Project
 import com.idupi.app.domain.model.PtyInfo
+import com.idupi.app.domain.model.PtyTextEvent
 import com.idupi.app.domain.model.PhoneAgentTurn
 import com.idupi.app.domain.model.PhoneAgentTurnStartResult
 import com.idupi.app.domain.model.PhoneApproval
@@ -185,6 +190,18 @@ class FakeIduPiClient : IduPiClient {
         return addProjectResult
     }
 
+    /** Round 2: created project answer and recorded name. */
+    var createProjectResult: Project = Project(id = "new", name = "new", path = "/new", isActive = false)
+    var createdProjectName: String? = null
+    var failCreateProjectWith: Exception? = null
+
+    override suspend fun createProject(name: String): Project {
+        maybeFail()
+        failCreateProjectWith?.let { throw it }
+        createdProjectName = name
+        return createProjectResult
+    }
+
     override suspend fun selectProject(projectId: String) {
         maybeFail()
         lastSelectedProjectId = projectId
@@ -254,24 +271,38 @@ class FakeIduPiClient : IduPiClient {
     var ptyStreamChunks: List<ByteArray> = emptyList()
     var ptyStreamHang: Boolean = false
 
+    /** G1: detected agents answered by [getAgents]. */
+    var agentsToReturn: List<com.idupi.app.domain.model.AgentInfo> = emptyList()
+
+    /** Every [getAgents] call's redetect flag, in order. */
+    val getAgentsRedetectCalls: MutableList<Boolean> = mutableListOf()
+
     /** Per-call stream script: each ptyStream() consumes one entry in FIFO order. */
     val ptyStreamScript: ArrayDeque<PtyStreamCall> = ArrayDeque()
     var ptyStreamCalls: Int = 0
     var failPtyStreamWith: Exception? = null
     var lastCreatedPtyDims: Pair<Int, Int>? = null
     var lastCreatedPtyCwd: String? = null
+    var lastCreatedPtyAgentId: String? = null
     val ptyInputs = mutableListOf<Pair<String, String>>()
     val ptyResizes = mutableListOf<Triple<String, Int, Int>>()
     var killPtyResult: Boolean = true
     var lastKilledPtyId: String? = null
     var listPtysCalls: Int = 0
 
-    override suspend fun createPty(cols: Int, rows: Int, cwd: String?): PtyInfo {
+    override suspend fun createPty(cols: Int, rows: Int, cwd: String?, agentId: String?): PtyInfo {
         maybeFail()
         lastCreatedPtyDims = cols to rows
         lastCreatedPtyCwd = cwd
+        lastCreatedPtyAgentId = agentId
         if (ptyCreateDelayMs > 0) delay(ptyCreateDelayMs)
         return ptyCreateResult
+    }
+
+    override suspend fun getAgents(redetect: Boolean): List<com.idupi.app.domain.model.AgentInfo> {
+        maybeFail()
+        getAgentsRedetectCalls += redetect
+        return agentsToReturn
     }
 
     override suspend fun listPtys(): List<PtyInfo> {
@@ -295,6 +326,26 @@ class FakeIduPiClient : IduPiClient {
         }
     }
 
+    /** Round 2: scripted text events for [ptyTextStream]; hang keeps it open. */
+    var ptyTextEvents: List<PtyTextEvent> = emptyList()
+    var ptyTextStreamHang: Boolean = false
+    var failPtyTextStreamWith: Exception? = null
+    var ptyTextStreamCalls: Int = 0
+    val ptyTextStreamIds = mutableListOf<String>()
+
+    override fun ptyTextStream(id: String): Flow<PtyTextEvent> {
+        ptyTextStreamCalls++
+        ptyTextStreamIds += id
+        val failure = failPtyTextStreamWith
+        val events = ptyTextEvents
+        val hang = ptyTextStreamHang
+        return flow {
+            failure?.let { throw it }
+            events.forEach { emit(it) }
+            if (hang) awaitCancellation()
+        }
+    }
+
     override suspend fun ptyInput(id: String, data: String) {
         maybeFail()
         ptyInputs.add(id to data)
@@ -309,6 +360,16 @@ class FakeIduPiClient : IduPiClient {
         maybeFail()
         lastKilledPtyId = id
         return killPtyResult
+    }
+
+    /** G3: ids that asked the server to open a PC window, in call order. */
+    val openPtyOnPcCalls = mutableListOf<String>()
+    var failOpenPtyOnPcWith: Exception? = null
+
+    override suspend fun openPtyOnPc(id: String) {
+        maybeFail()
+        failOpenPtyOnPcWith?.let { throw it }
+        openPtyOnPcCalls.add(id)
     }
 
     // --- APK deliveries ---
@@ -579,6 +640,26 @@ class FakeIduPiClient : IduPiClient {
         maybeFail()
         lastRequestedInboxLimit = limit
         return inboxItemsToReturn
+    }
+
+    /** Round 2: delete-one result and recording; 404-style false is simulated. */
+    var deleteInboxItemResult: Boolean = true
+    val deletedInboxIds = mutableListOf<String>()
+
+    override suspend fun deleteInboxItem(id: String): Boolean {
+        maybeFail()
+        deletedInboxIds += id
+        return deleteInboxItemResult
+    }
+
+    /** Round 2: delete-all removed count and call count. */
+    var deleteAllInboxItemsResult: Int = 0
+    var deleteAllInboxCalls: Int = 0
+
+    override suspend fun deleteAllInboxItems(): Int {
+        deleteAllInboxCalls++
+        maybeFail()
+        return deleteAllInboxItemsResult
     }
 
     override suspend fun setInboxItemState(id: String, state: String): InboxItem {
@@ -981,6 +1062,21 @@ class FakeIduPiClient : IduPiClient {
         postedPhoneCommandResults += PostedPhoneCommandResult(commandId, ok, result, error)
     }
 
+    val uploadedPhoneMedia = mutableListOf<UploadedPhoneMedia>()
+
+    /** Fake PC path per upload; the real route returns the staged file path. */
+    var phoneMediaPathToReturn: String = "C:/idupi/data/media/phc-000000000000/photo.jpg"
+
+    override suspend fun uploadPhoneMedia(
+        requestId: String,
+        name: String,
+        bytes: ByteArray,
+    ): String {
+        maybeFail()
+        uploadedPhoneMedia += UploadedPhoneMedia(requestId, name, bytes.size)
+        return phoneMediaPathToReturn
+    }
+
     // --- Phone approvals (phone-approvals T2) ---
 
     var approvalsToReturn: PhoneApprovalsResponse = PhoneApprovalsResponse()
@@ -1048,12 +1144,14 @@ class FakeIduPiClient : IduPiClient {
     var lastPhoneTurnConversationId: String? = null
     var lastPhoneTurnCompactedSummary: String? = null
     var lastPhoneTurnMemoryContext: String? = null
+    var lastPhoneTurnSystemInstruction: String? = null
 
     override suspend fun startPhoneAgentTurn(
         text: String,
         conversationId: String?,
         compactedSummary: String?,
         memoryContext: String?,
+        systemInstruction: String?,
     ): PhoneAgentTurnStartResult {
         failPhoneTurnStartWith?.let { throw it }
         maybeFail()
@@ -1061,6 +1159,7 @@ class FakeIduPiClient : IduPiClient {
         lastPhoneTurnConversationId = conversationId
         lastPhoneTurnCompactedSummary = compactedSummary
         lastPhoneTurnMemoryContext = memoryContext
+        lastPhoneTurnSystemInstruction = systemInstruction
         if (phoneTurnStartResults.isNotEmpty()) return phoneTurnStartResults.removeFirst()
         return phoneTurnStartResult ?: PhoneAgentTurnStartResult.Started(
             PhoneAgentTurn(
@@ -1087,6 +1186,22 @@ class FakeIduPiClient : IduPiClient {
         maybeFail()
         lastPhoneTurnsLimit = limit
         return phoneTurnsListToReturn
+    }
+
+    /** R7f: every turn id passed to the cancel route, in order. */
+    val cancelledPhoneTurns = mutableListOf<String>()
+
+    /** What [cancelPhoneAgentTurn] answers: true sent/accepted, false unsupported. */
+    var phoneTurnCancelResult: Boolean = true
+
+    /** When set, cancelling a turn throws it (the caller logs "failed"). */
+    var failPhoneTurnCancelWith: Exception? = null
+
+    override suspend fun cancelPhoneAgentTurn(id: String): Boolean {
+        maybeFail()
+        failPhoneTurnCancelWith?.let { throw it }
+        cancelledPhoneTurns += id
+        return phoneTurnCancelResult
     }
 
     // --- Remote screen module ---
@@ -1160,6 +1275,60 @@ class FakeIduPiClient : IduPiClient {
         maybeFail()
         screenQualityChanges.add(sid to quality)
     }
+
+    // --- Shared app settings (P3) ------------------------------------------
+
+    /** Body returned by GET and used as the base of every PUT merge. */
+    var appSettingsToReturn: AppSettings = AppSettings()
+
+    /** Every PUT body, in order, with the baseRevision the client stamped. */
+    val appSettingsPuts: MutableList<AppSettingsPartial> = mutableListOf()
+
+    /** When non-empty, each [putAppSettings] call throws the first exception. */
+    val appSettingsPutFailures: ArrayDeque<Exception> = ArrayDeque()
+
+    private val appSettingsEvents =
+        MutableSharedFlow<AppSettings>(replay = 0, extraBufferCapacity = 16)
+
+    /** Test hook to push one `settings` frame through [appSettingsFlow]. */
+    suspend fun emitAppSettings(settings: AppSettings) {
+        appSettingsEvents.emit(settings)
+    }
+
+    override suspend fun getAppSettings(): AppSettings {
+        maybeFail()
+        return appSettingsToReturn
+    }
+
+    override suspend fun putAppSettings(
+        partial: AppSettingsPartial,
+        baseRevision: Int?,
+    ): AppSettings {
+        appSettingsPuts += partial.copy(baseRevision = baseRevision)
+        maybeFail()
+        if (appSettingsPutFailures.isNotEmpty()) throw appSettingsPutFailures.removeFirst()
+        val current = appSettingsToReturn
+        val next = current.copy(
+            revision = current.revision + 1,
+            theme = current.theme.mergedWith(partial.theme),
+            agent = current.agent.mergedWith(partial.agent),
+        )
+        appSettingsToReturn = next
+        return next
+    }
+
+    override fun appSettingsFlow(): Flow<AppSettings> = appSettingsEvents.asSharedFlow()
+
+    var agentCatalogToReturn = AppAgentCatalogResponse()
+    val agentCatalogGetFailures: ArrayDeque<Exception> = ArrayDeque()
+    var agentCatalogCalls: Int = 0
+
+    override suspend fun getAgentCatalog(): AppAgentCatalogResponse {
+        agentCatalogCalls++
+        maybeFail()
+        if (agentCatalogGetFailures.isNotEmpty()) throw agentCatalogGetFailures.removeFirst()
+        return agentCatalogToReturn
+    }
 }
 
 /** A single recorded [getSessions] request, for asserting engine/cursor/limit history. */
@@ -1183,6 +1352,13 @@ data class PostedPhoneCommandResult(
     val ok: Boolean,
     val result: JsonElement?,
     val error: String?,
+)
+
+/** One recorded media upload (presentations F1). */
+data class UploadedPhoneMedia(
+    val requestId: String,
+    val name: String,
+    val byteCount: Int,
 )
 
 /** One recorded proposal decision (phone-calendar T3). */

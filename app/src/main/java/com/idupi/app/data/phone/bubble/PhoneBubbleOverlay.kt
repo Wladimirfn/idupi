@@ -101,6 +101,9 @@ import com.idupi.app.data.phone.memory.PhoneMemoryProvider
 import com.idupi.app.data.phone.offline.OfflineAssistantIntent
 import com.idupi.app.data.phone.offline.OfflineAssistantPolicy
 import com.idupi.app.data.phone.offline.OfflineVoiceRecorder
+import com.idupi.app.data.phone.project.ProjectOpenStep
+import com.idupi.app.data.phone.project.ProjectTarget
+import com.idupi.app.data.settings.AppSettingsProvider
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.settings.SettingsRepository
 import com.idupi.app.domain.model.InboxApp
@@ -110,6 +113,7 @@ import com.idupi.app.domain.model.InboxItemState
 import com.idupi.app.domain.model.PhoneAgentTurnStatus
 import com.idupi.app.domain.model.PhoneApproval
 import com.idupi.app.domain.model.ThemeSettings
+import com.idupi.app.ui.navigation.AppNavigationIntents
 import com.idupi.app.ui.theme.ThemePalettes
 import java.util.Locale
 import kotlin.math.PI
@@ -205,6 +209,7 @@ class PhoneBubbleOverlay(
     private var voiceJob: Job? = null
     private var permissionJob: Job? = null
     private var themeJob: Job? = null
+    private var agentSettingsJob: Job? = null
     private var dockJob: Job? = null
     private var recordingJob: Job? = null
 
@@ -302,6 +307,9 @@ class PhoneBubbleOverlay(
     private var panel: LinearLayout? = null
     private var messagesContainer: LinearLayout? = null
     private var messagesScroll: ScrollView? = null
+    /** Pick list of the G2 project flow, above the input. */
+    private var projectPromptRow: LinearLayout? = null
+    private var agentIndicator: TextView? = null
     private var statusLine: TextView? = null
     private var approvalBanner: View? = null
     private var recordingBanner: View? = null
@@ -1992,6 +2000,7 @@ class PhoneBubbleOverlay(
         messagesContainer = null
         messagesScroll = null
         speakingMessageButtons.clear()
+        agentIndicator = null
         statusLine = null
         approvalBanner = null
         retryButton = null
@@ -2022,6 +2031,11 @@ class PhoneBubbleOverlay(
                 // phone-dashboard T7: the panel collapses while the agent works
                 // and opens again when the turn has something to read.
                 applyTurnPanel(previousPhase, state)
+                // G2: the project pick list is useless in the circle, so the
+                // panel opens as soon as the flow asks its first question.
+                if (state.projectPrompt != null && mode == BubbleMode.COLLAPSED && visible) {
+                    expand()
+                }
                 render()
                 handleTurnVoiceOutput(previousPhase, state)
                 // T23: an approval that leaves the pending poll was decided by
@@ -2061,6 +2075,16 @@ class PhoneBubbleOverlay(
                 hideSuggestionWindows()
                 cancelIdleAnimation()
                 rebuildContent()
+            }
+        }
+        agentSettingsJob?.cancel()
+        agentSettingsJob = scope.launch {
+            // P3: the shared "<model> · <effort> · <terminal>" line follows the
+            // server setting live, including a change made on the desk.
+            AppSettingsProvider.getOrNull()?.settings?.collect { shared ->
+                val label = shared.compactAgentLabel()
+                agentIndicator?.text = label
+                agentIndicator?.visibility = if (label.isBlank()) View.GONE else View.VISIBLE
             }
         }
         recordingJob?.cancel()
@@ -2162,6 +2186,7 @@ class PhoneBubbleOverlay(
         messagesContainer = null
         messagesScroll = null
         speakingMessageButtons.clear()
+        agentIndicator = null
         statusLine = null
         approvalBanner = null
         retryButton = null
@@ -2263,6 +2288,7 @@ class PhoneBubbleOverlay(
         card.addView(body)
         body.addView(buildApprovalBanner())
         body.addView(buildRecordingBanner())
+        body.addView(buildAgentIndicator())
 
         val scroll = ScrollView(service).apply {
             isFillViewport = true
@@ -2282,6 +2308,7 @@ class PhoneBubbleOverlay(
         body.addView(buildStatusLine())
         body.addView(buildConfirmPrompt())
         body.addView(buildConfirmButtons())
+        body.addView(buildProjectPrompt())
         body.addView(buildRetryButton())
         body.addView(buildInputRow())
 
@@ -2480,6 +2507,87 @@ class PhoneBubbleOverlay(
         }
     }
 
+    /**
+     * The compact pick list of the G2 project flow: one question, one-tap
+     * answers, plus "Volver a detectar" when no agent is available. Voice
+     * answers ("el segundo", a project name, "en el PC") go through the same
+     * controller and need no buttons.
+     */
+    private fun buildProjectPrompt(): View =
+        LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, dp(2))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }.also { projectPromptRow = it }
+
+    private fun renderProjectPrompt() {
+        val row = projectPromptRow ?: return
+        row.removeAllViews()
+        val prompt = chatState.projectPrompt
+        if (prompt == null) {
+            row.visibility = View.GONE
+            return
+        }
+        row.visibility = View.VISIBLE
+
+        row.addView(TextView(service).apply {
+            text = prompt.title
+            setTextColor(style.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        if (prompt.hint.isNotBlank()) {
+            row.addView(TextView(service).apply {
+                text = prompt.hint
+                setTextColor(if (prompt.options.isEmpty()) style.error else style.textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(0, dp(2), 0, dp(4))
+            })
+        }
+        prompt.options.forEachIndexed { index, label ->
+            row.addView(projectOptionButton(label, enabled = !prompt.busy) {
+                onProjectOption(index)
+            })
+        }
+        if (prompt.allowRedetect) {
+            row.addView(projectOptionButton("Volver a detectar", enabled = !prompt.busy, filled = true) {
+                controller.redetectProjectAgents()
+            })
+        }
+        row.addView(projectOptionButton("Cancelar", enabled = !prompt.busy) {
+            controller.cancelProjectFlow()
+        })
+    }
+
+    private fun projectOptionButton(
+        label: String,
+        enabled: Boolean,
+        filled: Boolean = false,
+        onClick: () -> Unit,
+    ): Button {
+        val button = if (filled) filledButton(label, onClick) else glassButton(label, onClick)
+        button.isEnabled = enabled
+        button.alpha = if (enabled) 1f else 0.5f
+        button.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(4) }
+        return button
+    }
+
+    private fun onProjectOption(index: Int) {
+        when (chatState.projectPrompt?.step) {
+            ProjectOpenStep.PROJECT -> controller.chooseProject(index)
+            ProjectOpenStep.AGENT -> controller.chooseAgent(index)
+            ProjectOpenStep.TARGET -> controller.chooseTarget(index)
+            null -> Unit
+        }
+    }
+
     private fun buildStatusLine(): View =
         TextView(service).apply {
             setTextColor(style.textSecondary)
@@ -2491,6 +2599,28 @@ class PhoneBubbleOverlay(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }.also { statusLine = it }
+
+    /**
+     * P3 compact indicator: "<model> · <effort> · <terminal>" right under the
+     * panel header. Small and single-line; hidden until a settings body exists.
+     */
+    private fun buildAgentIndicator(): View =
+        TextView(service).apply {
+            setTextColor(style.textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, dp(2))
+            text = currentAgentLabel()
+            visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }.also { agentIndicator = it }
+
+    private fun currentAgentLabel(): String =
+        AppSettingsProvider.getOrNull()?.settings?.value?.compactAgentLabel().orEmpty()
 
     /**
      * The read-back line of the spoken loop (T21/T23): the same sentence
@@ -4537,6 +4667,7 @@ class PhoneBubbleOverlay(
             if (approvalUi.waitingForApproval) View.VISIBLE else View.GONE
         renderVoice()
         renderConfirmPrompt()
+        renderProjectPrompt()
     }
 
     // --- helpers ----------------------------------------------------------
@@ -4785,6 +4916,45 @@ class PhoneBubbleOverlay(
         /** White "!" on the red approval dot. */
         private val COLOR_ON_ERROR = 0xFFFFFFFF.toInt()
 
+        /** G2: remembered project target, phone-local. */
+        private const val BUBBLE_PREFS = "idupi_bubble"
+        private const val KEY_PROJECT_TARGET = "project_target"
+
+        private fun readProjectTarget(context: Context): ProjectTarget? = runCatching {
+            val raw = context.getSharedPreferences(BUBBLE_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_PROJECT_TARGET, null)
+            raw?.let { ProjectTarget.valueOf(it) }
+        }.getOrNull()
+
+        private fun writeProjectTarget(context: Context, target: ProjectTarget) {
+            runCatching {
+                context.getSharedPreferences(BUBBLE_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_PROJECT_TARGET, target.name)
+                    .apply()
+            }
+        }
+
+        /**
+         * Opens the interactive terminal on the phone. The bubble lives in an
+         * accessibility service, so navigation goes through MainActivity.
+         */
+        private fun openProjectTerminal(context: Context, ptyId: String) {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                )
+                putExtra(AppNavigationIntents.EXTRA_OPEN_PTY, ptyId)
+            }
+            try {
+                context.startActivity(intent)
+            } catch (error: Exception) {
+                Log.w(TAG, "could not open the project terminal: ${error.javaClass.simpleName}")
+            }
+        }
+
         /**
          * Builds the default [BubbleChatController] with offline phone-shell
          * execution + on-device AI fallback so dictated or typed bubble requests
@@ -4796,6 +4966,16 @@ class PhoneBubbleOverlay(
         ): BubbleChatController = BubbleChatController(
             clientSource = IduPiClientProvider,
             memoryRepository = PhoneMemoryProvider.getOrNull(),
+            // G2: the project pick list defaults its agent from the same G1
+            // preferences the Projects screen uses, remembers the last target
+            // on this phone, and opens the phone terminal through MainActivity.
+            projectAgentPreferences = {
+                SettingsProvider.repository.terminalAgentPreferences.first()
+            },
+            serverTerminalAgentId = { AppSettingsProvider.terminalAgentId() },
+            projectTargetMemory = { readProjectTarget(context) },
+            rememberProjectTarget = { target -> writeProjectTarget(context, target) },
+            openPhoneTerminal = { id -> openProjectTerminal(context, id) },
             localInstantResponder = { prompt ->
                 OfflineAssistantPolicy.match(prompt)?.let { intent ->
                     executeInstantLocalIntent(context = context, intent = intent)
@@ -4888,7 +5068,7 @@ class PhoneBubbleOverlay(
                         } else {
                             memCtx?.compactedSummary?.ifBlank { null }
                         },
-                        memoryContext = memCtx?.relevantMemoriesText?.ifBlank { null },
+                        memoryContext = memCtx?.agentContextText?.ifBlank { null },
                         allowDeviceActions = allowDeviceActions,
                     ) ?: return@BubbleChatController null
                     currentCoroutineContext().ensureActive()

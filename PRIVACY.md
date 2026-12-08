@@ -1,6 +1,6 @@
 # Privacy Policy — IDUPI
 
-**Last updated:** 1 December 2026  
+**Last updated:** 2 December 2026  
 **App:** IDUPI — `com.idupi.app`  
 **Contact:** idubox.chile@gmail.com — https://github.com/Wladimirfn/idupi
 
@@ -65,4 +65,4 @@ If this policy changes, we will update this file in the repository and bump the 
 For privacy questions, contact idubox.chile@gmail.com or open an issue at https://github.com/Wladimirfn/idupi/issues.
 
 ---
-*This policy is provided to satisfy store requirements (including Aptoide). IDUPI is open-source under the MIT License.*
+*This policy is provided to satisfy store requirements (including Aptoide). IDUPI is open-source under the Apache License 2.0.*

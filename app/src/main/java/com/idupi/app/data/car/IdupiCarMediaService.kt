@@ -12,13 +12,19 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.provider.MediaStore
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.support.v4.media.MediaBrowserCompat
@@ -27,6 +33,7 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media.MediaBrowserServiceCompat
@@ -34,6 +41,7 @@ import androidx.media.utils.MediaConstants
 import com.idupi.app.R
 import com.idupi.app.data.inbox.InboxLocalNoticesProvider
 import com.idupi.app.data.inbox.ai.OnDeviceAiProvider
+import com.idupi.app.data.phone.bubble.MicPermission
 import com.idupi.app.data.phone.memory.PhoneMemoryProvider
 import com.idupi.app.data.phone.offline.OfflineVoiceRecorder
 import com.idupi.app.data.settings.SettingsProvider
@@ -88,11 +96,20 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
     private var mediaPlayer: MediaPlayer? = null
     private var activeTaskJob: Job? = null
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val steeringDetector = SteeringDoubleTapDetector()
+    private var carSpeechRecognizer: SpeechRecognizer? = null
+    @Volatile
+    private var voiceListeningActive = false
     @Volatile
     private var destroyed = false
     @Volatile
     private var foregroundActive = false
 
+    @Volatile
+    private var cachedRawAlerts: List<InboxItem> = emptyList()
+    @Volatile
+    private var cachedSilenced: Set<String> = emptySet()
     @Volatile
     private var cachedAlerts: List<InboxItem> = emptyList()
     @Volatile
@@ -105,6 +122,8 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
     private var lastSpokenTitle: String = "IDUPI"
     @Volatile
     private var lastSpokenBody: String = ""
+    @Volatile
+    private var currentCoverArtRes: Int = R.drawable.ic_car_cover_brand
 
     private val utteranceCounter = AtomicInteger(1)
 
@@ -149,10 +168,19 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
         Log.i(TAG, "Android Auto media service created")
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_START_VOICE_LISTEN) {
+            Log.i(TAG, "hands-free voice trigger received via service action")
+            startHandsFreeListening()
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     override fun onDestroy() {
         destroyed = true
         activeTaskJob?.cancel()
         scope.cancel()
+        stopVoiceListening()
         stopAudioPlaybackLocked()
         synchronized(ttsLock) {
             activeUtteranceId = null
@@ -259,7 +287,41 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
 
     private val sessionCallback = object : MediaSessionCompat.Callback() {
 
+        override fun onMediaButtonEvent(mediaButtonEvent: Intent?): Boolean {
+            val event = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                mediaButtonEvent?.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                mediaButtonEvent?.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+            }
+            if (event != null &&
+                event.action == KeyEvent.ACTION_DOWN &&
+                event.repeatCount == 0 &&
+                (event.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT ||
+                    event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+                    event.keyCode == KeyEvent.KEYCODE_HEADSETHOOK)
+            ) {
+                if (steeringDetector.onKeyPress(event.keyCode, event.eventTime)) {
+                    Log.i(TAG, "steering-wheel double-tap detected (key=${event.keyCode}) -> hands-free voice")
+                    startHandsFreeListening()
+                    return true
+                }
+            }
+            return super.onMediaButtonEvent(mediaButtonEvent)
+        }
+
+        override fun onCustomAction(action: String?, extras: Bundle?) {
+            when (action) {
+                ACTION_CUSTOM_LISTEN -> startHandsFreeListening()
+                ACTION_CUSTOM_BRIEFING -> onPlayFromMediaId(CarAudioPolicy.ITEM_PLAY_ALERTS_BRIEFING, null)
+                ACTION_CUSTOM_RECORD -> onPlayFromMediaId(CarAudioPolicy.ITEM_TOGGLE_RECORDER, null)
+            }
+        }
+
         override fun onPlay() {
+            if (voiceListeningActive) {
+                stopVoiceListening()
+            }
             val resumedPos = synchronized(playerLock) {
                 val player = mediaPlayer
                 if (player != null && !player.isPlaying) {
@@ -287,11 +349,13 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
         }
 
         override fun onPause() {
+            stopVoiceListening()
             pauseActivePlayback()
         }
 
         override fun onStop() {
             activeTaskJob?.cancel()
+            stopVoiceListening()
             stopAudioPlaybackLocked()
             abandonAudioFocus()
             if (!OfflineVoiceRecorder.isRecording.value) demoteForeground()
@@ -329,15 +393,30 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
 
     private suspend fun handlePlayMediaId(mediaId: String) {
         when {
+            mediaId == CarAudioPolicy.ITEM_LISTEN_DIRECT -> {
+                startHandsFreeListening()
+            }
+
             mediaId == CarAudioPolicy.ITEM_PLAY_ALERTS_BRIEFING -> {
                 val open = loadOpenAlerts()
                 activeQueueKind = if (open.isNotEmpty()) QueueKind.ALERTS else QueueKind.NONE
                 activeQueueIndex = 0
-                val script = CarAudioPolicy.buildAlertsBriefingScript(open)
+                currentCoverArtRes = R.drawable.ic_car_alerts
+                setSessionMetadata(
+                    id = CarAudioPolicy.ITEM_PLAY_ALERTS_BRIEFING,
+                    title = "Generando resumen inteligente…",
+                    subtitle = "Priorizando tus mensajes reales",
+                )
+                updateState(PlaybackStateCompat.STATE_BUFFERING, 0L)
+                val script = CarAssistantCoordinator.synthesizeAlertsBriefing(
+                    allItems = cachedRawAlerts,
+                    silencedConversations = cachedSilenced,
+                )
                 speakInCar(
                     title = "Resumen de alertas",
                     subtitle = script,
                     text = script,
+                    coverArtRes = R.drawable.ic_car_alerts,
                 )
             }
 
@@ -348,13 +427,13 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
                 val item = if (idx >= 0) open[idx] else null
                 if (item == null) {
                     activeQueueKind = QueueKind.NONE
-                    speakInCar("Alertas", "Esa alerta ya fue cerrada.", "Esa alerta ya fue cerrada.")
+                    speakInCar("Alertas", "Esa alerta ya fue cerrada.", "Esa alerta ya fue cerrada.", R.drawable.ic_car_alerts)
                 } else {
                     activeQueueKind = QueueKind.ALERTS
                     activeQueueIndex = idx
                     val script = CarAudioPolicy.buildAlertReadoutScript(item)
                     val title = item.sender.ifBlank { item.conversation }.ifBlank { "Alerta" }
-                    speakInCar(title = title, subtitle = script, text = script)
+                    speakInCar(title = title, subtitle = script, text = script, coverArtRes = R.drawable.ic_car_alerts)
                 }
             }
 
@@ -492,7 +571,209 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
             demoteForeground()
             notifyChildrenChanged(CarAudioPolicy.TAB_RECORDINGS)
         }
-        speakInCar(title = "IDUPI", subtitle = answer, text = answer)
+        speakInCar(title = "IDUPI", subtitle = answer, text = answer, coverArtRes = R.drawable.ic_car_assistant)
+    }
+
+    /**
+     * Hands-free direct voice capture in the car using Android's on-device/system
+     * [SpeechRecognizer] under `FOREGROUND_SERVICE_TYPE_MICROPHONE`.
+     *
+     * Triggered from the Now Playing custom action, the Asistente grid tile,
+     * the phone's digital assistant key (`AssistEntryActivity`), or a
+     * steering-wheel double-tap — zero root and zero Google Assistant takeover.
+     */
+    private fun startHandsFreeListening() {
+        if (destroyed) return
+        if (!MicPermission.isGranted(this)) {
+            speakInCar(
+                title = "Permiso de micrófono",
+                subtitle = "Activa el micrófono en IDUPI",
+                text = "Activa el permiso de micrófono en IDUPI para hablar manos libres desde el auto.",
+                coverArtRes = R.drawable.ic_car_mic,
+            )
+            return
+        }
+        if (OfflineVoiceRecorder.isRecording.value) {
+            speakInCar(
+                title = "Grabación activa",
+                subtitle = "Detén la grabación antes de dictar",
+                text = "Hay una grabación en curso. Detenla primero para hablar con el asistente.",
+                coverArtRes = R.drawable.ic_car_stop,
+            )
+            return
+        }
+
+        activeTaskJob?.cancel()
+        stopAudioPlaybackLocked()
+        abandonAudioFocus()
+
+        promoteForeground(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            "IDUPI te escucha…",
+            "Habla ahora en manos libres",
+        )
+        currentCoverArtRes = R.drawable.ic_car_mic
+        setSessionMetadata(
+            id = CarAudioPolicy.ITEM_LISTEN_DIRECT,
+            title = "Escuchando…",
+            subtitle = "Habla ahora — IDUPI te responde al instante",
+        )
+        updateState(PlaybackStateCompat.STATE_BUFFERING, 0L)
+
+        // Short gentle cockpit readiness chime before opening the microphone.
+        runCatching {
+            val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 65)
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 110)
+            mainHandler.postDelayed({ runCatching { tone.release() } }, 180L)
+        }
+
+        mainHandler.postDelayed({
+            if (destroyed) return@postDelayed
+            beginSpeechRecognizerOnMain()
+        }, 140L)
+    }
+
+    private fun beginSpeechRecognizerOnMain() {
+        if (destroyed) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            voiceListeningActive = false
+            demoteForeground()
+            speakInCar(
+                title = "Reconocimiento no disponible",
+                subtitle = "Usa la tarjeta Responder",
+                text = "El reconocimiento de voz directo no está disponible en este teléfono. Usa la tarjeta Responder.",
+                coverArtRes = R.drawable.ic_car_assistant,
+            )
+            return
+        }
+
+        stopVoiceListeningInternalOnMain()
+        val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(this) }.getOrNull()
+        if (recognizer == null) {
+            voiceListeningActive = false
+            demoteForeground()
+            return
+        }
+        carSpeechRecognizer = recognizer
+        voiceListeningActive = true
+
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                setSessionMetadata(
+                    id = CarAudioPolicy.ITEM_LISTEN_DIRECT,
+                    title = "Escuchando…",
+                    subtitle = "Di tu pregunta o comando ahora",
+                )
+            }
+
+            override fun onBeginningOfSpeech() = Unit
+            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEndOfSpeech() {
+                setSessionMetadata(
+                    id = CarAudioPolicy.ITEM_LISTEN_DIRECT,
+                    title = "Procesando voz…",
+                    subtitle = "Consultando a IDUPI",
+                )
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                    .orEmpty()
+                if (partial.isNotEmpty()) {
+                    setSessionMetadata(
+                        id = CarAudioPolicy.ITEM_LISTEN_DIRECT,
+                        title = "Escuchando…",
+                        subtitle = partial,
+                    )
+                }
+            }
+
+            override fun onResults(results: Bundle?) {
+                val spoken = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                    .orEmpty()
+                stopVoiceListeningInternalOnMain()
+                if (spoken.isEmpty()) {
+                    demoteForeground()
+                    speakInCar(
+                        title = "IDUPI",
+                        subtitle = "No se escuchó voz",
+                        text = "No alcancé a escucharte. Toca Hablar o presiona dos veces Siguiente en el volante.",
+                        coverArtRes = R.drawable.ic_car_assistant,
+                    )
+                    return
+                }
+                activeTaskJob?.cancel()
+                activeTaskJob = scope.launch {
+                    handleVoiceSearch(spoken)
+                }
+            }
+
+            override fun onError(error: Int) {
+                Log.w(TAG, "car speech recognizer error=$error")
+                stopVoiceListeningInternalOnMain()
+                demoteForeground()
+                val message = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                    -> "No te escuché. Toca Hablar o presiona dos veces Siguiente en el volante."
+                    SpeechRecognizer.ERROR_NETWORK,
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                    -> "Sin señal para dictado por red. Prueba la tarjeta Responder o vuelve a intentar."
+                    else -> "No se pudo abrir el micrófono en este momento."
+                }
+                speakInCar(
+                    title = "IDUPI",
+                    subtitle = message,
+                    text = message,
+                    coverArtRes = R.drawable.ic_car_assistant,
+                )
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        })
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-419")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "es-419")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_400L)
+        }
+        runCatching {
+            recognizer.startListening(intent)
+        }.onFailure { error ->
+            Log.w(TAG, "startListening failed: ${error.javaClass.simpleName}")
+            stopVoiceListeningInternalOnMain()
+            demoteForeground()
+            updateState(PlaybackStateCompat.STATE_PAUSED, 0L)
+        }
+    }
+
+    private fun stopVoiceListening() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            stopVoiceListeningInternalOnMain()
+        } else {
+            mainHandler.post { stopVoiceListeningInternalOnMain() }
+        }
+    }
+
+    private fun stopVoiceListeningInternalOnMain() {
+        voiceListeningActive = false
+        val current = carSpeechRecognizer
+        carSpeechRecognizer = null
+        if (current != null) {
+            runCatching { current.cancel() }
+            runCatching { current.destroy() }
+        }
     }
 
     private fun skipQueue(delta: Int) {
@@ -555,11 +836,17 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
         if (!OfflineVoiceRecorder.isRecording.value) demoteForeground()
     }
 
-    private fun speakInCar(title: String, subtitle: String, text: String) {
+    private fun speakInCar(
+        title: String,
+        subtitle: String,
+        text: String,
+        coverArtRes: Int = R.drawable.ic_car_cover_brand,
+    ) {
         if (destroyed) return
         stopAudioPlaybackLocked()
         val clean = CarAudioPolicy.cleanForCarTts(text)
         if (clean.isEmpty()) return
+        currentCoverArtRes = coverArtRes
         lastSpokenTitle = title
         lastSpokenBody = clean
 
@@ -901,6 +1188,8 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
             emptyList()
         }
         val prioritized = CarAudioPolicy.prioritizeOpenAlerts(loaded, silenced)
+        cachedRawAlerts = loaded
+        cachedSilenced = silenced
         cachedAlerts = prioritized
         return prioritized
     }
@@ -1003,18 +1292,30 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
         .build()
 
     private fun toMediaItem(node: CarBrowseNode): MediaBrowserCompat.MediaItem {
-        val iconRes = when (node.iconKind) {
-            CarIconKind.ALERTS -> R.drawable.ic_bubble_notices
-            CarIconKind.ASSISTANT, CarIconKind.MIC -> R.drawable.ic_bubble_chat
-            CarIconKind.RECORDINGS, CarIconKind.PLAY -> R.drawable.ic_bubble_speak
-            CarIconKind.STOP -> R.drawable.ic_bubble_stop
-            CarIconKind.NOTES, CarIconKind.STATUS -> R.drawable.idupi_mark
+        // Android Auto tints root tab icons monochrome white using their alpha
+        // mask; browsable root tabs therefore use transparent-background
+        // silhouettes while playable grid/list items keep full-color tiles.
+        val iconRes = if (node.browsable) tabIconResFor(node.iconKind) else iconResFor(node.iconKind)
+        val extras = Bundle().apply {
+            if (!node.groupTitle.isNullOrBlank()) {
+                putString(
+                    MediaConstants.DESCRIPTION_EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE,
+                    node.groupTitle,
+                )
+            }
+            if (node.browsable && node.preferGrid) {
+                putInt(
+                    MediaConstants.DESCRIPTION_EXTRAS_KEY_CONTENT_STYLE_PLAYABLE,
+                    MediaConstants.DESCRIPTION_EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM,
+                )
+            }
         }
         val desc = MediaDescriptionCompat.Builder()
             .setMediaId(node.id)
             .setTitle(node.title)
             .setSubtitle(node.subtitle)
             .setIconUri(resourceUri(iconRes))
+            .setExtras(extras)
             .build()
         val flags = if (node.browsable) {
             MediaBrowserCompat.MediaItem.FLAG_BROWSABLE
@@ -1030,7 +1331,7 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
     }
 
     private fun buildMetadata(id: String, title: String, subtitle: String): MediaMetadataCompat {
-        val iconUriStr = resourceUri(R.mipmap.ic_launcher).toString()
+        val iconUriStr = resourceUri(currentCoverArtRes).toString()
         return MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, id)
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
@@ -1047,8 +1348,9 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
         runCatching { mediaSession.setPlaybackState(buildPlaybackState(state, positionMs)) }
     }
 
-    private fun buildPlaybackState(state: Int, positionMs: Long): PlaybackStateCompat =
-        PlaybackStateCompat.Builder()
+    private fun buildPlaybackState(state: Int, positionMs: Long): PlaybackStateCompat {
+        val recording = OfflineVoiceRecorder.isRecording.value
+        return PlaybackStateCompat.Builder()
             .setActions(
                 PlaybackStateCompat.ACTION_PLAY or
                     PlaybackStateCompat.ACTION_PAUSE or
@@ -1059,12 +1361,68 @@ class IdupiCarMediaService : MediaBrowserServiceCompat() {
                     PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
                     PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS,
             )
+            .addCustomAction(
+                PlaybackStateCompat.CustomAction.Builder(
+                    ACTION_CUSTOM_LISTEN,
+                    "Hablar con IDUPI",
+                    R.drawable.ic_car_action_mic,
+                ).build(),
+            )
+            .addCustomAction(
+                PlaybackStateCompat.CustomAction.Builder(
+                    ACTION_CUSTOM_BRIEFING,
+                    "Resumen IA",
+                    R.drawable.ic_car_tab_alerts,
+                ).build(),
+            )
+            .addCustomAction(
+                PlaybackStateCompat.CustomAction.Builder(
+                    ACTION_CUSTOM_RECORD,
+                    if (recording) "Detener grabación" else "Grabar nota",
+                    if (recording) R.drawable.ic_car_action_stop else R.drawable.ic_car_action_record,
+                ).build(),
+            )
             .setState(state, positionMs, 1f)
             .build()
+    }
 
     companion object {
         private const val TAG = "IdupiCarMedia"
         private const val MEDIA_CHANNEL_ID = "idupi_android_auto_audio"
         private const val MEDIA_FGS_NOTIFICATION_ID = 94_199
+
+        /** Service action launched by AssistEntryActivity while driving. */
+        const val ACTION_START_VOICE_LISTEN = "com.idupi.app.car.ACTION_START_VOICE_LISTEN"
+
+        /** Android Auto Now Playing direct one-tap custom transport actions. */
+        const val ACTION_CUSTOM_LISTEN = "com.idupi.app.car.CUSTOM_LISTEN"
+        const val ACTION_CUSTOM_BRIEFING = "com.idupi.app.car.CUSTOM_BRIEFING"
+        const val ACTION_CUSTOM_RECORD = "com.idupi.app.car.CUSTOM_RECORD"
+
+        /**
+         * Maps Android Auto root browse tabs to transparent-background monochrome
+         * silhouettes so Gearhead's tab tinting renders crisp icons instead of
+         * solid white squares.
+         */
+        internal fun tabIconResFor(kind: CarIconKind): Int = when (kind) {
+            CarIconKind.ALERTS -> R.drawable.ic_car_tab_alerts
+            CarIconKind.ASSISTANT -> R.drawable.ic_car_tab_assistant
+            CarIconKind.RECORDINGS -> R.drawable.ic_car_tab_recordings
+            CarIconKind.MIC -> R.drawable.ic_car_action_mic
+            CarIconKind.STOP -> R.drawable.ic_car_action_stop
+            else -> R.drawable.ic_car_tab_assistant
+        }
+
+        /** Maps each Android Auto playable item kind to its dedicated high-contrast squircle tile. */
+        internal fun iconResFor(kind: CarIconKind): Int = when (kind) {
+            CarIconKind.ALERTS -> R.drawable.ic_car_alerts
+            CarIconKind.ASSISTANT -> R.drawable.ic_car_assistant
+            CarIconKind.RECORDINGS -> R.drawable.ic_car_recordings
+            CarIconKind.PLAY -> R.drawable.ic_car_play
+            CarIconKind.MIC -> R.drawable.ic_car_mic
+            CarIconKind.STOP -> R.drawable.ic_car_stop
+            CarIconKind.NOTES -> R.drawable.ic_car_notes
+            CarIconKind.STATUS -> R.drawable.ic_car_status
+        }
     }
 }

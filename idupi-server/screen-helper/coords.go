@@ -1,6 +1,9 @@
 package main
 
-import "math"
+import (
+	"math"
+	"strings"
+)
 
 // Bounds describes a monitor rectangle in virtual-desktop coordinates.
 type Bounds struct {
@@ -31,6 +34,28 @@ func VirtualBounds(all []Bounds) Bounds {
 		}
 	}
 	return Bounds{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}
+}
+
+// SelectBounds picks one monitor rect for a per-monitor screenshot: the index
+// is clamped to the available list (older callers may send nothing) and a
+// degenerate rect is refused instead of producing an empty PNG. The returned
+// index is the one actually used.
+func SelectBounds(all []Bounds, index int) (Bounds, int, bool) {
+	if len(all) == 0 {
+		return Bounds{}, -1, false
+	}
+	idx := index
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(all) {
+		idx = len(all) - 1
+	}
+	b := all[idx]
+	if b.W <= 0 || b.H <= 0 {
+		return Bounds{}, -1, false
+	}
+	return b, idx, true
 }
 
 const pointerRange = 65535 // SendInput absolute range with MOUSEEVENTF_VIRTUALDESK
@@ -64,4 +89,41 @@ func pointerChecked(monitor, virtual Bounds, nx, ny float64) (x, y uint32, ok bo
 
 func clamp01(v float64) float64 {
 	return math.Max(0, math.Min(1, v))
+}
+
+// ShotSize returns the saved screenshot size for a capture rect capped to
+// maxLongSide on its longest edge, preserving the source aspect ratio. The
+// desk agent reads these PNGs, so 1280 px is the legibility/bytes compromise.
+func ShotSize(srcW, srcH, maxLongSide int32) (int32, int32) {
+	if srcW <= 0 || srcH <= 0 || maxLongSide <= 0 {
+		return 0, 0
+	}
+	if srcW <= maxLongSide && srcH <= maxLongSide {
+		return srcW, srcH
+	}
+	if srcW >= srcH {
+		h := int32(math.Round(float64(srcH) * float64(maxLongSide) / float64(srcW)))
+		if h < 1 {
+			h = 1
+		}
+		return maxLongSide, h
+	}
+	w := int32(math.Round(float64(srcW) * float64(maxLongSide) / float64(srcH)))
+	if w < 1 {
+		w = 1
+	}
+	return w, maxLongSide
+}
+
+// ProcessBaseName normalises a full executable path to the lowercase base name
+// without extension, which is what the blocklist compares.
+func ProcessBaseName(path string) string {
+	name := strings.ReplaceAll(path, "\\", "/")
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	if i := strings.LastIndex(name, "."); i > 0 {
+		name = name[:i]
+	}
+	return strings.ToLower(name)
 }

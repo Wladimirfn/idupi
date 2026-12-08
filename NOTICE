@@ -1,0 +1,23 @@
+IDUPI
+Copyright 2026 Wladimirfn
+
+This product includes software developed by Wladimirfn
+(https://github.com/Wladimirfn/idupi).
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this software except in compliance with the License.
+You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0.
+
+Third-Party Components
+----------------------
+
+This project incorporates or relies on open-source components under their
+respective licenses, whose original notices are preserved:
+
+- Xiaomi-cloud-tokens-extractor v1.5.1 (MIT License, Copyright (c) 2020 Piotr Machowski)
+  Full notice: app/src/main/assets/third_party_notices.txt and idupi-server/docs/xiaomi-cloud.md
+- xterm.js (MIT License, Copyright (c) 2012-2013 Christopher Jeffrey and The xterm.js authors)
+  Bundled in app/src/main/assets/terminal/vendor/
+- libadb-android (Dual-licensed GPL-3.0-or-later OR Apache-2.0; elected under Apache-2.0)
+- AndroidX, Jetpack Compose, Ktor, OkHttp, Conscrypt, Google LiteRT-LM (Apache License 2.0)
+- BouncyCastle (MIT License)

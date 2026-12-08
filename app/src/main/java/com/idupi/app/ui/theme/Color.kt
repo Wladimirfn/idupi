@@ -24,31 +24,44 @@ data class AppColors(
     val textSecondary: Color,
     val primary: Color = Color(0xFF6366F1),
     val secondary: Color = Color(0xFF8B5CF6),
-    val statusConnected: Color = Color(0xFF10B981),
+    val statusConnected: Color = Color(0xFF22C55E),
     val statusWorking: Color = Color(0xFFF59E0B),
-    val statusError: Color = Color(0xFFEF4444),
+    val statusError: Color = Color(0xFFF43F5E),
     val statusTerminal: Color = Color(0xFF38BDF8),
     val isLight: Boolean = false,
+    val surfaceElevated: Color = Color(0xFF1B253A),
     // Terminal chrome (xterm background), NOT a chat wallpaper: it must stay
     // dark even when the app theme is light.
     val terminalBg: Color = Color(0xFF020617)
 )
 
+/** Layered obsidian-slate dark palette calibrated for OLED legibility and low night glare. */
 val DarkAppColors = AppColors(
-    bg = Color(0xFF0B0F19),
-    card = Color(0xFF161E2E),
-    border = Color(0xFF242F41),
+    bg = Color(0xFF090D16),
+    card = Color(0xFF121A2B),
+    border = Color(0xFF24324A),
     textPrimary = Color(0xFFF8FAFC),
-    textSecondary = Color(0xFF94A3B8),
+    textSecondary = Color(0xFF9BAAC0),
+    statusConnected = Color(0xFF22C55E),
+    statusWorking = Color(0xFFF59E0B),
+    statusError = Color(0xFFF43F5E),
+    statusTerminal = Color(0xFF38BDF8),
+    surfaceElevated = Color(0xFF1B253A),
     isLight = false
 )
 
+/** Editorial alabaster light palette with crisp card elevation and WCAG-AA status ink. */
 val LightAppColors = AppColors(
-    bg = Color(0xFFF1F5F9),
+    bg = Color(0xFFF5F7FB),
     card = Color(0xFFFFFFFF),
-    border = Color(0xFFCBD5E1),
+    border = Color(0xFFD8E1EE),
     textPrimary = Color(0xFF0F172A),
     textSecondary = Color(0xFF475569),
+    statusConnected = Color(0xFF059669),
+    statusWorking = Color(0xFFD97706),
+    statusError = Color(0xFFDC2626),
+    statusTerminal = Color(0xFF0284C7),
+    surfaceElevated = Color(0xFFEDF2FA),
     isLight = true
 )
 
@@ -64,9 +77,14 @@ object IDUPITheme {
 // Dynamic color properties resolving based on current Theme
 val SlateBg: Color @Composable @ReadOnlyComposable get() = IDUPITheme.colors.bg
 val SlateCard: Color @Composable @ReadOnlyComposable get() = IDUPITheme.colors.card
+val SlateSurfaceElevated: Color @Composable @ReadOnlyComposable get() = IDUPITheme.colors.surfaceElevated
 val SlateBorder: Color @Composable @ReadOnlyComposable get() = IDUPITheme.colors.border
 val PrimaryIndigo: Color @Composable @ReadOnlyComposable get() = IDUPITheme.colors.primary
 val AccentPurple: Color @Composable @ReadOnlyComposable get() = IDUPITheme.colors.secondary
+val AccentSoft: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = IDUPITheme.colors.primary.copy(alpha = if (IDUPITheme.colors.isLight) 0.12f else 0.18f)
 val TextPrimary: Color @Composable @ReadOnlyComposable get() = IDUPITheme.colors.textPrimary
 val TextSecondary: Color @Composable @ReadOnlyComposable get() = IDUPITheme.colors.textSecondary
 

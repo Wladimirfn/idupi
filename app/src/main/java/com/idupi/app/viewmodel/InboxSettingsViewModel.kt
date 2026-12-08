@@ -12,6 +12,7 @@ import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.inbox.InboxCaptureController
 import com.idupi.app.data.inbox.InboxCaptureGateway
 import com.idupi.app.data.inbox.InboxCaptureState
+import com.idupi.app.data.inbox.InboxNotificationType
 import com.idupi.app.data.inbox.InboxScanResult
 import com.idupi.app.data.inbox.InboxSession
 import com.idupi.app.data.inbox.InstalledAppInventory
@@ -26,6 +27,7 @@ import com.idupi.app.data.inbox.chat.RecentConversations
 import com.idupi.app.data.inbox.quiet.QuietChannelController
 import com.idupi.app.data.inbox.quiet.QuietChannelManager
 import com.idupi.app.data.inbox.quiet.QuietChannelState
+import com.idupi.app.data.notification.IduPiWaterDropSound
 import com.idupi.app.data.phone.shell.PhoneShellStage
 import com.idupi.app.data.phone.shell.PhoneShellStatus
 import com.idupi.app.data.settings.SettingsProvider
@@ -454,9 +456,120 @@ class InboxSettingsViewModel(
             settingsRepository.setInboxSilencedConversations(
                 if (silenced) current + conversationKey else current - conversationKey
             )
+            if (silenced) {
+                val settings = settingsRepository.inboxSettings.first()
+                settingsRepository.setInboxVipConversations(
+                    settings.vipConversations - conversationKey
+                )
+            }
             // Same rule as the Alertas card: silencing also removes a row that
             // the bubble may already be showing.
             if (silenced) InboxAlertHost.removeConversation(conversationKey)
+        }
+    }
+
+    /**
+     * B1: "Ocultar de la barra lo que IDUPI filtra". The listener observes the
+     * persisted value; no bridge call is needed.
+     */
+    fun setHideFilteredFromShade(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setInboxHideFilteredFromShade(enabled)
+        }
+    }
+
+    /** B3: silence or unsilence one app (preset id or package name). */
+    fun setAppSilenced(app: String, silenced: Boolean) {
+        if (app.isBlank()) return
+        viewModelScope.launch {
+            try {
+                val current = settingsRepository.inboxSettings.first()
+                settingsRepository.setInboxSilencedApps(
+                    if (silenced) current.silencedApps + app else current.silencedApps - app
+                )
+                if (silenced) settingsRepository.setInboxVipApps(current.vipApps - app)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "could not update silenced apps", e)
+            }
+        }
+    }
+
+    /** B3: silence or unsilence one notification type. */
+    fun setTypeSilenced(type: String, silenced: Boolean) {
+        val normalized = InboxNotificationType.normalize(type)
+        viewModelScope.launch {
+            try {
+                val current = settingsRepository.inboxSettings.first()
+                settingsRepository.setInboxSilencedTypes(
+                    if (silenced) current.silencedTypes + normalized else current.silencedTypes - normalized
+                )
+                if (silenced) settingsRepository.setInboxVipTypes(current.vipTypes - normalized)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "could not update silenced types", e)
+            }
+        }
+    }
+
+    /** B5: mark or unmark one app as important. */
+    fun setAppVip(app: String, vip: Boolean) {
+        if (app.isBlank()) return
+        viewModelScope.launch {
+            try {
+                val current = settingsRepository.inboxSettings.first()
+                settingsRepository.setInboxVipApps(
+                    if (vip) current.vipApps + app else current.vipApps - app
+                )
+                if (vip) settingsRepository.setInboxSilencedApps(current.silencedApps - app)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "could not update VIP apps", e)
+            }
+        }
+    }
+
+    /** B5: mark or unmark one conversation as important. */
+    fun setConversationVip(conversationKey: String, vip: Boolean) {
+        if (conversationKey.isBlank()) return
+        viewModelScope.launch {
+            try {
+                val current = settingsRepository.inboxSettings.first()
+                settingsRepository.setInboxVipConversations(
+                    if (vip) current.vipConversations + conversationKey
+                    else current.vipConversations - conversationKey
+                )
+                if (vip) {
+                    settingsRepository.setInboxSilencedConversations(
+                        current.silencedConversations - conversationKey
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "could not update VIP conversations", e)
+            }
+        }
+    }
+
+    /** B5: mark or unmark one notification type as important. */
+    fun setTypeVip(type: String, vip: Boolean) {
+        val normalized = InboxNotificationType.normalize(type)
+        viewModelScope.launch {
+            try {
+                val current = settingsRepository.inboxSettings.first()
+                settingsRepository.setInboxVipTypes(
+                    if (vip) current.vipTypes + normalized else current.vipTypes - normalized
+                )
+                if (vip) settingsRepository.setInboxSilencedTypes(current.silencedTypes - normalized)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "could not update VIP types", e)
+            }
         }
     }
 
@@ -563,6 +676,14 @@ class InboxSettingsViewModel(
     fun setAndroidAutoAssistantCardEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setAndroidAutoAssistantCardEnabled(enabled)
+        }
+    }
+
+    /** R10d: persist the notification sound switch and refresh the cached twin. */
+    fun setWaterDropNotificationsEnabled(enabled: Boolean) {
+        IduPiWaterDropSound.setEnabled(enabled)
+        viewModelScope.launch {
+            settingsRepository.setInboxWaterDropNotificationsEnabled(enabled)
         }
     }
 

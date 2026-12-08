@@ -37,7 +37,13 @@ export const MAX_TURN_ERROR_CHARS = 300;
 export const MAX_TURN_AGENT_CHARS = 60;
 export const MAX_CONVERSATION_ID_CHARS = 64;
 
+// R10h: how often lastActivityAt may move while the agent streams. The agent
+// can emit many chunks per second (thinking deltas included); the phone only
+// needs a coarse "still alive" signal, so writes stay at one per second.
+export const ACTIVITY_THROTTLE_MS = 1000;
+
 const TURNS_FILE = "phone-agent-turns.json";
+const DEFAULT_ID_PREFIX = "pat";
 const MAX_STEP_KIND_CHARS = 40;
 const RESTART_ERROR = "El servidor se reinició antes de terminar el pedido.";
 
@@ -60,6 +66,16 @@ function normalizeConversationId(value) {
     if (typeof value !== "string") return null;
     const trimmed = value.trim().slice(0, MAX_CONVERSATION_ID_CHARS);
     return trimmed.length > 0 ? trimmed : null;
+}
+
+// Optional provenance marker ("phone" today): who relayed this turn. A short
+// lowercase word, never free text and never the request body.
+const ORIGIN_PATTERN = /^[a-z][a-z0-9-]{1,15}$/;
+
+function normalizeOrigin(value) {
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim().toLowerCase();
+    return ORIGIN_PATTERN.test(trimmed) ? trimmed : null;
 }
 
 function toIso(value, fallback) {
@@ -117,19 +133,37 @@ function requireOwnerText(raw) {
  *   now?: (() => Date | number | string) | Date | number | string,
  *   maxTurns?: number,
  *   log?: { warn?: Function, info?: Function },
+ *   fileName?: string,
+ *   idPrefix?: string,
+ *   idPattern?: RegExp,
  * }} options
+ *   `fileName`, `idPrefix` and `idPattern` let the desk module keep its own
+ *   turn file and id space while reusing this lifecycle (the phone defaults
+ *   stay exactly as they were).
  */
 export function createPhoneAgentTurnStore({
     dataDir,
     now = () => new Date(),
     maxTurns = DEFAULT_MAX_TURNS,
     log = console,
+    fileName = TURNS_FILE,
+    idPrefix = DEFAULT_ID_PREFIX,
+    idPattern = TURN_ID_PATTERN,
 } = {}) {
     if (typeof dataDir !== "string" || dataDir.length === 0) {
         throw new Error("dataDir is required");
     }
+    if (typeof fileName !== "string" || fileName.length === 0) {
+        throw new Error("fileName must be a non-empty string");
+    }
+    if (typeof idPrefix !== "string" || !/^[a-z]{2,8}$/.test(idPrefix)) {
+        throw new Error("idPrefix must be a short lowercase word");
+    }
+    if (!(idPattern instanceof RegExp)) {
+        throw new Error("idPattern must be a RegExp");
+    }
 
-    const turnsFile = join(dataDir, TURNS_FILE);
+    const turnsFile = join(dataDir, fileName);
     const cap = Number.isInteger(maxTurns) && maxTurns > 0 ? maxTurns : DEFAULT_MAX_TURNS;
 
     /** @type {object[]} insertion order: oldest first */
@@ -197,7 +231,7 @@ export function createPhoneAgentTurnStore({
 
     function normalizeRecord(raw) {
         if (!isPlainObject(raw)) return null;
-        if (typeof raw.id !== "string" || !TURN_ID_PATTERN.test(raw.id)) return null;
+        if (typeof raw.id !== "string" || !idPattern.test(raw.id)) return null;
         if (typeof raw.text !== "string") return null;
         const text = raw.text.trim();
         if (text.length === 0 || text.length > MAX_TURN_TEXT_CHARS) return null;
@@ -221,8 +255,15 @@ export function createPhoneAgentTurnStore({
                 : null,
             createdAt,
             updatedAt: toIso(raw.updatedAt, createdAt),
+            // R10h: records written by older builds have no liveness fields;
+            // they start from createdAt with nothing observed yet.
+            lastActivityAt: toIso(raw.lastActivityAt, createdAt),
+            activity: Number.isFinite(raw.activity) && raw.activity >= 0
+                ? Math.floor(raw.activity)
+                : 0,
             agent: clip(raw.agent, MAX_TURN_AGENT_CHARS).trim(),
             conversationId: normalizeConversationId(raw.conversationId),
+            origin: normalizeOrigin(raw.origin),
         };
     }
 
@@ -261,11 +302,18 @@ export function createPhoneAgentTurnStore({
         return turns.find((turn) => turn.id === id) ?? null;
     }
 
-    function create({ text, agent, conversationId = null } = {}) {
+    function create({ text, agent, conversationId = null, origin = null } = {}) {
         const ownerText = requireOwnerText(text);
+        let turnOrigin = null;
+        if (origin !== null && origin !== undefined) {
+            turnOrigin = normalizeOrigin(origin);
+            if (turnOrigin === null) {
+                throw typedError("INVALID_ORIGIN", "origin must be a short lowercase word");
+            }
+        }
         const stamp = nowIso();
         const turn = {
-            id: `pat-${randomBytes(6).toString("hex")}`,
+            id: `${idPrefix}-${randomBytes(6).toString("hex")}`,
             text: ownerText,
             status: "queued",
             answer: "",
@@ -273,8 +321,12 @@ export function createPhoneAgentTurnStore({
             error: null,
             createdAt: stamp,
             updatedAt: stamp,
+            lastActivityAt: stamp,
+            activity: 0,
             agent: clip(agent, MAX_TURN_AGENT_CHARS).trim(),
             conversationId: normalizeConversationId(conversationId),
+            // Provenance only; the text itself stays untouched.
+            origin: turnOrigin,
         };
         turns.push(turn);
         prune();
@@ -368,6 +420,40 @@ export function createPhoneAgentTurnStore({
         return cloneTurn(turn);
     }
 
+    /**
+     * R10h: records one sign of life from the agent child (any stdout or
+     * stderr bytes, thinking deltas included).
+     *
+     * `activity` counts every event. `lastActivityAt` is throttled to at most
+     * one write per second so a chatty stream does not rewrite the file on
+     * every chunk. `updatedAt` keeps its meaning (the turn itself changed) and
+     * is never touched here. A missing or terminal turn answers null: a late
+     * chunk after the answer can never reopen a finished record.
+     */
+    function touchActivity(id) {
+        const turn = find(id);
+        if (!turn) return null;
+        if (turn.status !== "queued" && turn.status !== "running") return null;
+
+        turn.activity = (Number.isFinite(turn.activity) ? turn.activity : 0) + 1;
+        const stamp = nowIso();
+        const previous = Date.parse(turn.lastActivityAt ?? "");
+        const current = Date.parse(stamp);
+        const elapsed = Number.isFinite(previous) && Number.isFinite(current)
+            ? current - previous
+            : ACTIVITY_THROTTLE_MS;
+        if (elapsed < ACTIVITY_THROTTLE_MS) return cloneTurn(turn);
+
+        turn.lastActivityAt = stamp;
+        try {
+            persist();
+        } catch {
+            // A failed liveness write must never fail the running turn.
+        }
+        notify();
+        return cloneTurn(turn);
+    }
+
     function cancel(id) {
         const turn = find(id);
         if (!turn) return null;
@@ -404,6 +490,7 @@ export function createPhoneAgentTurnStore({
         findActive,
         update,
         addStep,
+        touchActivity,
         cancel,
         subscribe,
     };

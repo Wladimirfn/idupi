@@ -233,10 +233,11 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
         return { gated: false, reason: "free" };
     }
 
-    if (type === "settings" || type === "open-alert" || type === "contacts") {
-        // phone-dashboard T7 / alert-actions T1 / agent-direct-actions T4: a
-        // fixed settings screen, opening an alert and looking up a contact
-        // (read-only) are navigation. Nothing is sent or changed by them.
+    if (type === "settings" || type === "open-alert" || type === "contacts" || type === "media") {
+        // phone-dashboard T7 / alert-actions T1 / agent-direct-actions T4:
+        // a fixed settings screen, opening an alert, looking up a contact and
+        // listing/pulling images (presentations F1) are read-only. Nothing is
+        // sent or changed by them.
         return { gated: false, reason: "free" };
     }
 
@@ -358,16 +359,28 @@ export function classifyCommand(command, { foregroundPackage = null } = {}) {
                 category: "device",
             };
         }
-        if (
-            action === "pair" || action === "pin" ||
+        if (action === "pair" || action === "pin" ||
             action === "apply" || action === "revert" ||
-            action === "adb-pair" || action === "adb-connect" || action === "adb-shell"
+            action === "adb-pair" || action === "adb-connect"
         ) {
             return {
                 gated: true,
                 reason: RISK_REASONS.deviceControl,
                 target,
                 category: "device",
+            };
+        }
+        if (action === "adb-shell") {
+            // desk-hardening M3: adb-shell runs an arbitrary command ON the
+            // TV as the TV's (often privileged) shell. An owner turn is not
+            // enough consent for that, so it always waits for an explicit
+            // approval, even inside a bubble or desk turn.
+            return {
+                gated: true,
+                reason: RISK_REASONS.deviceControl,
+                target,
+                category: "device",
+                neverAutoApprove: true,
             };
         }
         return { gated: false, reason: "free" };

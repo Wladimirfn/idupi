@@ -3,9 +3,12 @@ package com.idupi.app.data.lan
 import android.content.Context
 import com.idupi.app.data.lan.androidtv.AndroidTvRemoteDriver
 import com.idupi.app.data.lan.care.LanCareService
+import com.idupi.app.data.lan.homeassistant.HomeAssistantDriver
 import com.idupi.app.data.lan.lg.LgWebOsDriver
 import com.idupi.app.data.lan.roku.RokuEcpDriver
 import com.idupi.app.data.lan.samsung.SamsungTizenDriver
+import com.idupi.app.data.lan.shelly.ShellyLocalDriver
+import com.idupi.app.data.lan.wled.WledLocalDriver
 import com.idupi.app.data.xiaomi.home.XiaomiHomeCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,6 +37,7 @@ class LanRepository private constructor(
     private val store = LanDeviceStore(appContext)
     private val homeStore = LanHomeStore(appContext)
     private val discovery = LanDiscovery(appContext)
+    private val ouis = OuiVendor.fromAsset(appContext)
     private val careService = LanCareService(appContext, driverFor = { device -> drivers.driverFor(device) })
     private val drivers = LanDriverRegistry(
         listOf(
@@ -41,6 +45,9 @@ class LanRepository private constructor(
             AndroidTvRemoteDriver(appContext),
             RokuEcpDriver(),
             SamsungTizenDriver(appContext),
+            ShellyLocalDriver(),
+            WledLocalDriver(),
+            HomeAssistantDriver(appContext),
         )
     )
 
@@ -60,9 +67,14 @@ class LanRepository private constructor(
         return sorted(refreshed + extras)
     }
 
-    /** Scans the Wi-Fi, merges into the last-known list and returns it. */
+    /**
+     * Scans the Wi-Fi, merges into the last-known list and returns it. Brands
+     * come from the MAC OUI (C3); when discovery has no MAC for a device the
+     * neighbour table supplies one, which also feeds Wake-on-LAN.
+     */
     suspend fun scan(): List<LanDevice> = withContext(Dispatchers.IO) {
-        val found = discovery.discover().map { device ->
+        val arp = LanNeighbours.read()
+        val found = ouis.enrich(discovery.discover(), arp).map { device ->
             val driver = drivers.driverFor(device)
             device.copy(
                 driver = drivers.idFor(device),
@@ -200,8 +212,11 @@ private fun kindOrder(kind: LanKind): Int = when (kind) {
     LanKind.TV -> 0
     LanKind.PLAYER -> 1
     LanKind.SPEAKER -> 2
-    LanKind.ROUTER -> 3
-    LanKind.XIAOMI -> 4
-    LanKind.COMPUTER -> 5
-    LanKind.OTHER -> 6
+    LanKind.LIGHT -> 3
+    LanKind.SWITCH -> 4
+    LanKind.HUB -> 5
+    LanKind.XIAOMI -> 6
+    LanKind.ROUTER -> 7
+    LanKind.COMPUTER -> 8
+    LanKind.OTHER -> 9
 }

@@ -104,4 +104,37 @@ class KindInferenceTest {
         assertEquals(LanKind.TV, infer(name = "TV del salón"))
         assertEquals(LanKind.ROUTER, infer(name = "Huawei Access Point"))
     }
+
+    @Test
+    fun `a mac vendor refines the kind when the name is cryptic`() {
+        // C3 live case: LG Innotek module, OEM name "XP1GE", AirPlay open.
+        val evidence = LanEvidence(
+            name = "XP1GE",
+            vendor = "LG",
+            ports = listOf(7000),
+        )
+        assertEquals(LanKind.TV, KindInference.infer(evidence))
+        // LG without a TV signal stays unresolved instead of guessing.
+        assertEquals(
+            LanKind.OTHER,
+            KindInference.infer(LanEvidence(name = "XP1GE", vendor = "LG")),
+        )
+        // A non-TV brand does not become a TV by itself.
+        assertEquals(
+            LanKind.OTHER,
+            KindInference.infer(LanEvidence(name = "XP1GE", vendor = "Xiaomi", ports = listOf(7000))),
+        )
+    }
+
+    @Test
+    fun `open local smart-home and peer mdns protocols infer kinds`() {
+        assertEquals(LanKind.HUB, infer(services = setOf("_home-assistant._tcp")))
+        assertEquals(LanKind.HUB, infer(services = setOf("_hue._tcp")))
+        assertEquals(LanKind.LIGHT, infer(services = setOf("_wled._tcp")))
+        assertEquals(LanKind.SWITCH, infer(services = setOf("_shelly._tcp"), name = "Shelly Plus 1PM"))
+        assertEquals(LanKind.LIGHT, infer(services = setOf("_shelly._tcp"), name = "Shelly Duo Bulb"))
+        assertEquals(LanKind.SWITCH, infer(services = setOf("_esphomelib._tcp"), name = "Relay Patio"))
+        assertEquals(LanKind.LIGHT, infer(services = setOf("_matter._tcp"), name = "Matter Light Strip"))
+        assertEquals(LanKind.COMPUTER, infer(services = setOf("_kdeconnect._tcp"), name = "Workstation"))
+    }
 }

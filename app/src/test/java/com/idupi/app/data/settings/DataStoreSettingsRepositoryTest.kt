@@ -9,6 +9,7 @@ import com.idupi.app.domain.model.ThemeDefaults
 import com.idupi.app.domain.model.ThemeMode
 import com.idupi.app.domain.model.ThemePreset
 import com.idupi.app.domain.model.ThemeSettings
+import com.idupi.app.domain.model.TerminalAgentPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -126,5 +127,55 @@ class DataStoreSettingsRepositoryTest {
         }
 
         assertEquals(ThemeMode.DARK, repo.themeSettings.first().mode)
+    }
+
+    @Test
+    fun `terminal agent preferences default to empty when the key is missing`() = runTest {
+        // Legacy install: no key was ever written, so the picker must fall back
+        // to the first detected agent instead of preselecting nothing.
+        assertEquals(TerminalAgentPreferences(), repo.terminalAgentPreferences.first())
+    }
+
+    @Test
+    fun `terminal agent preferences persist across a new repository instance`() = runTest {
+        val prefs = TerminalAgentPreferences(
+            defaultAgentId = "opencode",
+            perProject = mapOf("p1" to "claude")
+        )
+        repo.setTerminalAgentPreferences(prefs)
+
+        val reopened = reopen().terminalAgentPreferences.first()
+
+        assertEquals(prefs, reopened)
+    }
+
+    @Test
+    fun `a corrupt terminal agent preferences value lowers to the empty record`() = runTest {
+        store.edit { prefs ->
+            prefs[DataStoreSettingsRepository.TERMINAL_AGENT_PREFERENCES_KEY] = "{broken json"
+        }
+
+        assertEquals(TerminalAgentPreferences(), repo.terminalAgentPreferences.first())
+    }
+
+    @Test
+    fun `setThemeSettings writes every theme key in one transaction`() = runTest {
+        val next = ThemeSettings(
+            mode = ThemeMode.LIGHT,
+            preset = ThemePreset.CORAL,
+            custom = ThemeColors(accentArgb = 0xFFEF4444.toInt()),
+        )
+
+        repo.setThemeSettings(next)
+
+        assertEquals(next, repo.themeSettings.first())
+    }
+
+    @Test
+    fun `the app settings cache persists across a new repository instance`() = runTest {
+        val body = """{"revision":3,"theme":{"mode":"DARK"}}"""
+        repo.setAppSettingsCache(body)
+
+        assertEquals(body, reopen().appSettingsCache.first())
     }
 }

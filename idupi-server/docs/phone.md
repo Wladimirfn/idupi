@@ -38,6 +38,7 @@ Source: [`lib/phone-routes.mjs`](../lib/phone-routes.mjs), store in
 | POST | `/api/v1/phone/commands` | PC → server: `{ type, args }`; answers `201 { command }` |
 | GET | `/api/v1/phone/commands/{id}?wait=30` | PC long-poll: waits until `done`/`failed`/`expired` or `wait` seconds (0..30, `0` answers now) |
 | GET | `/api/v1/phone/commands?limit=20` | Recent commands, newest first (`limit` 1..100) |
+| POST | `/api/v1/phone/media/upload?request=<phc-id>&name=<file>` | Phone → server: raw image body (max 20 MiB, max 40 per request); stores it in `data/media/<phc-id>/` and answers `201 { media: { name, size, path } }` |
 
 `online` means the phone sent a status or polled for a command in the last
 2 minutes; `lastSeenAt` is that moment. Only one phone poller is expected: a
@@ -66,6 +67,7 @@ command queue is memory-only; a server restart never replays a stale command.
 | `shell` | `{action}` plus that action's exact keys (see [Shell](#shell-phone-shell-t4)) | Run one typed command with the phone's shell identity |
 | `guardian` | `{action}` where action is `list`, `add` (`{package, level}`), `remove` (`{package}`) or `run`; level is `none`, `background`, `strict` or `stop` | Manage the guardian watch list (see [Guardian](#guardian-phone-guardian-t3)) |
 | `devices` | `{action}` where action is `list`, `scan`, `get` (`{id, sensor?}`), `pair` (`{id}`), `pin` (`{id, pin}`), `do` (`{id, do: {action, value?}}`), `set` (`{id, room?, nickname?}`), `care` (`{id, op}`), `explain`/`apply`/`revert` (`{id, key}`), `adb-pair` (`{id, port, code, host?}`), `adb-connect` (`{id, port?}`) or `adb-shell` (`{id, cmd}`) | Discover, pair, label, read and control TVs, players, speakers and Xiaomi devices on the phone's Wi-Fi (see [LAN devices](#lan-devices-lan-devices-t4)) |
+| `media` | `{action: "list", app?}` with app `whatsapp`, `camera` or `all` (default `all`), plus optional `since` (minutes, 1..43200) and `limit` (1..60, default 30); or `{action: "pull", ids: ["<MediaStore id>", …]}` (1..30) | List the phone's WhatsApp images / camera roll, newest first, or upload the chosen ids to the PC. Result: `{count, images:[{id,name,size,takenAt}]}` or `{uploaded:[{id,path,size}], failed:[{id,error}]}` (see [Presentations](../docs/presentations.md)) |
 | `wait` | `{ms}` (0..10000) | Pause inside the phone executor |
 | `status` | `{}` | Ask the phone to report `POST /phone/status` now |
 
@@ -336,11 +338,13 @@ invalid id/value/port/code/sensor/mode, or a `value` on a no-value action is
 
 Risk: `list`, `scan`, `get`, `set`, `care options|info|updates`, `explain` and
 `do volume_get` are free (they read, rank or label). `pair`, `pin`, any other
-`do`, `care optimize`, `apply`, `revert`, `adb-pair`, `adb-connect` and
-`adb-shell` are the `device` category (`reason: "device_control"`), so they are
-auto-approved inside an owner turn like every non-money category and wait for the
-owner outside one. Every Xiaomi `do` (power, mode, fan_level, brightness,
-target_temperature, action) keeps that same `device` category.
+`do`, `care optimize`, `apply`, `revert`, `adb-pair` and `adb-connect` are the
+`device` category (`reason: "device_control"`), so they are auto-approved inside
+an owner turn like every non-money category and wait for the owner outside one.
+`adb-shell` runs an arbitrary command on the TV, so it is the one exception: it
+is always parked for an explicit owner decision, even inside an owner turn.
+Every Xiaomi `do` (power, mode, fan_level, brightness, target_temperature,
+action) keeps the normal `device` category.
 
 The TV/speaker playbook uses this surface: "apaga la tele", "sube el volumen de
 la TV", "pon YouTube en la tele" or "abre Netflix en el televisor" runs
@@ -391,7 +395,8 @@ unverified; "deshazlo" runs `devices revert <id> <key>`. Google TV options that
 need adb are guided through the one-time Wireless debugging steps and then
 `devices adb-pair <id> <port> <code>` with the port and code the owner reads
 aloud, followed by `devices adb-connect`. `devices adb-shell` is available for
-owner requests on an Android TV, kept minimal, and never targets `launcherx`,
+owner requests on an Android TV, kept minimal, always asks for an explicit
+approval, and never targets `launcherx`,
 `gms` or `setupwraith` without an explicit owner choice after a warning.
 
 Risk and approvals ([`lib/phone-risk.mjs`](../lib/phone-risk.mjs)):
@@ -413,13 +418,15 @@ Risk and approvals ([`lib/phone-risk.mjs`](../lib/phone-risk.mjs)):
   label); `devices pair`, `devices pin`, `devices do`, `devices care optimize`,
   `devices apply`, `devices revert`, `devices adb-pair`, `devices adb-connect`
   and `devices adb-shell` are the `device` category
-  (`reason: "device_control"`).
+  (`reason: "device_control"`). `devices adb-shell` additionally opts out of
+  the owner-turn grant: it always waits for an explicit owner decision.
 - Owner-turn consent (alert-actions T1): inside an active owner turn every gated
-  category is auto-approved EXCEPT money. That covers `message`,
+  category is auto-approved EXCEPT money, and EXCEPT a verdict that opts out
+  (`neverAutoApprove`, currently only `devices adb-shell`). That covers `message`,
   `optimization`, `plan`, `device`, `destructive` (including tap deletes and data
-  wipes) and `confirmation`; money (`pay`, `transfer`, bank or wallet packages) keeps
-  its notification and waits for an explicit decision. Money wins over every
-  other category: while a bank or wallet package is in front, EVERY `tap` /
+  wipes) and `confirmation`; money (`pay`, `transfer`, bank or wallet packages)
+  keeps its notification and waits for an explicit decision. Money wins over
+  every other category: while a bank or wallet package is in front, EVERY `tap` /
   `long_press` (text label, resource id or coordinates, neutral labels included)
   and `type --submit` is `category: "money"`, so an owner turn never
   auto-approves it. Outside an owner turn
@@ -586,8 +593,9 @@ Source: [`lib/phone-agent-turns.mjs`](../lib/phone-agent-turns.mjs) (store),
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| POST | `/api/v1/phone/agent/turns` | `{text}`; `202 {turn}`; `400` on invalid text; `503 AGENT_UNAVAILABLE` when the configured agent cannot run phone turns |
+| POST | `/api/v1/phone/agent/turns` | `{text, conversationId?, compactedSummary?, memoryContext?, systemInstruction?}`; `202 {turn}`; `400` on invalid text; `503 AGENT_UNAVAILABLE` when the configured agent cannot run phone turns |
 | GET | `/api/v1/phone/agent/turns/{id}?wait=0..30` | `200 {turn}`; answers immediately when the turn is terminal, otherwise waits until the status, the steps or the answer change, or `wait` seconds pass; `404` unknown |
+| POST | `/api/v1/phone/agent/turns/{id}/cancel` | Cancels a queued or running turn: `200 {turn}` with `status: "cancelled"`, `404` unknown, `409 TURN_NOT_ACTIVE` when it already finished (done/failed) or was already cancelled |
 | GET | `/api/v1/phone/agent/turns?limit=1..20` | Newest first |
 
 A turn looks like:
@@ -605,11 +613,25 @@ A turn looks like:
   "error": null,
   "createdAt": "2026-11-26T12:00:00.000Z",
   "updatedAt": "2026-11-26T12:00:02.000Z",
+  "lastActivityAt": "2026-11-26T12:00:02.500Z",
+  "activity": 14,
   "agent": "claude"
 }
 ```
 
 - `status` is `queued`, `running`, `done`, `failed` or `cancelled`.
+- R10h liveness: `lastActivityAt` is the last moment the agent child emitted
+  any stdout or stderr bytes (thinking and partial frames included), throttled
+  to at most one update per second; `activity` counts those events. `updatedAt`
+  keeps its meaning (the turn itself changed). A phone that is waiting uses
+  these two fields to tell a working agent from a silent one: the Claude CLI
+  runs with `--include-partial-messages` and the OpenCode CLI streams NDJSON
+  frames, so a long phase keeps the stream alive. A stalled turn is cancelled
+  by the caller; it is not a server deadline.
+- `systemInstruction` (optional, at most 1200 characters) is the trusted
+  per-turn contract a caller such as the car assistant sends with the request.
+  It is rendered inside `<turn_instructions>` and is memory-only: it never
+  appears in the turn record or in the log.
 - Caps: `text` 1..2000 characters, trimmed before it reaches a prompt; stored
   `answer` at most 1200 characters (the prompt asks for 600); at most 40 steps
   of 200 characters each. A failed turn carries a short `error`; a cancelled one
@@ -623,9 +645,31 @@ A turn looks like:
   `cancelled` and kills its child process. A turn cancelled while still queued
   never spawns an agent.
 
+### Cancelling a turn (R7f)
+
+`POST /api/v1/phone/agent/turns/{id}/cancel` is the true remote kill the
+cockpit needs when the owner swipes the mic, taps the orb while the PC is
+thinking, or the 90 s turn budget expires.
+
+- A **running** turn is marked `cancelled` and its `AbortController` is
+  aborted, which makes the runner send `SIGTERM` to the agent child: the
+  Claude CLI process stops instead of finishing later. Its owner-turn grant is
+  revoked immediately, so no command it already sent can still be approved.
+- A **queued** turn is marked `cancelled`; the queue skips it and never spawns
+  an agent.
+- Answers `200 { turn }` with `status: "cancelled"`.
+- `404 NOT_FOUND` for an unknown id, including a malformed one.
+- `409 TURN_NOT_ACTIVE` when the turn already finished (`done`/`failed`) or was
+  already `cancelled`. Cancel is not idempotent on the wire: a terminal record
+  is never rewritten, so a repeated cancel of an already-cancelled turn answers
+  `409` instead of `200`.
+- The log carries the turn id and status only (`[phone] turn pat-… cancelled`),
+  never the request text.
+
 ### Agent support and safety model
 
-Only **Claude** can run bubble turns. The profile grants exactly one tool:
+**Claude** and **OpenCode v2** can run bubble turns. Both profiles grant
+exactly one shell capability: the `idupi-phone` CLI. Claude:
 
 ```
 --allowedTools "Bash(node <abs>/idupi-server/bin/idupi-phone.mjs:*)"
@@ -637,11 +681,12 @@ Only **Claude** can run bubble turns. The profile grants exactly one tool:
 ```
 
 `dontAsk` denies anything that is not pre-approved, so the single Bash prefix is
-the whole capability. OpenCode is not supported: its V2 permission config was
-verified for tool-level resources (`read`, `grep`, `glob`), not for a rule that
-allows one exact shell command while denying every other one. Codex and Pi are
-unsupported too. Bubble turns use their own config in `index.mjs` (`claude`,
-model `claude-sonnet-5-5` or `IDUPI_PHONE_AGENT_MODEL`, effort medium); with
+the whole capability. OpenCode uses `OPENCODE_CONFIG_CONTENT` with a deny-all
+rule followed by one `shell` allow for the same command, and runs
+`opencode run --standalone --format json --archived --agent build` (the pinned
+`build` agent, never the owner's `default_agent`; never `--auto`). The boundary
+was verified in `docs/r8-runner-security.md` (v2.4.3). Codex and Pi are
+unsupported. The turn runner is the shared app-settings turn agent; with
 another agent configured, POST answers `503 AGENT_UNAVAILABLE`.
 
 Each turn spawns the CLI with an argv array (never a shell), a fresh empty temp
@@ -786,8 +831,8 @@ option runs `devices apply <id> <key>` and the agent reports verified/unverified
 honestly; "deshazlo" runs `devices revert`. Google TV adb options are guided
 through Wireless debugging and paired with `devices adb-pair` using the port and
 code the owner reads aloud, then `devices adb-connect`; `devices adb-shell` stays
-minimal and never targets `launcherx`, `gms` or `setupwraith` without an explicit
-owner choice after a warning.
+minimal, always asks for an explicit approval, and never targets `launcherx`,
+`gms` or `setupwraith` without an explicit owner choice after a warning.
 
 The prompt includes the owner's last 3 turns from the previous 15 minutes
 (request text and final answer, clipped to the turn-store caps) inside a

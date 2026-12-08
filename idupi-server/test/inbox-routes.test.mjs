@@ -187,7 +187,6 @@ test("POST returns 202 and the serialized analysis later lands as ready", async 
     assert.equal(res.status, 202);
     assert.equal(body.item.status, "analyzing");
     assert.equal(body.item.state, "open");
-
     const item = await waitReady(base, body.item.id);
     assert.equal(item.status, "ready");
     assert.equal(item.importance, "high");
@@ -1000,6 +999,44 @@ test("GET inbox validates the limit and returns newest first", async (t) => {
     }
 });
 
+test("DELETE inbox removes one notice or all of them", async (t) => {
+    const { base } = await startHarness(t);
+    const one = (await postMessage(base, { notificationKey: "del-one", text: "one" })).body.item;
+    const two = (await postMessage(base, { notificationKey: "del-two", text: "two" })).body.item;
+
+    let res = await fetch(`${base}/api/v1/inbox/${one.id}`, { method: "DELETE" });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { removed: 1 });
+
+    // A second delete of the same id has nothing left to remove.
+    res = await fetch(`${base}/api/v1/inbox/${one.id}`, { method: "DELETE" });
+    assert.equal(res.status, 404);
+    assert.equal((await res.json()).code, "NOT_FOUND");
+
+    // Unknown and malformed ids are both 404, never a 500.
+    for (const bad of ["inb-000000000000", "nope"]) {
+        res = await fetch(`${base}/api/v1/inbox/${bad}`, { method: "DELETE" });
+        assert.equal(res.status, 404, `id=${bad} must be 404`);
+        await res.arrayBuffer();
+    }
+
+    res = await fetch(base + "/api/v1/inbox");
+    const remaining = (await res.json()).items;
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0].id, two.id);
+
+    res = await fetch(base + "/api/v1/inbox", { method: "DELETE" });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { removed: 1 });
+
+    res = await fetch(base + "/api/v1/inbox", { method: "DELETE" });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { removed: 0 });
+
+    res = await fetch(base + "/api/v1/inbox");
+    assert.deepEqual((await res.json()).items, []);
+});
+
 test("wrong methods answer 405 with an Allow header", async (t) => {
     const { base } = await startHarness(t);
 
@@ -1010,9 +1047,9 @@ test("wrong methods answer 405 with an Allow header", async (t) => {
     res = await putJson(base, "/api/v1/inbox/messages", {});
     assert.equal(res.status, 405);
 
-    res = await fetch(base + "/api/v1/inbox", { method: "DELETE" });
+    res = await fetch(base + "/api/v1/inbox?limit=1", { method: "POST" });
     assert.equal(res.status, 405);
-    assert.equal(res.headers.get("allow"), "GET, HEAD");
+    assert.equal(res.headers.get("allow"), "GET, HEAD, DELETE");
 });
 
 // --- extracted calendar event (phone-calendar, T1) -------------------------
@@ -1845,4 +1882,28 @@ test("proactive off, no match, two matches or an existing interaction never auto
     });
     assert.equal(existingItem.interaction.instruction, "revisa tú esto");
     assert.equal(existing.interactionRunner.calls.length, 1);
+});
+
+test("vipContext is validated, bounded and stored as classifier context (B5)", async (t) => {
+    const { base } = await startHarness(t);
+
+    const valid = await postMessage(base, {
+        notificationKey: "vip-context",
+        vipContext: ["Ana", "  Banco de Chile  ", "", 42],
+    });
+    assert.equal(valid.res.status, 202);
+    assert.deepEqual(valid.body.item.vipContext, ["Ana", "Banco de Chile"]);
+
+    const invalid = await postJson(base, "/api/v1/inbox/messages", message({
+        notificationKey: "vip-bad",
+        vipContext: "Ana",
+    }));
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).code, "INVALID_MESSAGE");
+
+    const tooMany = await postJson(base, "/api/v1/inbox/messages", message({
+        notificationKey: "vip-many",
+        vipContext: Array.from({ length: 21 }, (_, index) => `Persona ${index}`),
+    }));
+    assert.equal(tooMany.status, 400);
 });

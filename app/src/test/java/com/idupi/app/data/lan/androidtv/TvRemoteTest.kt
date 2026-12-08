@@ -10,14 +10,17 @@ class TvRemoteTest {
     @Test
     fun `negotiation keeps only the implemented features`() {
         assertEquals(
-            TvFeatures.PING or TvFeatures.KEY or TvFeatures.POWER or
+            TvFeatures.PING or TvFeatures.KEY or TvFeatures.IME or TvFeatures.POWER or
                 TvFeatures.VOLUME or TvFeatures.APP_LINK,
             TvFeatures.SUPPORTED,
         )
         assertEquals(TvFeatures.SUPPORTED, TvFeatures.negotiate(0xFFFF))
-        assertEquals(0, TvFeatures.negotiate(TvFeatures.IME or TvFeatures.VOICE))
+        assertEquals(0, TvFeatures.negotiate(TvFeatures.VOICE))
+        // IME is advertised now (C4), but only when the TV offers it.
+        assertEquals(TvFeatures.IME, TvFeatures.negotiate(TvFeatures.IME))
+        assertEquals(0, TvFeatures.negotiate(TvFeatures.VOICE))
         val partial = TvFeatures.PING or TvFeatures.KEY or TvFeatures.APP_LINK
-        assertEquals(partial, TvFeatures.negotiate(partial or TvFeatures.IME or TvFeatures.VOICE))
+        assertEquals(partial, TvFeatures.negotiate(partial or TvFeatures.VOICE))
     }
 
     @Test
@@ -50,5 +53,6 @@ class TvRemoteTest {
         assertEquals(23, TvKeys.OK)
         assertEquals(85, TvKeys.PLAY_PAUSE)
         assertEquals(82, TvKeys.MENU)
+        assertEquals(84, TvKeys.SEARCH)
     }
 }

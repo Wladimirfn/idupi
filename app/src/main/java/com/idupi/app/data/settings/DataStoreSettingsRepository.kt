@@ -9,9 +9,11 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.idupi.app.data.calendar.CalendarViewMode
 import com.idupi.app.domain.model.BubbleAlertLevel
+import com.idupi.app.domain.model.FinanceSettings
 import com.idupi.app.domain.model.InboxApp
 import com.idupi.app.domain.model.InboxImportance
 import com.idupi.app.domain.model.InboxSettings
+import com.idupi.app.domain.model.TerminalAgentPreferences
 import com.idupi.app.domain.model.ThemeColors
 import com.idupi.app.domain.model.ThemeDefaults
 import com.idupi.app.domain.model.ThemeMode
@@ -70,6 +72,12 @@ class DataStoreSettingsRepository(
                 silencedConversations = (prefs[INBOX_SILENCED_CONVERSATIONS_KEY] ?: emptySet())
                     .toSet(),
                 silencedSince = SilencedChats.decode(prefs[INBOX_SILENCED_SINCE_KEY]),
+                silencedApps = (prefs[INBOX_SILENCED_APPS_KEY] ?: emptySet()).toSet(),
+                silencedTypes = (prefs[INBOX_SILENCED_TYPES_KEY] ?: emptySet()).toSet(),
+                vipApps = (prefs[INBOX_VIP_APPS_KEY] ?: emptySet()).toSet(),
+                vipConversations = (prefs[INBOX_VIP_CONVERSATIONS_KEY] ?: emptySet()).toSet(),
+                vipTypes = (prefs[INBOX_VIP_TYPES_KEY] ?: emptySet()).toSet(),
+                hideFilteredFromShade = prefs[INBOX_HIDE_FILTERED_FROM_SHADE_KEY] ?: true,
                 clearCapturedFromShade = prefs[INBOX_CLEAR_CAPTURED_FROM_SHADE_KEY] ?: true,
                 bubbleAlertLevel = BubbleAlertLevel.normalize(
                     prefs[INBOX_BUBBLE_ALERT_LEVEL_KEY]
@@ -82,6 +90,18 @@ class DataStoreSettingsRepository(
                     ?: InboxSettings.DEFAULT_ON_DEVICE_AI_MODEL_ID,
                 androidAutoAlertsEnabled = prefs[INBOX_ANDROID_AUTO_ALERTS_ENABLED_KEY] ?: true,
                 androidAutoAssistantCardEnabled = prefs[INBOX_ANDROID_AUTO_ASSISTANT_CARD_ENABLED_KEY] ?: true,
+                waterDropNotificationsEnabled = prefs[INBOX_WATER_DROP_NOTIFICATIONS_ENABLED_KEY] ?: true,
+            )
+        }
+
+    // Finance ledger (finance ledger S6): missing means OFF, because reading
+    // bank notifications reveals salary and spending. No key means every
+    // allowlisted app is on while the master switch is on.
+    override val financeSettings: Flow<FinanceSettings> =
+        dataStore.data.map { prefs ->
+            FinanceSettings(
+                enabled = prefs[FINANCE_FROM_NOTIFICATIONS_ENABLED_KEY] ?: false,
+                disabledApps = (prefs[FINANCE_DISABLED_APPS_KEY] ?: emptySet()).toSet(),
             )
         }
 
@@ -99,6 +119,17 @@ class DataStoreSettingsRepository(
             prefs[THEME_CUSTOM_BACKGROUND_KEY] = colors.backgroundArgb
             prefs[THEME_CUSTOM_CARD_KEY] = colors.cardArgb
             prefs[THEME_CUSTOM_TEXT_KEY] = colors.textArgb
+        }
+    }
+
+    override suspend fun setThemeSettings(settings: ThemeSettings) {
+        dataStore.edit { prefs ->
+            prefs[THEME_MODE_KEY] = settings.mode.name
+            prefs[THEME_PRESET_KEY] = settings.preset.name
+            prefs[THEME_CUSTOM_ACCENT_KEY] = settings.custom.accentArgb
+            prefs[THEME_CUSTOM_BACKGROUND_KEY] = settings.custom.backgroundArgb
+            prefs[THEME_CUSTOM_CARD_KEY] = settings.custom.cardArgb
+            prefs[THEME_CUSTOM_TEXT_KEY] = settings.custom.textArgb
         }
     }
 
@@ -140,6 +171,42 @@ class DataStoreSettingsRepository(
             prefs[INBOX_SILENCED_CONVERSATIONS_KEY] = conversations
             prefs[INBOX_SILENCED_SINCE_KEY] = SilencedChats.encode(since)
         }
+    }
+
+    override suspend fun setInboxSilencedApps(apps: Set<String>) {
+        dataStore.edit { prefs -> prefs[INBOX_SILENCED_APPS_KEY] = apps }
+    }
+
+    override suspend fun setInboxSilencedTypes(types: Set<String>) {
+        dataStore.edit { prefs -> prefs[INBOX_SILENCED_TYPES_KEY] = types }
+    }
+
+    override suspend fun setInboxVipApps(apps: Set<String>) {
+        dataStore.edit { prefs -> prefs[INBOX_VIP_APPS_KEY] = apps }
+    }
+
+    override suspend fun setInboxVipConversations(conversations: Set<String>) {
+        dataStore.edit { prefs -> prefs[INBOX_VIP_CONVERSATIONS_KEY] = conversations }
+    }
+
+    override suspend fun setInboxVipTypes(types: Set<String>) {
+        dataStore.edit { prefs -> prefs[INBOX_VIP_TYPES_KEY] = types }
+    }
+
+    override suspend fun setFinanceFromNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[FINANCE_FROM_NOTIFICATIONS_ENABLED_KEY] = enabled }
+    }
+
+    override suspend fun setFinanceAppEnabled(appId: String, enabled: Boolean) {
+        dataStore.edit { prefs ->
+            val disabled = (prefs[FINANCE_DISABLED_APPS_KEY] ?: emptySet()).toMutableSet()
+            if (enabled) disabled.remove(appId) else disabled.add(appId)
+            prefs[FINANCE_DISABLED_APPS_KEY] = disabled
+        }
+    }
+
+    override suspend fun setInboxHideFilteredFromShade(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[INBOX_HIDE_FILTERED_FROM_SHADE_KEY] = enabled }
     }
 
     /**
@@ -185,6 +252,10 @@ class DataStoreSettingsRepository(
 
     override suspend fun setAndroidAutoAssistantCardEnabled(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[INBOX_ANDROID_AUTO_ASSISTANT_CARD_ENABLED_KEY] = enabled }
+    }
+
+    override suspend fun setInboxWaterDropNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[INBOX_WATER_DROP_NOTIFICATIONS_ENABLED_KEY] = enabled }
     }
 
     // Missing key means ON: status reporting is opt-out, so an upgraded install
@@ -250,6 +321,35 @@ class DataStoreSettingsRepository(
         dataStore.edit { prefs -> prefs[CALENDAR_AUTO_ACCEPT_KEY] = enabled }
     }
 
+    // Missing key means empty: before this feature there was no remembered
+    // agent, and a blank record makes the picker fall back to the first
+    // detected agent instead of preselecting nothing.
+    override val terminalAgentPreferences: Flow<TerminalAgentPreferences> =
+        dataStore.data.map { prefs ->
+            TerminalAgentPreferences.decode(prefs[TERMINAL_AGENT_PREFERENCES_KEY])
+        }
+
+    override suspend fun setTerminalAgentPreferences(preferences: TerminalAgentPreferences) {
+        dataStore.edit { prefs ->
+            prefs[TERMINAL_AGENT_PREFERENCES_KEY] =
+                TerminalAgentPreferences.encode(preferences)
+        }
+    }
+
+    override val appSettingsCache: Flow<String> =
+        dataStore.data.map { prefs -> prefs[APP_SETTINGS_CACHE_KEY].orEmpty() }
+
+    override suspend fun setAppSettingsCache(raw: String) {
+        dataStore.edit { prefs -> prefs[APP_SETTINGS_CACHE_KEY] = raw }
+    }
+
+    override val appSettingsSeeded: Flow<Boolean> =
+        dataStore.data.map { prefs -> prefs[APP_SETTINGS_SEEDED_KEY] ?: false }
+
+    override suspend fun setAppSettingsSeeded() {
+        dataStore.edit { prefs -> prefs[APP_SETTINGS_SEEDED_KEY] = true }
+    }
+
     private inline fun <reified T : Enum<T>> enumValue(raw: String?, fallback: T): T =
         raw?.let { stored -> enumValues<T>().firstOrNull { it.name == stored } } ?: fallback
 
@@ -292,6 +392,41 @@ class DataStoreSettingsRepository(
         val INBOX_SILENCED_SINCE_KEY: Preferences.Key<String> =
             stringPreferencesKey("inbox_silenced_since")
 
+        /** B3: apps silenced inside IDUPI (preset ids or package names). */
+        val INBOX_SILENCED_APPS_KEY: Preferences.Key<Set<String>> =
+            stringSetPreferencesKey("inbox_silenced_apps")
+
+        /** B3: notification types silenced inside IDUPI (promotion, social_group, other). */
+        val INBOX_SILENCED_TYPES_KEY: Preferences.Key<Set<String>> =
+            stringSetPreferencesKey("inbox_silenced_types")
+
+        /** B5: VIP apps. Missing means none. */
+        val INBOX_VIP_APPS_KEY: Preferences.Key<Set<String>> =
+            stringSetPreferencesKey("inbox_vip_apps")
+
+        /** B5: VIP conversations stored as `app|conversation`. */
+        val INBOX_VIP_CONVERSATIONS_KEY: Preferences.Key<Set<String>> =
+            stringSetPreferencesKey("inbox_vip_conversations")
+
+        /** B5: VIP notification types. */
+        val INBOX_VIP_TYPES_KEY: Preferences.Key<Set<String>> =
+            stringSetPreferencesKey("inbox_vip_types")
+
+        /** Finance ledger (S6): read bank notifications into the ledger; default OFF. */
+        val FINANCE_FROM_NOTIFICATIONS_ENABLED_KEY: Preferences.Key<Boolean> =
+            booleanPreferencesKey("finance_from_notifications_enabled")
+
+        /** Finance ledger (S6): FinanceApp ids the owner switched off individually. */
+        val FINANCE_DISABLED_APPS_KEY: Preferences.Key<Set<String>> =
+            stringSetPreferencesKey("finance_disabled_apps")
+
+        /**
+         * B1: keep filtered captures out of the shade. Missing means ON, the
+         * feature's agreed default.
+         */
+        val INBOX_HIDE_FILTERED_FROM_SHADE_KEY: Preferences.Key<Boolean> =
+            booleanPreferencesKey("inbox_hide_filtered_from_shade")
+
         /**
          * alerts-flow A1: clear captured notifications from the shade once the
          * PC accepted them. Missing means ON, the feature's agreed default.
@@ -327,6 +462,10 @@ class DataStoreSettingsRepository(
         val INBOX_ANDROID_AUTO_ASSISTANT_CARD_ENABLED_KEY: Preferences.Key<Boolean> =
             booleanPreferencesKey("inbox_android_auto_assistant_card_enabled")
 
+        /** R10d: water-drop sound for IDUPI notifications; default ON. */
+        val INBOX_WATER_DROP_NOTIFICATIONS_ENABLED_KEY: Preferences.Key<Boolean> =
+            booleanPreferencesKey("inbox_water_drop_notifications_enabled")
+
         /** phone-agent T2: periodic status reporting to the PC; default ON. */
         val PHONE_STATUS_ENABLED_KEY: Preferences.Key<Boolean> =
             booleanPreferencesKey("phone_status_enabled")
@@ -354,6 +493,26 @@ class DataStoreSettingsRepository(
         /** polish-round T4: Agenda auto mode mirror; default OFF. */
         val CALENDAR_AUTO_ACCEPT_KEY: Preferences.Key<Boolean> =
             booleanPreferencesKey("calendar_auto_accept")
+
+        /**
+         * G1: remembered agent for project terminals, a single JSON string so
+         * the default and the per-project map travel together. Missing means
+         * the empty record.
+         */
+        val TERMINAL_AGENT_PREFERENCES_KEY: Preferences.Key<String> =
+            stringPreferencesKey("terminal_agent_preferences")
+
+        /** P3: last server `/api/v1/app-settings` body; empty until first sync. */
+        val APP_SETTINGS_CACHE_KEY: Preferences.Key<String> =
+            stringPreferencesKey("app_settings_cache")
+
+        /**
+         * R11: the phone seeded the server with its local theme/agent choices.
+         * Missing means never seeded; the seeding rule itself reads the server
+         * revision, so this key is a record, not the safety gate.
+         */
+        val APP_SETTINGS_SEEDED_KEY: Preferences.Key<Boolean> =
+            booleanPreferencesKey("app_settings_seeded")
 
         private val DEFAULT_VIEW_MODE = CalendarViewMode.DEFAULT.storageValue
     }

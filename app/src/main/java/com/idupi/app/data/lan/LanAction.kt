@@ -32,6 +32,13 @@ sealed interface LanAction {
     data object Pause : LanAction
     data object Menu : LanAction
     data object Info : LanAction
+
+    /** Opens the TV's own search (C4): `KEYCODE_SEARCH` or the webOS search key. */
+    data object TvSearch : LanAction
+
+    /** Types into the TV's focused field through its IME (C4). */
+    data class SendText(val text: String) : LanAction
+
     data class Launch(val query: String) : LanAction
     data class OpenUrl(val url: String) : LanAction
     data class Input(val name: String) : LanAction
@@ -78,6 +85,9 @@ sealed interface LanAction {
                 "open_url", "abrir_url", "url" -> valueText?.let { return OpenUrl(it) }
                 "input", "entrada", "cambiar_entrada" -> valueText?.let { return Input(it) }
                 "key", "tecla" -> valueText?.let { return keyAction(normalize(it)) }
+                "search", "buscar" -> return TvSearch
+                "text", "escribir", "send_text" ->
+                    valueText?.takeIf { it.isNotEmpty() }?.let { return SendText(it) }
             }
 
             // A URL is case-sensitive, so it leaves the verb before normalization.
@@ -121,6 +131,9 @@ sealed interface LanAction {
                 phrase == "pause" || phrase == "pausa" || phrase == "pausar" -> Pause
                 phrase == "menu" || phrase == "ajustes" -> Menu
                 phrase == "info" || phrase == "informacion" -> Info
+                phrase == "busca" || phrase == "buscar" || phrase == "buscador" -> TvSearch
+                phrase.startsWith("escribe ") || phrase.startsWith("escribir ") ->
+                    SendText(rawText.substringAfter(' ').trim()).takeIf { it.text.isNotEmpty() }
                 phrase.startsWith("abre ") -> Launch(rawText.substringAfter(' ', "").trim())
                 phrase.startsWith("abrir ") -> Launch(rawText.substringAfter(' ', "").trim())
                 phrase.startsWith("lanza ") -> Launch(rawText.substringAfter(' ', "").trim())
@@ -144,6 +157,7 @@ sealed interface LanAction {
             "pause", "pausa", "pausar" -> Pause
             "menu", "ajustes" -> Menu
             "info", "informacion" -> Info
+            "search", "busca", "buscar" -> TvSearch
             else -> null
         }
 
@@ -224,6 +238,8 @@ fun LanAction.wireName(): String = when (this) {
     LanAction.Pause -> "key_pause"
     LanAction.Menu -> "key_menu"
     LanAction.Info -> "info"
+    LanAction.TvSearch -> "key_search"
+    is LanAction.SendText -> "send_text"
     is LanAction.Launch -> "launch"
     is LanAction.OpenUrl -> "open_url"
     is LanAction.Input -> "input"

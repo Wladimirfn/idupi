@@ -1,0 +1,2742 @@
+import { createIcon, installIcons } from "./icons.mjs";
+import { adjacentPanelTab, mergeTerminalLines, nextUnreadCount, normalizePanelTab, relativeTimeLabel, resumeSummary, scrollFollowState, sortNotifications, terminalState, visualState } from "./ui-state.mjs";
+import { applyTheme, DEFAULT_APP_SETTINGS, mergeAppSettings, normalizeAppSettings, PRESET_COLORS } from "./theme.mjs";
+import { filterModels, modelEffort, modelsForProvider, providersWithActiveKeys, shouldRefetchCatalog } from "./agent-catalog.mjs";
+import { createWaterAnimation } from "./water.mjs";
+
+/*
+ * IDUPI Desk: a thin, streaming client with a liquid-glass shell.
+ *
+ * Thin client: the server owns the turns, approvals, attachments and phone
+ * notifications. This page renders them and sends the owner's actions.
+ *
+ * Token handling copies /terminal: it arrives in the URL fragment (#token=...),
+ * which browsers never send to the server; it moves to sessionStorage and the
+ * fragment is stripped from the address bar. It is only ever used in the
+ * Authorization header, never in a request URL and never logged.
+ */
+(function () {
+  "use strict";
+
+  // The Go shell hosts this page in WebView2. In a plain browser the same page
+  // paints its own dark pool so it still reads as a panel, never as white.
+  var WEBVIEW = Boolean(
+    window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function"
+  );
+  document.documentElement.dataset.shell = WEBVIEW ? "webview" : "browser";
+
+  var TOKEN_KEY = "idupi.desk.token";
+  // The composer's unsent text survives a reload the shell forces (a server
+  // restart or a load watchdog retry) without persisting anything else.
+  var DRAFT_KEY = "idupi.desk.draft";
+  var RECONNECT_MIN_MS = 800;
+  var RECONNECT_MAX_MS = 8000;
+  var STALL_MS = 60 * 1000;
+  var STALL_TICK_MS = 5000;
+  var MAX_FILE_BYTES = 50 * 1024 * 1024;
+
+  // --- elements -----------------------------------------------------------
+
+  var tokenView = document.getElementById("token-view");
+  var tokenForm = document.getElementById("token-form");
+  var tokenInput = document.getElementById("token-input");
+  var tokenError = document.getElementById("token-error");
+  var appView = document.getElementById("app-view");
+  var drawerEl = document.getElementById("terminal-drawer");
+  var drawerBackdrop = document.getElementById("terminal-drawer-backdrop");
+  var drawerClose = document.getElementById("drawer-close");
+  var drawerBody = document.querySelector(".terminal-drawer-body");
+  var tabBar = document.querySelector(".tabbar");
+  var drawerToggle = document.getElementById("drawer-toggle");
+  var drawerToggleLight = document.getElementById("drawer-toggle-light");
+  var drawerToggleCount = document.getElementById("drawer-toggle-count");
+  var terminalsEl = document.getElementById("terminals");
+  var terminalsEmpty = document.getElementById("terminals-empty");
+  var maximizeButton = document.getElementById("maximize");
+  var connectionEl = document.getElementById("connection");
+  var trustToggle = document.getElementById("trust-toggle");
+  var trustUntil = document.getElementById("trust-until");
+  var trustForever = document.getElementById("trust-forever");
+  var logoutButton = document.getElementById("logout");
+  var notificationsEl = document.getElementById("notifications");
+  var notificationsEmpty = document.getElementById("notifications-empty");
+  var projectsEl = document.getElementById("projects");
+  var projectsEmpty = document.getElementById("projects-empty");
+  var messagesEl = document.getElementById("messages");
+  var chatEmpty = document.getElementById("chat-empty");
+  var followBar = document.getElementById("terminal-follow-bar");
+  var followView = document.getElementById("terminal-follow-view");
+  var followTitle = document.getElementById("terminal-follow-title");
+  var followDot = document.getElementById("terminal-follow-dot");
+  var terminalOutput = document.getElementById("terminal-output");
+  var jumpLatestButton = document.getElementById("jump-latest");
+  var jumpLatestBadge = document.getElementById("jump-latest-badge");
+  var terminalExit = document.getElementById("terminal-exit");
+  var terminalComposerContext = document.getElementById("terminal-composer-context");
+  var terminalComposerTitle = document.getElementById("terminal-composer-title");
+  var terminalComposerDot = document.getElementById("terminal-composer-dot");
+  var approvalsEl = document.getElementById("approvals");
+  var selectionEl = document.getElementById("selection");
+  var selectionName = document.getElementById("selection-name");
+  var selectionClear = document.getElementById("selection-clear");
+  var attachmentsEl = document.getElementById("attachments");
+  var composer = document.getElementById("composer");
+  var inputEl = document.getElementById("input");
+  var sendButton = document.getElementById("send");
+  var dropzone = document.getElementById("dropzone");
+  var noticeEl = document.getElementById("notice");
+  var computerEl = document.getElementById("computer");
+  var computerLabel = document.getElementById("computer-label");
+  var computerStop = document.getElementById("computer-stop");
+  var computerStopSettings = document.getElementById("computer-stop-settings");
+  var computerKeep = document.getElementById("computer-keep");
+  var computerStatus = document.getElementById("computer-status");
+  var computerTrust = document.getElementById("computer-trust");
+  var presenceTitle = document.getElementById("presence-title");
+  var agentChipModel = document.getElementById("agent-chip-model");
+  var agentChipTerminal = document.getElementById("agent-chip-terminal");
+  var agentProvider = document.getElementById("agent-provider");
+  var agentModel = document.getElementById("agent-model");
+  var agentModelValue = document.getElementById("agent-model-value");
+  var agentModelPicker = document.getElementById("agent-model-picker");
+  var agentModelMenu = document.getElementById("agent-model-menu");
+  var agentModelFilter = document.getElementById("agent-model-filter");
+  var agentModelList = document.getElementById("agent-model-list");
+  var agentModelEmpty = document.getElementById("agent-model-empty");
+  var agentEffort = document.getElementById("agent-effort");
+  var agentEffortField = document.getElementById("agent-effort-field");
+  var agentEffortEmpty = document.getElementById("agent-effort-empty");
+  var agentTerminal = document.getElementById("agent-terminal");
+  var agentTerminalNote = document.getElementById("agent-terminal-note");
+  var agentCatalogFields = document.getElementById("agent-catalog-fields");
+  var agentSettingsCard = document.getElementById("agent-settings");
+  var agentCatalogSkeleton = document.getElementById("agent-catalog-skeleton");
+  var agentCatalogWarning = document.getElementById("agent-catalog-warning");
+  var agentCatalogWarningText = document.getElementById("agent-catalog-warning-text");
+  var agentCatalogRetry = document.getElementById("agent-catalog-retry");
+  var themeMode = document.getElementById("theme-mode");
+  var themePreset = document.getElementById("theme-preset");
+  var settingsRevision = document.getElementById("settings-revision");
+  var settingsConnection = document.getElementById("settings-connection");
+  var noticesBadge = document.getElementById("notices-badge");
+  var noticesTab = document.getElementById("tab-notices");
+  var noticesCount = document.getElementById("notices-count");
+  var noticesClear = document.getElementById("notifications-clear");
+  var noticesClearConfirm = document.getElementById("notifications-clear-confirm");
+  var noticesClearConfirmButton = document.getElementById("notifications-clear-confirm-button");
+  var projectsCount = document.getElementById("projects-count");
+  var projectExistingToggle = document.getElementById("project-existing-toggle");
+  var projectCreateToggle = document.getElementById("project-create-toggle");
+  var projectExistingForm = document.getElementById("project-existing-form");
+  var projectCreateForm = document.getElementById("project-create-form");
+  var projectPath = document.getElementById("project-path");
+  var projectName = document.getElementById("project-name");
+  var projectExistingError = document.getElementById("project-existing-error");
+  var projectCreateError = document.getElementById("project-create-error");
+  var projectBrowseToggle = document.getElementById("project-browse-toggle");
+  var projectBrowser = document.getElementById("project-browser");
+  var projectBrowserPath = document.getElementById("project-browser-path");
+  var projectBrowserList = document.getElementById("project-browser-list");
+  var projectBrowserUp = document.getElementById("project-browser-up");
+  var fileInput = document.getElementById("file-input");
+  var tabButtons = Array.from(document.querySelectorAll('[role="tab"]'));
+  var panelEls = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+  var TAB_KEY = "idupi.desk.tab";
+  var activeTab = "chat";
+  var connectionState = "unavailable";
+  var resumeCache = new Map();
+  var projectAgents = new Map();
+  var availableAgents = [
+    { id: "claude", label: "Claude" },
+    { id: "opencode", label: "OpenCode" },
+    { id: "codex", label: "Codex" },
+    { id: "qwen", label: "Qwen" },
+    { id: "pi", label: "Pi" }
+  ];
+  var agentsLoaded = false;
+
+  // --- state --------------------------------------------------------------
+
+  var token = "";
+  var trust = { enabled: false, expiresAt: null };
+  var computer = { active: false, keepScreenshots: false };
+  var projects = [];
+  var selectedProjectId = null;
+  var approvals = new Map();
+  var notifications = new Map();
+  var turns = new Map(); // id -> turn record from the server
+  var streamText = new Map(); // id -> live assistant text
+  var attachments = [];
+  var streamGeneration = 0;
+  var streamAbort = null;
+  var reconnectTimer = null;
+  var reconnectDelay = RECONNECT_MIN_MS;
+  // Load handshake: the shell expects `ready` after every navigation to /desk
+  // and compares the boot id with the server's to reload a stale document.
+  var serverBootId = "";
+  var readySent = false;
+  var noticeTimer = null;
+  var stallBase = new Map(); // id -> ms of last observed activity
+  var uploading = false;
+  var appSettings = normalizeAppSettings(DEFAULT_APP_SETTINGS);
+  var settingsLoaded = false;
+  var settingsEdit = 0;
+  var waterAnimation = null;
+  var terminals = [];
+  var drawerOpen = false;
+  var followedTerminalId = null;
+  var terminalLines = [];
+  var chatScroll = { following: true, unread: 0, jumping: false };
+  var terminalScroll = { following: true, unread: 0, jumping: false };
+  var terminalStreamGeneration = 0;
+  var terminalStreamAbort = null;
+  var terminalReconnectTimer = null;
+  var terminalReconnectDelay = RECONNECT_MIN_MS;
+  var browseState = { currentPath: "", parentPath: null };
+  var fetchedCatalogs = {};
+  var catalogReadErrors = {};
+  var catalogFetchGeneration = 0;
+  var catalogFetchInFlight = false;
+  var modelMenuOpen = false;
+  var modelFilterText = "";
+  var activeModelId = "";
+
+  // --- helpers ------------------------------------------------------------
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function clear(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function showNotice(text, kind) {
+    noticeEl.textContent = text;
+    noticeEl.dataset.kind = kind || "info";
+    noticeEl.hidden = false;
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(function () {
+      noticeTimer = null;
+      noticeEl.hidden = true;
+    }, 4500);
+  }
+
+  function setConnection(state, text) {
+    connectionState = state;
+    connectionEl.dataset.state = state;
+    connectionEl.replaceChildren(el("span", "status-dot"), document.createTextNode(text));
+    settingsConnection.dataset.state = state;
+    settingsConnection.replaceChildren(el("span", "status-dot"), document.createTextNode(text));
+    updatePresence();
+  }
+
+  function timeLabel(iso) {
+    var date = new Date(iso || "");
+    if (!Number.isFinite(date.getTime())) return "";
+    return date.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function trustLabel() {
+    if (!trust.enabled) {
+      trustUntil.textContent = "";
+      return;
+    }
+    if (trust.forever) {
+      trustUntil.textContent = "hasta que lo apagues";
+      return;
+    }
+    var date = new Date(trust.expiresAt || "");
+    trustUntil.textContent = Number.isFinite(date.getTime())
+      ? "hasta " + date.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" })
+      : "";
+  }
+
+  function selectedProject() {
+    if (!selectedProjectId) return null;
+    for (var i = 0; i < projects.length; i += 1) {
+      if (projects[i].id === selectedProjectId) return projects[i];
+    }
+    return null;
+  }
+
+  // --- follow position, unread arrivals and jump-to-latest ----------------
+
+  function reducedMotionPreferred() {
+    return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  function restoreScrollPosition(node, state, previousTop, forceLatest) {
+    if (forceLatest) {
+      state.following = true;
+      state.jumping = false;
+    }
+    if (state.following) {
+      state.unread = 0;
+      node.scrollTop = node.scrollHeight;
+    } else {
+      var maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+      node.scrollTop = Math.min(previousTop, maxTop);
+    }
+    updateJumpLatest();
+  }
+
+  function updateJumpLatest() {
+    var terminalMode = Boolean(followedTerminalId);
+    var node = terminalMode ? terminalOutput : messagesEl;
+    var state = terminalMode ? terminalScroll : chatScroll;
+    var position = scrollFollowState(node);
+    var visible = activeTab === "chat" && position.showJump;
+    var count = state.unread;
+    jumpLatestButton.hidden = !visible;
+    jumpLatestBadge.hidden = count === 0;
+    jumpLatestBadge.textContent = count > 99 ? "99+" : String(count);
+    var label = terminalMode ? "Reanudar el desplazamiento de la terminal" : "Ir a lo más reciente";
+    if (count > 0) {
+      label += terminalMode
+        ? ", " + count + (count === 1 ? " línea nueva" : " líneas nuevas")
+        : ", " + count + (count === 1 ? " mensaje nuevo" : " mensajes nuevos");
+    }
+    jumpLatestButton.dataset.mode = terminalMode ? "terminal" : "chat";
+    jumpLatestButton.setAttribute("aria-label", label);
+    jumpLatestButton.title = label;
+  }
+
+  function handleFollowingScroll(node, state) {
+    var position = scrollFollowState(node);
+    if (position.atBottom) {
+      state.following = true;
+      state.jumping = false;
+      state.unread = 0;
+    } else if (!state.jumping) {
+      state.following = false;
+    }
+    updateJumpLatest();
+  }
+
+  function jumpToLatest() {
+    var node = followedTerminalId ? terminalOutput : messagesEl;
+    var state = followedTerminalId ? terminalScroll : chatScroll;
+    var reducedMotion = reducedMotionPreferred();
+    state.following = true;
+    state.unread = 0;
+    state.jumping = !reducedMotion;
+    if (typeof node.scrollTo === "function") {
+      node.scrollTo({ top: node.scrollHeight, behavior: reducedMotion ? "auto" : "smooth" });
+    } else {
+      node.scrollTop = node.scrollHeight;
+    }
+    updateJumpLatest();
+  }
+
+  function cancelSmoothJump(state) {
+    state.jumping = false;
+  }
+
+  messagesEl.addEventListener("scroll", function () { handleFollowingScroll(messagesEl, chatScroll); });
+  messagesEl.addEventListener("wheel", function () { cancelSmoothJump(chatScroll); }, { passive: true });
+  messagesEl.addEventListener("touchstart", function () { cancelSmoothJump(chatScroll); }, { passive: true });
+  terminalOutput.addEventListener("scroll", function () { handleFollowingScroll(terminalOutput, terminalScroll); });
+  terminalOutput.addEventListener("wheel", function () { cancelSmoothJump(terminalScroll); }, { passive: true });
+  terminalOutput.addEventListener("touchstart", function () { cancelSmoothJump(terminalScroll); }, { passive: true });
+  jumpLatestButton.addEventListener("click", jumpToLatest);
+  window.addEventListener("resize", positionDrawerBody);
+  window.addEventListener("resize", updateJumpLatest);
+  window.addEventListener("resize", positionModelMenu);
+  document.getElementById("panel-settings").addEventListener("scroll", positionModelMenu, { passive: true });
+
+  // --- accessible tabs and water state ------------------------------------
+
+  function storeTab() {
+    try { window.localStorage.setItem(TAB_KEY, activeTab); } catch { /* optional */ }
+  }
+
+  function selectTab(value, focus) {
+    if (drawerOpen) setDrawerOpen(false);
+    activeTab = normalizePanelTab(value);
+    tabButtons.forEach(function (button) {
+      var active = button.dataset.tab === activeTab;
+      button.setAttribute("aria-selected", String(active));
+      button.tabIndex = active ? 0 : -1;
+      if (active && focus) button.focus();
+    });
+    panelEls.forEach(function (panel) {
+      panel.hidden = panel.id !== "panel-" + activeTab;
+    });
+    composer.hidden = activeTab !== "chat";
+    updateApprovalVisibility();
+    dropzone.hidden = true;
+    appView.dataset.currentTab = activeTab;
+    if (activeTab === "chat") {
+      restoreScrollPosition(followedTerminalId ? terminalOutput : messagesEl, followedTerminalId ? terminalScroll : chatScroll, 0, true);
+    }
+    updateJumpLatest();
+    storeTab();
+  }
+
+  function badgeValue(button, badge, count) {
+    badge.hidden = count === 0;
+    badge.textContent = count > 0 ? String(count) : "";
+    button.setAttribute("aria-label", count > 0 ? "Avisos, " + count + " avisos" : "Avisos");
+  }
+
+  function countText(count, singular, plural) {
+    if (count === 0) return "";
+    return count + " " + (count === 1 ? singular : plural);
+  }
+
+  function updatePresence() {
+    var state = visualState({
+      connected: Boolean(token) && connectionState === "live",
+      approvals: Array.from(approvals.values()),
+      notifications: Array.from(notifications.values()),
+      turns: Array.from(turns.values()),
+      computer: computer.active === true
+    });
+    appView.dataset.state = state.id;
+    presenceTitle.textContent = state.title;
+    badgeValue(noticesTab, noticesBadge, notifications.size);
+    noticesClear.hidden = notifications.size === 0 || !noticesClearConfirm.hidden;
+    if (notifications.size === 0) noticesClearConfirm.hidden = true;
+    noticesCount.textContent = notifications.size > 0
+      ? countText(notifications.size, "aviso", "avisos")
+      : "Al día";
+    projectsCount.textContent = countText(projects.length, "registrado", "registrados");
+  }
+
+  function openChat(text) {
+    stopTerminalFollow();
+    selectTab("chat");
+    if (text) inputEl.value = text;
+    autosize();
+    inputEl.focus();
+  }
+
+  tabButtons.forEach(function (button) {
+    button.addEventListener("click", function () { selectTab(button.dataset.tab); });
+    button.addEventListener("keydown", function (event) {
+      var destination = null;
+      if (event.key === "ArrowRight") destination = adjacentPanelTab(activeTab, 1);
+      if (event.key === "ArrowLeft") destination = adjacentPanelTab(activeTab, -1);
+      if (event.key === "Home") destination = "chat";
+      if (event.key === "End") destination = "settings";
+      if (destination) { event.preventDefault(); selectTab(destination, true); return; }
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        document.getElementById("panel-" + activeTab).focus();
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-prompt]").forEach(function (button) {
+    button.addEventListener("click", function () {
+      inputEl.value = button.dataset.prompt;
+      autosize();
+      inputEl.focus();
+    });
+  });
+
+  function hidePanel() {
+    if (WEBVIEW) {
+      window.chrome.webview.postMessage({ type: "hide" });
+      return;
+    }
+    // In a browser, hiding the entire UI would leave a blank page. Keep the
+    // panel open and explain only this shell-specific control's availability.
+    showNotice("La ventana se oculta desde el shell de IDUPI.");
+  }
+  document.getElementById("minimize").addEventListener("click", hidePanel);
+  document.getElementById("close-window").addEventListener("click", hidePanel);
+  maximizeButton.hidden = !WEBVIEW;
+  maximizeButton.addEventListener("click", function () {
+    if (WEBVIEW) window.chrome.webview.postMessage({ type: "maximize" });
+  });
+
+  // --- token gate ---------------------------------------------------------
+
+  function tokenFromHash() {
+    var raw = window.location.hash || "";
+    if (raw.length < 2) return "";
+    var params = new URLSearchParams(raw.slice(1));
+    return (params.get("token") || "").trim();
+  }
+
+  function storedToken() {
+    try {
+      return (window.sessionStorage.getItem(TOKEN_KEY) || "").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  function persistToken(value) {
+    try {
+      window.sessionStorage.setItem(TOKEN_KEY, value);
+    } catch {
+      /* storage disabled: keep it in memory for this page only */
+    }
+  }
+
+  function clearStoredToken() {
+    try {
+      window.sessionStorage.removeItem(TOKEN_KEY);
+    } catch {
+      /* nothing persisted to remove */
+    }
+  }
+
+  function showTokenForm(message) {
+    appView.hidden = true;
+    tokenView.hidden = false;
+    tokenError.hidden = !message;
+    tokenError.textContent = message || "";
+    tokenInput.focus();
+  }
+
+  function forgetToken(message) {
+    token = "";
+    clearStoredToken();
+    stopTerminalFollow();
+    terminals = [];
+    renderTerminals();
+    setDrawerOpen(false);
+    stopStream();
+    approvals.clear();
+    notifications.clear();
+    turns.clear();
+    streamText.clear();
+    setConnection("unavailable", "Sin conexión");
+    showTokenForm(message);
+  }
+
+  // --- API ----------------------------------------------------------------
+
+  async function api(path, options) {
+    var opts = options || {};
+    var headers = {};
+    var key;
+    for (key in opts.headers || {}) headers[key] = opts.headers[key];
+    headers.Authorization = "Bearer " + token;
+    var res = await fetch(path, {
+      cache: "no-store",
+      method: opts.method || "GET",
+      headers: headers,
+      body: opts.body,
+      signal: opts.signal
+    });
+    if (res.status === 401) {
+      forgetToken("Token rechazado. Intenta de nuevo.");
+      throw new Error("unauthorized");
+    }
+    return res;
+  }
+
+  async function readCode(res) {
+    try {
+      var body = await res.json();
+      return body && body.code ? body.code : "";
+    } catch {
+      return "";
+    }
+  }
+
+  // --- shared phone + desk settings --------------------------------------
+
+  function optionLabel(entries, id, fallback) {
+    var list = Array.isArray(entries) ? entries : [];
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i] && list[i].id === id) return list[i].label || list[i].id;
+    }
+    return fallback || id || "";
+  }
+
+  function fillSelect(select, entries, selected, keepUnknown) {
+    clear(select);
+    var values = entries.map(function (entry) { return entry.value; });
+    if (keepUnknown !== false && selected && !values.includes(selected)) {
+      entries.unshift({ value: selected, label: selected, disabled: false });
+      values.unshift(selected);
+    }
+    entries.forEach(function (entry) {
+      var option = el("option", "", entry.label);
+      option.value = entry.value;
+      option.disabled = entry.disabled === true;
+      select.appendChild(option);
+    });
+    select.value = values.includes(selected) ? selected : (entries[0] && entries[0].value) || "";
+    select.disabled = entries.length === 0;
+  }
+
+  function terminalAgentIdValue() {
+    return appSettings.agent.terminalAgentId || appSettings.agent.agent || "claude";
+  }
+
+  function hasCatalogEntry(agentId) {
+    var stored = appSettings.options.agentCatalogs;
+    return Boolean(fetchedCatalogs[agentId] || (stored && stored[agentId]));
+  }
+
+  // The agent whose catalog "Modelo del chat" edits: the terminal agent when
+  // the server has a catalog for it, otherwise the turn agent (Claude), which
+  // is the one that actually answers the chat (e.g. Command Code, Gemini).
+  function selectedAgentId() {
+    var terminal = terminalAgentIdValue();
+    if (hasCatalogEntry(terminal)) return terminal;
+    var stored = appSettings.options.agentCatalogs;
+    var catalogKnown = Object.keys(fetchedCatalogs).length > 0
+      || Boolean(stored && Object.keys(stored).length > 0);
+    return catalogKnown ? (appSettings.agent.agent || "claude") : terminal;
+  }
+
+  function bindingFor(agentId) {
+    var agent = appSettings.agent;
+    var bindings = agent.bindings && typeof agent.bindings === "object" ? agent.bindings : {};
+    if (bindings[agentId] && typeof bindings[agentId] === "object") return bindings[agentId];
+    if (agentId === agent.agent) {
+      return { provider: agent.provider || "", model: agent.model || "", effort: agent.effort || "" };
+    }
+    return { provider: "", model: "", effort: "" };
+  }
+
+  function agentDefinition(agentId) {
+    var agents = Array.isArray(appSettings.options.agents) ? appSettings.options.agents : [];
+    var definition = agents.find(function (entry) { return entry && entry.id === agentId; });
+    if (definition) return definition;
+    return appSettings.options.terminalAgents.find(function (entry) { return entry && entry.id === agentId; }) || null;
+  }
+
+  function agentLabel(agentId) {
+    var stored = appSettings.options.agentCatalogs && appSettings.options.agentCatalogs[agentId];
+    var fetched = fetchedCatalogs[agentId];
+    var definition = agentDefinition(agentId);
+    return (fetched && fetched.label) || (stored && stored.label) || (definition && definition.label) || agentId;
+  }
+
+  function catalogFor(agentId) {
+    var options = appSettings.options;
+    var stored = options.agentCatalogs && options.agentCatalogs[agentId];
+    var entry = fetchedCatalogs[agentId] || stored;
+    if (!entry) {
+      var providerIds = Array.isArray(options.providers[agentId]) ? options.providers[agentId] : [];
+      var modelIds = Array.isArray(options.models[agentId]) ? options.models[agentId] : [];
+      if (providerIds.length > 0 || modelIds.length > 0) {
+        entry = {
+          id: agentId,
+          label: agentLabel(agentId),
+          status: "ok",
+          providers: providerIds.map(function (id) { return { id: id, label: id, keyActive: true }; }),
+          models: modelIds.map(function (id) {
+            var provider = providerIds.find(function (candidate) { return id.indexOf(candidate + "/") === 0; }) || providerIds[0] || "";
+            return { id: id, provider: provider, label: id, efforts: options.efforts.slice() };
+          })
+        };
+      }
+    }
+    entry = entry || { id: agentId, label: agentLabel(agentId), status: "loading", providers: [], models: [] };
+    if (catalogReadErrors[agentId]) return Object.assign({}, entry, { status: "error" });
+    return entry;
+  }
+
+  function effortLabel(id) {
+    return ({ low: "Bajo", medium: "Medio", high: "Alto", max: "Máximo" })[id] || id;
+  }
+
+  function positionModelMenu() {
+    if (!modelMenuOpen || agentModelMenu.hidden || agentModelMenu.offsetParent === null) return;
+    var panel = document.getElementById("panel-settings");
+    var panelRect = panel.getBoundingClientRect();
+    var triggerRect = agentModel.getBoundingClientRect();
+    var topEdge = Math.max(8, panelRect.top + 8);
+    var bottomEdge = Math.min(window.innerHeight - 8, panelRect.bottom - 8);
+
+    agentModelMenu.style.maxHeight = "none";
+    agentModelMenu.dataset.placement = "down";
+    var desiredHeight = agentModelMenu.scrollHeight;
+    var below = Math.max(0, Math.floor(bottomEdge - triggerRect.bottom - 5));
+    var above = Math.max(0, Math.floor(triggerRect.top - topEdge - 5));
+    var flip = desiredHeight > below && above > below;
+    var available = Math.min(desiredHeight, flip ? above : below);
+
+    agentModelMenu.dataset.placement = flip ? "up" : "down";
+    agentModelMenu.style.maxHeight = Math.max(0, available) + "px";
+  }
+
+  function focusModelOption(modelId) {
+    var options = Array.from(agentModelList.querySelectorAll(".model-picker-option"));
+    var target = options.find(function (option) { return option.dataset.modelId === modelId; }) || options[0];
+    if (!target) return;
+    activeModelId = target.dataset.modelId;
+    options.forEach(function (option) {
+      var active = option === target;
+      option.dataset.active = String(active);
+      option.tabIndex = active ? 0 : -1;
+    });
+    agentModelList.setAttribute("aria-activedescendant", target.id);
+    target.focus();
+  }
+
+  function renderModelOptions(models, selectedId) {
+    var restoreFocus = agentModelList.contains(document.activeElement);
+    var filtered = filterModels(models, modelFilterText);
+    var selectedVisible = filtered.some(function (model) { return model.id === activeModelId; });
+    if (!selectedVisible) {
+      var selected = filtered.find(function (model) { return model.id === selectedId; });
+      activeModelId = (selected && selected.id) || (filtered[0] && filtered[0].id) || "";
+    }
+    clear(agentModelList);
+    filtered.forEach(function (model, index) {
+      var option = el("button", "model-picker-option");
+      option.type = "button";
+      option.id = "agent-model-option-" + index;
+      option.dataset.modelId = model.id;
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", String(model.id === selectedId));
+      option.setAttribute("aria-label", model.label && model.label !== model.id ? model.label + ", " + model.id : model.id);
+      option.dataset.active = String(model.id === activeModelId);
+      option.tabIndex = model.id === activeModelId ? 0 : -1;
+      option.appendChild(el("strong", "", model.label || model.id));
+      if (model.label && model.label !== model.id) option.appendChild(el("small", "", model.id));
+      option.addEventListener("click", function () { chooseModel(model.id); });
+      agentModelList.appendChild(option);
+    });
+    agentModelEmpty.hidden = filtered.length > 0;
+    agentModelList.hidden = filtered.length === 0;
+    if (modelFilterText !== agentModelFilter.value) agentModelFilter.value = modelFilterText;
+    if (activeModelId) agentModelList.setAttribute("aria-activedescendant", "agent-model-option-" + filtered.findIndex(function (model) { return model.id === activeModelId; }));
+    else agentModelList.removeAttribute("aria-activedescendant");
+    if (restoreFocus && activeModelId) focusModelOption(activeModelId);
+    if (modelMenuOpen) positionModelMenu();
+  }
+
+  function renderAgentSettings() {
+    var agentId = selectedAgentId();
+    var agent = appSettings.agent;
+    var options = appSettings.options;
+    var binding = bindingFor(agentId);
+    var catalog = catalogFor(agentId);
+    var loading = catalog.status === "loading";
+    var warning = catalog.status === "degraded" || catalog.status === "error";
+    var label = agentLabel(agentId);
+
+    fillSelect(agentTerminal, options.terminalAgents.map(function (entry) {
+      return { value: entry.id, label: entry.label || entry.id, disabled: entry.available === false };
+    }), agent.terminalAgentId);
+
+    var terminalId = terminalAgentIdValue();
+    var definition = agentDefinition(terminalId);
+    var terminalOnly = Boolean(definition && definition.turnSupportedBySurface && definition.turnSupportedBySurface.desk === false);
+    agentTerminalNote.hidden = !terminalOnly;
+    agentTerminalNote.textContent = terminalOnly ? "El chat usa Claude; " + agentLabel(terminalId) + " trabaja en su terminal." : "";
+    agentCatalogSkeleton.hidden = !loading;
+    agentCatalogFields.hidden = loading;
+    agentCatalogWarning.hidden = !warning;
+    agentCatalogWarningText.textContent = warning ? "No pude leer los modelos de " + label + ", muestro los últimos conocidos" : "";
+    agentCatalogRetry.disabled = catalogFetchInFlight;
+
+    var providers = providersWithActiveKeys(catalog);
+    fillSelect(agentProvider, providers.map(function (provider) {
+      return { value: provider.id, label: provider.label || provider.id, disabled: false };
+    }), binding.provider, false);
+    var providerId = agentProvider.value;
+    var models = modelsForProvider(catalog, providerId);
+    var selectedModel = catalog.models && catalog.models.find(function (model) { return model && model.id === binding.model; });
+    var modelName = binding.model || (models.length === 0 ? "No hay modelos disponibles" : "Elige un modelo");
+    agentModelValue.textContent = modelName;
+    agentModelValue.title = binding.model || "";
+    agentModel.value = binding.model || "";
+    agentModel.disabled = models.length === 0;
+    agentModelFilter.disabled = models.length === 0;
+    agentModelMenu.hidden = !modelMenuOpen;
+    agentModel.setAttribute("aria-expanded", String(modelMenuOpen));
+    agentSettingsCard.classList.toggle("model-menu-open", modelMenuOpen);
+    renderModelOptions(models, binding.model);
+
+    var efforts = selectedModel && Array.isArray(selectedModel.efforts) ? selectedModel.efforts : [];
+    var noEffort = efforts.length === 0;
+    agentEffortField.hidden = noEffort;
+    agentEffortEmpty.hidden = !noEffort;
+    fillSelect(agentEffort, efforts.map(function (id) {
+      return { value: id, label: effortLabel(id), disabled: false };
+    }), modelEffort(selectedModel, binding.effort), false);
+
+    var runner = bindingFor(agent.agent);
+    var runnerText = runner.model || "Sin modelo";
+    if (runner.effort) runnerText += " · " + runner.effort;
+    agentChipModel.textContent = runnerText;
+    agentChipTerminal.textContent = "Terminal: " + optionLabel(options.terminalAgents, agent.terminalAgentId, agent.terminalAgentId);
+    document.getElementById("agent-shortcut").title = runnerText + " · Terminal: "
+      + optionLabel(options.terminalAgents, agent.terminalAgentId, agent.terminalAgentId);
+    settingsRevision.textContent = appSettings.revision > 0 ? "Rev. " + appSettings.revision : "";
+  }
+
+  function setModelMenuOpen(open, focusTarget) {
+    var opening = open === true && !modelMenuOpen;
+    if (opening) {
+      modelFilterText = "";
+      activeModelId = "";
+    }
+    modelMenuOpen = open === true;
+    if (modelMenuOpen) {
+      renderAgentSettings();
+    } else {
+      agentModelMenu.hidden = true;
+      agentModelMenu.style.maxHeight = "";
+      agentModel.setAttribute("aria-expanded", "false");
+      agentSettingsCard.classList.remove("model-menu-open");
+    }
+    if (!modelMenuOpen && focusTarget === "toggle") agentModel.focus();
+    if (modelMenuOpen && focusTarget === "filter") agentModelFilter.focus();
+    if (modelMenuOpen && focusTarget === "option") focusModelOption(activeModelId);
+  }
+
+  function saveAgentBinding(patch) {
+    var bindings = {};
+    bindings[selectedAgentId()] = patch;
+    return saveSharedSettings("agent", { bindings: bindings });
+  }
+
+  function chooseModel(modelId) {
+    var catalog = catalogFor(selectedAgentId());
+    var model = (Array.isArray(catalog.models) ? catalog.models : []).find(function (entry) {
+      return entry && entry.id === modelId && entry.provider === agentProvider.value;
+    });
+    if (!model) return;
+    var binding = bindingFor(selectedAgentId());
+    var patch = { provider: model.provider, model: model.id };
+    var effort = modelEffort(model, binding.effort);
+    if (effort) patch.effort = effort;
+    activeModelId = model.id;
+    setModelMenuOpen(false, "toggle");
+    void saveAgentBinding(patch);
+  }
+
+  function changeAgentProvider() {
+    var agentId = selectedAgentId();
+    var catalog = catalogFor(agentId);
+    var binding = bindingFor(agentId);
+    var models = modelsForProvider(catalog, agentProvider.value);
+    var model = models.find(function (entry) { return entry.id === binding.model; }) || models[0];
+    if (!model) {
+      void saveAgentBinding({ provider: agentProvider.value });
+      return;
+    }
+    var patch = { provider: agentProvider.value, model: model.id };
+    var effort = modelEffort(model, binding.effort);
+    if (effort) patch.effort = effort;
+    modelFilterText = "";
+    activeModelId = model.id;
+    setModelMenuOpen(false);
+    void saveAgentBinding(patch);
+  }
+
+  function focusSiblingModelOption(event) {
+    var options = Array.from(agentModelList.querySelectorAll(".model-picker-option"));
+    if (options.length === 0) return;
+    var current = options.findIndex(function (option) { return option.dataset.modelId === activeModelId; });
+    var next = current;
+    if (event.key === "ArrowDown") next = Math.min(options.length - 1, current + 1);
+    if (event.key === "ArrowUp") next = Math.max(0, current - 1);
+    if (event.key === "Home") next = 0;
+    if (event.key === "End") next = options.length - 1;
+    event.preventDefault();
+    focusModelOption(options[next].dataset.modelId);
+  }
+
+  async function loadAgentCatalog() {
+    if (!token) return;
+    var generation = ++catalogFetchGeneration;
+    catalogFetchInFlight = true;
+    renderAgentSettings();
+    try {
+      var res = await api("/api/v1/agent-catalog");
+      if (res.status === 404) return;
+      if (!res.ok) throw new Error("catalog-not-loaded");
+      var body = await res.json();
+      if (generation !== catalogFetchGeneration) return;
+      var catalogs = {};
+      (Array.isArray(body.agents) ? body.agents : []).forEach(function (entry) {
+        if (entry && typeof entry.id === "string") catalogs[entry.id] = entry;
+      });
+      fetchedCatalogs = catalogs;
+      catalogReadErrors = {};
+      if (Number.isFinite(body.catalogRevision)) appSettings.catalogRevision = body.catalogRevision;
+    } catch (err) {
+      if (String(err.message) === "unauthorized") return;
+      if (generation === catalogFetchGeneration) catalogReadErrors[selectedAgentId()] = true;
+    } finally {
+      if (generation === catalogFetchGeneration) {
+        catalogFetchInFlight = false;
+        renderAgentSettings();
+      }
+    }
+  }
+
+  function renderThemeSettings() {
+    var modeLabels = { DARK: "Oscuro", LIGHT: "Claro", CUSTOM: "Personalizado" };
+    fillSelect(themeMode, appSettings.options.modes.map(function (mode) {
+      return { value: mode, label: modeLabels[mode] || mode, disabled: false };
+    }), appSettings.theme.mode);
+    fillSelect(themePreset, appSettings.options.presets.map(function (preset) {
+      return { value: preset, label: (PRESET_COLORS[preset] && PRESET_COLORS[preset].label) || preset, disabled: false };
+    }), appSettings.theme.preset);
+  }
+
+  function renderSharedSettings() {
+    applyTheme(appSettings.theme);
+    renderAgentSettings();
+    renderThemeSettings();
+  }
+
+  function applyAppSettings(value, external) {
+    var next = normalizeAppSettings(value);
+    if (external && settingsLoaded && next.revision > 0 && next.revision < appSettings.revision) return;
+    var refreshCatalog = settingsLoaded && shouldRefetchCatalog(appSettings.catalogRevision, next.catalogRevision);
+    appSettings = next;
+    settingsLoaded = true;
+    if (external) settingsEdit += 1; // an SSE update is newer server truth
+    if (refreshCatalog) fetchedCatalogs = {};
+    renderSharedSettings();
+    if (refreshCatalog) void loadAgentCatalog();
+  }
+
+  async function loadAppSettings() {
+    try {
+      var res = await api("/api/v1/app-settings");
+      if (res.status === 404) {
+        // Older servers have no shared endpoint. Keep the phone's default theme
+        // without showing an error or changing any existing desk behaviour.
+        if (!settingsLoaded) applyAppSettings(DEFAULT_APP_SETTINGS, false);
+        return;
+      }
+      if (!res.ok) return;
+      var body = await res.json();
+      applyAppSettings(body, true);
+    } catch {
+      if (!settingsLoaded) applyAppSettings(DEFAULT_APP_SETTINGS, false);
+    }
+    void loadAgentCatalog();
+  }
+
+  async function saveSharedSettings(section, patch) {
+    var previous = appSettings;
+    var revision = ++settingsEdit;
+    appSettings = mergeAppSettings(appSettings, section, patch);
+    renderSharedSettings(); // optimistic: theme, chip and selects move together
+    try {
+      var request = {};
+      request[section] = patch;
+      if (previous.revision > 0) request.baseRevision = previous.revision;
+      var res = await api("/api/v1/app-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request)
+      });
+      if (!res.ok) throw new Error("settings-not-saved");
+      var body = await res.json();
+      if (revision === settingsEdit) applyAppSettings(body, false);
+    } catch (err) {
+      if (String(err.message) === "unauthorized") return;
+      if (revision === settingsEdit) {
+        appSettings = previous;
+        renderSharedSettings();
+        showNotice("No se pudo guardar el cambio. Se restauró la configuración anterior.", "error");
+      }
+    }
+  }
+
+  agentProvider.addEventListener("change", changeAgentProvider);
+  agentEffort.addEventListener("change", function () {
+    void saveAgentBinding({ effort: agentEffort.value });
+  });
+  agentTerminal.addEventListener("change", function () {
+    modelFilterText = "";
+    activeModelId = "";
+    setModelMenuOpen(false);
+    void saveSharedSettings("agent", { terminalAgentId: agentTerminal.value });
+    void loadAgentCatalog();
+  });
+  agentModel.addEventListener("click", function () {
+    if (modelMenuOpen) setModelMenuOpen(false);
+    else setModelMenuOpen(true, "filter");
+  });
+  agentModel.addEventListener("keydown", function (event) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      setModelMenuOpen(true, "option");
+      return;
+    }
+    if (event.key === "Escape" && modelMenuOpen) {
+      event.preventDefault();
+      setModelMenuOpen(false, "toggle");
+    }
+  });
+  agentModelFilter.addEventListener("input", function () {
+    modelFilterText = agentModelFilter.value;
+    activeModelId = "";
+    var catalog = catalogFor(selectedAgentId());
+    renderModelOptions(modelsForProvider(catalog, agentProvider.value), bindingFor(selectedAgentId()).model);
+  });
+  agentModelFilter.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setModelMenuOpen(false, "toggle");
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      focusModelOption(activeModelId);
+      return;
+    }
+    if (event.key === "Enter" && activeModelId) {
+      event.preventDefault();
+      event.stopPropagation();
+      chooseModel(activeModelId);
+    }
+  });
+  agentModelMenu.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setModelMenuOpen(false, "toggle");
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      var destination = event.shiftKey ? agentModel : (agentEffortField.hidden ? themeMode : agentEffort);
+      setModelMenuOpen(false);
+      destination.focus();
+      return;
+    }
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      focusSiblingModelOption(event);
+      return;
+    }
+    if ((event.key === "Enter" || event.key === " ") && event.target.classList.contains("model-picker-option")) {
+      event.preventDefault();
+      chooseModel(event.target.dataset.modelId);
+    }
+  });
+  agentModelMenu.addEventListener("focusin", function (event) {
+    if (event.target.classList.contains("model-picker-option")) {
+      activeModelId = event.target.dataset.modelId;
+    }
+  });
+  document.addEventListener("click", function (event) {
+    if (modelMenuOpen && !agentModelPicker.contains(event.target)) setModelMenuOpen(false);
+  });
+  agentCatalogRetry.addEventListener("click", function () { void loadAgentCatalog(); });
+
+  document.querySelectorAll("[data-theme-field]").forEach(function (select) {
+    select.addEventListener("change", function () {
+      var patch = {};
+      patch[select.dataset.themeField] = select.value;
+      void saveSharedSettings("theme", patch);
+    });
+  });
+  document.getElementById("agent-shortcut").addEventListener("click", function () {
+    selectTab("settings");
+    agentTerminal.focus();
+  });
+
+  // --- adding and creating projects ---------------------------------------
+
+  function setFormError(node, message) {
+    node.textContent = message || "";
+    node.hidden = !message;
+  }
+
+  function hideProjectForms() {
+    projectExistingForm.hidden = true;
+    projectCreateForm.hidden = true;
+    projectBrowser.hidden = true;
+    projectExistingToggle.setAttribute("aria-expanded", "false");
+    projectCreateToggle.setAttribute("aria-expanded", "false");
+    projectBrowseToggle.setAttribute("aria-expanded", "false");
+    setFormError(projectExistingError, "");
+    setFormError(projectCreateError, "");
+  }
+
+  function toggleProjectForm(kind) {
+    var showExisting = kind === "existing" && projectExistingForm.hidden;
+    var showCreate = kind === "create" && projectCreateForm.hidden;
+    hideProjectForms();
+    projectExistingForm.hidden = !showExisting;
+    projectCreateForm.hidden = !showCreate;
+    projectExistingToggle.setAttribute("aria-expanded", String(showExisting));
+    projectCreateToggle.setAttribute("aria-expanded", String(showCreate));
+    if (showExisting) projectPath.focus();
+    if (showCreate) projectName.focus();
+  }
+
+  async function apiError(res, fallback) {
+    try {
+      var body = await res.json();
+      return body.message || body.error || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function acceptProject(project) {
+    if (!project || !project.id) return;
+    var index = projects.findIndex(function (entry) {
+      return entry.id === project.id || (project.path && entry.path && entry.path.toLowerCase() === project.path.toLowerCase());
+    });
+    if (index >= 0) projects[index] = Object.assign({}, projects[index], project);
+    else projects.push(project);
+    selectedProjectId = project.id;
+    renderProjects();
+    renderSelection();
+  }
+
+  async function submitExistingProject() {
+    var path = projectPath.value.trim();
+    if (!path) {
+      setFormError(projectExistingError, "Escribe o elige una carpeta.");
+      return;
+    }
+    var button = projectExistingForm.querySelector('[type="submit"]');
+    button.disabled = true;
+    setFormError(projectExistingError, "");
+    try {
+      var res = await api("/api/v1/projects/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: path })
+      });
+      if (res.status === 404) return;
+      if (!res.ok) {
+        setFormError(projectExistingError, await apiError(res, "No se pudo agregar la carpeta."));
+        return;
+      }
+      var body = await res.json();
+      acceptProject(body.project);
+      projectPath.value = "";
+      hideProjectForms();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") setFormError(projectExistingError, "No se pudo agregar la carpeta.");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function submitNewProject() {
+    var name = projectName.value.trim();
+    if (!name) {
+      setFormError(projectCreateError, "Escribe un nombre para el proyecto.");
+      return;
+    }
+    var button = projectCreateForm.querySelector('[type="submit"]');
+    button.disabled = true;
+    setFormError(projectCreateError, "");
+    try {
+      var res = await api("/api/v1/projects/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name })
+      });
+      if (res.status === 404) return;
+      if (!res.ok) {
+        setFormError(projectCreateError, await apiError(res, "No se pudo crear el proyecto."));
+        return;
+      }
+      var body = await res.json();
+      acceptProject(body.project);
+      projectName.value = "";
+      hideProjectForms();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") setFormError(projectCreateError, "No se pudo crear el proyecto.");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function loadProjectBrowse(path) {
+    try {
+      var res = await api("/api/v1/fs/browse?path=" + encodeURIComponent(path || ""));
+      if (res.status === 404) {
+        projectBrowser.hidden = true;
+        projectBrowseToggle.setAttribute("aria-expanded", "false");
+        return;
+      }
+      if (!res.ok) {
+        setFormError(projectExistingError, await apiError(res, "No se pudo explorar esa carpeta."));
+        return;
+      }
+      var body = await res.json();
+      browseState = { currentPath: body.currentPath || "", parentPath: body.parentPath };
+      projectBrowserPath.textContent = browseState.currentPath || "Unidades disponibles";
+      projectBrowserUp.disabled = !browseState.currentPath;
+      clear(projectBrowserList);
+      (Array.isArray(body.directories) ? body.directories : []).forEach(function (entry) {
+        var button = el("button", "project-folder", entry.name + (entry.projectType ? " · " + entry.projectType : ""));
+        button.type = "button";
+        button.addEventListener("click", function () {
+          projectPath.value = entry.path;
+          void loadProjectBrowse(entry.path);
+        });
+        projectBrowserList.appendChild(button);
+      });
+      setFormError(projectExistingError, "");
+      projectBrowser.hidden = false;
+      projectBrowseToggle.setAttribute("aria-expanded", "true");
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") setFormError(projectExistingError, "No se pudo explorar esa carpeta.");
+    }
+  }
+
+  projectExistingToggle.addEventListener("click", function () { toggleProjectForm("existing"); });
+  projectCreateToggle.addEventListener("click", function () { toggleProjectForm("create"); });
+  projectExistingForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    void submitExistingProject();
+  });
+  projectCreateForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    void submitNewProject();
+  });
+  projectBrowseToggle.addEventListener("click", function () {
+    if (!projectBrowser.hidden) {
+      projectBrowser.hidden = true;
+      projectBrowseToggle.setAttribute("aria-expanded", "false");
+      return;
+    }
+    void loadProjectBrowse(projectPath.value.trim());
+  });
+  projectBrowserUp.addEventListener("click", function () {
+    if (browseState.currentPath) void loadProjectBrowse(browseState.parentPath || "");
+  });
+  document.getElementById("project-browser-use").addEventListener("click", function () {
+    if (!browseState.currentPath) return;
+    projectPath.value = browseState.currentPath;
+    projectBrowser.hidden = true;
+    projectBrowseToggle.setAttribute("aria-expanded", "false");
+  });
+
+  // --- rendering: projects ------------------------------------------------
+
+  function agentFor(projectId) {
+    var chosen = projectAgents.get(projectId);
+    for (var i = 0; i < availableAgents.length; i += 1) {
+      if (availableAgents[i].id === chosen) return chosen;
+    }
+    return availableAgents.length > 0 ? availableAgents[0].id : "claude";
+  }
+
+  function renderProjects() {
+    clear(projectsEl);
+    projectsEmpty.hidden = projects.length > 0;
+    updatePresence();
+    projects.forEach(function (project) {
+      var chip = el("article", "project" + (project.id === selectedProjectId ? " selected" : ""));
+      var top = el("div", "project-top");
+      var symbol = el("span", "project-symbol", "");
+      symbol.appendChild(createIcon("folder"));
+      var info = el("div", "project-info");
+      var name = el("h3", "project-name", project.name || project.id);
+      if (project.isActive === true) name.appendChild(el("span", "project-active", "Activo"));
+      info.appendChild(name);
+      info.appendChild(el("p", "project-path", project.path || project.id));
+      var select = el("button", "project-select", project.id === selectedProjectId ? "En chat" : "Usar en chat");
+      select.type = "button";
+      select.setAttribute("aria-pressed", String(project.id === selectedProjectId));
+      select.setAttribute("aria-label", (project.id === selectedProjectId ? "Quitar del chat: " : "Usar en el chat: ") + (project.name || project.id));
+      select.addEventListener("click", function () {
+        selectedProjectId = selectedProjectId === project.id ? null : project.id;
+        renderProjects();
+        renderSelection();
+      });
+      top.appendChild(symbol);
+      top.appendChild(info);
+      top.appendChild(select);
+      chip.appendChild(top);
+
+      var cached = resumeCache.get(project.id);
+      if (cached && cached.summary) {
+        var resume = el("p", "project-resume" + (cached.available ? "" : " muted"), cached.summary);
+        chip.appendChild(resume);
+      }
+
+      var actions = el("div", "project-actions");
+      var agent = el("select", "agent-select");
+      agent.setAttribute("aria-label", "Agente para " + (project.name || project.id));
+      availableAgents.forEach(function (entry) {
+        var option = el("option", "", entry.label || entry.id);
+        option.value = entry.id;
+        agent.appendChild(option);
+      });
+      agent.value = agentFor(project.id);
+      agent.addEventListener("change", function () {
+        projectAgents.set(project.id, agent.value);
+      });
+      var continueButton = el("button", "text-button", "Continuar");
+      continueButton.type = "button";
+      continueButton.setAttribute("aria-label", "Continuar " + (project.name || project.id));
+      continueButton.addEventListener("click", function () {
+        void continueProject(project, agent.value, continueButton);
+      });
+      var terminal = el("button", "secondary-button", "Terminal");
+      terminal.type = "button";
+      terminal.title = "Abrir una terminal en este proyecto";
+      terminal.setAttribute("aria-label", "Abrir terminal en " + (project.name || project.id));
+      terminal.addEventListener("click", function () { void openProjectTerminal(project, agent.value); });
+      actions.appendChild(agent);
+      actions.appendChild(continueButton);
+      actions.appendChild(terminal);
+      chip.appendChild(actions);
+      projectsEl.appendChild(chip);
+      void loadResume(project);
+    });
+  }
+
+  async function loadAgents() {
+    if (agentsLoaded) return;
+    agentsLoaded = true;
+    try {
+      var res = await api("/api/v1/agents");
+      if (!res.ok) return;
+      var body = await res.json();
+      var list = (Array.isArray(body.agents) ? body.agents : [])
+        .filter(function (entry) { return entry && typeof entry.id === "string" && entry.available !== false; })
+        .map(function (entry) { return { id: entry.id, label: entry.label || entry.id }; });
+      if (list.length > 0) {
+        availableAgents = list;
+        renderProjects();
+      }
+    } catch {
+      /* the static fallback list keeps the picker usable */
+    }
+  }
+
+  function renderSelection() {
+    var project = selectedProject();
+    if (!project) {
+      selectionEl.hidden = true;
+      return;
+    }
+    selectionName.textContent = project.name || project.id;
+    selectionEl.hidden = false;
+  }
+
+  async function loadResume(project) {
+    if (resumeCache.has(project.id)) return;
+    resumeCache.set(project.id, { loading: true, summary: "", available: false });
+    try {
+      var res = await api("/api/v1/projects/" + encodeURIComponent(project.id) + "/resume");
+      var brief = res.ok ? await res.json() : null;
+      resumeCache.set(project.id, {
+        summary: resumeSummary(brief),
+        available: brief !== null && brief.available === true
+      });
+    } catch {
+      resumeCache.set(project.id, { summary: "El resumen no está disponible ahora.", available: false });
+    }
+    renderProjects();
+  }
+
+  function recentConversation() {
+    var items = [];
+    sortedTurns().slice(-8).forEach(function (turn) {
+      if (turn.text) items.push({ role: "user", text: turn.text });
+      if (turn.answer) items.push({ role: "assistant", text: turn.answer });
+    });
+    return items.slice(-10);
+  }
+
+  async function continueProject(project, agentId, button) {
+    button.disabled = true;
+    button.textContent = "Abriendo…";
+    try {
+      var res = await api("/api/v1/projects/" + encodeURIComponent(project.id) + "/resume");
+      var brief = res.ok ? await res.json() : null;
+      var handoff = await api("/api/v1/projects/" + encodeURIComponent(project.id) + "/handoff", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          agentId: agentId || agentIdFor(project.id),
+          request: "Continúa el trabajo de este proyecto.",
+          target: "pc",
+          conversation: recentConversation()
+        })
+      });
+      if (brief && brief.available === true) {
+        resumeCache.set(project.id, { summary: resumeSummary(brief), available: true });
+      }
+      if (handoff.status === 200) {
+        showNotice("Terminal abierta en " + (project.name || project.id) + ".");
+      } else {
+        var result = await handoff.json().catch(function () { return {}; });
+        showNotice(result.message || "No se pudo continuar el proyecto.", "error");
+      }
+      renderProjects();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo continuar el proyecto.", "error");
+    } finally {
+      button.disabled = false;
+      button.textContent = "Continuar";
+    }
+  }
+
+  async function openProjectTerminal(project, agentId) {
+    try {
+      var res = await api("/api/v1/desk/actions/open-terminal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId: project.id, agentId: agentId || undefined })
+      });
+      if (res.status !== 200) {
+        showNotice("No se pudo abrir la terminal.", "error");
+        return;
+      }
+      var body = await res.json();
+      showNotice("Terminal abierta en " + ((body.project && body.project.name) || project.name) + ".");
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo abrir la terminal.", "error");
+    }
+  }
+
+  // --- rendering: notifications ------------------------------------------
+
+  function renderNotifications() {
+    clear(notificationsEl);
+    var list = sortNotifications(Array.from(notifications.values()));
+    notificationsEmpty.hidden = list.length > 0;
+    updatePresence();
+    list.forEach(function (item) {
+      var card = el("article", "notification");
+      var head = el("div", "notification-head");
+      head.appendChild(el("span", "notification-app", item.appLabel || item.app || "Notificación"));
+      head.appendChild(el("span", "notification-sender", item.sender || item.conversation || ""));
+      card.appendChild(head);
+      var meta = el("div", "notification-meta");
+      meta.appendChild(el("span", "", timeLabel(item.receivedAt)));
+      meta.appendChild(el("span", "", "Importante"));
+      card.appendChild(meta);
+      card.appendChild(el("p", "", item.text || ""));
+      if (item.suggestedReply) {
+        card.appendChild(el("p", "suggested-reply", item.suggestedReply));
+      }
+
+      var actions = el("div", "notification-actions");
+      var reply = el("button", "text-button", "Responder");
+      reply.type = "button";
+      reply.addEventListener("click", function () {
+        void replyNotification(item, reply);
+      });
+      var open = el("button", "text-button", "Abrir en el teléfono");
+      open.type = "button";
+      open.addEventListener("click", function () {
+        void openNotification(item, open);
+      });
+      var ask = el("button", "text-button", "Pedir al agente");
+      ask.type = "button";
+      ask.addEventListener("click", function () {
+        var prefix = "Sobre la notificación de " + (item.appLabel || item.app || "la app") +
+          (item.sender ? " de " + item.sender : "") + ":\n" + (item.text || "") + "\n\n";
+        stopTerminalFollow();
+        inputEl.value = (inputEl.value.trim() ? inputEl.value.replace(/\s+$/, "") + "\n\n" : "") + prefix;
+        openChat("");
+      });
+      var remove = el("button", "text-button destructive-chip notification-delete");
+      remove.type = "button";
+      remove.title = "Borrar aviso";
+      remove.setAttribute("aria-label", "Borrar aviso de " + (item.appLabel || item.app || "la aplicación"));
+      remove.appendChild(createIcon("trash"));
+      remove.appendChild(document.createTextNode("Borrar"));
+      remove.addEventListener("click", function () { void deleteNotification(item, remove); });
+      actions.appendChild(reply);
+      actions.appendChild(open);
+      actions.appendChild(ask);
+      actions.appendChild(remove);
+      card.appendChild(actions);
+      notificationsEl.appendChild(card);
+    });
+  }
+
+  async function deleteNotification(item, button) {
+    button.disabled = true;
+    try {
+      var res = await api("/api/v1/inbox/" + encodeURIComponent(item.id), { method: "DELETE" });
+      if (res.status === 404) return;
+      if (!res.ok) {
+        showNotice("No se pudo borrar el aviso.", "error");
+        return;
+      }
+      notifications.delete(item.id);
+      renderNotifications();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo borrar el aviso.", "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  noticesClear.addEventListener("click", function () {
+    noticesClearConfirm.hidden = false;
+    noticesClear.hidden = true;
+    noticesClearConfirmButton.focus();
+  });
+  document.getElementById("notifications-clear-cancel").addEventListener("click", function () {
+    noticesClearConfirm.hidden = true;
+    noticesClear.hidden = notifications.size === 0 || !noticesClearConfirm.hidden;
+    noticesClear.focus();
+  });
+  noticesClearConfirmButton.addEventListener("click", async function () {
+    noticesClearConfirmButton.disabled = true;
+    try {
+      var res = await api("/api/v1/inbox", { method: "DELETE" });
+      if (res.status === 404) return;
+      if (!res.ok) {
+        showNotice("No se pudieron borrar los avisos.", "error");
+        return;
+      }
+      notifications.clear();
+      noticesClearConfirm.hidden = true;
+      renderNotifications();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudieron borrar los avisos.", "error");
+    } finally {
+      noticesClearConfirmButton.disabled = false;
+    }
+  });
+
+  async function replyNotification(item, button) {
+    button.disabled = true;
+    try {
+      var res = await api("/api/v1/desk/notifications/" + encodeURIComponent(item.id) + "/reply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}"
+      });
+      if (res.status === 201) {
+        showNotice("Respuesta enviada al teléfono; la app la envía al aprobarla si hace falta.");
+      } else {
+        var code = await readCode(res);
+        showNotice(
+          code === "NO_REPLY"
+            ? "Esta notificación no tiene respuesta sugerida."
+            : "No se pudo responder.",
+          "error"
+        );
+      }
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo responder.", "error");
+    }
+    button.disabled = false;
+  }
+
+  async function openNotification(item, button) {
+    button.disabled = true;
+    try {
+      var res = await api("/api/v1/desk/notifications/" + encodeURIComponent(item.id) + "/open", {
+        method: "POST"
+      });
+      if (res.status === 201) showNotice("Se lo pedí al teléfono.");
+      else showNotice("No se pudo abrir en el teléfono.", "error");
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo abrir en el teléfono.", "error");
+    }
+    button.disabled = false;
+  }
+
+  // --- rendering: trust ---------------------------------------------------
+
+  function renderComputer() {
+    computerEl.dataset.active = computer.active === true ? "true" : "false";
+    computerLabel.textContent = computer.active === true
+      ? "IDUPI está controlando la PC"
+      : "Control del PC: inactivo";
+    computerEl.hidden = computer.active !== true;
+    computerStatus.textContent = computer.active === true ? "Activo" : "sin uso";
+    computerStopSettings.disabled = computer.active !== true;
+    computerKeep.checked = computer.keepScreenshots === true;
+    updatePresence();
+  }
+
+  function renderTrust() {
+    trustToggle.checked = trust.enabled === true;
+    trustForever.checked = trust.enabled === true && trust.forever === true;
+    trustForever.disabled = trust.enabled !== true;
+    computerTrust.hidden = trust.enabled !== true;
+    trustLabel();
+  }
+
+  // --- rendering: turns ---------------------------------------------------
+
+  function sortedTurns() {
+    return Array.from(turns.values()).sort(function (a, b) {
+      return String(a.createdAt || "").localeCompare(String(b.createdAt || ""));
+    });
+  }
+
+  function bubbleText(turn) {
+    if (turn.status === "running" || turn.status === "queued") {
+      var live = streamText.get(turn.id) || "";
+      if (live.length > 0) return live;
+      return turn.status === "queued" ? "En cola…" : "Pensando…";
+    }
+    if (turn.status === "failed") return turn.error || "No se pudo completar.";
+    if (turn.status === "cancelled") return turn.answer || "Cancelado.";
+    return turn.answer || "(sin respuesta)";
+  }
+
+  function stateLabel(turn) {
+    if (turn.status === "queued") return "En cola";
+    if (turn.status === "running") return "Trabajando";
+    if (turn.status === "failed") return "Error";
+    if (turn.status === "cancelled") return "Cancelado";
+    return "Listo";
+  }
+
+  function stateCode(turn) {
+    if (turn.status === "running" || turn.status === "queued") return "working";
+    if (turn.status === "failed") return "error";
+    return "ok";
+  }
+
+  function renderTurns({ incoming = false, forceLatest = false } = {}) {
+    var previousTop = messagesEl.scrollTop;
+    if (!forceLatest) chatScroll.unread = nextUnreadCount(chatScroll.unread, chatScroll.following, incoming ? 1 : 0);
+    clear(messagesEl);
+    sortedTurns().forEach(function (turn) {
+      var article = el("article", "message owner");
+      article.dataset.turnId = turn.id;
+      article.appendChild(el("div", "bubble", turn.text));
+
+      var answer = el("article", "message assistant");
+      answer.dataset.answerId = turn.id;
+      var bubble = el("div", "bubble");
+      bubble.dataset.bubble = "assistant";
+      if (turn.status === "queued" || turn.status === "running") bubble.classList.add("pending");
+      if (turn.status === "failed") bubble.classList.add("failed");
+      bubble.textContent = bubbleText(turn);
+      answer.appendChild(bubble);
+
+      var meta = el("div", "message-meta");
+      var state = el("span", "", stateLabel(turn));
+      state.dataset.state = stateCode(turn);
+      meta.appendChild(state);
+      if (turn.createdAt) meta.appendChild(el("span", "", timeLabel(turn.createdAt)));
+      if (turn.status === "running") {
+        var cancel = el("button", "text-button", "Cancelar");
+        cancel.type = "button";
+        cancel.addEventListener("click", function () {
+          void cancelTurn(turn.id);
+        });
+        meta.appendChild(cancel);
+      }
+      answer.appendChild(meta);
+
+      messagesEl.appendChild(article);
+      messagesEl.appendChild(answer);
+    });
+    restoreScrollPosition(messagesEl, chatScroll, previousTop, forceLatest);
+  }
+
+  function updateTurnDom(turn, forceLatest) {
+    var previousTop = messagesEl.scrollTop;
+    var bubble = messagesEl.querySelector('[data-answer-id="' + turn.id + '"] [data-bubble="assistant"]');
+    if (!bubble) {
+      renderTurns({ forceLatest: forceLatest === true });
+      return;
+    }
+    var pending = turn.status === "queued" || turn.status === "running";
+    bubble.classList.toggle("pending", pending);
+    bubble.classList.toggle("failed", turn.status === "failed");
+    bubble.textContent = bubbleText(turn);
+    var meta = bubble.parentElement.querySelector(".message-meta");
+    if (meta) {
+      var state = meta.querySelector("[data-state]");
+      if (state) {
+        state.textContent = stateLabel(turn);
+        state.dataset.state = stateCode(turn);
+      }
+    }
+    restoreScrollPosition(messagesEl, chatScroll, previousTop, forceLatest === true);
+  }
+
+  function touchTurn(turnId) {
+    stallBase.set(turnId, Date.now());
+  }
+
+  function applyTurn(turn, { resetLive = false, forceLatest = false } = {}) {
+    if (!turn || !turn.id) return;
+    if (resetLive) streamText.delete(turn.id);
+    var previous = turns.get(turn.id);
+    turns.set(turn.id, turn);
+    touchTurn(turn.id);
+    if (!previous) renderTurns({ incoming: true, forceLatest: forceLatest });
+    else updateTurnDom(turn, forceLatest);
+    updateStall();
+    updatePresence();
+  }
+
+  // The 60 s liveness rule the phone uses: the panel says the agent went quiet
+  // when no activity was observed for a minute; it does not kill the turn.
+  function updateStall() {
+    var now = Date.now();
+    turns.forEach(function (turn) {
+      if (turn.status !== "running") return;
+      var last = stallBase.get(turn.id) || Date.parse(turn.lastActivityAt || "") || 0;
+      var meta = messagesEl.querySelector('[data-answer-id="' + turn.id + '"] .message-meta [data-state]');
+      if (!meta) return;
+      var stalled = last > 0 && now - last > STALL_MS;
+      meta.textContent = stalled ? "Sin señales del agente (60 s)" : "Trabajando";
+      meta.dataset.state = stalled ? "error" : "working";
+    });
+  }
+
+  async function cancelTurn(id) {
+    try {
+      await api("/api/v1/desk/turns/" + encodeURIComponent(id) + "/cancel", { method: "POST" });
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo cancelar.", "error");
+    }
+  }
+
+  // --- rendering: approvals ----------------------------------------------
+
+  function updateApprovalVisibility() {
+    approvalsEl.hidden = activeTab !== "chat" || approvals.size === 0;
+  }
+
+  function renderApprovals() {
+    clear(approvalsEl);
+    updateApprovalVisibility();
+    updatePresence();
+    Array.from(approvals.values()).forEach(function (approval) {
+      var card = el("article", "approval");
+      // The server owns the card title: "Ejecutar comando", "IDUPI quiere usar
+      // tu PC" or "Acción riesgosa".
+      card.appendChild(el("h3", "", approval.title || "Permiso para ejecutar en la PC"));
+      if (approval.suspicious) {
+        card.appendChild(el("p", "approval-warning", "El comando contiene caracteres ocultos"));
+      }
+      card.appendChild(el("pre", "", approval.detail || ""));
+      var actions = el("div", "approval-actions");
+      var approve = el("button", "approve", "Aprobar");
+      approve.type = "button";
+      approve.addEventListener("click", function () {
+        void decideApproval(approval, "approve", actions);
+      });
+      var reject = el("button", "reject", "Rechazar");
+      reject.type = "button";
+      reject.addEventListener("click", function () {
+        void decideApproval(approval, "reject", actions);
+      });
+      actions.appendChild(approve);
+      actions.appendChild(reject);
+      card.appendChild(actions);
+      approvalsEl.appendChild(card);
+    });
+  }
+
+  async function decideApproval(approval, decision, actions) {
+    var buttons = actions.querySelectorAll("button");
+    var i;
+    for (i = 0; i < buttons.length; i += 1) buttons[i].disabled = true;
+    try {
+      var res = await api("/api/v1/desk/approvals/" + encodeURIComponent(approval.id), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: decision })
+      });
+      if (res.status !== 200) {
+        showNotice("No se pudo registrar la decisión.", "error");
+        for (i = 0; i < buttons.length; i += 1) buttons[i].disabled = false;
+        return;
+      }
+      approvals.delete(approval.id);
+      renderApprovals();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo registrar la decisión.", "error");
+      for (i = 0; i < buttons.length; i += 1) buttons[i].disabled = false;
+    }
+  }
+
+  // --- terminal drawer + follow-in-chat -----------------------------------
+
+  function updateDrawerToggle() {
+    var count = terminals.length;
+    drawerToggleCount.hidden = count === 0;
+    drawerToggleCount.textContent = count > 0 ? String(count) : "";
+    var label = (drawerOpen ? "Ocultar terminales" : "Mostrar terminales")
+      + (count > 0 ? ", " + count + (count === 1 ? " abierta" : " abiertas") : "");
+    drawerToggle.setAttribute("aria-label", label);
+    drawerToggle.title = label;
+  }
+
+  function positionDrawerBody() {
+    if (!drawerOpen) return;
+    // Keep the persistent tab bar clear of the list without moving the sheet.
+    drawerBody.style.paddingTop = "0px";
+    var bodyTop = drawerBody.getBoundingClientRect().top;
+    var clearance = Math.max(0, Math.ceil(tabBar.getBoundingClientRect().bottom + 8 - bodyTop));
+    drawerBody.style.paddingTop = clearance + "px";
+  }
+
+  function setDrawerOpen(open) {
+    var wasOpen = drawerOpen;
+    drawerOpen = open === true;
+    document.documentElement.dataset.drawer = drawerOpen ? "open" : "closed";
+    drawerBackdrop.hidden = !drawerOpen;
+    drawerEl.hidden = !drawerOpen;
+    drawerToggle.setAttribute("aria-expanded", String(drawerOpen));
+    updateDrawerToggle();
+    positionDrawerBody();
+    if (drawerOpen && !wasOpen) drawerClose.focus();
+    if (!drawerOpen && wasOpen) drawerToggle.focus();
+  }
+
+  function followedTerminal() {
+    return terminals.find(function (entry) { return entry && entry.id === followedTerminalId; }) || null;
+  }
+
+  function terminalContext(terminal) {
+    var context = terminal && terminal.context && typeof terminal.context === "object" ? terminal.context : {};
+    var project = terminal.project || context.project || context.projectName || "";
+    if (project && typeof project === "object") project = project.name || "";
+    var branch = terminal.branch || context.branch || context.gitBranch || "";
+    return [project, branch].filter(Boolean).join(" · ");
+  }
+
+  function aggregateTerminalState() {
+    var states = terminals.map(function (entry) { return terminalState(entry); });
+    if (states.includes("crashed")) return "crashed";
+    if (states.includes("working")) return "working";
+    if (states.includes("finished")) return "finished";
+    return "idle";
+  }
+
+  function renderFollowIdentity() {
+    var terminal = followedTerminal();
+    if (!terminal) return;
+    var title = terminal.title || terminal.id;
+    var state = terminalState(terminal);
+    followTitle.textContent = title;
+    followDot.dataset.state = state;
+    terminalComposerTitle.textContent = title;
+    terminalComposerDot.dataset.state = state;
+  }
+
+  function renderTerminals() {
+    clear(terminalsEl);
+    terminalsEmpty.hidden = terminals.length > 0;
+    drawerToggleLight.dataset.state = aggregateTerminalState();
+    updateDrawerToggle();
+    terminals.forEach(function (terminal) {
+      if (!terminal || !terminal.id) return;
+      var state = terminalState(terminal);
+      var title = terminal.title || terminal.id;
+      var button = el("button", "terminal-item" + (terminal.id === followedTerminalId ? " following" : ""));
+      button.type = "button";
+      button.dataset.terminalId = terminal.id;
+      button.dataset.state = state;
+      button.setAttribute("aria-pressed", String(terminal.id === followedTerminalId));
+      button.setAttribute("aria-label", "Seguir terminal " + title);
+      var head = el("span", "terminal-item-head");
+      head.appendChild(el("span", "terminal-dot"));
+      head.appendChild(el("strong", "terminal-item-title", title));
+      var activity = el("span", "terminal-item-time", relativeTimeLabel(terminal.lastActivityAt));
+      activity.dataset.terminalTime = terminal.id;
+      head.appendChild(activity);
+      button.appendChild(head);
+      var context = terminalContext(terminal);
+      if (context) button.appendChild(el("span", "terminal-item-context", context));
+      button.addEventListener("click", function () { followTerminalById(terminal.id); });
+      terminalsEl.appendChild(button);
+    });
+    renderFollowIdentity();
+  }
+
+  function updateTerminalTimes() {
+    terminals.forEach(function (terminal) {
+      var node = terminalsEl.querySelector('[data-terminal-time="' + terminal.id + '"]');
+      if (node) node.textContent = relativeTimeLabel(terminal.lastActivityAt);
+    });
+  }
+
+  function stopTerminalTextStream() {
+    terminalStreamGeneration += 1;
+    if (terminalReconnectTimer) {
+      clearTimeout(terminalReconnectTimer);
+      terminalReconnectTimer = null;
+    }
+    if (terminalStreamAbort) {
+      try { terminalStreamAbort.abort(); } catch { /* already closed */ }
+      terminalStreamAbort = null;
+    }
+  }
+
+  function renderTerminalOutput({ forceLatest = false, added = 0 } = {}) {
+    var previousTop = terminalOutput.scrollTop;
+    if (!forceLatest) terminalScroll.unread = nextUnreadCount(terminalScroll.unread, terminalScroll.following, added);
+    terminalOutput.textContent = terminalLines.join("\n");
+    if (forceLatest) terminalScroll.unread = 0;
+    restoreScrollPosition(terminalOutput, terminalScroll, previousTop, forceLatest);
+  }
+
+  function followTerminalById(id) {
+    if (!terminals.some(function (entry) { return entry && entry.id === id; })) return;
+    stopTerminalTextStream();
+    followedTerminalId = id;
+    terminalLines = [];
+    terminalReconnectDelay = RECONNECT_MIN_MS;
+    terminalExit.hidden = true;
+    terminalExit.textContent = "";
+    messagesEl.hidden = true;
+    chatEmpty.hidden = true;
+    followBar.hidden = false;
+    followView.hidden = false;
+    composer.dataset.mode = "terminal";
+    terminalComposerContext.hidden = false;
+    attachmentsEl.hidden = true;
+    selectionEl.hidden = true;
+    inputEl.placeholder = "Escribe en la terminal";
+    inputEl.setAttribute("aria-label", "Entrada de la terminal");
+    sendButton.setAttribute("aria-label", "Enviar a la terminal");
+    selectTab("chat");
+    renderTerminals();
+    renderFollowIdentity();
+    renderTerminalOutput();
+    void runTerminalTextStream(id, terminalStreamGeneration);
+    inputEl.focus();
+  }
+
+  function stopTerminalFollow() {
+    stopTerminalTextStream();
+    followedTerminalId = null;
+    terminalLines = [];
+    followBar.hidden = true;
+    followView.hidden = true;
+    messagesEl.hidden = false;
+    chatEmpty.hidden = false;
+    composer.dataset.mode = "chat";
+    terminalComposerContext.hidden = true;
+    attachmentsEl.hidden = false;
+    inputEl.placeholder = "¿Qué necesitas?";
+    inputEl.setAttribute("aria-label", "Mensaje");
+    sendButton.setAttribute("aria-label", "Enviar mensaje");
+    renderSelection();
+    terminalScroll.following = true;
+    terminalScroll.jumping = false;
+    terminalScroll.unread = 0;
+    renderTurns({ forceLatest: true });
+    renderTerminals();
+    updateJumpLatest();
+  }
+
+  function handleTerminalTextEvent(id, generation, event, data) {
+    if (generation !== terminalStreamGeneration || id !== followedTerminalId) return;
+    if (event === "tail") {
+      terminalLines = mergeTerminalLines([], data && data.lines, true);
+      renderTerminalOutput();
+      return;
+    }
+    if (event === "lines") {
+      var lines = Array.isArray(data && data.lines) ? data.lines : [];
+      terminalLines = mergeTerminalLines(terminalLines, lines);
+      renderTerminalOutput({ added: lines.length });
+      return;
+    }
+    if (event === "exit") {
+      var code = data && typeof data.exitCode === "number" ? data.exitCode : null;
+      terminalExit.textContent = code === null
+        ? "La terminal finalizó."
+        : code === 0
+          ? "La terminal finalizó correctamente."
+          : "La terminal finalizó con código " + code + ".";
+      terminalExit.hidden = false;
+      terminals = terminals.map(function (entry) {
+        return entry && entry.id === id
+          ? Object.assign({}, entry, { alive: false, exitCode: code, state: code === 0 ? "finished" : "crashed" })
+          : entry;
+      });
+      renderTerminals();
+      restoreScrollPosition(terminalOutput, terminalScroll, terminalOutput.scrollTop, false);
+    }
+  }
+
+  function scheduleTerminalReconnect(id, generation) {
+    if (generation !== terminalStreamGeneration || id !== followedTerminalId || !terminalExit.hidden) return;
+    var delay = terminalReconnectDelay;
+    terminalReconnectDelay = Math.min(terminalReconnectDelay * 2, RECONNECT_MAX_MS);
+    if (terminalReconnectTimer) clearTimeout(terminalReconnectTimer);
+    terminalReconnectTimer = setTimeout(function () {
+      terminalReconnectTimer = null;
+      void runTerminalTextStream(id, generation);
+    }, delay);
+  }
+
+  async function runTerminalTextStream(id, generation) {
+    if (generation !== terminalStreamGeneration || id !== followedTerminalId) return;
+    var controller = new AbortController();
+    terminalStreamAbort = controller;
+    var res;
+    try {
+      res = await api("/api/v1/pty/" + encodeURIComponent(id) + "/text", { signal: controller.signal });
+    } catch {
+      if (generation === terminalStreamGeneration && !controller.signal.aborted) scheduleTerminalReconnect(id, generation);
+      return;
+    }
+    if (generation !== terminalStreamGeneration || id !== followedTerminalId) return;
+    if (res.status === 404) return;
+    if (!res.ok || !res.body) {
+      scheduleTerminalReconnect(id, generation);
+      return;
+    }
+    terminalReconnectDelay = RECONNECT_MIN_MS;
+    var reader = res.body.getReader();
+    var decoder = new TextDecoder("utf-8");
+    var buffer = "";
+    try {
+      for (;;) {
+        var step = await reader.read();
+        if (generation !== terminalStreamGeneration || id !== followedTerminalId) {
+          try { await reader.cancel(); } catch { /* already closed */ }
+          return;
+        }
+        if (step.done) break;
+        buffer += decoder.decode(step.value, { stream: true }).replace(/\r\n/g, "\n");
+        var index;
+        while ((index = buffer.indexOf("\n\n")) >= 0) {
+          var block = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          if (block.trim()) parseBlocks(block, function (event, data) {
+            handleTerminalTextEvent(id, generation, event, data);
+          });
+        }
+      }
+    } catch {
+      /* a dropped stream reconnects below; an intentional abort does not */
+    }
+    scheduleTerminalReconnect(id, generation);
+  }
+
+  async function sendTerminalInput() {
+    var id = followedTerminalId;
+    if (!id) return;
+    var text = inputEl.value;
+    sendButton.disabled = true;
+    try {
+      var res = await api("/api/v1/pty/" + encodeURIComponent(id) + "/input", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data: text + "\r" })
+      });
+      if (res.status === 404) return;
+      if (!res.ok) {
+        showNotice("No se pudo escribir en la terminal.", "error");
+        return;
+      }
+      inputEl.value = "";
+      autosize();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo escribir en la terminal.", "error");
+    } finally {
+      sendButton.disabled = false;
+    }
+  }
+
+  document.getElementById("terminal-return").addEventListener("click", stopTerminalFollow);
+  drawerToggle.addEventListener("click", function () { setDrawerOpen(!drawerOpen); });
+  drawerClose.addEventListener("click", function () { setDrawerOpen(false); });
+  drawerBackdrop.addEventListener("click", function (event) {
+    if (event.target === drawerBackdrop) setDrawerOpen(false);
+  });
+  document.addEventListener("keydown", function (event) {
+    if (!drawerOpen || event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setDrawerOpen(false);
+  });
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (!data || data.type !== "drawer") return;
+    setDrawerOpen(data.open === true);
+  });
+  setDrawerOpen(false);
+
+  // --- rendering: attachments --------------------------------------------
+
+  function renderAttachments() {
+    clear(attachmentsEl);
+    attachments.forEach(function (attachment, index) {
+      var chip = el("span", "attachment");
+      chip.appendChild(el("span", "", attachment.name));
+      var remove = el("button", "", "×");
+      remove.type = "button";
+      remove.title = "Quitar";
+      remove.addEventListener("click", function () {
+        attachments.splice(index, 1);
+        renderAttachments();
+      });
+      chip.appendChild(remove);
+      attachmentsEl.appendChild(chip);
+    });
+  }
+
+  // --- snapshot / SSE -----------------------------------------------------
+
+  // sendPanelReady tells the shell the page rendered real state. The shell
+  // waits for it after every navigation to /desk and reloads the document when
+  // it never arrives. The boot id is the server process this document rendered
+  // against; the shell compares it with later stream snapshots.
+  function sendPanelReady() {
+    if (readySent || typeof window.idupiPanelMessage !== "function") return;
+    try {
+      window.idupiPanelMessage(JSON.stringify({ type: "ready", boot: serverBootId }));
+      readySent = true;
+    } catch {
+      /* the bridge is optional: a plain browser has no shell */
+    }
+  }
+
+  function applySnapshot(snapshot) {
+    var data = snapshot || {};
+    serverBootId = typeof data.bootId === "string" ? data.bootId : "";
+    if (data.settings) applyAppSettings(data.settings, true);
+    trust = data.trust || { enabled: false, expiresAt: null };
+    computer = data.computer && typeof data.computer === "object"
+      ? data.computer
+      : { active: false, keepScreenshots: false };
+    projects = Array.isArray(data.projects) ? data.projects : [];
+    terminals = Array.isArray(data.terminals) ? data.terminals.filter(function (entry) { return entry && entry.id; }) : [];
+    if (followedTerminalId && !followedTerminal()) stopTerminalFollow();
+    approvals.clear();
+    (Array.isArray(data.approvals) ? data.approvals : []).forEach(function (approval) {
+      approvals.set(approval.id, approval);
+    });
+    notifications.clear();
+    (Array.isArray(data.notifications) ? data.notifications : []).forEach(function (item) {
+      notifications.set(item.id, item);
+    });
+    turns.clear();
+    (Array.isArray(data.recentTurns) ? data.recentTurns : []).forEach(function (turn) {
+      if (turn && turn.id) turns.set(turn.id, turn);
+    });
+    if (data.activeTurn && data.activeTurn.id) {
+      turns.set(data.activeTurn.id, data.activeTurn);
+    }
+    stallBase.clear();
+    turns.forEach(function (turn, id) {
+      stallBase.set(id, Date.parse(turn.lastActivityAt || turn.createdAt || "") || Date.now());
+    });
+    if (selectedProjectId && !selectedProject()) selectedProjectId = null;
+    resumeCache.clear();
+    renderTrust();
+    renderComputer();
+    renderProjects();
+    renderSelection();
+    renderNotifications();
+    renderApprovals();
+    renderTerminals();
+    renderAttachments();
+    renderTurns({ forceLatest: true });
+    void loadAgents();
+    // The first snapshot proves the page fetched and rendered real state: this
+    // is the ready handshake the shell's load watchdog waits for.
+    sendPanelReady();
+  }
+
+  function handleEvent(event, data) {
+    if (event === "snapshot") {
+      applySnapshot(data);
+      return;
+    }
+    if (event === "settings" && data) {
+      applyAppSettings(data, true);
+      return;
+    }
+    if (event === "turn" && data && data.turn) {
+      applyTurn(data.turn);
+      return;
+    }
+    if (event === "turn_delta" && data && data.turnId) {
+      streamText.set(data.turnId, (streamText.get(data.turnId) || "") + String(data.text || ""));
+      touchTurn(data.turnId);
+      var current = turns.get(data.turnId);
+      if (current) {
+        current.lastActivityAt = new Date().toISOString();
+        updateTurnDom(current);
+        updatePresence();
+      }
+      return;
+    }
+    if (event === "turn_finished" && data && data.turn) {
+      streamText.delete(data.turn.id);
+      applyTurn(data.turn, { resetLive: true });
+      updateStall();
+      return;
+    }
+    if (event === "approval" && data) {
+      approvals.set(data.id, data);
+      renderApprovals();
+      return;
+    }
+    if (event === "approval_resolved" && data && data.id) {
+      approvals.delete(data.id);
+      renderApprovals();
+      return;
+    }
+    if (event === "notification" && data && data.id) {
+      notifications.set(data.id, data);
+      renderNotifications();
+      return;
+    }
+    if (event === "notification_removed" && data && data.id) {
+      notifications.delete(data.id);
+      renderNotifications();
+      return;
+    }
+    if (event === "terminals" && data) {
+      terminals = Array.isArray(data.terminals) ? data.terminals.filter(function (entry) { return entry && entry.id; }) : [];
+      if (followedTerminalId && !followedTerminal()) stopTerminalFollow();
+      renderTerminals();
+      return;
+    }
+    if (event === "trust" && data && data.trust) {
+      trust = data.trust;
+      renderTrust();
+      return;
+    }
+    if (event === "computer" && data) {
+      computer = Object.assign({}, computer, {
+        active: data.active === true,
+        keepScreenshots: typeof data.keepScreenshots === "boolean" ? data.keepScreenshots : computer.keepScreenshots
+      });
+      renderComputer();
+      return;
+    }
+  }
+
+  function parseBlocks(block, handler) {
+    var lines = block.split("\n");
+    var event = "message";
+    var dataLines = [];
+    lines.forEach(function (line) {
+      if (line.length === 0 || line.charAt(0) === ":") return;
+      var colon = line.indexOf(":");
+      var field = colon >= 0 ? line.slice(0, colon) : line;
+      var value = colon >= 0 ? line.slice(colon + 1) : "";
+      if (value.charAt(0) === " ") value = value.slice(1);
+      if (field === "event") event = value;
+      else if (field === "data") dataLines.push(value);
+    });
+    if (dataLines.length === 0) return;
+    var payload = dataLines.join("\n");
+    var parsed = null;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      return;
+    }
+    (handler || handleEvent)(event, parsed);
+  }
+
+  function stopStream() {
+    streamGeneration += 1;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (streamAbort) {
+      try {
+        streamAbort.abort();
+      } catch {
+        /* already aborted */
+      }
+      streamAbort = null;
+    }
+  }
+
+  function startStream() {
+    stopStream();
+    if (token) setConnection("connecting", "Conectando");
+    var generation = streamGeneration;
+    void runStream(generation);
+  }
+
+  async function runStream(generation) {
+    if (generation !== streamGeneration) return;
+    var controller = new AbortController();
+    streamAbort = controller;
+    var res;
+    try {
+      res = await fetch("/api/v1/desk/stream", {
+        cache: "no-store",
+        headers: { Authorization: "Bearer " + token },
+        signal: controller.signal
+      });
+    } catch (err) {
+      if (generation !== streamGeneration || controller.signal.aborted) return;
+      scheduleReconnect(generation);
+      return;
+    }
+    if (generation !== streamGeneration) return;
+    if (res.status === 401) {
+      forgetToken("Token rechazado. Intenta de nuevo.");
+      return;
+    }
+    if (!res.ok || !res.body) {
+      scheduleReconnect(generation);
+      return;
+    }
+
+    reconnectDelay = RECONNECT_MIN_MS;
+    setConnection("live", "En vivo");
+    var reader = res.body.getReader();
+    var decoder = new TextDecoder("utf-8");
+    var buffer = "";
+    try {
+      for (;;) {
+        var step = await reader.read();
+        if (generation !== streamGeneration) {
+          try {
+            await reader.cancel();
+          } catch {
+            /* the abort already closed it */
+          }
+          return;
+        }
+        if (step.done) break;
+        buffer += decoder.decode(step.value, { stream: true }).replace(/\r\n/g, "\n");
+        var index;
+        while ((index = buffer.indexOf("\n\n")) >= 0) {
+          var block = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          if (block.trim().length > 0) parseBlocks(block);
+        }
+      }
+    } catch {
+      /* aborted or the connection dropped: decided below */
+    }
+    if (generation !== streamGeneration) return;
+    scheduleReconnect(generation);
+  }
+
+  function scheduleReconnect(generation) {
+    if (generation !== streamGeneration) return;
+    setConnection("connecting", "Reconectando");
+    var delay = reconnectDelay;
+    reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(function () {
+      reconnectTimer = null;
+      void runStream(generation);
+    }, delay);
+  }
+
+  // --- actions ------------------------------------------------------------
+
+  function autosize() {
+    inputEl.style.height = "auto";
+    inputEl.style.height = Math.min(inputEl.scrollHeight, 160) + "px";
+  }
+
+  // The shell may force a reload while the panel is open (a restarted server,
+  // a load-watchdog retry). Only the composer's unsent text survives, in
+  // sessionStorage for this document, and only until the message is sent.
+  function saveDraft() {
+    try {
+      var text = inputEl.value;
+      if (text) window.sessionStorage.setItem(DRAFT_KEY, text);
+      else window.sessionStorage.removeItem(DRAFT_KEY);
+    } catch {
+      /* storage is optional */
+    }
+  }
+
+  function clearDraft() {
+    try {
+      window.sessionStorage.removeItem(DRAFT_KEY);
+    } catch {
+      /* storage is optional */
+    }
+  }
+
+  function restoreDraft() {
+    try {
+      var text = window.sessionStorage.getItem(DRAFT_KEY);
+      if (typeof text === "string" && text.length > 0) {
+        inputEl.value = text;
+        autosize();
+      }
+    } catch {
+      /* storage is optional */
+    }
+  }
+
+  async function uploadFile(file) {
+    if (file.size > MAX_FILE_BYTES) {
+      showNotice("El archivo supera los 50 MB.", "error");
+      return null;
+    }
+    var path = "/api/v1/desk/attachments?name=" + encodeURIComponent(file.name || "archivo");
+    try {
+      var res = await api(path, {
+        method: "POST",
+        headers: {
+          "Content-Type": file.type || "application/octet-stream"
+        },
+        body: file
+      });
+      if (res.status !== 201) {
+        showNotice(
+          res.status === 413 ? "El archivo supera los 50 MB." : "No se pudo subir el archivo.",
+          "error"
+        );
+        return null;
+      }
+      var body = await res.json();
+      return body.attachment || null;
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo subir el archivo.", "error");
+      return null;
+    }
+  }
+
+  async function attachFiles(fileList) {
+    if (uploading || followedTerminalId) return;
+    var files = Array.from(fileList || []);
+    if (files.length === 0) return;
+    uploading = true;
+    sendButton.disabled = true;
+    try {
+      for (var i = 0; i < files.length; i += 1) {
+        var info = await uploadFile(files[i]);
+        if (info) {
+          attachments.push(info);
+          renderAttachments();
+        }
+      }
+    } finally {
+      uploading = false;
+      sendButton.disabled = false;
+    }
+  }
+
+  async function sendMessage() {
+    if (followedTerminalId) {
+      await sendTerminalInput();
+      return;
+    }
+    var text = inputEl.value.trim();
+    var project = selectedProject();
+    if (text.length === 0 && attachments.length === 0) return;
+    if (text.length === 0) {
+      showNotice("Escribe qué quieres que haga.");
+      return;
+    }
+    sendButton.disabled = true;
+    try {
+      var res = await api("/api/v1/desk/turns", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: text,
+          attachmentIds: attachments.map(function (attachment) { return attachment.id; }),
+          projectId: project ? project.id : null
+        })
+      });
+      if (res.status !== 202) {
+        showNotice(
+          res.status === 503 ? "El agente del escritorio no está disponible." : "No se pudo enviar el pedido.",
+          "error"
+        );
+        return;
+      }
+      var body = await res.json();
+      inputEl.value = "";
+      clearDraft();
+      attachments = [];
+      renderAttachments();
+      autosize();
+      if (body && body.turn) applyTurn(body.turn, { forceLatest: true });
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo enviar el pedido.", "error");
+    } finally {
+      sendButton.disabled = false;
+    }
+  }
+
+  async function stopComputer() {
+    computerStop.disabled = true;
+    computerStopSettings.disabled = true;
+    try {
+      var res = await api("/api/v1/desk/computer/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}"
+      });
+      if (res.status === 200) {
+        computer = Object.assign({}, computer, { active: false });
+        renderComputer();
+        showNotice("Control de la PC detenido.");
+      } else {
+        showNotice("No se pudo detener el control.", "error");
+      }
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo detener el control.", "error");
+    }
+    computerStop.disabled = false;
+    renderComputer();
+  }
+
+  async function toggleKeepScreenshots() {
+    var wanted = computerKeep.checked;
+    try {
+      var res = await api("/api/v1/desk/computer/keep", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: wanted })
+      });
+      if (res.status === 200) {
+        var body = await res.json();
+        computer.keepScreenshots = body.keepScreenshots === true;
+        showNotice(computer.keepScreenshots
+          ? "Las capturas de pantalla se conservarán al terminar el pedido."
+          : "Las capturas de pantalla se borrarán al terminar el pedido.");
+      } else {
+        showNotice("No se pudo guardar esa preferencia.", "error");
+      }
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo guardar esa preferencia.", "error");
+    }
+    renderComputer();
+  }
+
+  async function toggleTrust() {
+    var wanted = trustToggle.checked;
+    trustToggle.disabled = true;
+    try {
+      var res = await api("/api/v1/desk/trust", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: wanted, forever: trustForever.checked })
+      });
+      if (res.status !== 200) {
+        showNotice("No se pudo cambiar el modo confianza.", "error");
+        renderTrust();
+        return;
+      }
+      var body = await res.json();
+      trust = body.trust || { enabled: wanted, expiresAt: null };
+      renderTrust();
+      showNotice(!trust.enabled
+        ? "Modo confianza desactivado."
+        : trust.forever
+          ? "Modo confianza activo hasta que lo apagues: el agente ejecuta comandos y abre programas sin pedir permiso."
+          : "Modo confianza activo por 2 horas: el agente ejecuta comandos y abre programas sin pedir permiso.");
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudo cambiar el modo confianza.", "error");
+      renderTrust();
+    } finally {
+      trustToggle.disabled = false;
+    }
+  }
+
+  // --- drag and drop ------------------------------------------------------
+
+  var dragDepth = 0;
+
+  function hasFiles(event) {
+    var types = event.dataTransfer && event.dataTransfer.types;
+    if (!types) return false;
+    for (var i = 0; i < types.length; i += 1) {
+      if (types[i] === "Files") return true;
+    }
+    return false;
+  }
+
+  appView.addEventListener("dragenter", function (event) {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    dropzone.hidden = false;
+  });
+
+  appView.addEventListener("dragover", function (event) {
+    // Always prevent the browser's own drop handling; the overlay is only for
+    // file drags and a text drag must reach the textarea below.
+    event.preventDefault();
+    if (hasFiles(event)) event.dataTransfer.dropEffect = "copy";
+  });
+
+  appView.addEventListener("dragleave", function () {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropzone.hidden = true;
+  });
+
+  appView.addEventListener("drop", function (event) {
+    event.preventDefault();
+    dragDepth = 0;
+    dropzone.hidden = true;
+    if (event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files.length > 0) {
+      selectTab("chat");
+      void attachFiles(event.dataTransfer.files);
+      return;
+    }
+    var text = event.dataTransfer ? event.dataTransfer.getData("text/plain") : "";
+    if (text) {
+      selectTab("chat");
+      inputEl.value = (inputEl.value ? inputEl.value + "\n" : "") + text;
+      inputEl.focus();
+      autosize();
+    }
+  });
+
+  composer.addEventListener("paste", function (event) {
+    var items = event.clipboardData ? event.clipboardData.items : null;
+    if (!items) return;
+    var files = [];
+    for (var i = 0; i < items.length; i += 1) {
+      if (items[i].kind === "file") {
+        var file = items[i].getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length > 0) {
+      event.preventDefault();
+      void attachFiles(files);
+    }
+  });
+
+  // --- wiring -------------------------------------------------------------
+
+  tokenForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    var value = tokenInput.value.trim();
+    if (!value) return;
+    token = value;
+    persistToken(value);
+    tokenInput.value = "";
+    tokenError.hidden = true;
+    showApp();
+  });
+
+  composer.addEventListener("submit", function (event) {
+    event.preventDefault();
+    void sendMessage();
+  });
+
+  inputEl.addEventListener("input", function () {
+    autosize();
+    saveDraft();
+  });
+  fileInput.addEventListener("change", function () {
+    void attachFiles(fileInput.files);
+    fileInput.value = "";
+  });
+  inputEl.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      void sendMessage();
+    }
+  });
+
+  // A forced reload must not lose the owner's draft: keep only the composer
+  // text, and only until the message is sent.
+  window.addEventListener("beforeunload", saveDraft);
+  window.addEventListener("pagehide", saveDraft);
+
+  trustForever.addEventListener("change", function () {
+    // Switching the duration while trust is on re-applies it.
+    if (trustToggle.checked) toggleTrust();
+  });
+  trustToggle.addEventListener("change", function () {
+    void toggleTrust();
+  });
+
+  computerStop.addEventListener("click", function () {
+    void stopComputer();
+  });
+
+  computerStopSettings.addEventListener("click", function () {
+    void stopComputer();
+  });
+
+  computerStopSettings.addEventListener("click", function () {
+    void stopComputer();
+  });
+
+  computerKeep.addEventListener("change", function () {
+    void toggleKeepScreenshots();
+  });
+
+  selectionClear.addEventListener("click", function () {
+    selectedProjectId = null;
+    renderProjects();
+    renderSelection();
+  });
+
+  logoutButton.addEventListener("click", function () {
+    forgetToken("");
+  });
+
+  window.addEventListener("online", function () {
+    if (token) startStream();
+  });
+
+  window.addEventListener("offline", function () {
+    if (token) setConnection("unavailable", "Sin conexión");
+  });
+
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && token) startStream();
+  });
+
+  function tickPanel() {
+    updateStall();
+    updateTerminalTimes();
+    // The server expires trust mode too; reflect it without a reload.
+    if (trust.enabled && trust.expiresAt && Date.parse(trust.expiresAt) <= Date.now()) {
+      trust = { enabled: false, enabledAt: null, expiresAt: null };
+      renderTrust();
+    }
+  }
+
+  setInterval(tickPanel, STALL_TICK_MS);
+
+  function showApp() {
+    tokenView.hidden = true;
+    appView.hidden = false;
+    resumeCache.clear();
+    agentsLoaded = false;
+    if (connectionState !== "live") setConnection("connecting", "Conectando");
+    void loadAppSettings();
+    startStream();
+  }
+
+  function boot() {
+    installIcons();
+    renderSharedSettings();
+    waterAnimation = createWaterAnimation({
+      canvas: document.getElementById("water-canvas"),
+      stateElement: appView,
+      orbs: Array.from(document.querySelectorAll(".water-orb"))
+    });
+    try { activeTab = normalizePanelTab(window.localStorage.getItem(TAB_KEY)); } catch { activeTab = "chat"; }
+    selectTab(activeTab);
+    // A forced reload keeps what the owner had typed but had not sent.
+    restoreDraft();
+    var fromHash = tokenFromHash();
+    if (fromHash) {
+      token = fromHash;
+      persistToken(token);
+    } else {
+      token = storedToken();
+    }
+    if (window.location.hash) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    if (token) showApp();
+    else showTokenForm("");
+  }
+
+  boot();
+})();

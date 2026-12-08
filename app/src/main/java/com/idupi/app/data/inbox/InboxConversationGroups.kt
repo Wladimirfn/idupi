@@ -50,17 +50,31 @@ object InboxConversationGroups {
     const val PROMOTIONS_KEY = "promotions"
 
     /**
+     * Key of the single card that holds every rule-silenced notification
+     * (B2/B3). Like [PROMOTIONS_KEY], it cannot collide with a real
+     * `app|conversation` key.
+     */
+    const val SUMMARIES_KEY = "summaries"
+
+    /**
      * Groups open items by normalized `app|conversation`, highest importance
      * then newest conversation first. Items with no parseable timestamp sort
      * last (oldest), so a malformed date never hides a real message behind it.
      *
      * Promotions are pulled out of their conversations into one extra group
      * that always comes last (alerts-flow A2): marketing never renders as an
-     * individual pending card, whatever app or chat it came from.
+     * individual pending card, whatever app or chat it came from. Items the
+     * owner's silence rules hide (B3) form one "Resúmenes" group before it, so
+     * the pending list only shows what passed the filter.
      */
-    fun group(items: List<InboxItem>): List<InboxConversationGroup> {
+    fun group(
+        items: List<InboxItem>,
+        isHidden: (InboxItem) -> Boolean = { false },
+    ): List<InboxConversationGroup> {
         val promotions = promotionItems(items)
-        val regular = items.filterNot { it.promotion }
+        val nonPromotions = items.filterNot { it.promotion }
+        val summaries = nonPromotions.filter(isHidden).sortedByDescending(::newestMillis)
+        val regular = nonPromotions.filterNot(isHidden)
         val byKey = LinkedHashMap<String, MutableList<InboxItem>>()
         for (item in regular) {
             val key = InboxConversationNormalizer.matchKey(item.app, item.conversation)
@@ -90,15 +104,28 @@ object InboxConversationGroups {
                     .thenBy { it.conversationKey }
             )
 
-        if (promotions.isEmpty()) return groups
-        return groups + InboxConversationGroup(
-            conversationKey = PROMOTIONS_KEY,
-            app = "",
-            appLabel = "",
-            conversation = "Promociones",
-            items = promotions,
-            newestAtMillis = newestMillis(promotions.first())
-        )
+        val result = groups.toMutableList()
+        if (summaries.isNotEmpty()) {
+            result += InboxConversationGroup(
+                conversationKey = SUMMARIES_KEY,
+                app = "",
+                appLabel = "",
+                conversation = "Resúmenes",
+                items = summaries,
+                newestAtMillis = newestMillis(summaries.first()),
+            )
+        }
+        if (promotions.isNotEmpty()) {
+            result += InboxConversationGroup(
+                conversationKey = PROMOTIONS_KEY,
+                app = "",
+                appLabel = "",
+                conversation = "Promociones",
+                items = promotions,
+                newestAtMillis = newestMillis(promotions.first()),
+            )
+        }
+        return result
     }
 
     /** Promotion items of every app, newest first; the screen shows them all. */

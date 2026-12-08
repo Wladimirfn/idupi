@@ -8,12 +8,13 @@ import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanDriver
 import com.idupi.app.data.lan.LanDriverResult
 import com.idupi.app.data.lan.LanKind
+import com.idupi.app.data.lan.LanPowerOn
+import com.idupi.app.data.lan.PowerOnPlan
 import com.idupi.app.data.lan.care.LgCarePayloads
 import com.idupi.app.data.lan.care.LgCareWrite
 import com.idupi.app.data.lan.care.LgUpdateInfo
 import java.io.IOException
 import java.net.URI
-import com.idupi.app.data.lan.WakeOnLan
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
@@ -56,6 +57,7 @@ import okhttp3.WebSocketListener
 class LgWebOsDriver(
     context: Context,
     private val credentials: LgCredentialsStore = LgCredentialsStore(context),
+    private val powerOn: LanPowerOn = LanPowerOn(context),
 ) : LanDriver {
 
     override val id: String = LgProtocol.DRIVER_ID
@@ -80,6 +82,8 @@ class LgWebOsDriver(
         LanAction.Pause,
         LanAction.Menu,
         LanAction.Info,
+        LanAction.TvSearch,
+        LanAction.SendText(""),
         LanAction.Launch(""),
         LanAction.OpenUrl(""),
         LanAction.Input(""),
@@ -160,7 +164,16 @@ class LgWebOsDriver(
     override suspend fun execute(device: LanDevice, action: LanAction): LanDriverResult {
         if (!LanAddresses.isPrivateIpv4(device.ip)) return fail(NOT_LOCAL)
         if (action == LanAction.PowerOn) {
-            return withContext(Dispatchers.IO) { wakeOnLan(device) }
+            return withContext(Dispatchers.IO) {
+                val mac = credentials.get(device.id)?.mac ?: device.mac
+                powerOn.powerOn(
+                    name = device.name,
+                    mac = mac,
+                    ip = device.ip,
+                    ports = PowerOnPlan.probePorts(device),
+                    hint = PowerOnPlan.hint(id),
+                )
+            }
         }
         val stored = credentials.get(device.id)
         val clientKey = stored?.clientKey ?: return fail("Vincula la TV primero.")
@@ -231,6 +244,7 @@ class LgWebOsDriver(
                         name = "Cambiando a «${action.name}».",
                     )
                     LanAction.Info -> info(session, device)
+                    is LanAction.SendText -> sendText(session, action.text)
                     else -> {
                         val button = LgProtocol.buttonFor(action)
                             ?: return@withContext fail("Esa tecla no está disponible en esta TV.")
@@ -307,17 +321,6 @@ class LgWebOsDriver(
             LanDriverResult(true, "Tecla enviada.")
         } finally {
             socket.close(1000, null)
-        }
-    }
-
-    private fun wakeOnLan(device: LanDevice): LanDriverResult {
-        val mac = credentials.get(device.id)?.mac ?: device.mac
-            ?: return fail("No tengo la MAC de esta TV. Enciéndela y vuelve a buscarla.")
-        if (LgProtocol.magicPacket(mac) == null) return fail("La MAC guardada no es válida.")
-        return if (WakeOnLan.send(mac)) {
-            LanDriverResult(true, "Encendiendo «${device.name}».")
-        } else {
-            fail("No pude enviar el encendido. Revisa que el teléfono esté en la misma Wi-Fi.")
         }
     }
 
@@ -527,6 +530,40 @@ class LgWebOsDriver(
                 )
             }
         }
+    }
+
+    /**
+     * Phone-keyboard typing (C4). webOS only accepts text once the TV's
+     * on-screen keyboard is open and IDUPI registered as its remote keyboard;
+     * `insertText` then types the value at the cursor of that field.
+     */
+    private suspend fun sendText(session: Session, text: String): LanDriverResult {
+        val clean = text.take(MAX_TEXT_CHARS)
+        if (clean.isBlank()) return fail("Escribe algo para enviarlo a la TV.")
+        val registered = request(
+            session,
+            "req_ime_register",
+            LgProtocol.IME_URI,
+            LgProtocol.imeRegisterPayload(),
+        )
+        val payload = registered?.get("payload") as? JsonObject
+        if (LgCarePayloads.returnValue(payload) == false) {
+            val error = LgCarePayloads.errorText(payload)
+            return fail(
+                if (error.isNullOrBlank()) {
+                    "Abre el teclado en la TV y vuelve a intentar: webOS solo recibe " +
+                        "texto mientras su teclado está en pantalla."
+                } else {
+                    "La TV no aceptó el teclado: $error"
+                }
+            )
+        }
+        return requestOk(
+            session,
+            "ssap://com.webos.service.ime/insertText",
+            LgProtocol.imeInsertTextPayload(clean),
+            name = "Texto enviado a la TV.",
+        )
     }
 
     // --- SSAP transport ---------------------------------------------------
@@ -739,6 +776,7 @@ class LgWebOsDriver(
     private companion object {
         const val TAG = "IdupiLan"
         const val VOLUME_STEP_MS = 120L
+        const val MAX_TEXT_CHARS = 200
         const val WSS_PORT = 3001
         const val WS_PORT = 3000
         const val NOT_LOCAL = "La dirección de la TV no es de la red local."

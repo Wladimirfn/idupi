@@ -38,6 +38,8 @@ object SamsungProtocol {
         LanAction.Ok to "KEY_ENTER",
         LanAction.Play to "KEY_PLAY",
         LanAction.Pause to "KEY_PAUSE",
+        // Tizen's search key (C4) opens the hub's search field.
+        LanAction.TvSearch to "KEY_SEARCH",
     )
 
     val APP_IDS: Map<String, String> = mapOf(

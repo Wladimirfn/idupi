@@ -3,13 +3,23 @@ package com.idupi.app.viewmodel
 import com.idupi.app.FakeClientSource
 import com.idupi.app.FakeIduPiClient
 import com.idupi.app.MainDispatcherRule
+import com.idupi.app.data.settings.AppSettingsSync
 import com.idupi.app.data.settings.InMemorySettingsRepository
+import com.idupi.app.domain.model.AppAgentBinding
+import com.idupi.app.domain.model.AppAgentCatalog
+import com.idupi.app.domain.model.AppAgentCatalogResponse
+import com.idupi.app.domain.model.AppAgentSettings
+import com.idupi.app.domain.model.AppCatalogModel
+import com.idupi.app.domain.model.AppCatalogProvider
+import com.idupi.app.domain.model.AppSettings
+import com.idupi.app.domain.model.AppSettingsOptions
 import com.idupi.app.domain.model.ServerStatus
 import com.idupi.app.domain.model.ThemeMode
 import com.idupi.app.domain.model.ThemePreset
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -83,5 +93,88 @@ class MainViewModelTest {
         assertEquals(ThemeMode.LIGHT, viewModel.themeSettings.value.mode)
         assertEquals(ThemePreset.AMBER, viewModel.themeSettings.value.preset)
         assertEquals(ThemeMode.LIGHT, settings.themeSettings.first().mode)
+    }
+
+    @Test
+    fun `theme setter pushes through AppSettingsSync when it is installed`() = runTest {
+        val settings = InMemorySettingsRepository()
+        val sync = AppSettingsSync(FakeClientSource(fake), settings)
+        val viewModel = MainViewModel(FakeClientSource(fake), settings, sync)
+        advanceUntilIdle()
+
+        viewModel.setThemeMode(ThemeMode.LIGHT)
+        advanceUntilIdle()
+
+        assertEquals("LIGHT", fake.appSettingsPuts.last().theme?.mode)
+        assertEquals(ThemeMode.LIGHT, settings.themeSettings.first().mode)
+    }
+
+    @Test
+    fun `agent setters push the shared agent fields`() = runTest {
+        val settings = InMemorySettingsRepository()
+        val sync = AppSettingsSync(FakeClientSource(fake), settings)
+        val viewModel = MainViewModel(FakeClientSource(fake), settings, sync)
+        advanceUntilIdle()
+
+        viewModel.setAgentEffort("high")
+        viewModel.setTerminalAgent("opencode")
+        advanceUntilIdle()
+
+        assertEquals("high", fake.appSettingsPuts[0].agent?.effort)
+        assertEquals("opencode", fake.appSettingsPuts[1].agent?.terminalAgentId)
+    }
+
+    @Test
+    fun `model choices write the selected model's own provider and effort`() = runTest {
+        val catalog = AppAgentCatalog(
+            id = "opencode",
+            label = "OpenCode",
+            providers = listOf(
+                AppCatalogProvider("anthropic", "Anthropic", keyActive = true),
+                AppCatalogProvider("openai", "OpenAI", keyActive = true),
+            ),
+            models = listOf(
+                AppCatalogModel("anthropic/sonnet", "anthropic", "Sonnet", efforts = emptyList()),
+                AppCatalogModel("openai/gpt-5.4", "openai", "GPT-5.4", efforts = listOf("low", "high")),
+                AppCatalogModel("openai/gpt-5.5", "openai", "GPT-5.5", efforts = listOf("low", "high")),
+            ),
+        )
+        val body = AppSettings(
+            revision = 7,
+            catalogRevision = 1,
+            agent = AppAgentSettings(
+                agent = "claude",
+                terminalAgentId = "opencode",
+                bindings = mapOf(
+                    "opencode" to AppAgentBinding("anthropic", "anthropic/sonnet", ""),
+                ),
+            ),
+            options = AppSettingsOptions(agentCatalogs = mapOf("opencode" to catalog)),
+        )
+        fake.appSettingsToReturn = body
+        fake.agentCatalogToReturn = AppAgentCatalogResponse(catalogRevision = 1, agents = listOf(catalog))
+        val repository = InMemorySettingsRepository(
+            initialAppSettingsCache = Json.encodeToString(AppSettings.serializer(), body),
+        )
+        val sync = AppSettingsSync(FakeClientSource(fake), repository)
+        sync.start(backgroundScope)
+        val viewModel = MainViewModel(FakeClientSource(fake), repository, sync)
+        advanceUntilIdle()
+
+        // A model of another active provider is one picker tap; the provider
+        // travels with the model instead of being a separate choice.
+        viewModel.setAgentModel("openai/gpt-5.5")
+        advanceUntilIdle()
+
+        assertEquals(1, fake.appSettingsPuts.size)
+        val patch = fake.appSettingsPuts.single().agent!!
+        assertEquals("openai", patch.bindings?.get("opencode")?.provider)
+        assertEquals("openai/gpt-5.5", patch.bindings?.get("opencode")?.model)
+        assertEquals("high", patch.bindings?.get("opencode")?.effort)
+        assertNull(patch.provider)
+        assertNull(patch.model)
+        assertNull(patch.effort)
+        assertEquals("anthropic", sync.settings.value.agent.provider)
+        assertEquals("claude-sonnet-5-5", sync.settings.value.agent.model)
     }
 }

@@ -158,6 +158,18 @@ class InboxLocalNoticesTest {
         assertEquals("Resumen completo del servidor.", notices.load().items.single().summary)
     }
 
+    @Test
+    fun `the phone promotion flag survives reconciliation and merge`() = runTest {
+        val notices = InboxLocalNotices(MemoryLocalNotices())
+        notices.record(capture("offer").copy(promotion = true))
+        val server = remote("server-1", "offer")
+
+        val reconciled = notices.reconcile(listOf(server))
+
+        assertTrue(reconciled.items.single().promotion)
+        assertTrue(reconciled.merge(listOf(server)).single().promotion)
+    }
+
     private fun capture(text: String) = CapturedMessage(
         app = "whatsapp",
         packageName = "com.whatsapp",

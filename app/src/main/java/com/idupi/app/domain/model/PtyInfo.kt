@@ -16,6 +16,11 @@ import kotlinx.serialization.Serializable
  * [context] is the live context the server attaches to each LISTED terminal:
  * where it currently is and which agent CLI runs inside it. Older servers do
  * not send it at all, so it is nullable and every nested field has a default.
+ *
+ * Round 2 adds three server-decorated fields (all defaulted for older servers):
+ * [state] is `working`/`idle`/`finished`/`crashed`, [lastActivityAt] is the ISO
+ * time of the last output byte, and [title] is the project name or shell
+ * basename the server already resolved.
  */
 @Serializable
 data class PtyInfo(
@@ -29,7 +34,10 @@ data class PtyInfo(
     val alive: Boolean = true,
     val exitCode: Int? = null,
     val error: String? = null,
-    val context: PtyContext? = null
+    val context: PtyContext? = null,
+    val state: String = "",
+    val lastActivityAt: String? = null,
+    val title: String? = null
 )
 
 /**

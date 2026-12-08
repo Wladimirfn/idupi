@@ -534,6 +534,20 @@ test("devices list/scan are free and pair/pin/do are the device category (lan-de
         classifyCommand({ type: "devices", args: { action: "exec" } }).gated,
         false,
     );
+
+    // desk-hardening M3: adb-shell always needs its own decision, so it opts
+    // out of the owner-turn auto-approval. The other device gates keep it.
+    const adbShell = classifyCommand({
+        type: "devices",
+        args: { action: "adb-shell", id: "dev1", cmd: "getprop ro.build.version.release" },
+    });
+    assert.equal(adbShell.gated, true);
+    assert.equal(adbShell.category, "device");
+    assert.equal(adbShell.neverAutoApprove, true);
+    for (const action of ["adb-pair", "adb-connect", "pair", "pin", "do"]) {
+        const verdict = classifyCommand({ type: "devices", args: { action, id: "dev1" } });
+        assert.equal(verdict.neverAutoApprove, undefined, action);
+    }
 });
 
 test("devices get is free and every Xiaomi do keeps the device category (T5)", () => {

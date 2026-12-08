@@ -24,6 +24,7 @@ import {
     DEFAULT_PHONE_TURN_TIMEOUT_MS,
     MAX_COMPACTED_SUMMARY_CHARS,
     MAX_MEMORY_CONTEXT_CHARS,
+    MAX_TURN_INSTRUCTION_CHARS,
 } from "./phone-agent.mjs";
 
 const PREFIX = "/api/v1/phone/agent/turns";
@@ -154,6 +155,11 @@ export function createPhoneAgentRoutes({
     // for this turn (memory-only, never persisted inside turn records).
     const turnMemoryContexts = new Map();
 
+    // R10h: the caller's trusted instruction block (the car action contract),
+    // memory-only like the alert context: it belongs to a live turn, not to
+    // the persisted record.
+    const turnInstructions = new Map();
+
     function runnerConfig() {
         try {
             const config = getConfig();
@@ -188,6 +194,7 @@ export function createPhoneAgentRoutes({
                 turnGrants?.revoke(id);
                 turnContexts.delete(id);
                 turnMemoryContexts.delete(id);
+                turnInstructions.delete(id);
                 return;
             }
 
@@ -200,8 +207,10 @@ export function createPhoneAgentRoutes({
                 const grant = turnGrants?.secretFor(id) ?? null;
                 const alertContext = turnContexts.get(id) ?? null;
                 const memory = turnMemoryContexts.get(id) ?? null;
+                const systemInstruction = turnInstructions.get(id) ?? null;
                 turnContexts.delete(id);
                 turnMemoryContexts.delete(id);
+                turnInstructions.delete(id);
                 const answer = await runner.runPhoneTurn(runnerConfig(), {
                     text: queued.text,
                     // T4c: earlier turns let a confirmation ("sí, todas menos
@@ -215,8 +224,18 @@ export function createPhoneAgentRoutes({
                     recentTurns: store.list({ limit: 20 }),
                     // alert-actions T1: the alert a voice/alert turn came from.
                     alertContext,
+                    // R10h: the caller's action contract for this turn.
+                    systemInstruction,
                     signal: controller.signal,
                     grant,
+                    // R10h: any agent output is liveness for the phone's wait.
+                    onActivity: () => {
+                        try {
+                            store.touchActivity(id);
+                        } catch {
+                            // A failed liveness write must not abort the turn.
+                        }
+                    },
                     onStep: (step) => {
                         try {
                             store.addStep(id, step);
@@ -252,12 +271,14 @@ export function createPhoneAgentRoutes({
                 controllers.delete(id);
                 turnContexts.delete(id);
                 turnMemoryContexts.delete(id);
+                turnInstructions.delete(id);
             }
         } catch {
             // Fire-and-forget: one broken turn must never stall the queue.
             turnGrants?.revoke(id);
             turnContexts.delete(id);
             turnMemoryContexts.delete(id);
+            turnInstructions.delete(id);
         }
     }
 
@@ -266,7 +287,10 @@ export function createPhoneAgentRoutes({
      * per-turn secret and enqueue. Used by the alert-instruction route
      * (alert-actions T1) so an alert turn is a real owner turn.
      *
-     * @param {{ text?: string, context?: object | null }} input
+     * R10h: `systemInstruction` is the caller's trusted contract for this turn
+     * (car actions); it is memory-only and never persisted.
+     *
+     * @param {{ text?: string, context?: object | null, systemInstruction?: string | null }} input
      * @returns {object} the queued turn
      */
     function beginTurn({
@@ -275,6 +299,7 @@ export function createPhoneAgentRoutes({
         conversationId = null,
         compactedSummary = null,
         memoryContext = null,
+        systemInstruction = null,
     } = {}) {
         const normalized = typeof text === "string" ? text.trim() : "";
         if (normalized.length === 0) {
@@ -301,6 +326,7 @@ export function createPhoneAgentRoutes({
             const wasRunning = active.status === "running";
             turnContexts.delete(active.id);
             turnMemoryContexts.delete(active.id);
+            turnInstructions.delete(active.id);
             try {
                 store.cancel(active.id);
             } finally {
@@ -335,6 +361,12 @@ export function createPhoneAgentRoutes({
                 memoryContext: cleanMemory || null,
             });
         }
+        const cleanInstruction = typeof systemInstruction === "string"
+            ? systemInstruction.trim().slice(0, MAX_TURN_INSTRUCTION_CHARS)
+            : "";
+        if (cleanInstruction.length > 0) {
+            turnInstructions.set(turn.id, cleanInstruction);
+        }
 
         enqueueTurn(turn.id);
         log?.info?.(`[phone] turn ${turn.id} created`);
@@ -368,6 +400,7 @@ export function createPhoneAgentRoutes({
                 conversationId: typeof body.conversationId === "string" ? body.conversationId : null,
                 compactedSummary: typeof body.compactedSummary === "string" ? body.compactedSummary : null,
                 memoryContext: typeof body.memoryContext === "string" ? body.memoryContext : null,
+                systemInstruction: typeof body.systemInstruction === "string" ? body.systemInstruction : null,
             });
             sendJson(res, 202, { turn });
         } catch (err) {
@@ -456,6 +489,65 @@ export function createPhoneAgentRoutes({
         });
     }
 
+    /**
+     * R7f: cancels one queued or running turn.
+     *
+     * `store.cancel()` only flips the status; the running agent child is killed
+     * by aborting the turn's AbortController, which the runner listens to and
+     * answers with SIGTERM. A queued turn never spawns (runTurnJob skips it).
+     * The owner-turn grant dies with the turn, exactly like a supersede.
+     *
+     * Answers 200 with the cancelled turn, 404 for an unknown id and 409 when
+     * the turn already finished (done/failed) or was already cancelled: a
+     * second cancel never rewrites a terminal record.
+     */
+    function cancelTurn(req, res, id) {
+        const existing = store.get(id);
+        if (!existing) {
+            sendError(res, 404, "turn not found", "NOT_FOUND");
+            return;
+        }
+        if (TURN_TERMINAL_STATUSES.includes(existing.status)) {
+            sendError(res, 409, "turn already finished", "TURN_NOT_ACTIVE");
+            return;
+        }
+
+        const wasRunning = existing.status === "running";
+        let cancelled;
+        try {
+            cancelled = store.cancel(id);
+        } catch {
+            sendError(res, 500, "could not cancel the turn", "CANCEL_FAILED");
+            return;
+        }
+
+        // A concurrent finish may win between the read and the cancel.
+        if (!cancelled) {
+            const current = store.get(id);
+            if (!current) {
+                sendError(res, 404, "turn not found", "NOT_FOUND");
+            } else if (current.status === "cancelled") {
+                sendJson(res, 200, { turn: current });
+            } else {
+                sendError(res, 409, "turn already finished", "TURN_NOT_ACTIVE");
+            }
+            return;
+        }
+
+        try {
+            // Only a running turn has a controller; aborting kills the agent
+            // child (SIGTERM) instead of letting it keep working on the PC.
+            if (wasRunning) controllers.get(id)?.abort();
+        } finally {
+            turnGrants?.revoke(id);
+            turnContexts.delete(id);
+            turnMemoryContexts.delete(id);
+            turnInstructions.delete(id);
+        }
+        log?.info?.(`[phone] turn ${id} cancelled`);
+        sendJson(res, 200, { turn: cancelled });
+    }
+
     function listTurns(req, res) {
         const limit = parseLimit(queryValue(req, "limit"));
         if (limit === null) {
@@ -533,6 +625,20 @@ export function createPhoneAgentRoutes({
     async function handlePhoneAgentRoute(req, res, pathname) {
         if (pathname !== PREFIX && !pathname.startsWith(PREFIX + "/")) return false;
         const parts = pathname.slice(PREFIX.length).split("/").filter(Boolean);
+
+        if (parts.length === 2 && parts[1] === "cancel") {
+            const id = parts[0];
+            if (!TURN_ID_PATTERN.test(id)) {
+                sendError(res, 404, "turn not found", "NOT_FOUND");
+                return true;
+            }
+            if (req.method !== "POST") {
+                methodNotAllowed(res, "POST");
+                return true;
+            }
+            cancelTurn(req, res, id);
+            return true;
+        }
         if (parts.length > 1) return false;
 
         if (parts.length === 0) {

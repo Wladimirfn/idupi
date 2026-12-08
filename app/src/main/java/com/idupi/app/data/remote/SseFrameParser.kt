@@ -2,6 +2,7 @@ package com.idupi.app.data.remote
 
 import android.util.Log
 import com.idupi.app.domain.model.ChatEvent
+import com.idupi.app.domain.model.PtyTextEvent
 import com.idupi.app.domain.model.UiRequest
 import com.idupi.app.domain.model.UiRequestMethod
 import kotlinx.coroutines.CancellationException
@@ -290,6 +291,36 @@ fun parseSseEvent(json: Json, event: String?, data: String): ChatEvent? {
         throw e
     } catch (e: Exception) {
         Log.w(SSE_TAG, "Malformed SSE data for event=$event: $data", e)
+        null
+    }
+}
+
+@Serializable private data class PtyTextLinesPayload(val lines: List<String> = emptyList())
+@Serializable private data class PtyTextExitPayload(val exitCode: Int? = null)
+
+/**
+ * Maps one decoded [SseFrame] of `/api/v1/pty/{id}/text` to a [PtyTextEvent].
+ * Returns null for a frame that is not part of that contract or fails to
+ * parse; a malformed frame is logged and skipped, never fatal to the stream.
+ */
+fun parsePtyTextFrame(json: Json, event: String?, data: String): PtyTextEvent? {
+    return try {
+        when (event) {
+            "tail" -> PtyTextEvent.Tail(
+                json.decodeFromString(PtyTextLinesPayload.serializer(), data).lines
+            )
+            "lines" -> PtyTextEvent.Lines(
+                json.decodeFromString(PtyTextLinesPayload.serializer(), data).lines
+            )
+            "exit" -> PtyTextEvent.Exit(
+                json.decodeFromString(PtyTextExitPayload.serializer(), data).exitCode
+            )
+            else -> null
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(SSE_TAG, "Malformed PTY text frame event=$event", e)
         null
     }
 }

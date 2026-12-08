@@ -68,3 +68,69 @@ func TestAbsolutePointerRejectsDegenerateBounds(t *testing.T) {
 		t.Fatal("expected failure for zero-width monitor")
 	}
 }
+
+func TestSelectBoundsPicksOneMonitorIncludingNegativeOrigin(t *testing.T) {
+	all := []Bounds{
+		{X: -1920, Y: 0, W: 1920, H: 1080},
+		{X: 0, Y: 0, W: 2560, H: 1440},
+	}
+	got, idx, ok := SelectBounds(all, 0)
+	if !ok || idx != 0 || got.X != -1920 || got.W != 1920 {
+		t.Fatalf("left monitor: got %+v idx=%d ok=%v", got, idx, ok)
+	}
+	got, idx, ok = SelectBounds(all, 1)
+	if !ok || idx != 1 || got.X != 0 || got.W != 2560 {
+		t.Fatalf("right monitor: got %+v idx=%d ok=%v", got, idx, ok)
+	}
+}
+
+func TestSelectBoundsClampsAndRefusesDegenerateLists(t *testing.T) {
+	all := []Bounds{{X: 0, Y: 0, W: 1920, H: 1080}}
+	if _, idx, ok := SelectBounds(all, 7); !ok || idx != 0 {
+		t.Fatalf("clamp high: idx=%d ok=%v", idx, ok)
+	}
+	if _, idx, ok := SelectBounds(all, -3); !ok || idx != 0 {
+		t.Fatalf("clamp low: idx=%d ok=%v", idx, ok)
+	}
+	if _, _, ok := SelectBounds(nil, 0); ok {
+		t.Fatal("expected failure for an empty monitor list")
+	}
+	if _, _, ok := SelectBounds([]Bounds{{X: 0, Y: 0, W: 0, H: 1080}}, 0); ok {
+		t.Fatal("expected failure for a degenerate monitor")
+	}
+}
+
+func TestShotSizeCapsTheLongSide(t *testing.T) {
+	cases := []struct {
+		w, h, max, wantW, wantH int32
+	}{
+		{2560, 1440, 1280, 1280, 720},
+		{1440, 2560, 1280, 720, 1280},
+		{800, 600, 1280, 800, 600},
+		{1920, 1080, 1000, 1000, 563},
+		{0, 100, 1280, 0, 0},
+		{100, 100, 0, 0, 0},
+	}
+	for _, tc := range cases {
+		gotW, gotH := ShotSize(tc.w, tc.h, tc.max)
+		if gotW != tc.wantW || gotH != tc.wantH {
+			t.Errorf("ShotSize(%d,%d,%d) = (%d,%d), want (%d,%d)",
+				tc.w, tc.h, tc.max, gotW, gotH, tc.wantW, tc.wantH)
+		}
+	}
+}
+
+func TestProcessBaseNameNormalisesPaths(t *testing.T) {
+	cases := map[string]string{
+		`C:\Program Files\Bitwarden\Bitwarden.exe`: "bitwarden",
+		`C:/Windows/System32/consent.exe`:          "consent",
+		`C:\Apps\1Password\1Password.exe`:          "1password",
+		"chrome.exe":                               "chrome",
+		"":                                         "",
+	}
+	for input, want := range cases {
+		if got := ProcessBaseName(input); got != want {
+			t.Errorf("ProcessBaseName(%q) = %q, want %q", input, got, want)
+		}
+	}
+}

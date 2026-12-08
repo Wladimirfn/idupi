@@ -21,6 +21,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -81,6 +82,8 @@ fun HealthSection(viewModel: HealthSettingsViewModel) {
         HealthReporting.start(context)
         viewModel.refresh()
         viewModel.refreshAdb()
+        viewModel.refreshNudge()
+        viewModel.refreshRoutineSuggestions()
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -88,6 +91,8 @@ fun HealthSection(viewModel: HealthSettingsViewModel) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refresh()
                 viewModel.refreshAdb()
+                viewModel.refreshNudge()
+                viewModel.refreshRoutineSuggestions()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -122,6 +127,8 @@ fun HealthSection(viewModel: HealthSettingsViewModel) {
             },
             onSendNow = viewModel::sendNow,
             onReadHuawei = viewModel::readHuaweiNow,
+            onNudgeToggle = viewModel::setNudgeEnabled,
+            onRoutineSuggestionsToggle = viewModel::setRoutineSuggestionsEnabled,
         )
     }
 }
@@ -136,6 +143,8 @@ private fun HealthCard(
     onInstallHealthConnect: () -> Unit,
     onSendNow: () -> Unit,
     onReadHuawei: () -> Unit,
+    onNudgeToggle: (Boolean) -> Unit,
+    onRoutineSuggestionsToggle: (Boolean) -> Unit,
 ) {
     val now = System.currentTimeMillis()
     val available = state.availability == HealthConnectAvailability.AVAILABLE
@@ -387,6 +396,56 @@ private fun HealthCard(
                         color = PrimaryIndigo,
                     )
                 }
+            }
+
+            Divider(color = SlateBorder)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Recordatorios de salud",
+                        style = AppTypography.bodyLarge,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        text = "Te aviso si falta un dato o si es buen momento " +
+                            "para caminar un poco.",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                }
+                Switch(
+                    checked = state.nudgeEnabled,
+                    onCheckedChange = onNudgeToggle,
+                )
+            }
+
+            Divider(color = SlateBorder)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Sugerencias de rutina",
+                        style = AppTypography.bodyLarge,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        text = "Aprendo tus horarios y te propongo lo que sueles " +
+                            "hacer: el juego, el aperitivo o el trabajo pendiente.",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                    )
+                }
+                Switch(
+                    checked = state.routineSuggestionsEnabled,
+                    onCheckedChange = onRoutineSuggestionsToggle,
+                )
             }
         }
     }

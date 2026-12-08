@@ -42,6 +42,7 @@ import okhttp3.Request
 class LanDiscovery(
     context: Context,
     private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val ouis: OuiVendor = OuiVendor.fromAsset(context),
 ) {
 
     private val appContext = context.applicationContext
@@ -122,41 +123,44 @@ class LanDiscovery(
             resolved.close()
         }
 
-        val listeners = SERVICE_TYPES.map { type ->
-            launch(Dispatchers.IO) {
-                val listener = object : NsdManager.DiscoveryListener {
-                    override fun onDiscoveryStarted(serviceType: String) = Unit
+        // Batch discovery types so OEM NsdManager stacks never hit FAILURE_MAX_LIMIT
+        // when scanning media + smart-home + local-peer protocols.
+        for (batch in SERVICE_TYPES.chunked(MAX_CONCURRENT_MDNS)) {
+            val listeners = batch.map { type ->
+                launch(Dispatchers.IO) {
+                    val listener = object : NsdManager.DiscoveryListener {
+                        override fun onDiscoveryStarted(serviceType: String) = Unit
 
-                    override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                        val key = "${serviceInfo.serviceName}|${serviceInfo.serviceType}"
-                        synchronized(seen) {
-                            if (seen.add(key)) pending.trySend(serviceInfo)
+                        override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                            val key = "${serviceInfo.serviceName}|${serviceInfo.serviceType}"
+                            synchronized(seen) {
+                                if (seen.add(key)) pending.trySend(serviceInfo)
+                            }
                         }
-                    }
 
-                    override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
-                    override fun onDiscoveryStopped(serviceType: String) = Unit
-                    override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                        Log.w(TAG, "mdns start failed type=$serviceType code=$errorCode")
-                    }
+                        override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
+                        override fun onDiscoveryStopped(serviceType: String) = Unit
+                        override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                            Log.w(TAG, "mdns start failed type=$serviceType code=$errorCode")
+                        }
 
-                    override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
-                }
-                try {
-                    nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
-                } catch (error: Exception) {
-                    Log.w(TAG, "mdns unavailable type=$type: ${error.javaClass.simpleName}")
-                    return@launch
-                }
-                try {
-                    delay(MDNS_WINDOW_MS)
-                } finally {
-                    runCatching { nsd.stopServiceDiscovery(listener) }
+                        override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+                    }
+                    try {
+                        nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
+                    } catch (error: Exception) {
+                        Log.w(TAG, "mdns unavailable type=$type: ${error.javaClass.simpleName}")
+                        return@launch
+                    }
+                    try {
+                        delay(MDNS_WINDOW_MS)
+                    } finally {
+                        runCatching { nsd.stopServiceDiscovery(listener) }
+                    }
                 }
             }
+            listeners.forEach { it.join() }
         }
-
-        listeners.forEach { it.join() }
         // Let the last resolutions land, then stop the queue.
         delay(RESOLVE_GRACE_MS)
         pending.close()
@@ -194,12 +198,16 @@ class LanDiscovery(
         val idValue = txt["id"]
         val mac = LanRegistry.macOrNull(idValue)
         val uuid = idValue?.takeIf { mac == null }
+        val ports = listOfNotNull(info.port.takeIf { it > 0 })
+        val vendor = ouis.label(mac)
         val kind = KindInference.infer(
             LanEvidence(
                 name = name,
                 services = setOf(serviceType),
                 txt = txt,
                 model = txt["md"] ?: txt["model"],
+                vendor = vendor,
+                ports = ports,
             )
         )
         return LanDevice(
@@ -209,12 +217,13 @@ class LanDiscovery(
             kind = kind,
             manufacturer = txt["manufacturer"],
             model = txt["md"] ?: txt["model"],
+            vendor = vendor,
             lastSeenMillis = nowMillis(),
             mac = mac,
             uuid = uuid,
             services = listOf(serviceType),
             txt = txt,
-            ports = listOfNotNull(info.port.takeIf { it > 0 }),
+            ports = ports,
         )
     }
 
@@ -286,12 +295,16 @@ class LanDiscovery(
             ?: host
         val deviceType = description?.deviceType ?: response.st
         val udn = description?.udn?.removePrefix("uuid:")?.takeIf { it.isNotBlank() }
+        val ports = listOfNotNull(location.port.takeIf { it > 0 })
+        val vendor = ouis.label(description?.serialNumber?.let(LanRegistry::macOrNull))
         val evidence = LanEvidence(
             name = name,
             services = setOfNotNull(response.st),
             upnpDeviceType = deviceType,
             manufacturer = description?.manufacturer,
             model = description?.modelName,
+            vendor = vendor,
+            ports = ports,
         )
         LanDevice(
             id = LanRegistry.stableId(null, udn, host),
@@ -300,10 +313,12 @@ class LanDiscovery(
             kind = KindInference.infer(evidence),
             manufacturer = description?.manufacturer,
             model = description?.modelName,
+            vendor = vendor,
             lastSeenMillis = nowMillis(),
             uuid = udn,
+            mac = description?.serialNumber?.let(LanRegistry::macOrNull),
             services = listOfNotNull(response.st),
-            ports = listOfNotNull(location.port.takeIf { it > 0 }),
+            ports = ports,
         )
     }.getOrElse {
         if (it is CancellationException) throw it
@@ -321,7 +336,8 @@ class LanDiscovery(
 
     private companion object {
         const val TAG = "IdupiLan"
-        const val MDNS_WINDOW_MS = 5_000L
+        const val MDNS_WINDOW_MS = 3_000L
+        const val MAX_CONCURRENT_MDNS = 7
         const val RESOLVE_TIMEOUT_MS = 2_000L
         const val RESOLVE_GRACE_MS = 600L
         const val SSDP_HOST = "239.255.255.250"
@@ -337,12 +353,21 @@ class LanDiscovery(
         const val TIZEN_PROBE_MS = 400
 
         val SERVICE_TYPES = listOf(
+            // Media & TVs
             "_androidtvremote2._tcp",
             "_googlecast._tcp",
             "_hap._tcp",
             "_airplay._tcp",
             "_spotify-connect._tcp",
             "_amzn-wplay._tcp",
+            // Open local-first smart home & peer protocols
+            "_home-assistant._tcp",
+            "_shelly._tcp",
+            "_wled._tcp",
+            "_hue._tcp",
+            "_esphomelib._tcp",
+            "_matter._tcp",
+            "_kdeconnect._tcp",
         )
 
         const val M_SEARCH = "M-SEARCH * HTTP/1.1\r\n" +

@@ -33,6 +33,17 @@ function pacedStream(helper, extra = {}) {
     });
 }
 
+// A capture stream that keeps its pace timer alive on purpose. If an assertion
+// throws before `stop()`, that timer would reschedule forever and the file
+// would hang until the CI loop's `timeout 180` kills it -- reporting a fake
+// "hung" failure on top of the real one. Registering the stop with the test
+// makes cleanup unconditional; `stop()` is idempotent.
+function streamFor(t, helper, extra = {}) {
+    const stream = pacedStream(helper, extra);
+    t.after(() => stream.stop());
+    return stream;
+}
+
 const settle = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 
 // --- Phase D contract: captures ride a TIMER at the preset's fps; acks only
@@ -40,8 +51,8 @@ const settle = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 // each ack before capturing -- one frame per network round trip -- which on
 // a 157ms-ping link capped sessions at ~5fps regardless of everything else.
 
-test("start() sends the first frame immediately", async () => {
-    const stream = pacedStream(fakeHelper());
+test("start() sends the first frame immediately", async (t) => {
+    const stream = streamFor(t, fakeHelper());
     const frames = [];
     stream.onFrame((f) => frames.push(f));
     await stream.start();
@@ -49,18 +60,22 @@ test("start() sends the first frame immediately", async () => {
     await stream.stop();
 });
 
-test("captures flow on the pace timer without waiting for any ack", async () => {
-    const stream = pacedStream(fakeHelper());
+test("captures flow on the pace timer without waiting for any ack", async (t) => {
+    const stream = streamFor(t, fakeHelper());
     const frames = [];
     stream.onFrame((f) => frames.push(f));
     await stream.start();
-    await settle(80); // ~5 ticks at 15ms
+    // The runner is a shared Windows VM: never map wall clock to ticks. Wait
+    // (bounded) until the pace timer delivers three frames instead of assuming
+    // 80 ms buys five ticks; a broken timer still fails, just after the bound.
+    const deadline = Date.now() + 1500;
+    while (frames.length < 3 && Date.now() < deadline) await settle(15);
     assert.ok(frames.length >= 3, `timer must push frames, got ${frames.length}`);
     await stream.stop();
 });
 
-test("an unacked window bounds how far the server runs ahead", async () => {
-    const stream = pacedStream(fakeHelper({ latencyMs: 2 }));
+test("an unacked window bounds how far the server runs ahead", async (t) => {
+    const stream = streamFor(t, fakeHelper({ latencyMs: 2 }));
     const frames = [];
     stream.onFrame((f) => frames.push(f));
     await stream.start();
@@ -74,8 +89,8 @@ test("an unacked window bounds how far the server runs ahead", async () => {
     await stream.stop();
 });
 
-test("acking reopens the window and the flow continues", async () => {
-    const stream = pacedStream(fakeHelper({ latencyMs: 2 }));
+test("acking reopens the window and the flow continues", async (t) => {
+    const stream = streamFor(t, fakeHelper({ latencyMs: 2 }));
     const frames = [];
     stream.onFrame((f) => frames.push(f));
     await stream.start();
@@ -87,8 +102,8 @@ test("acking reopens the window and the flow continues", async () => {
     await stream.stop();
 });
 
-test("auto starts at MEDIA: scaled capture dimensions and its jpeg quality", async () => {
-    const stream = pacedStream(fakeHelper(), { quality: "auto" });
+test("auto starts at MEDIA: scaled capture dimensions and its jpeg quality", async (t) => {
+    const stream = streamFor(t, fakeHelper(), { quality: "auto" });
     const frames = [];
     stream.onFrame((f) => frames.push(f));
     await stream.start();
@@ -96,8 +111,8 @@ test("auto starts at MEDIA: scaled capture dimensions and its jpeg quality", asy
     await stream.stop();
 });
 
-test("a congested ack steps down fast and announces it as a control", async () => {
-    const stream = pacedStream(fakeHelper(), { quality: "auto" });
+test("a congested ack steps down fast and announces it as a control", async (t) => {
+    const stream = streamFor(t, fakeHelper(), { quality: "auto" });
     const frames = [];
     const controls = [];
     stream.onFrame((f) => frames.push(f));
@@ -118,9 +133,9 @@ test("a congested ack steps down fast and announces it as a control", async () =
     await stream.stop();
 });
 
-test("manual numeric quality keeps fixed geometry and never announces", async () => {
+test("manual numeric quality keeps fixed geometry and never announces", async (t) => {
     const helper = fakeHelper();
-    const stream = pacedStream(helper, { quality: 75 });
+    const stream = streamFor(t, helper, { quality: 75 });
     const frames = [];
     const controls = [];
     stream.onFrame((f) => frames.push(f));
@@ -140,9 +155,9 @@ test("manual numeric quality keeps fixed geometry and never announces", async ()
 // --- Live quality changes: presets pinned by name, or auto restored,
 // without tearing the session down (owner request).
 
-test("creation accepts a named preset as the starting quality", async () => {
+test("creation accepts a named preset as the starting quality", async (t) => {
     const helper = fakeHelper();
-    const stream = pacedStream(helper, { quality: "baja" });
+    const stream = streamFor(t, helper, { quality: "baja" });
     const frames = [];
     stream.onFrame((f) => frames.push(f));
     await stream.start();
@@ -152,9 +167,9 @@ test("creation accepts a named preset as the starting quality", async () => {
     await stream.stop();
 });
 
-test("setQuality pins a named preset for subsequent captures", async () => {
+test("setQuality pins a named preset for subsequent captures", async (t) => {
     const helper = fakeHelper();
-    const stream = pacedStream(helper, { quality: 55 });
+    const stream = streamFor(t, helper, { quality: 55 });
     const frames = [];
     const controls = [];
     stream.onFrame((f) => frames.push(f));
@@ -173,8 +188,8 @@ test("setQuality pins a named preset for subsequent captures", async () => {
     await stream.stop();
 });
 
-test("setQuality('auto') hands the ladder back the wheel", async () => {
-    const stream = pacedStream(fakeHelper(), { quality: 75 });
+test("setQuality('auto') hands the ladder back the wheel", async (t) => {
+    const stream = streamFor(t, fakeHelper(), { quality: 75 });
     const controls = [];
     stream.onControl((c) => controls.push(c));
     await stream.start();
@@ -189,15 +204,15 @@ test("setQuality('auto') hands the ladder back the wheel", async () => {
     await stream.stop();
 });
 
-test("setQuality rejects unknown values", async () => {
-    const stream = pacedStream(fakeHelper());
+test("setQuality rejects unknown values", async (t) => {
+    const stream = streamFor(t, fakeHelper());
     await stream.start();
     assert.throws(() => stream.setQuality("nope"));
     await stream.stop();
 });
 
-test("stop() ends the flow", async () => {
-    const stream = pacedStream(fakeHelper());
+test("stop() ends the flow", async (t) => {
+    const stream = streamFor(t, fakeHelper());
     const frames = [];
     stream.onFrame((f) => frames.push(f));
     await stream.start();
@@ -210,8 +225,8 @@ test("stop() ends the flow", async () => {
 
 // --- Instrumentation (optimization phase B) ---
 
-test("stats() exposes frame count and average helper latency", async () => {
-    const stream = pacedStream(fakeHelper()); // ~5ms simulated helper latency
+test("stats() exposes frame count and average helper latency", async (t) => {
+    const stream = streamFor(t, fakeHelper()); // ~5ms simulated helper latency
     const frames = [];
     stream.onFrame((f) => frames.push(f));
     await stream.start();
@@ -223,8 +238,8 @@ test("stats() exposes frame count and average helper latency", async () => {
     await stream.stop();
 });
 
-test("each frame's meta carries the measured helper latency", async () => {
-    const stream = pacedStream(fakeHelper());
+test("each frame's meta carries the measured helper latency", async (t) => {
+    const stream = streamFor(t, fakeHelper());
     const frames = [];
     stream.onFrame((f) => frames.push(f));
     await stream.start();

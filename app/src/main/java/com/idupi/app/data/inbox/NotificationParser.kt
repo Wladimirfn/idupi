@@ -26,6 +26,8 @@ data class NotificationSnapshot(
     val key: String,
     val postTime: Long,
     val isOngoing: Boolean = false,
+    /** `FLAG_FOREGROUND_SERVICE`: the notification belongs to a running service. */
+    val isForegroundService: Boolean = false,
     val isGroupSummary: Boolean = false,
     /** `Notification.getCategory()`, e.g. "msg", "call", "progress". */
     val category: String? = null,
@@ -79,7 +81,13 @@ data class CapturedMessage(
      * notification-flow T10: the newest MessagingStyle line came from the
      * style's user (the owner). Uploaded as a style sample, never an alert.
      */
-    val fromOwner: Boolean = false
+    val fromOwner: Boolean = false,
+    /**
+     * B4: the deterministic detector classified this capture as a promotion
+     * (commercial urgency from an app/business). Promotions never alert and
+     * survive only in the Promociones area.
+     */
+    val promotion: Boolean = false
 )
 
 /**

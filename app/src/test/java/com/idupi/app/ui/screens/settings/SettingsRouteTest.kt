@@ -20,6 +20,7 @@ class SettingsRouteTest {
     @Test
     fun `categories return to the hub`() {
         listOf(
+            SettingsRoute.PcServer,
             SettingsRoute.Appearance,
             SettingsRoute.Alerts,
             SettingsRoute.PhoneAssistant,

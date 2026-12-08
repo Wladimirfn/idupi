@@ -100,6 +100,7 @@ class PtyTerminalViewModel(
     private var senderJob: Job? = null
     private var resizeJob: Job? = null
     private var headerJob: Job? = null
+    private var openOnPcJob: Job? = null
 
     /**
      * Called when the screen is (re)entered for [terminalId]. Resets the
@@ -220,6 +221,30 @@ class PtyTerminalViewModel(
                 }
             }
             if (sessionGeneration == generation) eventChannel.trySend(PtyTerminalEvent.Closed)
+        }
+    }
+
+    /**
+     * "Continuar en PC": asks the server to open a console window on the PC
+     * attached to this same PTY. The phone session is NOT detached, so both
+     * stay live; the outcome arrives as a one-shot event for the snackbar.
+     */
+    fun openOnPc() {
+        val id = activeId ?: return
+        if (openOnPcJob?.isActive == true) return
+        openOnPcJob = viewModelScope.launch {
+            val message = try {
+                withTimeout(OPEN_ON_PC_TIMEOUT_MS) { client.openPtyOnPc(id) }
+                OPEN_ON_PC_SUCCESS
+            } catch (e: TimeoutCancellationException) {
+                OPEN_ON_PC_FAILURE
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "openPtyOnPc failed: ${e.localizedMessage}")
+                OPEN_ON_PC_FAILURE
+            }
+            eventChannel.trySend(PtyTerminalEvent.OpenOnPc(message))
         }
     }
 
@@ -455,6 +480,8 @@ class PtyTerminalViewModel(
         resizeJob = null
         headerJob?.cancel()
         headerJob = null
+        openOnPcJob?.cancel()
+        openOnPcJob = null
         while (inputChannel.tryReceive().isSuccess) {
             // Stale keystrokes must never reach the next terminal.
         }
@@ -476,5 +503,8 @@ class PtyTerminalViewModel(
 
         /** A DELETE that hangs must not keep the terminal screen open. */
         const val KILL_TIMEOUT_MS = 10_000L
+
+        /** A wedged window launch must not leave the snackbar spinning forever. */
+        const val OPEN_ON_PC_TIMEOUT_MS = 10_000L
     }
 }

@@ -3,16 +3,14 @@ package com.idupi.app.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.idupi.app.ui.theme.*
 
 @Composable
@@ -32,19 +30,19 @@ fun StatusCard(
 
     val statusText = when {
         !connected -> "Desconectado"
-        busy -> "Trabajando..."
+        busy -> "Trabajando…"
         else -> "Conectado · Libre"
     }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(AppShapes.card)
             .background(SlateCard)
-            .border(1.dp, SlateBorder, RoundedCornerShape(12.dp))
-            .padding(16.dp)
+            .border(1.dp, SlateBorder, AppShapes.card)
+            .padding(AppSpacing.cardPadding)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
             // Header Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -54,26 +52,29 @@ fun StatusCard(
                 Text(
                     text = pcName,
                     color = TextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
+                    style = AppTypography.appBarTitle
                 )
 
-                // Indicator Badge
+                // Tinted Status Pill
                 Row(
+                    modifier = Modifier
+                        .clip(AppShapes.pill)
+                        .background(statusColor.copy(alpha = 0.14f))
+                        .border(1.dp, statusColor.copy(alpha = 0.30f), AppShapes.pill)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(10.dp)
-                            .clip(RoundedCornerShape(5.dp))
+                            .size(8.dp)
+                            .clip(CircleShape)
                             .background(statusColor)
                     )
                     Text(
                         text = statusText,
                         color = statusColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        style = AppTypography.labelSmall
                     )
                 }
             }
@@ -87,10 +88,10 @@ fun StatusCard(
             )
 
             // Info rows
-            InfoRow(label = "Proyecto Activo:", value = project)
-            InfoRow(label = "Agente Activo:", value = agent)
+            InfoRow(label = "Proyecto activo", value = project)
+            InfoRow(label = "Agente activo", value = agent)
             InfoRow(
-                label = "Tareas en Cola:", 
+                label = "Tareas en cola",
                 value = if (queueSize > 0) "$queueSize pendientes" else "Ninguna"
             )
         }
@@ -101,14 +102,14 @@ fun StatusCard(
 private fun InfoRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = label, color = TextSecondary, fontSize = 14.sp)
+        Text(text = label, color = TextSecondary, style = AppTypography.bodyLarge.copy(fontWeight = FontWeight.Normal))
         Text(
-            text = value, 
-            color = TextPrimary, 
-            fontSize = 14.sp, 
-            fontWeight = FontWeight.Medium
+            text = value,
+            color = TextPrimary,
+            style = AppTypography.bodyLarge
         )
     }
 }

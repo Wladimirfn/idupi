@@ -30,7 +30,17 @@ data class PtyTerminalUiState(
 sealed interface PtyTerminalEvent {
     /** The user killed the terminal (or asked to close a dead one): leave. */
     data object Closed : PtyTerminalEvent
+
+    /**
+     * Outcome of "Continuar en PC" (G3): the copy shown in the snackbar. The
+     * phone session stays attached either way, so this never navigates.
+     */
+    data class OpenOnPc(val message: String) : PtyTerminalEvent
 }
+
+/** Neutral Spanish copy for the "Continuar en PC" outcome. */
+const val OPEN_ON_PC_SUCCESS = "Abierta en el PC"
+const val OPEN_ON_PC_FAILURE = "No se pudo abrir en el PC"
 
 /** Reconnect delays: 500 ms doubling to a 4 s ceiling. Never unbounded growth. */
 val PTY_RECONNECT_BACKOFF_MS: List<Long> = listOf(500L, 1_000L, 2_000L, 4_000L)

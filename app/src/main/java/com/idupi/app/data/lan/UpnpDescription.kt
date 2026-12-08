@@ -19,6 +19,11 @@ data class UpnpDescription(
     val modelName: String? = null,
     val deviceType: String? = null,
     val udn: String? = null,
+    /**
+     * `serialNumber`; a few vendors put the MAC here (C3). Only ever used as a
+     * MAC candidate, so a TV serial number is ignored by [LanRegistry.macOrNull].
+     */
+    val serialNumber: String? = null,
 ) {
     companion object {
 
@@ -55,6 +60,7 @@ data class UpnpDescription(
                 modelName = document.text("modelName"),
                 deviceType = document.text("deviceType"),
                 udn = document.text("UDN"),
+                serialNumber = document.text("serialNumber"),
             )
             if (description == UpnpDescription()) return null
             return description

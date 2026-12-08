@@ -61,13 +61,21 @@ object InboxAlertHost {
         val normalizedSilenced = silenced.mapTo(mutableSetOf()) {
             InboxConversationNormalizer.normalizeCompositeKey(it)
         }
+        showSaved(state) { item ->
+            InboxConversationNormalizer.matchKey(item.app, item.conversation) in normalizedSilenced
+        }
+    }
+
+    /**
+     * B3: the listener passes the full rule decision (app, conversation or
+     * type), so the bubble only ever holds notifications that passed the
+     * filter. Promotion items are already excluded by [isUsable].
+     */
+    fun showSaved(state: InboxLocalNoticeState, isHidden: (InboxItem) -> Boolean) {
         val wake = synchronized(lock) {
             if (state.revision < localState.revision) return
             localState = state
-            val next = state.items.filter {
-                isUsable(it) &&
-                    InboxConversationNormalizer.matchKey(it.app, it.conversation) !in normalizedSilenced
-            }
+            val next = state.items.filter { !isHidden(it) && isUsable(it) }
             val kept = pending.filterNot(state::isDismissed)
             if (saved == next && pending == kept) return
             saved = next
@@ -159,6 +167,47 @@ object InboxAlertHost {
         synchronized(lock) {
             pending = emptyList()
         }
+    }
+
+    /** B3: drop every row the current silence rules hide (app, conversation or type). */
+    fun removeFiltered(isFiltered: (InboxItem) -> Boolean) {
+        var changed = false
+        var wake: (() -> Unit)? = null
+        synchronized(lock) {
+            val nextPending = pending.filterNot(isFiltered)
+            val nextSaved = saved.filterNot(isFiltered)
+            changed = nextPending.size != pending.size || nextSaved.size != saved.size
+            if (changed) {
+                pending = nextPending
+                saved = nextSaved
+            }
+            wake = listener
+        }
+        if (changed) wake?.invoke()
+    }
+
+    /** B3: a whole app was silenced; drop its rows from the bubble at once. */
+    fun detachApp(app: String) {
+        val target = InboxRulePolicy.normalizeApp(app)
+        var changed = false
+        var wake: (() -> Unit)? = null
+        synchronized(lock) {
+            val remainingPending = pending.filterNot {
+                InboxRulePolicy.normalizeApp(it.app) == target ||
+                    InboxRulePolicy.normalizeApp(it.packageName) == target
+            }
+            val remainingSaved = saved.filterNot {
+                InboxRulePolicy.normalizeApp(it.app) == target ||
+                    InboxRulePolicy.normalizeApp(it.packageName) == target
+            }
+            changed = remainingPending.size != pending.size || remainingSaved.size != saved.size
+            if (changed) {
+                pending = remainingPending
+                saved = remainingSaved
+            }
+            wake = listener
+        }
+        if (changed) wake?.invoke()
     }
 
     /**

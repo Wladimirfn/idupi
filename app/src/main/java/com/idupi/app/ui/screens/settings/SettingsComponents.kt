@@ -1,6 +1,8 @@
 package com.idupi.app.ui.screens.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,7 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -33,9 +35,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.idupi.app.ui.theme.AccentSoft
 import com.idupi.app.ui.theme.AppShapes
 import com.idupi.app.ui.theme.AppSpacing
 import com.idupi.app.ui.theme.AppTypography
@@ -47,7 +51,8 @@ import com.idupi.app.ui.theme.TextPrimary
 import com.idupi.app.ui.theme.TextSecondary
 
 /**
- * Shared shells for the Ajustes hub and its sub-screens (settings redesign T1).
+ * Shared shells for the Ajustes hub and its sub-screens (settings redesign T1 +
+ * Block 2 visual elevation).
  *
  * Every colour resolves through the active palette, so the owner's dark,
  * light or custom theme applies here like everywhere else.
@@ -59,13 +64,14 @@ internal fun SettingsCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val cardModifier = if (onClick != null) {
-        modifier.fillMaxWidth().clickable { onClick() }
+        modifier.fillMaxWidth().clip(AppShapes.card).clickable { onClick() }
     } else {
         modifier.fillMaxWidth()
     }
     Card(
         modifier = cardModifier,
         colors = CardDefaults.cardColors(containerColor = SlateCard),
+        border = BorderStroke(1.dp, SlateBorder),
         shape = AppShapes.card,
     ) {
         Column(
@@ -75,7 +81,7 @@ internal fun SettingsCard(
     }
 }
 
-/** One hub category: icon badge, title, optional one-line summary and chevron. */
+/** One hub category: squircle icon badge, title, optional one-line summary and chevron. */
 @Composable
 internal fun SettingsCategoryRow(
     icon: ImageVector,
@@ -83,6 +89,7 @@ internal fun SettingsCategoryRow(
     summary: String?,
     onClick: () -> Unit,
 ) {
+    val badgeShape = RoundedCornerShape(13.dp)
     SettingsCard(onClick = onClick) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -90,11 +97,18 @@ internal fun SettingsCategoryRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .background(SlateBorder, CircleShape),
+                    .size(44.dp)
+                    .clip(badgeShape)
+                    .background(AccentSoft)
+                    .border(1.dp, PrimaryIndigo.copy(alpha = 0.22f), badgeShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, contentDescription = null, tint = PrimaryIndigo)
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = PrimaryIndigo,
+                    modifier = Modifier.size(22.dp),
+                )
             }
             Spacer(modifier = Modifier.width(AppSpacing.lg))
             Column(modifier = Modifier.weight(1f)) {

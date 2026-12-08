@@ -257,6 +257,8 @@ export class PtyManager {
             alive: true,
             exitCode: null,
             error: null,
+            // Epoch ms of the last output byte; null until the child speaks.
+            lastOutputAt: null,
             settled: false,
             child,
             ring: new RingBuffer(this.ringBytes),
@@ -450,6 +452,9 @@ export class PtyManager {
             alive: entry.alive,
             exitCode: entry.exitCode,
             error: entry.error,
+            lastActivityAt: entry.lastOutputAt
+                ? new Date(entry.lastOutputAt).toISOString()
+                : null,
         };
     }
 
@@ -498,6 +503,7 @@ export class PtyManager {
         if (!entry.alive || !chunk || chunk.length === 0) return;
         // First output byte proves the host started; create() may stop waiting.
         this.#settleNow(entry);
+        entry.lastOutputAt = Date.now();
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         entry.ring.append(buf);
         for (const subscriber of entry.subscribers) {

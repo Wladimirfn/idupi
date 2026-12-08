@@ -26,6 +26,8 @@ interface IduPiClient {
     suspend fun getStatus(): ServerStatus
     suspend fun getProjects(): List<Project>
     suspend fun addProject(name: String, path: String): String?
+    /** Round 2: creates a folder under the projects root (`POST /projects/create`). */
+    suspend fun createProject(name: String): Project
     suspend fun selectProject(projectId: String)
     suspend fun getSessions(engine: String = "all", cursor: String? = null, limit: Int = 30, includeAll: Boolean = false): SessionsPage
     suspend fun getSessionCounts(includeAll: Boolean = false): SessionCountsResponse
@@ -46,12 +48,37 @@ interface IduPiClient {
     // output first, then goes live, and ENDS when the shell exits or when the
     // client falls far enough behind that the server drops it -- reconnect is
     // the recovery path for that case, not an error.
-    suspend fun createPty(cols: Int, rows: Int, cwd: String? = null): PtyInfo
+    suspend fun createPty(
+        cols: Int,
+        rows: Int,
+        cwd: String? = null,
+        agentId: String? = null
+    ): PtyInfo
     suspend fun listPtys(): List<PtyInfo>
+
+    /**
+     * CLI agents the PC detected on its PATH (G1). [redetect] probes again
+     * instead of answering the cached list.
+     */
+    suspend fun getAgents(redetect: Boolean = false): List<AgentInfo>
     fun ptyStream(id: String): Flow<ByteArray>
+    /**
+     * Round 2 text follow stream (`GET /api/v1/pty/{id}/text`): ANSI-stripped,
+     * CR/LF-normalized lines as [PtyTextEvent.Tail]/[Lines]/[Exit]. Unlike
+     * [ptyStream]'s raw bytes, this is plain SSE and ends when the child exits.
+     */
+    fun ptyTextStream(id: String): Flow<PtyTextEvent>
     suspend fun ptyInput(id: String, data: String)
     suspend fun ptyResize(id: String, cols: Int, rows: Int)
     suspend fun killPty(id: String): Boolean
+
+    /**
+     * "Continuar en PC" (G3): asks the server to open a console window on the
+     * PC attached to this same live PTY. The phone's stream stays attached, so
+     * both stay live. Throws [IduPiHttpException] when the terminal is gone or
+     * the window cannot be opened.
+     */
+    suspend fun openPtyOnPc(id: String)
 
     // APK deliveries pushed from the PC (`idupi-push <archivo.apk>`).
     suspend fun listDeliveries(): List<DeliveryInfo>
@@ -88,6 +115,17 @@ interface IduPiClient {
 
     fun connectChat(): Flow<ChatEvent>
     suspend fun sendMessage(message: String)
+
+    // Shared app settings (desk-phone parity P3): one server-side source of
+    // truth for the theme and the agent. [appSettingsFlow] is the SSE stream;
+    // its first frame is the current body and every accepted PUT publishes one
+    // more, so the phone follows a change made on the desk.
+    suspend fun getAppSettings(): AppSettings
+    suspend fun putAppSettings(partial: AppSettingsPartial, baseRevision: Int? = null): AppSettings
+    fun appSettingsFlow(): Flow<AppSettings>
+
+    /** Full provider/model catalog, scoped by the server to its active CLI keys. */
+    suspend fun getAgentCatalog(): AppAgentCatalogResponse
 
     /**
      * POST [requestId]'s answer back to the server. The body is the structured
@@ -131,6 +169,10 @@ interface IduPiClient {
     // [getInboxItems] is how the UI sees status/importance/summary appear.
     suspend fun postInboxMessage(message: InboxMessageRequest): InboxItem
     suspend fun getInboxItems(limit: Int = 50): List<InboxItem>
+    /** Round 2: deletes one notice (`DELETE /api/v1/inbox/{id}`); false on 404. */
+    suspend fun deleteInboxItem(id: String): Boolean
+    /** Round 2: deletes every notice (`DELETE /api/v1/inbox`); returns removed. */
+    suspend fun deleteAllInboxItems(): Int
     suspend fun setInboxItemState(id: String, state: String): InboxItem
     suspend fun retryInboxItem(id: String): InboxItem
 
@@ -282,6 +324,16 @@ interface IduPiClient {
     )
 
     /**
+     * Uploads one pulled image (presentations F1) under the command id that
+     * requested it; returns the local path on the PC the agent can read.
+     */
+    suspend fun uploadPhoneMedia(
+        requestId: String,
+        name: String,
+        bytes: ByteArray
+    ): String
+
+    /**
      * Pending phone approvals (phone-approvals T2). The server parks every risky
      * command here until the owner decides on this phone.
      */
@@ -302,12 +354,17 @@ interface IduPiClient {
      * with the queued turn, 400/413 for invalid text and 503 when the
      * configured agent cannot run phone turns; all three are typed values here
      * so the bubble shows copy instead of a stack trace.
+     *
+     * R10h: [systemInstruction] is a trusted, bounded per-turn contract for
+     * the PC agent (the car action contract). It travels with the request and
+     * is never stored in the turn record.
      */
     suspend fun startPhoneAgentTurn(
         text: String,
         conversationId: String? = null,
         compactedSummary: String? = null,
         memoryContext: String? = null,
+        systemInstruction: String? = null,
     ): PhoneAgentTurnStartResult
 
     /**
@@ -315,6 +372,18 @@ interface IduPiClient {
      * steps or the answer change, or [waitSeconds] pass (0..30).
      */
     suspend fun getPhoneAgentTurn(id: String, waitSeconds: Int = 25): PhoneAgentTurn
+
+    /**
+     * R7f: asks the PC to cancel one phone agent turn
+     * (`POST /api/v1/phone/agent/turns/{id}/cancel`).
+     *
+     * `true` means the PC accepted it or the turn was already over; `false`
+     * means the server is too old to know the route (404/405), so the caller
+     * logs "unsupported" instead of treating it as a failure. Any other
+     * transport or server error is thrown. Default: `false`, so test doubles
+     * that predate the route keep compiling and opt in explicitly.
+     */
+    suspend fun cancelPhoneAgentTurn(id: String): Boolean = false
 
     /** Recent turns, newest first (1..20); used to reconnect after a restart. */
     suspend fun listPhoneAgentTurns(limit: Int = 20): List<PhoneAgentTurn>

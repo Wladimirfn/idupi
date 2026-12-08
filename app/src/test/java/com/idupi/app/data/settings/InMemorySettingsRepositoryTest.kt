@@ -1,6 +1,7 @@
 package com.idupi.app.data.settings
 
 import com.idupi.app.domain.model.BubbleAlertLevel
+import com.idupi.app.domain.model.FinanceSettings
 import com.idupi.app.domain.model.InboxSettings
 import com.idupi.app.domain.model.ThemeColors
 import com.idupi.app.domain.model.ThemeMode
@@ -159,5 +160,41 @@ class InMemorySettingsRepositoryTest {
             setOf("telegram|Grupo"),
             repo.inboxSettings.first().silencedConversations
         )
+    }
+
+    @Test
+    fun `app, type and VIP rules update only their own set`() = runTest {
+        val repo = InMemorySettingsRepository()
+
+        repo.setInboxSilencedApps(setOf("whatsapp"))
+        repo.setInboxSilencedTypes(setOf("promotion"))
+        repo.setInboxVipApps(setOf("telegram"))
+        repo.setInboxVipConversations(setOf("whatsapp|Ana"))
+        repo.setInboxVipTypes(setOf("social_group"))
+
+        val settings = repo.inboxSettings.first()
+        assertEquals(setOf("whatsapp"), settings.silencedApps)
+        assertEquals(setOf("promotion"), settings.silencedTypes)
+        assertEquals(setOf("telegram"), settings.vipApps)
+        assertEquals(setOf("whatsapp|Ana"), settings.vipConversations)
+        assertEquals(setOf("social_group"), settings.vipTypes)
+        assertEquals(emptySet<String>(), settings.silencedConversations)
+    }
+
+    @Test
+    fun `finance capture is off by default and toggles per app`() = runTest {
+        val repo = InMemorySettingsRepository()
+
+        assertEquals(FinanceSettings(), repo.financeSettings.first())
+
+        repo.setFinanceFromNotificationsEnabled(true)
+        repo.setFinanceAppEnabled("banco_falabella", enabled = false)
+
+        val settings = repo.financeSettings.first()
+        assertEquals(true, settings.enabled)
+        assertEquals(setOf("banco_falabella"), settings.disabledApps)
+
+        repo.setFinanceAppEnabled("banco_falabella", enabled = true)
+        assertEquals(emptySet<String>(), repo.financeSettings.first().disabledApps)
     }
 }

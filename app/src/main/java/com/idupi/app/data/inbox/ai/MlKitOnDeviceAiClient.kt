@@ -243,6 +243,7 @@ class MlKitOnDeviceAiClient : OnDeviceAiGateway {
         compactedSummary: String?,
         memoryContext: String?,
         allowDeviceActions: Boolean,
+        extraSystemInstruction: String?,
     ): String? = withContext(Dispatchers.IO) {
         if (prompt.isBlank()) return@withContext null
         val availability = if (_state.value.availability == OnDeviceAiAvailability.UNKNOWN) {
@@ -268,6 +269,10 @@ class MlKitOnDeviceAiClient : OnDeviceAiGateway {
                     appendLine("- Usuario: ${u.take(220)}")
                     appendLine("  Asistente: ${a.take(260)}")
                 }
+            }
+            val extraLine = extraSystemInstruction?.trim().orEmpty()
+            if (extraLine.isNotEmpty()) {
+                appendLine(extraLine)
             }
             appendLine()
             append(

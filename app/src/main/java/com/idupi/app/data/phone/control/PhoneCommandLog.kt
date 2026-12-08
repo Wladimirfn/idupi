@@ -70,6 +70,7 @@ object PhoneCommandSummaries {
         is PhoneCommand.Settings -> "settings"
         is PhoneCommand.Guardian -> "guardian"
         is PhoneCommand.Devices -> "devices"
+        is PhoneCommand.Media -> "media"
         is PhoneCommand.Shell -> "shell"
         is PhoneCommand.SystemControl -> "system"
         is PhoneCommand.Wait -> "wait"
@@ -99,6 +100,12 @@ object PhoneCommandSummaries {
                 .joinToString(" ")
                 .take(MAX_TEXT_CHARS)
         is PhoneCommand.Shell -> command.operation.summary().take(MAX_TEXT_CHARS)
+        // Counts only: file names are the owner's data.
+        is PhoneCommand.Media -> if (command.action == "pull") {
+            "${command.ids.size} imágenes"
+        } else {
+            "lista ${command.app}"
+        }
         is PhoneCommand.SystemControl -> when (command.action) {
             SystemAction.OPEN_URL -> "open-url"
             SystemAction.MEDIA_SEARCH -> "media-search"

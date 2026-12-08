@@ -11,9 +11,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,6 +27,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.idupi.app.data.lan.HomeDevice
@@ -31,12 +36,17 @@ import com.idupi.app.data.lan.HomeGroup
 import com.idupi.app.data.lan.LanAction
 import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanKind
+import com.idupi.app.data.lan.LanPending
 import com.idupi.app.data.lan.LanPermissions
+import com.idupi.app.data.lan.VendorLabel
 import com.idupi.app.data.lan.canRepeat
 import com.idupi.app.data.lan.care.CareCatalog
 import com.idupi.app.data.lan.care.CareNeed
 import com.idupi.app.data.lan.care.CareOption
 import com.idupi.app.data.lan.care.CareRisk
+import com.idupi.app.data.lan.homeassistant.HomeAssistantProtocol
+import com.idupi.app.data.lan.shelly.ShellyProtocol
+import com.idupi.app.data.lan.wled.WledProtocol
 import com.idupi.app.data.lan.wireName
 import com.idupi.app.data.xiaomi.miio.MiotControl
 import com.idupi.app.data.xiaomi.miio.MiotControlKind
@@ -47,17 +57,20 @@ import com.idupi.app.data.xiaomi.miio.XiaomiDeviceController
 import com.idupi.app.viewmodel.HomeRemoteState
 import com.idupi.app.viewmodel.HomeSheetState
 import com.idupi.app.viewmodel.HomeViewModel
+import com.idupi.app.viewmodel.RemoteLink
 import com.idupi.app.viewmodel.XiaomiControlValue
 import com.idupi.app.viewmodel.XiaomiSheetState
 import com.idupi.app.ui.theme.AppShapes
 import com.idupi.app.ui.theme.AppSpacing
 import com.idupi.app.ui.theme.AppTypography
+import com.idupi.app.ui.theme.AccentSoft
 import com.idupi.app.ui.theme.PrimaryIndigo
 import com.idupi.app.ui.theme.SlateBg
 import com.idupi.app.ui.theme.SlateBorder
 import com.idupi.app.ui.theme.SlateCard
 import com.idupi.app.ui.theme.StatusConnected
 import com.idupi.app.ui.theme.StatusError
+import com.idupi.app.ui.theme.StatusWorking
 import com.idupi.app.ui.theme.TextPrimary
 import com.idupi.app.ui.theme.TextSecondary
 import kotlinx.serialization.json.JsonElement
@@ -185,6 +198,12 @@ fun HomeScreen(
                     )
                 }
             } else {
+                if (ui.pending.isNotEmpty()) {
+                    PendingPairingCard(
+                        pending = ui.pending,
+                        onOpen = viewModel::open,
+                    )
+                }
                 HomeDeviceList(
                     groups = ui.groups,
                     cloudOnly = ui.xiaomiCloudOnly,
@@ -226,6 +245,85 @@ private fun HomeDeviceList(
                     cloudOnly = home.device.id in cloudOnly,
                     onOpen = { onOpen(home.device.id) },
                 )
+            }
+        }
+    }
+}
+
+/**
+ * The "N dispositivos para vincular" callout (C1): devices IDUPI already sees
+ * on the Wi-Fi whose driver still needs the owner to tap Vincular. Before this
+ * card they only appeared buried in the rooms list with a "sin vincular" tag.
+ */
+@Composable
+private fun PendingPairingCard(pending: List<HomeDevice>, onOpen: (String) -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = AppSpacing.md),
+        colors = CardDefaults.cardColors(containerColor = AccentSoft),
+        shape = AppShapes.card,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(AppSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.Link,
+                    contentDescription = null,
+                    tint = PrimaryIndigo,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(AppSpacing.sm))
+                Text(
+                    text = LanPending.label(pending.size),
+                    style = AppTypography.titleSmall,
+                    color = TextPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            pending.forEach { home ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AppShapes.button)
+                        .clickable { onOpen(home.device.id) }
+                        .padding(vertical = AppSpacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        lanKindIcon(home.device.kind),
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(AppSpacing.sm))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = home.displayName,
+                            style = AppTypography.bodySmall,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = listOfNotNull(
+                                home.device.ip,
+                                home.device.vendor?.takeIf { it.isNotBlank() },
+                            ).joinToString(" · "),
+                            style = AppTypography.bodySmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TextButton(onClick = { onOpen(home.device.id) }) {
+                        Text("Vincular", style = AppTypography.bodySmall, color = PrimaryIndigo)
+                    }
+                }
             }
         }
     }
@@ -277,6 +375,16 @@ private fun HomeDeviceRow(home: HomeDevice, cloudOnly: Boolean, onOpen: () -> Un
                     style = AppTypography.bodySmall,
                     color = TextSecondary,
                 )
+                // C3: a cryptic OEM name ("XP1GE") gets its brand from the OUI.
+                VendorLabel.brandLine(home.device)?.let { brand ->
+                    Text(
+                        text = brand,
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Text(
                 text = status,
@@ -468,6 +576,7 @@ private fun HomeDeviceSheet(
                         )
                     }
                     if (sheet.pinRequired) {
+                        val isTokenDriver = sheet.driverId == HomeAssistantProtocol.DRIVER_ID
                         var pin by remember(sheet.device.device.id) { mutableStateOf("") }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -477,20 +586,44 @@ private fun HomeDeviceSheet(
                             OutlinedTextField(
                                 value = pin,
                                 onValueChange = { raw ->
-                                    pin = raw.filter {
-                                        it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
-                                    }.uppercase().take(8)
+                                    pin = if (isTokenDriver) {
+                                        raw.filter { it != '\n' && it != '\r' }
+                                            .take(HomeAssistantProtocol.MAX_TOKEN_LENGTH)
+                                    } else {
+                                        raw.filter {
+                                            it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
+                                        }.uppercase().take(8)
+                                    }
                                 },
-                                label = { Text("PIN", style = AppTypography.bodySmall) },
+                                label = {
+                                    Text(
+                                        if (isTokenDriver) "Token de acceso" else "PIN",
+                                        style = AppTypography.bodySmall,
+                                    )
+                                },
+                                visualTransformation = if (isTokenDriver) {
+                                    PasswordVisualTransformation()
+                                } else {
+                                    androidx.compose.ui.text.input.VisualTransformation.None
+                                },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(
-                                onClick = { onPinSubmit(pin) },
-                                enabled = pin.length in 4..8 && !sheet.pinSubmitting,
+                                onClick = { onPinSubmit(pin.trim()) },
+                                enabled = if (isTokenDriver) {
+                                    pin.trim().length >= HomeAssistantProtocol.MIN_TOKEN_LENGTH &&
+                                        !sheet.pinSubmitting
+                                } else {
+                                    pin.length in 4..8 && !sheet.pinSubmitting
+                                },
                             ) {
                                 Text(
-                                    if (sheet.pinSubmitting) "Enviando…" else "Enviar PIN",
+                                    when {
+                                        sheet.pinSubmitting -> "Enviando…"
+                                        isTokenDriver -> "Guardar token"
+                                        else -> "Enviar PIN"
+                                    },
                                     style = AppTypography.bodySmall,
                                     color = PrimaryIndigo,
                                 )
@@ -995,14 +1128,15 @@ private fun CareExplanationDialog(
     )
 }
 
-/** Fixed-height status slot: a command never pushes the remote around. */
+/** Fixed-height status slot: the connection pill plus the last command's text. */
 @Composable
 private fun HomeRemoteStatus(sheet: HomeSheetState) {
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(24.dp),
-        contentAlignment = Alignment.CenterStart,
+            .heightIn(min = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
     ) {
         if (sheet.remote.inFlight > 0) {
             CircularProgressIndicator(
@@ -1010,15 +1144,48 @@ private fun HomeRemoteStatus(sheet: HomeSheetState) {
                 color = PrimaryIndigo,
                 strokeWidth = 2.dp,
             )
-        } else {
-            Text(
-                text = sheet.remote.status.ifBlank { " " },
-                style = AppTypography.bodySmall,
-                color = if (sheet.remote.failed) StatusError else TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
+        // C4: the owner always sees whether the remote is reaching the TV.
+        LinkPill(sheet.remote.link)
+        Text(
+            text = sheet.remote.status.ifBlank { " " },
+            style = AppTypography.bodySmall,
+            color = if (sheet.remote.failed) StatusError else TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** "Conectado" / "Reconectando…" / "Sin conexión" with its status colour. */
+@Composable
+private fun LinkPill(link: RemoteLink) {
+    val color = when (link) {
+        RemoteLink.CONNECTED -> StatusConnected
+        RemoteLink.RECONNECTING -> StatusWorking
+        RemoteLink.OFFLINE -> TextSecondary
+    }
+    Row(
+        modifier = Modifier
+            .clip(AppShapes.button)
+            .background(color.copy(alpha = 0.14f))
+            .padding(horizontal = AppSpacing.sm, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Text(
+            text = link.label,
+            style = AppTypography.bodySmall,
+            color = color,
+            maxLines = 1,
+        )
     }
 }
 
@@ -1057,55 +1224,215 @@ private fun HomeRemote(
                 )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            RemoteIcon(
-                Icons.Default.Power,
-                "Encender",
-                enabled = canPress(LanAction.PowerOn),
-            ) { press(LanAction.PowerOn) }
-            RemoteIcon(
-                Icons.Default.PowerSettingsNew,
-                "Apagar",
-                enabled = canPress(LanAction.PowerOff),
-            ) { press(LanAction.PowerOff) }
-            RemoteIcon(
-                Icons.Default.Home,
-                "Inicio",
-                enabled = canPress(LanAction.Home),
-            ) { press(LanAction.Home) }
-            RemoteIcon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                "Atrás",
-                enabled = canPress(LanAction.Back),
-            ) { press(LanAction.Back) }
-        }
+        val hasDirectionalPad = supported(LanAction.Up) || supported(LanAction.Down) ||
+            supported(LanAction.Left) || supported(LanAction.Right) || supported(LanAction.Ok)
+        val isSmartHomeDriver = sheet.driverId in setOf(
+            ShellyProtocol.DRIVER_ID,
+            WledProtocol.DRIVER_ID,
+            HomeAssistantProtocol.DRIVER_ID,
+        )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DirectionalPad(
-                enabled = enabled,
-                remote = remote,
-                supported = { supported(it) },
-                onPress = ::press,
-            )
-            VolumeRocker(
-                enabled = enabled,
-                remote = remote,
-                supported = { supported(it) },
-                onPress = ::press,
-            )
-        }
+        if (!hasDirectionalPad && isSmartHomeDriver) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                if (supported(LanAction.PowerOn)) {
+                    RemoteIcon(
+                        Icons.Default.Power,
+                        "Encender",
+                        enabled = canPress(LanAction.PowerOn),
+                    ) { press(LanAction.PowerOn) }
+                }
+                if (supported(LanAction.PowerOff)) {
+                    RemoteIcon(
+                        Icons.Default.PowerSettingsNew,
+                        "Apagar",
+                        enabled = canPress(LanAction.PowerOff),
+                    ) { press(LanAction.PowerOff) }
+                }
+                if (supported(LanAction.VolumeDown())) {
+                    RemoteIcon(
+                        Icons.Default.BrightnessLow,
+                        "Bajar brillo",
+                        enabled = canPress(LanAction.VolumeDown()),
+                    ) { press(LanAction.VolumeDown()) }
+                }
+                if (supported(LanAction.VolumeUp())) {
+                    RemoteIcon(
+                        Icons.Default.BrightnessHigh,
+                        "Subir brillo",
+                        enabled = canPress(LanAction.VolumeUp()),
+                    ) { press(LanAction.VolumeUp()) }
+                }
+                if (supported(LanAction.Info)) {
+                    RemoteIcon(
+                        Icons.Default.Info,
+                        "Estado",
+                        enabled = canPress(LanAction.Info),
+                    ) { press(LanAction.Info) }
+                }
+            }
+            if (sheet.supportsLaunch) {
+                var query by remember(sheet.device.device.id) { mutableStateOf("") }
+                val label = if (sheet.driverId == HomeAssistantProtocol.DRIVER_ID) {
+                    "Escena o entidad (ej: luz living)"
+                } else {
+                    "Preset WLED (1-250)"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it.take(80) },
+                        label = { Text(label, style = AppTypography.bodySmall) },
+                        singleLine = true,
+                        enabled = enabled && remote.inFlight == 0,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            val trimmed = query.trim()
+                            if (trimmed.isNotEmpty()) press(LanAction.Launch(trimmed))
+                        },
+                        enabled = enabled && remote.inFlight == 0 && query.isNotBlank(),
+                    ) {
+                        Text(
+                            "Ejecutar",
+                            style = AppTypography.bodySmall,
+                            color = PrimaryIndigo,
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                RemoteIcon(
+                    Icons.Default.Power,
+                    "Encender",
+                    enabled = canPress(LanAction.PowerOn),
+                ) { press(LanAction.PowerOn) }
+                RemoteIcon(
+                    Icons.Default.PowerSettingsNew,
+                    "Apagar",
+                    enabled = canPress(LanAction.PowerOff),
+                ) { press(LanAction.PowerOff) }
+                RemoteIcon(
+                    Icons.Default.Home,
+                    "Inicio",
+                    enabled = canPress(LanAction.Home),
+                ) { press(LanAction.Home) }
+                RemoteIcon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    "Atrás",
+                    enabled = canPress(LanAction.Back),
+                ) { press(LanAction.Back) }
+            }
 
-        if (sheet.supportsLaunch) {
-            AppShortcuts(onRun = ::press, enabled = enabled && remote.inFlight == 0)
+            // C4: Search opens the TV's own search screen.
+            if (supported(LanAction.TvSearch)) {
+                BuildTvKeyRow(
+                    enabled = canPress(LanAction.TvSearch),
+                    onSearch = { press(LanAction.TvSearch) },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DirectionalPad(
+                    enabled = enabled,
+                    remote = remote,
+                    supported = { supported(it) },
+                    onPress = ::press,
+                )
+                VolumeRocker(
+                    enabled = enabled,
+                    remote = remote,
+                    supported = { supported(it) },
+                    onPress = ::press,
+                )
+            }
+
+            // C4: phone keyboard for the TV's text fields.
+            if (supported(LanAction.SendText(""))) {
+                PhoneKeyboard(
+                    enabled = enabled && remote.inFlight == 0,
+                    onSend = { text -> press(LanAction.SendText(text)) },
+                )
+            }
+
+            if (sheet.supportsLaunch) {
+                AppShortcuts(onRun = ::press, enabled = enabled && remote.inFlight == 0)
+            }
         }
     }
+}
+
+/** The Search key row (C4), centred under the transport controls. */
+@Composable
+private fun BuildTvKeyRow(enabled: Boolean, onSearch: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        AssistChip(
+            onClick = onSearch,
+            enabled = enabled,
+            label = { Text("Buscar", style = AppTypography.bodySmall) },
+            leadingIcon = {
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+        )
+    }
+}
+
+/**
+ * The phone keyboard bridge (C4). Text typed here goes straight to the TV's
+ * focused field; webOS needs the TV keyboard open, Android TV does not.
+ */
+@Composable
+private fun PhoneKeyboard(enabled: Boolean, onSend: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    fun submit() {
+        val trimmed = text.trim()
+        if (trimmed.isNotEmpty()) {
+            onSend(trimmed)
+            text = ""
+        }
+    }
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it.take(200) },
+        enabled = enabled,
+        label = { Text("Escribe en la TV", style = AppTypography.bodySmall) },
+        placeholder = { Text("Texto para el campo de la TV", style = AppTypography.bodySmall) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+        keyboardActions = KeyboardActions(onSend = { submit() }),
+        trailingIcon = {
+            IconButton(onClick = ::submit, enabled = enabled && text.isNotBlank()) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Send,
+                    contentDescription = "Enviar texto a la TV",
+                    tint = if (enabled && text.isNotBlank()) PrimaryIndigo else TextSecondary,
+                )
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -1315,6 +1642,9 @@ private fun driverLabel(driver: String?, untested: Boolean): String {
         "android-tv" -> "Android TV"
         "roku" -> "Roku"
         "samsung-tizen" -> "Samsung Tizen"
+        ShellyProtocol.DRIVER_ID -> "Shelly Local"
+        WledProtocol.DRIVER_ID -> "WLED Local"
+        HomeAssistantProtocol.DRIVER_ID -> "Home Assistant"
         else -> driver
     }
     return if (untested) "$name (sin probar)" else name
@@ -1324,6 +1654,9 @@ private fun lanKindIcon(kind: LanKind) = when (kind) {
     LanKind.TV -> Icons.Default.Tv
     LanKind.PLAYER -> Icons.Default.Cast
     LanKind.SPEAKER -> Icons.Default.Speaker
+    LanKind.LIGHT -> Icons.Default.Lightbulb
+    LanKind.SWITCH -> Icons.Default.Power
+    LanKind.HUB -> Icons.Default.Hub
     LanKind.ROUTER -> Icons.Default.Router
     LanKind.COMPUTER -> Icons.Default.Computer
     LanKind.XIAOMI -> Icons.Default.DevicesOther

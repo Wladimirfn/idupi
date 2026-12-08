@@ -289,7 +289,13 @@ data class InboxMessageRequest(
      * False for 1:1 chats, mail and older captures; false is omitted from the
      * wire by the default serializer.
      */
-    val isGroup: Boolean = false
+    val isGroup: Boolean = false,
+    /**
+     * B5: names of the apps and people the owner marked as VIP, sent as
+     * content-safe context for the PC classifier ("solo importante"). Names
+     * only, never message text, bounded and deduplicated.
+     */
+    val vipContext: List<String> = emptyList()
 )
 
 /**

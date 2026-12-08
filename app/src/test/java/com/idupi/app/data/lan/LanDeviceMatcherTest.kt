@@ -140,4 +140,39 @@ class LanDeviceMatcherTest {
         assertNull(resolve("").home)
         assertNull(resolve("haz magia").home)
     }
+
+    @Test
+    fun `resolves spanish smart-home kinds by room`() {
+        val light = HomeDevice(
+            device = LanDevice(
+                id = "lan-wled",
+                name = "WLED Escritorio",
+                ip = "192.168.1.50",
+                kind = LanKind.LIGHT,
+            ),
+            room = "Oficina",
+        )
+        val plug = HomeDevice(
+            device = LanDevice(
+                id = "lan-shelly",
+                name = "Shelly Cafetera",
+                ip = "192.168.1.51",
+                kind = LanKind.SWITCH,
+            ),
+            room = "Cocina",
+        )
+        val hub = HomeDevice(
+            device = LanDevice(
+                id = "lan-ha",
+                name = "Home Assistant",
+                ip = "192.168.1.90",
+                kind = LanKind.HUB,
+            ),
+            room = "Living",
+        )
+        val all = devices + listOf(light, plug, hub)
+        assertEquals("lan-wled", LanDeviceMatcher.resolve("la luz de la oficina", all).home?.device?.id)
+        assertEquals("lan-shelly", LanDeviceMatcher.resolve("el enchufe de la cocina", all).home?.device?.id)
+        assertEquals("lan-ha", LanDeviceMatcher.resolve("el hub del living", all).home?.device?.id)
+    }
 }

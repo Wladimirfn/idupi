@@ -76,6 +76,8 @@ import androidx.compose.ui.res.painterResource
 import com.idupi.app.R
 import com.idupi.app.data.inbox.InboxConversationGroup
 import com.idupi.app.data.inbox.InboxConversationGroups
+import com.idupi.app.data.inbox.InboxNotificationType
+import com.idupi.app.data.inbox.InboxRulePolicy
 import com.idupi.app.data.inbox.inboxConversationKey
 import com.idupi.app.data.calendar.CalendarEventBuilder
 import com.idupi.app.data.phone.approval.AppLabels
@@ -111,6 +113,64 @@ import kotlinx.coroutines.launch
 import java.time.ZoneId
 
 /**
+ * B3/B5: the per-alert rule actions. The card only renders labels and wires
+ * clicks; the screen builds this from the persisted rules.
+ */
+private data class AlertRuleMenuState(
+    val type: String,
+    val appSilenced: Boolean,
+    val conversationSilenced: Boolean,
+    val typeSilenced: Boolean,
+    val appVip: Boolean,
+    val conversationVip: Boolean,
+    val typeVip: Boolean,
+    val onSilenceApp: () -> Unit,
+    val onSilenceConversation: () -> Unit,
+    val onSilenceType: () -> Unit,
+    val onVipApp: () -> Unit,
+    val onVipConversation: () -> Unit,
+    val onVipType: () -> Unit,
+)
+
+/** B3/B5: builds the menu state for one alert or conversation card. */
+private fun ruleMenuFor(
+    viewModel: AlertsViewModel,
+    item: InboxItem,
+    conversationKey: String,
+    rules: com.idupi.app.data.inbox.InboxRuleSet,
+): AlertRuleMenuState {
+    val type = InboxRulePolicy.typeOf(
+        item.app,
+        item.packageName,
+        item.conversation,
+        item.isGroup,
+        item.promotion,
+    )
+    return AlertRuleMenuState(
+        type = type,
+        appSilenced = viewModel.isAppSilenced(item.app, item.packageName),
+        conversationSilenced = conversationKey in rules.silencedConversations,
+        typeSilenced = viewModel.isTypeSilenced(type),
+        appVip = viewModel.isAppVip(item.app, item.packageName),
+        conversationVip = viewModel.isConversationVip(conversationKey),
+        typeVip = viewModel.isTypeVip(type),
+        onSilenceApp = { viewModel.setAppSilenced(item.app, !viewModel.isAppSilenced(item.app, item.packageName)) },
+        onSilenceConversation = {
+            viewModel.setConversationSilenced(
+                conversationKey,
+                conversationKey !in rules.silencedConversations,
+            )
+        },
+        onSilenceType = { viewModel.setTypeSilenced(type, !viewModel.isTypeSilenced(type)) },
+        onVipApp = { viewModel.setAppVip(item.app, !viewModel.isAppVip(item.app, item.packageName)) },
+        onVipConversation = {
+            viewModel.setConversationVip(conversationKey, !viewModel.isConversationVip(conversationKey))
+        },
+        onVipType = { viewModel.setTypeVip(type, !viewModel.isTypeVip(type)) },
+    )
+}
+
+/**
  * Alertas = the phone inbox (phone-inbox T5 + inbox-management T4).
  *
  * The old supervisor-alert list read `/api/v1/alerts`, which is a stub that
@@ -142,6 +202,7 @@ fun AlertsScreen(
     val digests by viewModel.digests.collectAsState()
     val requestingDigests by viewModel.requestingDigests.collectAsState()
     val silencedConversations by viewModel.silencedConversations.collectAsState()
+    val rules by viewModel.rules.collectAsState()
     val projects by viewModel.projects.collectAsState()
     val addEvent by calendarViewModel.addEvent.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -167,7 +228,9 @@ fun AlertsScreen(
     }
 
     val visibleItems = remember(items, filter) { AlertsViewModel.filterItems(items, filter) }
-    val groups = remember(visibleItems) { InboxConversationGroups.group(visibleItems) }
+    val groups = remember(visibleItems, rules) {
+        InboxConversationGroups.group(visibleItems) { item -> AlertsViewModel.isHidden(item, rules) }
+    }
     val nowMillis = remember(items) { System.currentTimeMillis() }
     val approvalNowMillis = remember(pendingApprovals) { System.currentTimeMillis() }
 
@@ -179,6 +242,7 @@ fun AlertsScreen(
     var editingItem by remember { mutableStateOf<InboxItem?>(null) }
     var editingGroup by remember { mutableStateOf<InboxConversationGroup?>(null) }
     var editText by remember { mutableStateOf("") }
+    var showClearAllConfirm by remember { mutableStateOf(false) }
 
     // Interactuar (alerts-flow A3): one sheet at a time, always for one item.
     var interactingItem by remember { mutableStateOf<InboxItem?>(null) }
@@ -202,12 +266,12 @@ fun AlertsScreen(
                         Icon(Icons.Default.Refresh, contentDescription = "Actualizar", tint = TextPrimary)
                     }
                     IconButton(
-                        onClick = viewModel::clearAllNotices,
+                        onClick = { showClearAllConfirm = true },
                         enabled = items.isNotEmpty() && !isClearing,
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_inbox_clear),
-                            contentDescription = "Descartar todos los avisos",
+                            contentDescription = "Borrar todos los avisos",
                         )
                     }
                 },
@@ -258,14 +322,13 @@ fun AlertsScreen(
                         contentPadding = PaddingValues(bottom = AppSpacing.xl)
                     ) {
                         items(groups, key = { it.conversationKey }) { group ->
-                            val silenced = group.conversationKey in silencedConversations
-                            val onToggleSilence = {
-                                viewModel.setConversationSilenced(
-                                    group.conversationKey,
-                                    !silenced
+                            if (group.conversationKey == InboxConversationGroups.SUMMARIES_KEY) {
+                                SummariesCard(
+                                    group = group,
+                                    nowMillis = nowMillis,
+                                    onOpen = { item -> viewModel.openAlert(item) },
                                 )
-                            }
-                            if (group.conversationKey == InboxConversationGroups.PROMOTIONS_KEY) {
+                            } else if (group.conversationKey == InboxConversationGroups.PROMOTIONS_KEY) {
                                 PromotionsCard(
                                     group = group,
                                     digest = digests[InboxConversationGroups.PROMOTIONS_KEY],
@@ -281,9 +344,8 @@ fun AlertsScreen(
                                     item = item,
                                     nowMillis = nowMillis,
                                     canReply = viewModel.canReply(item),
-                                    silenced = silenced,
+                                    ruleMenu = ruleMenuFor(viewModel, item, group.conversationKey, rules),
                                     zone = zone,
-                                    onToggleSilence = onToggleSilence,
                                     onOpen = { viewModel.openAlert(item) },
                                     onSendSuggestion = { viewModel.sendSuggestion(item) },
                                     onEdit = {
@@ -299,7 +361,7 @@ fun AlertsScreen(
                                         ).show()
                                     },
                                     onHandled = { viewModel.markHandled(item) },
-                                    onDismiss = { viewModel.dismiss(item) },
+                                    onDelete = { viewModel.deleteNotice(item) },
                                     onRetry = { viewModel.retryAnalysis(item) },
                                     onAddToCalendar = {
                                         item.event?.let { event ->
@@ -329,10 +391,14 @@ fun AlertsScreen(
                                     digest = digest,
                                     isRequesting = group.conversationKey in requestingDigests,
                                     canReply = viewModel.canReply(group),
-                                    silenced = silenced,
+                                    ruleMenu = ruleMenuFor(
+                                        viewModel,
+                                        group.newestItem,
+                                        group.conversationKey,
+                                        rules,
+                                    ),
                                     nowMillis = nowMillis,
                                     zone = zone,
-                                    onToggleSilence = onToggleSilence,
                                     onOpen = { viewModel.openAlert(group.newestItem) },
                                     onRequestDigest = { viewModel.requestDigest(group) },
                                     onSendSuggestion = { viewModel.sendGroupSuggestion(group) },
@@ -380,6 +446,35 @@ fun AlertsScreen(
                 }
             }
         }
+    }
+
+    if (showClearAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearAllConfirm = false },
+            containerColor = SlateCard,
+            title = { Text("Borrar todos los avisos", color = TextPrimary) },
+            text = {
+                Text(
+                    "Se borrarán en el teléfono y en el PC. No se puede deshacer.",
+                    color = TextSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearAllConfirm = false
+                        viewModel.clearAllNotices()
+                    }
+                ) {
+                    Text("Borrar todos", color = StatusError)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllConfirm = false }) {
+                    Text("Cancelar", color = TextSecondary)
+                }
+            },
+        )
     }
 
     editingItem?.let { item ->
@@ -601,7 +696,7 @@ private fun AgentInteractionSheet(
                 contentPadding = PaddingValues(horizontal = AppSpacing.xs)
             ) {
                 Text(
-                    text = if (silenced) "Quitar silencio" else "Silenciar en IDUPI",
+                    text = if (silenced) "Quitar silencio de la conversación" else "Silenciar esta conversación",
                     style = AppTypography.labelSmall,
                     color = PrimaryIndigo
                 )
@@ -789,15 +884,14 @@ private fun FilterRow(
 }
 
 /**
- * Per-conversation menu (inbox-management T4): "silence but read" removes the
- * source notifications while IDUPI keeps the chat in Alertas.
+ * Per-source rule menu (B3/B5): the owner can silence the app, the
+ * conversation or the notification type, or mark any of them as important.
+ * The old per-message silence action is gone.
  */
 @Composable
-private fun ConversationMenu(
-    silenced: Boolean,
-    onToggleSilence: () -> Unit
-) {
+private fun ConversationMenu(ruleMenu: AlertRuleMenuState) {
     var expanded by remember { mutableStateOf(false) }
+    val typeLabel = InboxNotificationType.label(ruleMenu.type)
     Box {
         IconButton(onClick = { expanded = true }) {
             Icon(
@@ -810,25 +904,78 @@ private fun ConversationMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false }
         ) {
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = if (silenced) {
-                            "Quitar silencio"
-                        } else {
-                            "Silenciar en IDUPI"
-                        },
-                        style = AppTypography.bodySmall,
-                        color = TextPrimary
-                    )
+            RuleMenuItem(
+                text = if (ruleMenu.appSilenced) {
+                    "Quitar silencio de la app"
+                } else {
+                    "Silenciar esta app"
                 },
-                onClick = {
-                    expanded = false
-                    onToggleSilence()
-                }
-            )
+            ) {
+                expanded = false
+                ruleMenu.onSilenceApp()
+            }
+            RuleMenuItem(
+                text = if (ruleMenu.conversationSilenced) {
+                    "Quitar silencio de la conversación"
+                } else {
+                    "Silenciar esta conversación o grupo"
+                },
+            ) {
+                expanded = false
+                ruleMenu.onSilenceConversation()
+            }
+            RuleMenuItem(
+                text = if (ruleMenu.typeSilenced) {
+                    "Quitar silencio de $typeLabel"
+                } else {
+                    "Silenciar el tipo $typeLabel"
+                },
+            ) {
+                expanded = false
+                ruleMenu.onSilenceType()
+            }
+            RuleMenuItem(
+                text = if (ruleMenu.appVip) {
+                    "Quitar la app de Importantes"
+                } else {
+                    "Marcar la app como importante"
+                },
+            ) {
+                expanded = false
+                ruleMenu.onVipApp()
+            }
+            RuleMenuItem(
+                text = if (ruleMenu.conversationVip) {
+                    "Quitar la conversación de Importantes"
+                } else {
+                    "Marcar la conversación como importante"
+                },
+            ) {
+                expanded = false
+                ruleMenu.onVipConversation()
+            }
+            RuleMenuItem(
+                text = if (ruleMenu.typeVip) {
+                    "Quitar $typeLabel de Importantes"
+                } else {
+                    "Marcar $typeLabel como importante"
+                },
+            ) {
+                expanded = false
+                ruleMenu.onVipType()
+            }
         }
     }
+}
+
+@Composable
+private fun RuleMenuItem(text: String, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = {
+            Text(text = text, style = AppTypography.bodySmall, color = TextPrimary)
+        },
+        onClick = onClick,
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -837,15 +984,14 @@ private fun InboxItemCard(
     item: InboxItem,
     nowMillis: Long,
     canReply: Boolean,
-    silenced: Boolean,
+    ruleMenu: AlertRuleMenuState,
     zone: ZoneId,
-    onToggleSilence: () -> Unit,
     onOpen: () -> Unit,
     onSendSuggestion: () -> Unit,
     onEdit: () -> Unit,
     onCopy: () -> Unit,
     onHandled: () -> Unit,
-    onDismiss: () -> Unit,
+    onDelete: () -> Unit,
     onRetry: () -> Unit,
     onAddToCalendar: () -> Unit,
     onInteract: () -> Unit,
@@ -901,7 +1047,7 @@ private fun InboxItemCard(
                         style = AppTypography.bodySmall,
                         color = TextSecondary
                     )
-                    ConversationMenu(silenced = silenced, onToggleSilence = onToggleSilence)
+                    ConversationMenu(ruleMenu)
                 }
             }
 
@@ -1037,8 +1183,8 @@ private fun InboxItemCard(
                         contentColor = StatusConnected
                     )
                     CompactOutlinedButton(
-                        label = "Descartar",
-                        onClick = onDismiss,
+                        label = "Borrar",
+                        onClick = onDelete,
                         contentColor = StatusError
                     )
                     CompactOutlinedButton(
@@ -1071,10 +1217,9 @@ private fun ConversationCard(
     digest: InboxDigest?,
     isRequesting: Boolean,
     canReply: Boolean,
-    silenced: Boolean,
+    ruleMenu: AlertRuleMenuState,
     nowMillis: Long,
     zone: ZoneId,
-    onToggleSilence: () -> Unit,
     onOpen: () -> Unit,
     onRequestDigest: () -> Unit,
     onSendSuggestion: () -> Unit,
@@ -1130,7 +1275,7 @@ private fun ConversationCard(
                         style = AppTypography.bodySmall,
                         color = TextSecondary
                     )
-                    ConversationMenu(silenced = silenced, onToggleSilence = onToggleSilence)
+                    ConversationMenu(ruleMenu)
                 }
             }
 
@@ -1332,6 +1477,107 @@ private fun ConversationCard(
             }
         }
     }
+}
+
+/**
+ * One card for every notification hidden by a silence rule (B2/B3): app,
+ * conversation or type. The pending list stays clean; the owner can still go
+ * into the chat or read the latest line here.
+ */
+@Composable
+private fun SummariesCard(
+    group: InboxConversationGroup,
+    nowMillis: Long,
+    onOpen: (InboxItem) -> Unit,
+) {
+    var expanded by rememberSaveable(InboxConversationGroups.SUMMARIES_KEY) {
+        mutableStateOf(false)
+    }
+    val conversations = group.items
+        .groupBy { InboxConversationNormalizerKeys.key(it) }
+        .values
+        .map { items -> items.maxByOrNull(InboxConversationGroups::newestMillis) ?: items.first() }
+        .sortedByDescending(InboxConversationGroups::newestMillis)
+    val visible = if (expanded) conversations else conversations.take(3)
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        shape = AppShapes.card,
+        border = BorderStroke(1.dp, SlateBorder),
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(AppSpacing.cardPadding)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+        ) {
+            Text(
+                text = "Resúmenes",
+                style = AppTypography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                color = TextPrimary,
+            )
+            Text(
+                text = if (group.count == 1) {
+                    "1 aviso silenciado. No suena; queda aquí para que lo revises."
+                } else {
+                    "${group.count} avisos silenciados. No suenan; quedan aquí para que los revises."
+                },
+                style = AppTypography.bodySmall,
+                color = TextSecondary,
+            )
+            visible.forEach { item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpen(item) }
+                        .padding(vertical = AppSpacing.xxs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${alertAppLabel(item.appLabel, item.app)} · ${
+                                item.sender.ifBlank { item.conversation }
+                            }",
+                            style = AppTypography.labelSmall,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = item.stackSummary.ifBlank { item.text },
+                            style = AppTypography.bodySmall,
+                            color = TextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = relativeTimeLabel(item, nowMillis),
+                        style = AppTypography.labelSmall,
+                        color = TextSecondary,
+                    )
+                }
+            }
+            if (conversations.size > 3) {
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    contentPadding = PaddingValues(horizontal = AppSpacing.xs),
+                ) {
+                    Text(
+                        text = if (expanded) "Ver menos" else "Ver todos",
+                        style = AppTypography.labelSmall,
+                        color = PrimaryIndigo,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Local helper so this screen does not import the normalizer directly. */
+private object InboxConversationNormalizerKeys {
+    fun key(item: InboxItem): String = inboxConversationKey(item.app, item.conversation)
 }
 
 /**

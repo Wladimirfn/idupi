@@ -3,6 +3,7 @@ package com.idupi.app.ui.screens.settings
 import com.idupi.app.data.calendar.CalendarPermissionState
 import com.idupi.app.data.health.HealthConnectAvailability
 import com.idupi.app.data.inbox.InboxCaptureState
+import com.idupi.app.domain.model.AppSettings
 import com.idupi.app.domain.model.InboxSettings
 import com.idupi.app.domain.model.ThemeMode
 import com.idupi.app.domain.model.ThemeSettings
@@ -29,6 +30,10 @@ internal fun appearanceSummary(settings: ThemeSettings): String = when (settings
     ThemeMode.LIGHT -> "Claro · ${ThemePalettes.labelFor(settings.preset)}"
     ThemeMode.CUSTOM -> "Personalizado"
 }
+
+/** P3 hub summary: the compact "<model> · <effort> · <terminal>" line. */
+internal fun agentSettingsSummary(settings: AppSettings): String =
+    settings.compactAgentLabel().ifBlank { "Sin configurar" }
 
 internal fun alertsSummary(settings: InboxSettings, notificationAccessEnabled: Boolean): String {
     if (!notificationAccessEnabled) return "Sin acceso a notificaciones"
@@ -80,6 +85,9 @@ internal fun healthSummary(state: HealthSettingsState): String = when {
 /** Fixed copy of the "Ayuda y comandos" hub row. */
 internal const val HELP_CATEGORY_SUMMARY = "Referencia de comandos de la PC"
 
+/** Fixed copy of the "Servidor del PC" hub row (A1). */
+internal const val PC_SERVER_CATEGORY_SUMMARY = "Iniciar o reiniciar el servidor"
+
 /** Fixed copy of the "Acciones y seguridad" hub row. */
 internal const val ACTIONS_CATEGORY_SUMMARY = "Autodiagnóstico y cerrar sesión"
 
@@ -98,6 +106,14 @@ internal fun silencedChatsSummary(count: Int): String = when (count) {
     0 -> "Ninguno"
     1 -> "1 chat"
     else -> "$count chats"
+}
+
+/** Row summary of "Silenciados e importantes" (B3/B5). */
+internal fun inboxRulesSummary(silenced: Int, vip: Int): String = when {
+    silenced == 0 && vip == 0 -> "Sin reglas"
+    silenced > 0 && vip > 0 -> "$silenced silenciados · $vip importantes"
+    silenced > 0 -> if (silenced == 1) "1 silenciado" else "$silenced silenciados"
+    else -> if (vip == 1) "1 importante" else "$vip importantes"
 }
 
 /**

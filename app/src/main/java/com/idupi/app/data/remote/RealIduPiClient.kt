@@ -98,6 +98,14 @@ private data class GuardrailPayload(val enable: Boolean)
 @Serializable
 private data class RemoveProjectsPayload(val projectIds: List<String>, val deleteFiles: Boolean = false)
 
+/** `POST /api/v1/projects/create` body (round 2). */
+@Serializable
+private data class CreateProjectPayload(val name: String)
+
+/** `POST /api/v1/projects/create` answer: `{project}` (201). */
+@Serializable
+private data class ProjectCreateEnvelope(val project: Project)
+
 @Serializable
 private data class UpdateOrchestratorModelPayload(
     val engine: String,
@@ -348,14 +356,35 @@ class RealIduPiClient : IduPiClient {
 
     // --- Interactive PTY terminals ---
 
-    override suspend fun createPty(cols: Int, rows: Int, cwd: String?): PtyInfo =
+    override suspend fun createPty(
+        cols: Int,
+        rows: Int,
+        cwd: String?,
+        agentId: String?
+    ): PtyInfo =
         send(HttpMethod.Post, "/api/v1/pty") {
             contentType(ContentType.Application.Json)
-            setBody(CreatePtyPayload(cols = cols, rows = rows, cwd = cwd))
+            setBody(
+                CreatePtyPayload(
+                    cols = cols,
+                    rows = rows,
+                    cwd = cwd,
+                    agentId = agentId,
+                )
+            )
         }.body()
 
     override suspend fun listPtys(): List<PtyInfo> =
         send(HttpMethod.Get, "/api/v1/pty").body<PtyListResponse>().terminals
+
+    override suspend fun getAgents(redetect: Boolean): List<AgentInfo> {
+        val response: AgentListResponse = if (redetect) {
+            send(HttpMethod.Post, "/api/v1/agents/redetect").body()
+        } else {
+            send(HttpMethod.Get, "/api/v1/agents").body()
+        }
+        return response.agents
+    }
 
     /**
      * Raw VT bytes over the existing chunked-response pattern. Same shape as
@@ -389,6 +418,41 @@ class RealIduPiClient : IduPiClient {
         }
     }
 
+    /**
+     * Round 2 text follow stream. Plain SSE (`tail`/`lines`/`exit`), so the
+     * shared [SseFrameParser] decodes frames and [parsePtyTextFrame] maps them.
+     * The socket timeout only guards a half-dead link: a live but quiet
+     * terminal still sends no bytes, and the server's keepalive covers it.
+     */
+    override fun ptyTextStream(id: String): Flow<PtyTextEvent> = flow {
+        val url = "$baseUrl/api/v1/pty/$id/text"
+        client.prepareGet(url) {
+            authorize()
+            timeout {
+                requestTimeoutMillis = HttpTimeout.INFINITE_TIMEOUT_MS
+                socketTimeoutMillis = 45_000
+            }
+        }.execute { response ->
+            if (!response.status.isSuccess()) {
+                Log.w(TAG, "GET /api/v1/pty/$id/text -> ${response.status.value}")
+                throw IduPiHttpException(
+                    response.status.value,
+                    url,
+                    describeHttpFailure(response.status.value),
+                )
+            }
+            val channel = response.bodyAsChannel()
+            val parser = SseFrameParser()
+            while (!channel.isClosedForRead) {
+                val line = channel.readUTF8Line() ?: break
+                val frame = parser.feedLine(line) ?: continue
+                val event = parsePtyTextFrame(json, frame.event, frame.data) ?: continue
+                emit(event)
+                if (event is PtyTextEvent.Exit) break
+            }
+        }
+    }
+
     override suspend fun ptyInput(id: String, data: String) {
         send(HttpMethod.Post, "/api/v1/pty/$id/input") {
             contentType(ContentType.Application.Json)
@@ -413,6 +477,11 @@ class RealIduPiClient : IduPiClient {
         true
     } catch (e: IduPiHttpException) {
         if (e.statusCode == 404) false else throw e
+    }
+
+    /** G3: server opens the window; the response is `{ok, launcher}`. */
+    override suspend fun openPtyOnPc(id: String) {
+        send(HttpMethod.Post, "/api/v1/pty/$id/open-on-pc")
     }
 
     // --- APK deliveries (PC -> phone) ---
@@ -569,6 +638,98 @@ class RealIduPiClient : IduPiClient {
             setBody(event)
         }
     }
+    // --- Shared app settings (desk-phone parity P3) -----------------------
+
+    override suspend fun getAppSettings(): AppSettings =
+        send(HttpMethod.Get, "/api/v1/app-settings") {
+            timeout {
+                requestTimeoutMillis = 15_000
+                connectTimeoutMillis = 8_000
+                socketTimeoutMillis = 15_000
+            }
+        }.body()
+
+    override suspend fun getAgentCatalog(): AppAgentCatalogResponse =
+        send(HttpMethod.Get, "/api/v1/agent-catalog") {
+            timeout {
+                requestTimeoutMillis = 15_000
+                connectTimeoutMillis = 8_000
+                socketTimeoutMillis = 15_000
+            }
+        }.body()
+
+    override suspend fun putAppSettings(
+        partial: AppSettingsPartial,
+        baseRevision: Int?,
+    ): AppSettings = send(HttpMethod.Put, "/api/v1/app-settings") {
+        contentType(ContentType.Application.Json)
+        setBody(appSettingsPatchJson(partial, baseRevision))
+        // Bounded so an unreachable PC cannot keep the sync mutex busy for the
+        // client's 5-minute default; the caller queues the change instead.
+        timeout {
+            requestTimeoutMillis = 15_000
+            connectTimeoutMillis = 8_000
+            socketTimeoutMillis = 15_000
+        }
+    }.body()
+
+    /**
+     * Streams `/api/v1/app-settings/stream`. The reconnect policy mirrors
+     * [sseChatFlow]: a dropped socket retries with the same bounded exponential
+     * backoff, while a server rejection (bad token, wrong route) ends instead of
+     * looping forever. The server publishes `settings` only, and every value is
+     * decoded by [parseAppSettingsFrame]; nothing here logs a setting value.
+     */
+    override fun appSettingsFlow(): Flow<AppSettings> = flow {
+        var attempt = 0
+        while (true) {
+            try {
+                streamAppSettingsOnce(this)
+                attempt = 0
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IduPiHttpException) {
+                Log.w(TAG, "App settings stream rejected (${e.statusCode}), not retrying")
+                return@flow
+            } catch (e: Exception) {
+                Log.w(TAG, "App settings stream connection lost, reconnecting", e)
+            }
+            val backoffMillis = (1000L shl attempt.coerceAtMost(4)).coerceAtMost(15_000L)
+            attempt++
+            delay(backoffMillis)
+        }
+    }
+
+    private suspend fun streamAppSettingsOnce(collector: FlowCollector<AppSettings>) {
+        val url = "$baseUrl/api/v1/app-settings/stream"
+        client.prepareGet(url) {
+            authorize()
+            timeout {
+                // Long-lived by design; 45 s is the server's keepalive (15 s)
+                // plus room, so a half-dead socket fails instead of hanging.
+                requestTimeoutMillis = HttpTimeout.INFINITE_TIMEOUT_MS
+                socketTimeoutMillis = 45_000
+            }
+        }.execute { response ->
+            if (!response.status.isSuccess()) {
+                Log.w(TAG, "GET /api/v1/app-settings/stream -> ${response.status.value}")
+                throw IduPiHttpException(
+                    response.status.value,
+                    url,
+                    describeHttpFailure(response.status.value),
+                )
+            }
+            val channel = response.bodyAsChannel()
+            val parser = SseFrameParser()
+            while (!channel.isClosedForRead) {
+                val line = channel.readUTF8Line() ?: break
+                val frame = parser.feedLine(line) ?: continue
+                val settings = parseAppSettingsFrame(json, frame) ?: continue
+                collector.emit(settings)
+            }
+        }
+    }
+
     override fun connectChat(): Flow<ChatEvent> = merge(chatEventFlow.asSharedFlow(), sseChatFlow())
 
     private fun sseChatFlow(): Flow<ChatEvent> = flow {
@@ -754,6 +915,12 @@ class RealIduPiClient : IduPiClient {
         return name
     }
 
+    override suspend fun createProject(name: String): Project =
+        send(HttpMethod.Post, "/api/v1/projects/create") {
+            contentType(ContentType.Application.Json)
+            setBody(CreateProjectPayload(name))
+        }.body<ProjectCreateEnvelope>().project
+
     override suspend fun getProjectFiles(projectId: String): List<FileNode> =
         send(HttpMethod.Get, "/api/v1/projects/$projectId/files").body()
 
@@ -901,6 +1068,20 @@ class RealIduPiClient : IduPiClient {
         send(HttpMethod.Get, "/api/v1/inbox") {
             parameter("limit", limit)
         }.body<InboxItemsEnvelope>().items
+
+    /**
+     * Round 2 per-notice delete. A 404 means the notice was already removed
+     * (desk deletion or a stale poll), which is a successful no-op for the UI.
+     */
+    override suspend fun deleteInboxItem(id: String): Boolean = try {
+        send(HttpMethod.Delete, "/api/v1/inbox/$id")
+        true
+    } catch (e: IduPiHttpException) {
+        if (e.statusCode == 404) false else throw e
+    }
+
+    override suspend fun deleteAllInboxItems(): Int =
+        send(HttpMethod.Delete, "/api/v1/inbox").body<InboxDeleteResponse>().removed
 
     override suspend fun setInboxItemState(id: String, state: String): InboxItem =
         send(HttpMethod.Post, "/api/v1/inbox/$id/state") {
@@ -1173,6 +1354,36 @@ class RealIduPiClient : IduPiClient {
         }
     }
 
+    /**
+     * Uploads one pulled image (presentations F1). The command id groups the
+     * files on the PC; the response carries the local path the agent reads.
+     */
+    override suspend fun uploadPhoneMedia(
+        requestId: String,
+        name: String,
+        bytes: ByteArray,
+    ): String {
+        val response = send(HttpMethod.Post, "/api/v1/phone/media/upload") {
+            parameter("request", requestId)
+            parameter("name", name)
+            contentType(ContentType.Application.OctetStream)
+            setBody(bytes)
+            timeout {
+                requestTimeoutMillis = 60_000
+                socketTimeoutMillis = 60_000
+            }
+        }
+        val path = runCatching {
+            response.body<JsonObject>()["media"]
+                ?.jsonObject?.get("path")
+                ?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+        if (path.isNullOrBlank()) {
+            throw IllegalStateException("media upload without a local path")
+        }
+        return path
+    }
+
     // --- Phone approvals (phone-approvals T2) ---
 
     override suspend fun getPhoneApprovals(state: String, limit: Int): PhoneApprovalsResponse =
@@ -1211,6 +1422,7 @@ class RealIduPiClient : IduPiClient {
         conversationId: String?,
         compactedSummary: String?,
         memoryContext: String?,
+        systemInstruction: String?,
     ): PhoneAgentTurnStartResult =
         try {
             val turn = send(HttpMethod.Post, "/api/v1/phone/agent/turns") {
@@ -1221,6 +1433,7 @@ class RealIduPiClient : IduPiClient {
                         conversationId = conversationId?.takeIf { it.isNotBlank() },
                         compactedSummary = compactedSummary?.takeIf { it.isNotBlank() },
                         memoryContext = memoryContext?.takeIf { it.isNotBlank() },
+                        systemInstruction = systemInstruction?.takeIf { it.isNotBlank() },
                     ),
                 )
                 // Enqueueing a turn returns immediately when the PC is reachable;
@@ -1265,6 +1478,32 @@ class RealIduPiClient : IduPiClient {
             parameter("limit", limit.coerceIn(1, 20))
         }.body<PhoneAgentTurnsEnvelope>().turns
 
+    /**
+     * R7f: cancels a turn on the PC. An older server without the route answers
+     * 404/405 and this returns `false` (unsupported, not an error). A 409 means
+     * the turn already ended there, so there is nothing left to kill and the
+     * remote side is already settled.
+     */
+    override suspend fun cancelPhoneAgentTurn(id: String): Boolean =
+        try {
+            send(HttpMethod.Post, "/api/v1/phone/agent/turns/$id/cancel") {
+                // Fire-and-forget for the cockpit: keep it short so the caller's
+                // 3 s budget is never spent on this call alone.
+                timeout {
+                    connectTimeoutMillis = 4_000
+                    requestTimeoutMillis = 8_000
+                    socketTimeoutMillis = 8_000
+                }
+            }
+            true
+        } catch (e: IduPiHttpException) {
+            when (e.statusCode) {
+                404, 405, 501 -> false
+                409 -> true
+                else -> throw e
+            }
+        }
+
     companion object {
         private const val TAG = "RealIduPiClient"
     }
@@ -1284,6 +1523,7 @@ private data class PhoneAgentTurnPayload(
     val conversationId: String? = null,
     val compactedSummary: String? = null,
     val memoryContext: String? = null,
+    val systemInstruction: String? = null,
 )
 
 /** The approval decision route wraps the updated approval. */
@@ -1315,6 +1555,10 @@ private data class InboxItemEnvelope(val item: InboxItem)
 /** `GET /inbox?limit=N`. */
 @Serializable
 private data class InboxItemsEnvelope(val items: List<InboxItem> = emptyList())
+
+/** `DELETE /api/v1/inbox` answer: `{removed:n}` (round 2). */
+@Serializable
+private data class InboxDeleteResponse(val removed: Int = 0)
 
 /** `GET /inbox/models?agent=...`. */
 @Serializable
@@ -1350,13 +1594,26 @@ internal data class ClientConnectionSnapshot(
 
 // --- Interactive PTY wire payloads ---
 
-/** POST /api/v1/pty body. A null cwd makes the server use its default. */
+/**
+ * POST /api/v1/pty body. A null cwd makes the server use its default; a null
+ * agentId means the plain shell. When agentId is set the server picks the
+ * launch command from its own table (G1).
+ */
 @Serializable
-private data class CreatePtyPayload(val cols: Int, val rows: Int, val cwd: String? = null)
+private data class CreatePtyPayload(
+    val cols: Int,
+    val rows: Int,
+    val cwd: String? = null,
+    val agentId: String? = null
+)
 
 /** GET /api/v1/pty response: `{ "terminals": [info...] }`. */
 @Serializable
 private data class PtyListResponse(val terminals: List<PtyInfo> = emptyList())
+
+/** GET /api/v1/agents response: `{ "agents": [info...] }` (G1). */
+@Serializable
+private data class AgentListResponse(val agents: List<AgentInfo> = emptyList())
 
 /** GET /api/v1/deliveries response: `{ "deliveries": [info...] }`, newest first. */
 @Serializable

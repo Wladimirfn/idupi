@@ -104,8 +104,30 @@ class LgProtocolTest {
         assertEquals("ENTER", LgProtocol.buttonFor(LanAction.Ok))
         assertEquals("PLAY", LgProtocol.buttonFor(LanAction.Play))
         assertEquals("PAUSE", LgProtocol.buttonFor(LanAction.Pause))
+        assertEquals("SEARCH", LgProtocol.buttonFor(LanAction.TvSearch))
         assertNull(LgProtocol.buttonFor(LanAction.VolumeUp()))
         assertNull(LgProtocol.buttonFor(LanAction.PowerOff))
+        assertNull(LgProtocol.buttonFor(LanAction.SendText("x")))
+    }
+
+    @Test
+    fun `ime payloads match the webos remote keyboard protocol`() {
+        assertEquals(
+            "ssap://com.webos.service.ime/registerRemoteKeyboard",
+            LgProtocol.IME_URI,
+        )
+        assertEquals(0, LgProtocol.imeRegisterPayload().size)
+
+        val insert = LgProtocol.imeInsertTextPayload("hola mundo")
+        assertEquals("hola mundo", (insert["text"] as JsonPrimitive).content)
+        assertEquals(0, (insert["replace"] as JsonPrimitive).content.toInt())
+
+        val delete = LgProtocol.imeDeletePayload(3)
+        assertEquals(3, (delete["count"] as JsonPrimitive).content.toInt())
+        assertEquals(1, (LgProtocol.imeDeletePayload(0)["count"] as JsonPrimitive).content.toInt())
+        assertEquals(100, (LgProtocol.imeDeletePayload(500)["count"] as JsonPrimitive).content.toInt())
+
+        assertEquals("enter", (LgProtocol.imeEnterPayload()["type"] as JsonPrimitive).content)
     }
 
     @Test

@@ -7,7 +7,10 @@ import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import com.idupi.app.MainActivity
+import com.idupi.app.data.car.CarConnectionMonitor
+import com.idupi.app.data.car.IdupiCarMediaService
 import com.idupi.app.data.phone.control.isAccessibilityControlEnabled
 import com.idupi.app.ui.navigation.AppNavigationIntents
 import com.idupi.app.ui.navigation.Screen
@@ -40,6 +43,21 @@ class AssistEntryActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Driving safety: while connected to Android Auto, route the phone's AI
+        // key straight into hands-free car listening without forcing unlock.
+        if (CarConnectionMonitor.isCarConnected.value && MicPermission.isGranted(this)) {
+            val started = runCatching {
+                val intent = Intent(this, IdupiCarMediaService::class.java).apply {
+                    action = IdupiCarMediaService.ACTION_START_VOICE_LISTEN
+                }
+                ContextCompat.startForegroundService(this, intent)
+                true
+            }.getOrDefault(false)
+            if (started) {
+                finish()
+                return
+            }
+        }
         val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         when (AssistUnlockRule.decide(keyguard.isKeyguardLocked)) {
             AssistUnlockDecision.Launch -> launchAndFinish()

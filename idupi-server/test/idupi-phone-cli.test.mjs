@@ -12,6 +12,7 @@ import { join } from "node:path";
 
 import {
     actionFor,
+    deskForwardRefusal,
     failureMessage,
     formatApprovals,
     formatApprovalWait,
@@ -21,6 +22,7 @@ import {
     formatCalendarProposals,
     formatCommandList,
     formatCommandResult,
+    formatDeskForwardResult,
     formatDeviceList,
     formatDuration,
     formatHealthAdb,
@@ -29,11 +31,14 @@ import {
     formatHealthRefresh,
     formatHealthSources,
     formatHealthSummary,
+    formatMediaList,
+    formatMediaPull,
     formatPhoneStatus,
     formatProposalCreated,
     formatXiaomiLink,
     parseArgs,
     turnGrantHeader,
+    waitForDeskTurn,
     xiaomiLinkInstructions,
 } from "../bin/idupi-phone.mjs";
 
@@ -129,6 +134,35 @@ test("parseArgs handles type, scroll, global shortcuts, open and wait", () => {
     assert.equal(parseArgs(["wait", "10001"]).command, "help");
     assert.equal(parseArgs(["wait", "-1"]).command, "help");
     assert.equal(parseArgs(["wait"]).command, "help");
+});
+
+test("parseArgs accepts only the desk ask forwarder", () => {
+    assert.deepEqual(parseArgs(["desk", "ask", "abre", "Brave", "en", "mi", "computador"]), {
+        command: "desk",
+        action: "ask",
+        text: "abre Brave en mi computador",
+    });
+    assert.deepEqual(parseArgs(["desk", "ask", "  hola  "]), {
+        command: "desk",
+        action: "ask",
+        text: "hola",
+    });
+    assert.equal(parseArgs(["desk"]).command, "help");
+    assert.equal(parseArgs(["desk", "abrir"]).command, "help");
+    assert.equal(parseArgs(["desk", "ask"]).command, "help");
+    assert.equal(parseArgs(["desk", "ask", "   "]).command, "help");
+    assert.equal(parseArgs(["desk", "ask", "x".repeat(2001)]).command, "help");
+    // The forwarder never enters the phone command queue.
+    assert.equal(actionFor(parseArgs(["desk", "ask", "hola"])), null);
+});
+
+test("desk ask refuses to run inside a desk turn", () => {
+    assert.equal(deskForwardRefusal({}), null);
+    assert.equal(deskForwardRefusal({ IDUPI_DESK_TURN_ID: "" }), null);
+    assert.match(
+        deskForwardRefusal({ IDUPI_DESK_TURN_ID: "dst-0123456789ab" }),
+        /pedido del escritorio/,
+    );
 });
 
 test("parseArgs handles the settings screens (T7)", () => {
@@ -1156,6 +1190,79 @@ test("formatPhoneStatus handles missing data and offline phones", () => {
     assert.doesNotMatch(offline, /Memoria:/);
 });
 
+test("desk ask polls a forwarded turn and reports each terminal state", async () => {
+    let polls = 0;
+    const done = await waitForDeskTurn({
+        id: "dst-0123456789ab",
+        budgetMs: 10_000,
+        now: () => 0,
+        sleep: async () => {},
+        getTurn: async () => {
+            polls += 1;
+            if (polls < 3) return { status: 200, json: { turn: { status: "running" } } };
+            return { status: 200, json: { turn: { status: "done", answer: "Abierto." } } };
+        },
+    });
+    assert.equal(done.state, "done");
+    assert.equal(polls, 3);
+
+    const failed = await waitForDeskTurn({
+        id: "dst-0123456789ab",
+        budgetMs: 10_000,
+        now: () => 0,
+        sleep: async () => {},
+        getTurn: async () => ({ status: 200, json: { turn: { status: "failed", error: "falló" } } }),
+    });
+    assert.equal(failed.state, "failed");
+
+    const cancelled = await waitForDeskTurn({
+        id: "dst-0123456789ab",
+        budgetMs: 10_000,
+        now: () => 0,
+        sleep: async () => {},
+        getTurn: async () => ({ status: 200, json: { turn: { status: "cancelled" } } }),
+    });
+    assert.equal(cancelled.state, "cancelled");
+
+    let clock = 0;
+    const timedOut = await waitForDeskTurn({
+        id: "dst-0123456789ab",
+        budgetMs: 5_000,
+        now: () => {
+            const value = clock;
+            clock += 2_000;
+            return value;
+        },
+        sleep: async () => {},
+        getTurn: async () => ({ status: 200, json: { turn: { status: "running" } } }),
+    });
+    assert.equal(timedOut.state, "timeout");
+});
+
+test("desk ask formats honest outcomes, including the timeout line", async () => {
+    assert.equal(
+        formatDeskForwardResult({ state: "done", turn: { answer: "  Listo.  " } }),
+        "Listo.",
+    );
+    assert.match(
+        formatDeskForwardResult({ state: "done", turn: { answer: "" } }),
+        /sin respuesta/,
+    );
+    assert.match(
+        formatDeskForwardResult({ state: "failed", turn: { error: "x" } }),
+        /falló en el escritorio/,
+    );
+    assert.equal(
+        formatDeskForwardResult({ state: "cancelled" }),
+        "El pedido se canceló en el escritorio.",
+    );
+    assert.equal(
+        formatDeskForwardResult({ state: "timeout" }),
+        "Enviado. Sigue en el panel del escritorio.",
+    );
+    assert.match(formatDeskForwardResult({ state: "lost" }), /ya no está disponible/);
+});
+
 test("formatCommandResult reports each terminal state", () => {
     assert.equal(
         formatCommandResult({ state: "done", result: { message: "WhatsApp abierto" } }),
@@ -1949,4 +2056,80 @@ test("parseArgs handles the direct system device-control surface", () => {
         assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
         assert.ok(parseArgs(argv).error, JSON.stringify(argv));
     }
+});
+
+test("media parses the list filters and pull ids", () => {
+    assert.deepEqual(parseArgs(["media"]), {
+        command: "media",
+        action: "list",
+        app: "all",
+    });
+    assert.deepEqual(
+        parseArgs(["media", "list", "--app", "whatsapp", "--since", "240", "--limit", "12"]),
+        { command: "media", action: "list", app: "whatsapp", since: 240, limit: 12 },
+    );
+    assert.deepEqual(parseArgs(["media", "list", "--since", "2h"]), {
+        command: "media",
+        action: "list",
+        app: "all",
+        since: 120,
+    });
+    assert.deepEqual(parseArgs(["media", "list", "--since", "30m"]), {
+        command: "media",
+        action: "list",
+        app: "all",
+        since: 30,
+    });
+    assert.deepEqual(parseArgs(["media", "pull", "12", "13", "12"]), {
+        command: "media",
+        action: "pull",
+        ids: ["12", "13"],
+    });
+    assert.deepEqual(actionFor(parseArgs(["media", "list", "--app", "camera"])), {
+        type: "media",
+        args: { action: "list", app: "camera" },
+    });
+    assert.deepEqual(actionFor(parseArgs(["media", "pull", "7"])), {
+        type: "media",
+        args: { action: "pull", ids: ["7"] },
+    });
+
+    for (const argv of [
+        ["media", "list", "--app", "gallery"],
+        ["media", "list", "--since", "0"],
+        ["media", "list", "--since", "abc"],
+        ["media", "list", "--limit", "61"],
+        ["media", "pull"],
+        ["media", "pull", "abc"],
+        ["media", "pull", "-1"],
+        ["media", "unknown"],
+    ]) {
+        assert.equal(parseArgs(argv).command, "help", JSON.stringify(argv));
+        assert.ok(parseArgs(argv).error, JSON.stringify(argv));
+    }
+});
+
+test("media formatting prints ids, sizes and dates, and the local pull paths", () => {
+    const list = formatMediaList({
+        images: [
+            { id: "12", name: "IMG-1.jpg", size: 2048, takenAt: "2026-12-04T10:00:00Z" },
+            { id: "9", name: "IMG-2.jpg", size: 10, takenAt: "2026-12-03T09:00:00Z" },
+        ],
+    });
+    assert.match(list, /Imágenes \(2\)/);
+    assert.match(list, /12/);
+    assert.match(list, /IMG-1\.jpg/);
+    assert.match(list, /2\.0 KB/);
+    assert.equal(formatMediaList({ images: [] }), "No hay imágenes con ese filtro.");
+
+    const pull = formatMediaPull({
+        uploaded: [
+            { id: "12", path: "C:\idupi\media\phc-0123456789ab\a.jpg", size: 2048 },
+        ],
+        failed: [{ id: "9", error: "no encontrada" }],
+    });
+    assert.match(pull, /Imágenes en la PC: 1 de 2/);
+    assert.match(pull, /a\.jpg/);
+    assert.match(pull, /9 — no encontrada/);
+    assert.equal(formatMediaPull({ uploaded: [], failed: [] }), "Imágenes en la PC: 0 de 0.");
 });

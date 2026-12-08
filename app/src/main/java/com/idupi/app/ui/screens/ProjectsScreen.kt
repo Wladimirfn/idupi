@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.idupi.app.domain.model.FileNode
 import com.idupi.app.domain.model.Project
+import com.idupi.app.domain.model.TerminalAgentPicker
 import com.idupi.app.ui.components.CodeViewer
 import com.idupi.app.ui.theme.*
 import com.idupi.app.viewmodel.ProjectsViewModel
@@ -33,7 +34,8 @@ import com.idupi.app.viewmodel.ProjectsViewModel
 @Composable
 fun ProjectsScreen(
     viewModel: ProjectsViewModel,
-    onMenuClick: () -> Unit
+    onMenuClick: () -> Unit,
+    onOpenTerminal: (String) -> Unit = {}
 ) {
     val projects by viewModel.projects.collectAsState()
     val activeProjectId by viewModel.activeProjectId.collectAsState()
@@ -45,6 +47,30 @@ fun ProjectsScreen(
     val addProjectError by viewModel.addProjectError.collectAsState()
     val isAddingProject by viewModel.isAddingProject.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
+
+    // Round 2: create a project folder (name only).
+    val createProjectError by viewModel.createProjectError.collectAsState()
+    val isCreatingProject by viewModel.isCreatingProject.collectAsState()
+    var showCreateDialog by remember { mutableStateOf(false) }
+
+    // G1: agent picker for "Abrir terminal".
+    val terminalPickerProject by viewModel.terminalPickerProject.collectAsState()
+    val openTerminalId by viewModel.openTerminalId.collectAsState()
+
+    // Navigate to the created terminal once, then clear the one-shot id.
+    LaunchedEffect(openTerminalId) {
+        val id = openTerminalId ?: return@LaunchedEffect
+        viewModel.consumeOpenTerminalId()
+        onOpenTerminal(id)
+    }
+
+    if (terminalPickerProject != null) {
+        OpenTerminalAgentDialog(
+            viewModel = viewModel,
+            project = terminalPickerProject!!,
+            onDismiss = { viewModel.closeTerminalPicker() }
+        )
+    }
 
     // Multi-selection and deletion states
     val selectedProjectIds by viewModel.selectedProjectIds.collectAsState()
@@ -77,6 +103,22 @@ fun ProjectsScreen(
             onConfirm = { name, path ->
                 viewModel.addNewProject(name, path) {
                     showAddDialog = false
+                }
+            }
+        )
+    }
+
+    if (showCreateDialog) {
+        CreateProjectDialog(
+            isCreating = isCreatingProject,
+            errorMessage = createProjectError,
+            onDismiss = {
+                showCreateDialog = false
+                viewModel.clearCreateProjectError()
+            },
+            onConfirm = { name ->
+                viewModel.createProject(name) {
+                    showCreateDialog = false
                 }
             }
         )
@@ -196,15 +238,38 @@ fun ProjectsScreen(
                     Text("PROYECTOS CONFIGURADOS", style = AppTypography.titleSmall, color = TextSecondary)
 
                     if (!isSelectionMode) {
-                        Button(
-                            onClick = { showAddDialog = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
-                            contentPadding = PaddingValues(horizontal = AppSpacing.md, vertical = AppSpacing.xs),
-                            shape = AppShapes.small
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = TextPrimary)
-                            Spacer(modifier = Modifier.width(AppSpacing.xs))
-                            Text("Agregar Ruta", style = AppTypography.labelSmall, color = TextPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                            OutlinedButton(
+                                onClick = { showCreateDialog = true },
+                                contentPadding = PaddingValues(
+                                    horizontal = AppSpacing.md,
+                                    vertical = AppSpacing.xs
+                                ),
+                                shape = AppShapes.small,
+                                border = BorderStroke(1.dp, PrimaryIndigo)
+                            ) {
+                                Icon(
+                                    Icons.Default.CreateNewFolder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = PrimaryIndigo
+                                )
+                                Spacer(modifier = Modifier.width(AppSpacing.xs))
+                                Text("Crear proyecto", style = AppTypography.labelSmall, color = PrimaryIndigo)
+                            }
+                            Button(
+                                onClick = { showAddDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
+                                contentPadding = PaddingValues(
+                                    horizontal = AppSpacing.md,
+                                    vertical = AppSpacing.xs
+                                ),
+                                shape = AppShapes.small
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = TextPrimary)
+                                Spacer(modifier = Modifier.width(AppSpacing.xs))
+                                Text("Agregar Ruta", style = AppTypography.labelSmall, color = TextPrimary)
+                            }
                         }
                     }
                 }
@@ -225,7 +290,8 @@ fun ProjectsScreen(
                             onDeleteClick = {
                                 projectsToDelete = listOf(project)
                                 showDeleteDialog = true
-                            }
+                            },
+                            onOpenTerminal = { viewModel.openTerminalPicker(project) }
                         )
                     }
                 }
@@ -714,6 +780,93 @@ fun AddProjectDialog(
     )
 }
 
+@Composable
+fun CreateProjectDialog(
+    isCreating: Boolean,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (name: String) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SlateCard,
+        modifier = Modifier.fillMaxWidth(0.95f),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = PrimaryIndigo)
+                Spacer(modifier = Modifier.width(AppSpacing.sm))
+                Text("Crear proyecto", style = AppTypography.titleMedium, color = TextPrimary)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+            ) {
+                Text(
+                    "Se creará una carpeta nueva en el PC con este nombre.",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Nombre del proyecto") },
+                    placeholder = { Text("ej. Mi Web") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedBorderColor = PrimaryIndigo,
+                        unfocusedBorderColor = SlateBorder
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (errorMessage != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(AppShapes.small)
+                            .background(StatusError.copy(alpha = 0.15f))
+                            .border(1.dp, StatusError.copy(alpha = 0.4f), AppShapes.small)
+                            .padding(AppSpacing.xs)
+                    ) {
+                        Text(errorMessage, style = AppTypography.labelSmall, color = StatusError)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(name.trim()) },
+                enabled = name.isNotBlank() && !isCreating,
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo)
+            ) {
+                if (isCreating) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = TextPrimary,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(AppSpacing.xs))
+                    Text("Creando...", style = AppTypography.labelSmall)
+                } else {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(AppSpacing.xs))
+                    Text("Crear", style = AppTypography.labelSmall)
+                }
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("Cancelar", style = AppTypography.labelSmall, color = TextSecondary)
+            }
+        }
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ProjectCard(
@@ -724,7 +877,8 @@ fun ProjectCard(
     onActivate: () -> Unit,
     onToggleSelect: () -> Unit,
     onLongClick: () -> Unit,
-    onDeleteClick: () -> Unit
+    onDeleteClick: () -> Unit,
+    onOpenTerminal: () -> Unit
 ) {
     Card(
         modifier = Modifier
@@ -803,6 +957,16 @@ fun ProjectCard(
                         )
                     }
 
+                    Text(
+                        text = "Abrir terminal",
+                        style = AppTypography.labelSmall,
+                        color = AccentPurple,
+                        modifier = Modifier
+                            .clip(AppShapes.small)
+                            .clickable { onOpenTerminal() }
+                            .padding(horizontal = AppSpacing.sm, vertical = AppSpacing.xs)
+                    )
+
                     IconButton(
                         onClick = onDeleteClick,
                         modifier = Modifier.size(32.dp)
@@ -818,6 +982,128 @@ fun ProjectCard(
             }
         }
     }
+}
+
+@Composable
+fun OpenTerminalAgentDialog(
+    viewModel: ProjectsViewModel,
+    project: Project,
+    onDismiss: () -> Unit
+) {
+    val agents by viewModel.agents.collectAsState()
+    val isDetecting by viewModel.isDetectingAgents.collectAsState()
+    val isOpening by viewModel.isOpeningTerminal.collectAsState()
+
+    val available = TerminalAgentPicker.detected(agents)
+    val preferred = viewModel.preferredAgentFor(project.id)
+    var selected by remember(preferred, available) {
+        mutableStateOf(preferred ?: available.firstOrNull()?.id)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SlateCard,
+        icon = {
+            Icon(Icons.Default.Terminal, contentDescription = null, tint = AccentPurple)
+        },
+        title = {
+            Text("Abrir terminal", style = AppTypography.titleMedium, color = TextPrimary)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                Text(
+                    text = "Elige el agente con el que abrir ${project.name}:",
+                    style = AppTypography.bodySmall,
+                    color = TextSecondary
+                )
+
+                if (isDetecting && agents.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(AppSpacing.md),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), color = PrimaryIndigo)
+                    }
+                } else if (available.isEmpty()) {
+                    Text(
+                        text = "No se detectó ningún agente en tu PC. Instala uno (por ejemplo claude u opencode) y vuelve a detectar.",
+                        style = AppTypography.bodySmall,
+                        color = TextSecondary
+                    )
+                } else {
+                    available.forEach { agent ->
+                        Surface(
+                            color = if (agent.id == selected) {
+                                PrimaryIndigo.copy(alpha = 0.1f)
+                            } else {
+                                SlateBg
+                            },
+                            shape = AppShapes.small,
+                            border = BorderStroke(
+                                1.dp,
+                                if (agent.id == selected) PrimaryIndigo.copy(alpha = 0.5f) else SlateBorder
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selected = agent.id }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(AppSpacing.sm),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = agent.id == selected,
+                                    onClick = { selected = agent.id },
+                                    colors = RadioButtonDefaults.colors(selectedColor = PrimaryIndigo)
+                                )
+                                Spacer(modifier = Modifier.width(AppSpacing.xs))
+                                Text(agent.label, style = AppTypography.bodySmall, color = TextPrimary)
+                            }
+                        }
+                    }
+                }
+
+                TextButton(
+                    onClick = { viewModel.detectAgents(redetect = true) },
+                    enabled = !isDetecting,
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = AccentPurple
+                    )
+                    Spacer(modifier = Modifier.width(AppSpacing.xs))
+                    Text(
+                        if (isDetecting) "Detectando..." else "Volver a detectar",
+                        style = AppTypography.labelSmall,
+                        color = AccentPurple
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { selected?.let { viewModel.openTerminal(project, it) } },
+                enabled = selected != null && !isOpening,
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo)
+            ) {
+                if (isOpening) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = TextPrimary, strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(AppSpacing.xs))
+                    Text("Abriendo...", style = AppTypography.labelSmall)
+                } else {
+                    Text("Abrir terminal", style = AppTypography.labelSmall)
+                }
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("Cancelar", style = AppTypography.labelSmall, color = TextSecondary)
+            }
+        }
+    )
 }
 
 @Composable

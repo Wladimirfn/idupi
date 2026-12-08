@@ -1,0 +1,67 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="256dp"
+    android:height="256dp"
+    android:viewportWidth="256"
+    android:viewportHeight="256">
+    <!-- Deep obsidian-to-violet cockpit background -->
+    <path android:pathData="M0,0 H256 V256 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="0"
+                android:endX="256"
+                android:endY="256"
+                android:type="linear">
+                <item android:color="#FF0B1020" android:offset="0.0" />
+                <item android:color="#FF1E1B4B" android:offset="0.55" />
+                <item android:color="#FF3B0764" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Soft orbital rings echoing IDUPI's sovereign mesh -->
+    <path
+        android:pathData="M128,28 A100,100 0 1,0 128,228 A100,100 0 1,0 128,28 Z"
+        android:strokeColor="#22FFFFFF"
+        android:strokeWidth="2.5" />
+    <path
+        android:pathData="M128,54 A74,74 0 1,0 128,202 A74,74 0 1,0 128,54 Z"
+        android:strokeColor="#38A78BFA"
+        android:strokeWidth="2.5" />
+    <!-- Glowing central medallion -->
+    <path android:pathData="M128,74 A54,54 0 1,0 128,182 A54,54 0 1,0 128,74 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="82"
+                android:startY="82"
+                android:endX="174"
+                android:endY="174"
+                android:type="linear">
+                <item android:color="#FF7C3AED" android:offset="0.0" />
+                <item android:color="#FF4F46E5" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Radiant sovereign quills / voice arcs -->
+    <path
+        android:pathData="M96,104 Q78,128 96,152 M160,104 Q178,128 160,152"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="7"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M80,88 Q54,128 80,168 M176,88 Q202,128 176,168"
+        android:strokeColor="#88FFFFFF"
+        android:strokeWidth="5.5"
+        android:strokeLineCap="round" />
+    <!-- Central sovereign core node -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M128,108 A20,20 0 1,0 128,148 A20,20 0 1,0 128,108 Z" />
+    <!-- Satellite nodes on outer orbit -->
+    <path
+        android:fillColor="#FF10B981"
+        android:pathData="M198,58 A7,7 0 1,0 198,72 A7,7 0 1,0 198,58 Z" />
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M58,184 A6,6 0 1,0 58,196 A6,6 0 1,0 58,184 Z" />
+</vector>

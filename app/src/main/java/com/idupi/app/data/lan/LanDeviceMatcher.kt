@@ -118,6 +118,9 @@ object LanDeviceMatcher {
                 in TV_WORDS -> return LanKind.TV
                 in SPEAKER_WORDS -> return LanKind.SPEAKER
                 in PLAYER_WORDS -> return LanKind.PLAYER
+                in LIGHT_WORDS -> return LanKind.LIGHT
+                in SWITCH_WORDS -> return LanKind.SWITCH
+                in HUB_WORDS -> return LanKind.HUB
                 in ROUTER_WORDS -> return LanKind.ROUTER
                 in COMPUTER_WORDS -> return LanKind.COMPUTER
             }
@@ -129,6 +132,9 @@ object LanDeviceMatcher {
         LanKind.TV -> TV_WORDS.toList()
         LanKind.SPEAKER -> SPEAKER_WORDS.toList()
         LanKind.PLAYER -> PLAYER_WORDS.toList()
+        LanKind.LIGHT -> LIGHT_WORDS.toList()
+        LanKind.SWITCH -> SWITCH_WORDS.toList()
+        LanKind.HUB -> HUB_WORDS.toList()
         LanKind.ROUTER -> ROUTER_WORDS.toList()
         LanKind.COMPUTER -> COMPUTER_WORDS.toList()
         else -> emptyList()
@@ -189,7 +195,28 @@ object LanDeviceMatcher {
     private val TV_WORDS = setOf("tele", "televisor", "television", "tv")
     private val SPEAKER_WORDS = setOf("parlante", "altavoz", "bocina", "speaker")
     private val PLAYER_WORDS = setOf("reproductor", "player", "chromecast")
-    private val ROUTER_WORDS = setOf("router", "modem", "modem")
+    private val LIGHT_WORDS = setOf(
+        "luz",
+        "luces",
+        "lampara",
+        "foco",
+        "ampolleta",
+        "bombilla",
+        "light",
+        "tira",
+        "led",
+    )
+    private val SWITCH_WORDS = setOf(
+        "enchufe",
+        "interruptor",
+        "switch",
+        "plug",
+        "rele",
+        "toma",
+        "persiana",
+    )
+    private val HUB_WORDS = setOf("hub", "puente", "bridge", "domotica")
+    private val ROUTER_WORDS = setOf("router", "modem")
     private val COMPUTER_WORDS = setOf("compu", "computadora", "computador", "pc")
     private val STOP_TOKENS = setOf(
         "la",
