@@ -14,10 +14,12 @@ export const MAX_HANDOFF_FILE_CHARS = 64 * 1024;
 /**
  * Characters a handoff path may contain. The path is quotable inside the
  * fixed prompt and never re-parsed as anything but a file name, so this is
- * the strict whitelist the task asks for: letters, digits, space, `_ - . :`
- * and the two separators. No quotes, no `%`, no `&`, no CR/LF.
+ * the strict whitelist the task asks for: letters, digits, space, `_ - . :`,
+ * the two separators and `~` (Windows 8.3 profile names such as RUNNER~1 are
+ * legal path segments; the token is always quoted because `~` is not in the
+ * unquoted-safe set). No quotes, no `%`, no `&`, no CR/LF.
  */
-const SAFE_HANDOFF_PATH = /^[A-Za-z0-9 _.:\\/-]+$/;
+const SAFE_HANDOFF_PATH = /^[A-Za-z0-9 _.:\\/~-]+$/;
 
 export function isSafeHandoffPath(filePath) {
     if (typeof filePath !== "string" || filePath.length === 0) return false;

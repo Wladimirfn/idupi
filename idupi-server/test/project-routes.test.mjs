@@ -183,6 +183,9 @@ test("POST handoff refuses an unsafe handoff path", async (t) => {
     // An id with a quote would produce an unsafe path; the route sanitizes the
     // file name, so here we prove the guard itself refuses hostile paths.
     assert.equal(isSafeHandoffPath("C:/data/handoffs/a b.md"), true);
+    // Windows 8.3 profile names (the CI runner uses C:\Users\RUNNER~1) are
+    // legal path segments and must be accepted; the prompt token is quoted.
+    assert.equal(isSafeHandoffPath("C:/Users/RUNNER~1/AppData/Local/Temp/handoffs/a.md"), true);
     assert.equal(isSafeHandoffPath('C:/data/handoffs/a"b.md'), false);
     assert.equal(isSafeHandoffPath("C:/data/handoffs/../../escape.md"), false);
     assert.equal(isSafeHandoffPath("C:/data/handoffs/ok.txt"), false);

@@ -48,13 +48,19 @@ test("a rejected command resolves with approved false", async () => {
     assert.deepEqual(await wait, { approved: false, source: "owner" });
 });
 
-test("the deadline rejects instead of approving", async () => {
+test("the deadline rejects instead of approving", async (t) => {
     const settled = [];
     const registry = createDeskApprovalRegistry({
         deadlineMs: 30,
         onSettled: (approval, decision) => settled.push(decision),
     });
     const { wait } = registry.register({ turnId: "dst-000000000003", detail: "npm install" });
+    // The deadline timer is unref'd on purpose so a pending approval never
+    // holds the server process open. Hold this test's loop open the same way
+    // the server's other handles do; otherwise an empty loop can end before
+    // the timeout fires (seen on the Windows CI runner).
+    const keepAlive = setInterval(() => {}, 1000);
+    t.after(() => clearInterval(keepAlive));
     const result = await wait;
     assert.deepEqual(result, { approved: false, source: "timeout" });
     assert.equal(settled.length, 1);
