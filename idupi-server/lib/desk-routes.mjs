@@ -238,6 +238,7 @@ function findProjectRecord(projects, projectId) {
  *   attachments?: ReturnType<import("./desk-workspace.mjs").createDeskAttachmentStore> | null,
  *   inbox?: { list?: Function, get?: Function } | null,
  *   phoneCommands?: { create: Function } | null,
+ *   updates?: { get: Function, subscribe?: Function } | null,
  *   workspaceRoot: string,
  *   openProjectTerminal?: Function | null,
  *   registerProject?: Function | null,
@@ -264,6 +265,7 @@ export function createDeskRoutes({
     attachments = null,
     inbox = null,
     phoneCommands = null,
+    updates = null,
     workspaceRoot,
     // Random per process start. The desk shell compares it across stream
     // reconnects and reloads a page that kept the previous server's JS.
@@ -420,6 +422,33 @@ export function createDeskRoutes({
 
     const unsubscribeSettings = settings && typeof settings.subscribe === "function"
         ? settings.subscribe((body) => publish("settings", body))
+        : () => {};
+
+    // Updates badge (S6/S9): the panel shows how many tracked items have a new
+    // version or are broken, and the tab stays hidden at zero. Every real feed
+    // change (manual refresh, apply job, auto-update) publishes the new count;
+    // the optional dependency keeps desk-only servers working unchanged.
+    function updatesFeed() {
+        if (!updates || typeof updates.get !== "function") return null;
+        try {
+            return updates.get();
+        } catch {
+            return null;
+        }
+    }
+
+    function updatesBadgeCount(feed = updatesFeed()) {
+        const items = Array.isArray(feed?.items) ? feed.items : [];
+        let count = 0;
+        for (const item of items) {
+            if (!item || typeof item !== "object") continue;
+            if (item.updateAvailable === true || item.status === "broken") count += 1;
+        }
+        return count;
+    }
+
+    const unsubscribeUpdates = updates && typeof updates.subscribe === "function"
+        ? updates.subscribe((feed) => publish("updates", { count: updatesBadgeCount(feed) }))
         : () => {};
 
     // --- approvals ----------------------------------------------------------
@@ -975,6 +1004,7 @@ export function createDeskRoutes({
             notifications: currentDeskNotifications(),
             terminals: await currentTerminalItems(),
             computer: computerService ? computerService.status() : { active: false },
+            updates: { count: updatesBadgeCount() },
             settings: settingsSnapshot(),
         };
     }
@@ -1703,6 +1733,7 @@ export function createDeskRoutes({
     // Test/lifecycle seam: leave nothing pending behind a stopped server.
     handleDeskRoute.stop = () => {
         unsubscribeSettings();
+        unsubscribeUpdates();
         stopNotificationPolling();
         stopTerminalPolling();
         computerService?.stopAll();

@@ -75,6 +75,7 @@
       <div class="tabs" role="tablist" aria-label="Panel IDUPI">
         <button id="tab-chat" class="tab" role="tab" type="button" data-tab="chat" aria-controls="panel-chat" aria-selected="true"><i data-icon="chat"></i><span>Chat</span></button>
         <button id="tab-notices" class="tab" role="tab" type="button" data-tab="notices" aria-controls="panel-notices" aria-selected="false" tabindex="-1"><i data-icon="bell"></i><span>Avisos</span><b id="notices-badge" class="badge" aria-hidden="true" hidden></b></button>
+        <button id="tab-updates" class="tab" role="tab" type="button" data-tab="updates" aria-controls="panel-updates" aria-selected="false" tabindex="-1" hidden><i data-icon="down"></i><span>Actualizaciones</span><b id="updates-badge" class="badge" aria-hidden="true" hidden></b></button>
         <button id="tab-projects" class="tab" role="tab" type="button" data-tab="projects" aria-controls="panel-projects" aria-selected="false" tabindex="-1"><i data-icon="folder"></i><span>Proyectos</span></button>
         <button id="tab-settings" class="tab" role="tab" type="button" data-tab="settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1"><i data-icon="sliders"></i><span>Ajustes</span></button>
       </div>
@@ -119,6 +120,23 @@
         </div>
         <p id="notifications-empty" class="empty-state compact">Todo al día. No hay avisos importantes.</p>
         <div id="notifications" class="feed"></div>
+      </section>
+
+      <section id="panel-updates" class="tab-panel scroll-panel" role="tabpanel" aria-labelledby="tab-updates" tabindex="0" hidden>
+        <div class="section-heading">
+          <h2>Actualizaciones</h2>
+          <div class="section-actions"><span id="updates-count" class="count-label"></span><button id="updates-refresh" class="text-button" type="button"><i data-icon="down"></i>Buscar actualizaciones</button></div>
+        </div>
+        <label class="setting-row secondary" for="updates-auto"><span>Actualizar automáticamente (solo compatibles)</span><span class="switch"><input id="updates-auto" type="checkbox"><span class="switch-track" aria-hidden="true"></span></span></label>
+        <p id="updates-error" class="form-error" role="alert" hidden></p>
+        <p id="updates-status" class="count-label" hidden></p>
+        <p id="updates-empty" class="empty-state compact" hidden>Todo al día. No hay actualizaciones pendientes.</p>
+        <div id="updates-list" class="feed"></div>
+        <div id="updates-bulk" class="updates-bulk" hidden><button id="updates-apply-selected" class="primary-button" type="button">Aplicar seleccionadas</button></div>
+        <section id="updates-job" class="updates-job" hidden>
+          <div class="card-title"><i data-icon="down"></i><h3 id="updates-job-title">Actualización en curso</h3><span id="updates-job-status" class="count-label"></span></div>
+          <div id="updates-job-items" class="feed"></div>
+        </section>
       </section>
 
       <section id="panel-projects" class="tab-panel scroll-panel" role="tabpanel" aria-labelledby="tab-projects" tabindex="0" hidden>

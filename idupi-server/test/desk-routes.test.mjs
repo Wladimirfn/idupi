@@ -83,6 +83,7 @@ async function startHarness(t, {
     trustFile = null,
     projects = null,
     registerProject = null,
+    updates = null,
 } = {}) {
     const dir = await mkdtemp(join(tmpdir(), "idupi-desk-routes-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
@@ -140,6 +141,7 @@ async function startHarness(t, {
         workspaceRoot,
         openProjectTerminal: terminalOpener,
         registerProject,
+        updates,
         openExternal: typeof openExternal === "function" ? openExternal : async () => {},
         copyText: typeof copyText === "function" ? copyText : async () => {},
         runCommand: commandRunner,
@@ -956,3 +958,72 @@ test("the root route answers a state snapshot", async (t) => {
     assert.deepEqual(state.notifications, []);
     assert.equal(Array.isArray(state.recentTurns), true);
 });
+
+test("the snapshot carries the updates badge count without changing other fields (S6/S9)", async (t) => {
+    const updates = {
+        get: () => ({
+            items: [
+                { id: "npm:nuevo", updateAvailable: true, status: "current" },
+                { id: "mcp:roto", updateAvailable: false, status: "broken" },
+                { id: "winget:al-dia", updateAvailable: false, status: "current" },
+            ],
+            tracked: 3,
+        }),
+        subscribe: () => () => {},
+    };
+    const h = await startHarness(t, { updates });
+    const state = await (await fetch(h.base + "/api/v1/desk")).json();
+    assert.deepEqual(state.updates, { count: 2 });
+    for (const key of [
+        "bootId", "trust", "projects", "activeTurn", "recentTurns", "approvals",
+        "notifications", "terminals", "computer", "settings",
+    ]) {
+        assert.ok(key in state, `snapshot still carries ${key}`);
+    }
+});
+
+test("a desk without the updates service still answers the full snapshot", async (t) => {
+    const h = await startHarness(t);
+    const state = await (await fetch(h.base + "/api/v1/desk")).json();
+    assert.deepEqual(state.updates, { count: 0 });
+});
+
+test("feed changes stream one updates event with the new badge count (S6/S9)", async (t) => {
+    const listeners = new Set();
+    let feed = {
+        items: [
+            { id: "npm:nuevo", updateAvailable: true, status: "current" },
+            { id: "mcp:roto", updateAvailable: false, status: "broken" },
+        ],
+        tracked: 2,
+    };
+    const updates = {
+        get: () => feed,
+        subscribe: (listener) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        },
+    };
+    const h = await startHarness(t, { updates });
+    assert.equal(listeners.size, 1);
+
+    const sse = createSseClient(h.base);
+    t.after(() => sse.close());
+    const first = await sse.waitFor("snapshot");
+    assert.deepEqual(first.updates, { count: 2 });
+
+    feed = {
+        items: [
+            ...feed.items,
+            { id: "idu-pi", updateAvailable: true, status: "current" },
+        ],
+        tracked: 3,
+    };
+    for (const listener of listeners) listener(feed);
+    assert.deepEqual(await sse.waitFor("updates"), { count: 3 });
+
+    feed = { items: [{ id: "idu-pi", updateAvailable: false, status: "current" }], tracked: 1 };
+    for (const listener of listeners) listener(feed);
+    assert.deepEqual(await sse.waitFor("updates", (data) => data.count === 0), { count: 0 });
+});
+

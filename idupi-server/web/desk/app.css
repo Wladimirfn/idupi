@@ -672,7 +672,8 @@ i[data-icon] {
 .notification,
 .approval,
 .project,
-.settings-card {
+.settings-card,
+.update-card {
   padding: 13px;
   border: 1px solid var(--rim);
   border-radius: 16px;
@@ -695,6 +696,40 @@ i[data-icon] {
 .suggested-reply { padding: 8px 10px; border-left: 1px solid var(--light); border-radius: 0 8px 8px 0; background: rgba(var(--primary-rgb), 0.09); color: var(--light) !important; font-size: 11px !important; }
 .notification-actions,
 .project-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* --- updates (S6/S8) ----------------------------------------------------- */
+.update-card { border-left: 2px solid rgba(var(--primary-rgb), 0.45); }
+.update-card[data-state="broken"] { border-left-color: var(--red); }
+.update-top { display: flex; align-items: flex-start; gap: 10px; }
+.update-select { margin: 3px 0 0; flex: 0 0 auto; accent-color: var(--primary); }
+.update-info { min-width: 0; flex: 1 1 auto; }
+.update-name { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 12.5px; min-width: 0; }
+.update-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.update-kind { flex: 0 0 auto; padding: 1px 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 8.5px; }
+.update-version { margin: 3px 0 0; color: var(--muted); font: 9.5px Consolas, "Cascadia Mono", monospace; }
+.update-usedby { margin: 2px 0 0; color: var(--muted); font-size: 9.5px; overflow-wrap: anywhere; }
+.update-broken { flex: 0 0 auto; padding: 2px 7px; border: 1px solid rgba(244, 63, 94, 0.5); border-radius: 999px; color: var(--red); font-size: 9px; font-weight: 650; }
+.update-note { margin: 8px 0 0; color: var(--light); font-size: 10.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.update-manual { margin: 8px 0 0; color: var(--muted); font-size: 10.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.update-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.update-releases { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.update-release + .update-release { margin-top: 8px; }
+.update-release h4 { margin: 0 0 3px; color: var(--light); font-size: 10.5px; }
+.update-release-body { margin: 0; color: var(--text); font-size: 10.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+.update-release-empty { margin: 0; color: var(--muted); font-size: 10.5px; }
+.update-summary { margin: 10px 0 0; padding: 8px 10px; border-left: 1px solid var(--light); border-radius: 0 8px 8px 0; background: rgba(var(--primary-rgb), 0.09); color: var(--text); font-size: 10.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.updates-bulk { margin-top: 10px; }
+.updates-bulk .primary-button { width: 100%; padding: 9px; font-size: 11px; }
+.updates-job { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.update-job-item { padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: rgba(var(--card-rgb), 0.4); }
+.update-job-item + .update-job-item { margin-top: 8px; }
+.update-job-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; }
+.update-job-meta { margin: 3px 0 0; color: var(--muted); font-size: 9.5px; }
+.update-job-note { margin: 6px 0 0; color: var(--light); font-size: 10px; overflow-wrap: anywhere; }
+.update-job-status { padding: 2px 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 8.5px; white-space: nowrap; }
+.update-job-item[data-state="failed"] .update-job-status { color: var(--red); border-color: rgba(244, 63, 94, 0.45); }
+.update-job-item[data-state="applied"] .update-job-status { color: var(--sky); border-color: rgba(56, 189, 248, 0.4); }
+.update-job-output { margin: 8px 0 0; padding: 8px; max-height: 120px; overflow: auto; border: 1px solid var(--line); border-radius: 9px; background: rgba(var(--bg-rgb), 0.8); color: var(--muted); font: 9.5px/1.45 Consolas, "Cascadia Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .text-button,
 .secondary-button {
   display: inline-flex;

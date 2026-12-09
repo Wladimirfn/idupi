@@ -1865,6 +1865,9 @@ const handleDeskRoute = createDeskRoutes({
     phoneCommands: {
         create: (input) => phoneStore.createCommand({ ...input, requestedBy: "desk" }),
     },
+    // S6/S9: the panel's "Actualizaciones" badge is fed by the same service the
+    // updates routes use; every real feed change becomes one `updates` SSE frame.
+    updates: updatesService,
     workspaceRoot: DESK_WORKSPACE_ROOT,
     openProjectTerminal: deskProjectTerminal,
     registerProject: deskRegisterProject,

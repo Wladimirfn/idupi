@@ -19,11 +19,11 @@ const [html, app, css] = await Promise.all(
 );
 
 test("the visible panel omits approvals and keeps keyboard navigation coherent", () => {
-    assert.deepEqual(PANEL_TABS, ["chat", "notices", "projects", "settings"]);
+    assert.deepEqual(PANEL_TABS, ["chat", "notices", "updates", "projects", "settings"]);
     assert.equal(normalizePanelTab("approvals"), "chat");
-    assert.equal(adjacentPanelTab("notices", 1), "projects");
-    assert.equal(adjacentPanelTab("projects", -1), "notices");
-    assert.equal((html.match(/role="tab"/g) || []).length, 4);
+    assert.equal(adjacentPanelTab("notices", 1), "updates");
+    assert.equal(adjacentPanelTab("projects", -1), "updates");
+    assert.equal((html.match(/role="tab"/g) || []).length, 5);
     assert.doesNotMatch(html, /id="tab-approvals"|id="panel-approvals"|>Aprobaciones</);
     assert.doesNotMatch(html, /TÚ DECIDES|Tienes el control/);
     assert.ok(html.indexOf('id="approvals"') > html.indexOf('class="content"'));

@@ -1,13 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+    adjacentPanelTab,
     adjacentTab,
     contrastRatio,
+    normalizePanelTab,
     normalizeTab,
+    panelTabVisible,
     resumeSummary,
     sortNotifications,
+    updatesCount,
+    visiblePanelTab,
     visualState,
     DESK_TABS,
+    PANEL_TABS,
 } from "../web/desk/ui-state.mjs";
 
 test("tab order, keyboard wrap and safe defaults", () => {
@@ -18,6 +24,34 @@ test("tab order, keyboard wrap and safe defaults", () => {
     assert.equal(adjacentTab("chat", -1), "settings");
     assert.equal(adjacentTab("settings", 1), "chat");
     assert.equal(adjacentTab("unknown", 1), "notices");
+});
+
+test("the updates tab appears in the panel order and yields to chat while empty (S6/S8)", () => {
+    assert.ok(PANEL_TABS.includes("updates"));
+    assert.equal(normalizePanelTab("updates"), "updates");
+    assert.equal(panelTabVisible("updates", 0), false);
+    assert.equal(panelTabVisible("updates", 2), true);
+    assert.equal(panelTabVisible("chat", 0), true);
+    assert.equal(visiblePanelTab("updates", 0), "chat");
+    assert.equal(visiblePanelTab("updates", 1), "updates");
+    assert.equal(visiblePanelTab("settings", 0), "settings");
+    assert.equal(adjacentPanelTab("notices", 1), "updates");
+    assert.equal(adjacentPanelTab("notices", 1, (tab) => tab === "updates"), "projects");
+    assert.equal(adjacentPanelTab("projects", -1, (tab) => tab === "updates"), "notices");
+    assert.equal(adjacentPanelTab("settings", 1, (tab) => tab === "updates"), "chat");
+});
+
+test("the updates badge counts available and broken items only", () => {
+    assert.equal(updatesCount({
+        items: [
+            { id: "npm:new", updateAvailable: true, status: "current" },
+            { id: "mcp:broken", updateAvailable: false, status: "broken" },
+            { id: "winget:current", updateAvailable: false, status: "current" },
+        ],
+    }), 2);
+    assert.equal(updatesCount([{ updateAvailable: true }, { status: "broken" }]), 2);
+    assert.equal(updatesCount({ items: [] }), 0);
+    assert.equal(updatesCount(null), 0);
 });
 
 test("water state has an explicit priority and Spanish copy", () => {

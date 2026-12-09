@@ -136,7 +136,7 @@ test("the module page only loads assets the route serves", async (t) => {
 test("the ordered tab contract is present in the markup", async (t) => {
     const base = await startServer(t);
     const html = await (await fetch(base + "/desk/")).text();
-    const labels = ["Chat", "Avisos", "Proyectos", "Ajustes"];
+    const labels = ["Chat", "Avisos", "Actualizaciones", "Proyectos", "Ajustes"];
     let cursor = -1;
     for (const label of labels) {
         const index = html.indexOf(`>${label}<`, cursor + 1);
@@ -222,7 +222,7 @@ test("the panel markup keeps the required ordered tabs and no inline code", asyn
     const base = await startServer(t);
     const html = await (await fetch(base + "/desk/")).text();
 
-    const labels = ["Chat", "Avisos", "Proyectos", "Ajustes"];
+    const labels = ["Chat", "Avisos", "Actualizaciones", "Proyectos", "Ajustes"];
     let cursor = -1;
     for (const label of labels) {
         const next = html.indexOf(`<span>${label}</span>`, cursor + 1);

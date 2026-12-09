@@ -1,7 +1,7 @@
 // Pure UI decisions shared by the thin Desk client and node:test.
 // Kept for compatibility with older consumers; the rendered panel uses PANEL_TABS.
 export const DESK_TABS = Object.freeze(["chat", "notices", "approvals", "projects", "settings"]);
-export const PANEL_TABS = Object.freeze(["chat", "notices", "projects", "settings"]);
+export const PANEL_TABS = Object.freeze(["chat", "notices", "updates", "projects", "settings"]);
 
 export function normalizeTab(value) {
     return DESK_TABS.includes(value) ? value : "chat";
@@ -11,14 +11,50 @@ export function normalizePanelTab(value) {
     return PANEL_TABS.includes(value) ? value : "chat";
 }
 
+/**
+ * S6/S8: the Actualizaciones tab exists only while the feed has something to
+ * show. A stored tab that is hidden falls back to chat instead of an empty page.
+ */
+export function panelTabVisible(tab, updates = 0) {
+    if (tab === "updates") return Number.isFinite(updates) && updates > 0;
+    return PANEL_TABS.includes(tab);
+}
+
+export function visiblePanelTab(value, updates = 0) {
+    const tab = normalizePanelTab(value);
+    return panelTabVisible(tab, updates) ? tab : "chat";
+}
+
+/** The badge counts new versions and broken launchers (S8). */
+export function updatesCount(feed) {
+    const items = Array.isArray(feed) ? feed : Array.isArray(feed?.items) ? feed.items : [];
+    let count = 0;
+    for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        if (item.updateAvailable === true || item.status === "broken") count += 1;
+    }
+    return count;
+}
+
 export function adjacentTab(current, direction) {
     const index = Math.max(0, DESK_TABS.indexOf(normalizeTab(current)));
     return DESK_TABS[(index + direction + DESK_TABS.length) % DESK_TABS.length];
 }
 
-export function adjacentPanelTab(current, direction) {
-    const index = Math.max(0, PANEL_TABS.indexOf(normalizePanelTab(current)));
-    return PANEL_TABS[(index + direction + PANEL_TABS.length) % PANEL_TABS.length];
+/**
+ * Keyboard order skips tabs that are currently hidden (the updates tab while
+ * the feed is empty). Without `isHidden` the plain order is preserved.
+ */
+export function adjacentPanelTab(current, direction, isHidden) {
+    const hidden = typeof isHidden === "function" ? isHidden : () => false;
+    const start = Math.max(0, PANEL_TABS.indexOf(normalizePanelTab(current)));
+    const step = direction < 0 ? -1 : 1;
+    for (let offset = 1; offset <= PANEL_TABS.length; offset += 1) {
+        const index = ((start + step * offset) % PANEL_TABS.length + PANEL_TABS.length) % PANEL_TABS.length;
+        const candidate = PANEL_TABS[index];
+        if (!hidden(candidate)) return candidate;
+    }
+    return "chat";
 }
 
 export function terminalState(terminal, now = Date.now()) {

@@ -1,5 +1,5 @@
 import { createIcon, installIcons } from "./icons.mjs";
-import { adjacentPanelTab, mergeTerminalLines, nextUnreadCount, normalizePanelTab, relativeTimeLabel, resumeSummary, scrollFollowState, sortNotifications, terminalState, visualState } from "./ui-state.mjs";
+import { adjacentPanelTab, mergeTerminalLines, nextUnreadCount, normalizePanelTab, relativeTimeLabel, resumeSummary, scrollFollowState, sortNotifications, terminalState, updatesCount, visiblePanelTab, visualState } from "./ui-state.mjs";
 import { applyTheme, DEFAULT_APP_SETTINGS, mergeAppSettings, normalizeAppSettings, PRESET_COLORS } from "./theme.mjs";
 import { filterModels, modelEffort, modelsForProvider, providersWithActiveKeys, shouldRefetchCatalog } from "./agent-catalog.mjs";
 import { createWaterAnimation } from "./water.mjs";
@@ -124,6 +124,21 @@ import { createWaterAnimation } from "./water.mjs";
   var noticesClear = document.getElementById("notifications-clear");
   var noticesClearConfirm = document.getElementById("notifications-clear-confirm");
   var noticesClearConfirmButton = document.getElementById("notifications-clear-confirm-button");
+  var updatesTab = document.getElementById("tab-updates");
+  var updatesBadge = document.getElementById("updates-badge");
+  var updatesList = document.getElementById("updates-list");
+  var updatesCountEl = document.getElementById("updates-count");
+  var updatesEmpty = document.getElementById("updates-empty");
+  var updatesError = document.getElementById("updates-error");
+  var updatesStatus = document.getElementById("updates-status");
+  var updatesRefresh = document.getElementById("updates-refresh");
+  var updatesAuto = document.getElementById("updates-auto");
+  var updatesBulk = document.getElementById("updates-bulk");
+  var updatesApplySelected = document.getElementById("updates-apply-selected");
+  var updatesJobEl = document.getElementById("updates-job");
+  var updatesJobTitle = document.getElementById("updates-job-title");
+  var updatesJobStatus = document.getElementById("updates-job-status");
+  var updatesJobItems = document.getElementById("updates-job-items");
   var projectsCount = document.getElementById("projects-count");
   var projectExistingToggle = document.getElementById("project-existing-toggle");
   var projectCreateToggle = document.getElementById("project-create-toggle");
@@ -200,6 +215,20 @@ import { createWaterAnimation } from "./water.mjs";
   var modelMenuOpen = false;
   var modelFilterText = "";
   var activeModelId = "";
+  var UPDATE_POLL_MS = 2000;
+  var updates = { items: [], tracked: 0, refreshedAt: null, refreshing: false, error: null };
+  var updatesBadgeCount = 0;
+  var updatesLoaded = false;
+  var updatesLoadInFlight = false;
+  var updatesReloadQueued = false;
+  var updatesSelection = new Set();
+  var updatesExpanded = new Set();
+  var updatesNotes = new Map(); // id -> releases[{version, body}]
+  var updatesSummaries = new Map(); // id -> {status, text, error}
+  var updatesSummaryTimers = new Map();
+  var updatesSettingsLoaded = false;
+  var updatesJob = null;
+  var updatesJobTimer = null;
 
   // --- helpers ------------------------------------------------------------
 
@@ -356,7 +385,7 @@ import { createWaterAnimation } from "./water.mjs";
 
   function selectTab(value, focus) {
     if (drawerOpen) setDrawerOpen(false);
-    activeTab = normalizePanelTab(value);
+    activeTab = visiblePanelTab(value, updatesBadgeCount);
     tabButtons.forEach(function (button) {
       var active = button.dataset.tab === activeTab;
       button.setAttribute("aria-selected", String(active));
@@ -375,12 +404,21 @@ import { createWaterAnimation } from "./water.mjs";
     }
     updateJumpLatest();
     storeTab();
+    if (activeTab === "updates") {
+      void loadUpdates();
+      void loadUpdatesSettings();
+    }
   }
 
-  function badgeValue(button, badge, count) {
+  function hiddenTab(tab) {
+    return tab === "updates" && updatesBadgeCount === 0;
+  }
+
+  function badgeValue(button, badge, count, name) {
+    var label = name || "Avisos";
     badge.hidden = count === 0;
     badge.textContent = count > 0 ? String(count) : "";
-    button.setAttribute("aria-label", count > 0 ? "Avisos, " + count + " avisos" : "Avisos");
+    button.setAttribute("aria-label", count > 0 ? label + ", " + count : label);
   }
 
   function countText(count, singular, plural) {
@@ -398,7 +436,8 @@ import { createWaterAnimation } from "./water.mjs";
     });
     appView.dataset.state = state.id;
     presenceTitle.textContent = state.title;
-    badgeValue(noticesTab, noticesBadge, notifications.size);
+    badgeValue(noticesTab, noticesBadge, notifications.size, "Avisos");
+    badgeValue(updatesTab, updatesBadge, updatesBadgeCount, "Actualizaciones");
     noticesClear.hidden = notifications.size === 0 || !noticesClearConfirm.hidden;
     if (notifications.size === 0) noticesClearConfirm.hidden = true;
     noticesCount.textContent = notifications.size > 0
@@ -419,8 +458,8 @@ import { createWaterAnimation } from "./water.mjs";
     button.addEventListener("click", function () { selectTab(button.dataset.tab); });
     button.addEventListener("keydown", function (event) {
       var destination = null;
-      if (event.key === "ArrowRight") destination = adjacentPanelTab(activeTab, 1);
-      if (event.key === "ArrowLeft") destination = adjacentPanelTab(activeTab, -1);
+      if (event.key === "ArrowRight") destination = adjacentPanelTab(activeTab, 1, hiddenTab);
+      if (event.key === "ArrowLeft") destination = adjacentPanelTab(activeTab, -1, hiddenTab);
       if (event.key === "Home") destination = "chat";
       if (event.key === "End") destination = "settings";
       if (destination) { event.preventDefault(); selectTab(destination, true); return; }
@@ -1504,6 +1543,485 @@ import { createWaterAnimation } from "./water.mjs";
     }
   });
 
+  // --- updates (S6/S8/S9) --------------------------------------------------
+
+  function setUpdatesError(message) {
+    updatesError.textContent = message || "";
+    updatesError.hidden = !message;
+  }
+
+  function setUpdatesBadge(count, options) {
+    var next = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    var reload = options && options.reload === true;
+    updatesBadgeCount = next;
+    updatesTab.hidden = next === 0;
+    if (next === 0) {
+      updates.items = [];
+      updatesLoaded = false;
+      updatesSelection.clear();
+      setUpdatesError("");
+    }
+    if (activeTab === "updates" && next === 0) selectTab("chat");
+    updatePresence();
+    renderUpdates();
+    if (next > 0 && (reload || !updatesLoaded)) void loadUpdates();
+  }
+
+  function applyUpdatesFeed(feed) {
+    updates = {
+      items: Array.isArray(feed.items) ? feed.items : [],
+      tracked: Number.isFinite(feed.tracked) ? feed.tracked : 0,
+      refreshedAt: typeof feed.refreshedAt === "string" ? feed.refreshedAt : null,
+      refreshing: feed.refreshing === true,
+      error: feed.error && typeof feed.error === "object" ? feed.error : null
+    };
+    updatesLoaded = true;
+    var present = new Set(updates.items.map(function (item) { return item && item.id; }));
+    Array.from(updatesSelection).forEach(function (id) {
+      if (!present.has(id)) updatesSelection.delete(id);
+    });
+    setUpdatesBadge(updatesCount(updates), { reload: false });
+    setUpdatesError(updates.error
+      ? "No se pudieron buscar actualizaciones. Revisa que idu-pi funcione en tu PC."
+      : "");
+    renderUpdates();
+  }
+
+  async function loadUpdates() {
+    if (!token) return;
+    if (updatesLoadInFlight) {
+      updatesReloadQueued = true;
+      return;
+    }
+    updatesLoadInFlight = true;
+    try {
+      var res = await api("/api/v1/updates");
+      if (res.status === 404) return;
+      if (!res.ok) {
+        setUpdatesError("No se pudieron leer las actualizaciones.");
+        return;
+      }
+      applyUpdatesFeed(await res.json());
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") setUpdatesError("No se pudieron leer las actualizaciones.");
+    } finally {
+      updatesLoadInFlight = false;
+      if (updatesReloadQueued) {
+        updatesReloadQueued = false;
+        void loadUpdates();
+      }
+    }
+  }
+
+  async function loadUpdatesSettings() {
+    if (!token || updatesSettingsLoaded) return;
+    try {
+      var res = await api("/api/v1/updates/settings");
+      if (!res.ok) return;
+      var data = await res.json();
+      updatesAuto.checked = data.autoUpdate === true;
+      updatesSettingsLoaded = true;
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") updatesSettingsLoaded = false;
+    }
+  }
+
+  function updateStatusLabel(status) {
+    switch (status) {
+      case "previewing": return "Comprobando";
+      case "queued": return "En cola";
+      case "applying": return "Instalando";
+      case "applied": return "Actualizado";
+      case "failed": return "Falló";
+      case "manual": return "Manual";
+      case "skipped": return "Omitida";
+      case "awaiting_confirmation": return "Espera confirmación";
+      default: return status || "";
+    }
+  }
+
+  function updateVerdictLabel(verdict) {
+    switch (verdict) {
+      case "compatible": return "Compatible";
+      case "review": return "Revisar";
+      case "unchecked": return "Sin comprobar";
+      default: return verdict || "Sin comprobar";
+    }
+  }
+
+  function fillUpdateReleases(node, id) {
+    if (!updatesNotes.has(id)) {
+      node.appendChild(el("p", "update-release-empty", "Cargando novedades…"));
+      return;
+    }
+    var releases = updatesNotes.get(id);
+    if (!Array.isArray(releases) || releases.length === 0) {
+      node.appendChild(el("p", "update-release-empty", "Sin novedades publicadas."));
+      return;
+    }
+    releases.forEach(function (release) {
+      var block = el("section", "update-release");
+      block.appendChild(el("h4", "", "v" + (release.version || "")));
+      block.appendChild(el("p", "update-release-body", release.body || ""));
+      node.appendChild(block);
+    });
+  }
+
+  function renderUpdates() {
+    clear(updatesList);
+    // S8: the inbox lists what needs attention; an updated item loses
+    // updateAvailable and leaves the list on the next feed read.
+    var items = (Array.isArray(updates.items) ? updates.items : []).filter(function (item) {
+      return item && item.id && (item.updateAvailable === true || item.status === "broken");
+    });
+    var pending = updatesCount(updates);
+    updatesEmpty.hidden = items.length > 0;
+    updatesCountEl.textContent = pending > 0 ? countText(pending, "pendiente", "pendientes") : "Al día";
+    updatesStatus.hidden = !updates.refreshing && !updates.refreshedAt;
+    updatesStatus.textContent = updates.refreshing
+      ? "Buscando actualizaciones…"
+      : "Revisado " + relativeTimeLabel(updates.refreshedAt);
+    renderUpdatesBulk();
+    items.forEach(function (item) {
+      if (!item || !item.id) return;
+      var card = el("article", "update-card");
+      card.dataset.state = item.status || "";
+      var top = el("div", "update-top");
+      var select = document.createElement("input");
+      select.type = "checkbox";
+      select.className = "update-select";
+      select.checked = updatesSelection.has(item.id);
+      select.setAttribute("aria-label", "Seleccionar " + (item.name || item.id));
+      select.addEventListener("change", function () {
+        if (select.checked) updatesSelection.add(item.id);
+        else updatesSelection.delete(item.id);
+        renderUpdatesBulk();
+      });
+      top.appendChild(select);
+
+      var info = el("div", "update-info");
+      var nameRow = el("p", "update-name");
+      nameRow.appendChild(el("strong", "", item.name || item.id));
+      if (item.kind) nameRow.appendChild(el("span", "update-kind", item.kind));
+      info.appendChild(nameRow);
+      info.appendChild(el("p", "update-version",
+        String(item.installed || "?") + " → " + String(item.latest || item.installed || "?")));
+      var usedBy = Array.isArray(item.usedBy) ? item.usedBy.filter(Boolean) : [];
+      if (usedBy.length > 0) info.appendChild(el("p", "update-usedby", "Lo usa: " + usedBy.join(", ")));
+      top.appendChild(info);
+      if (item.status === "broken") top.appendChild(el("span", "update-broken", "Roto"));
+      card.appendChild(top);
+
+      var notes = Array.isArray(item.notes)
+        ? item.notes.filter(function (note) { return typeof note === "string" && note.trim().length > 0; })
+        : [];
+      if (notes.length > 0 && item.status === "broken") {
+        card.appendChild(el("p", "update-note", notes.join(" ")));
+      }
+
+      var actions = el("div", "update-actions");
+      var notesButton = el("button", "text-button", "Ver novedades");
+      notesButton.type = "button";
+      notesButton.addEventListener("click", function () { void toggleUpdateNotes(item); });
+      actions.appendChild(notesButton);
+      var summaryButton = el("button", "text-button", "Resumir");
+      summaryButton.type = "button";
+      summaryButton.addEventListener("click", function () { void requestUpdateSummary(item); });
+      actions.appendChild(summaryButton);
+      if (item.update) {
+        var applyButton = el("button", "text-button approve", "Aplicar");
+        applyButton.type = "button";
+        applyButton.addEventListener("click", function () { void applyUpdates([item.id], applyButton); });
+        actions.appendChild(applyButton);
+      } else {
+        card.appendChild(el("p", "update-manual",
+          "Actualización manual" + (notes.length > 0 ? ": " + notes.join(" ") : ".")));
+      }
+      card.appendChild(actions);
+
+      var releases = el("div", "update-releases");
+      var expanded = updatesExpanded.has(item.id);
+      releases.hidden = !expanded;
+      if (expanded) fillUpdateReleases(releases, item.id);
+      card.appendChild(releases);
+
+      var summary = updatesSummaries.get(item.id);
+      if (summary && summary.status !== "none") {
+        var text = summary.status === "ready"
+          ? summary.text
+          : summary.status === "pending"
+            ? "Preparando el resumen…"
+            : "No se pudo resumir: " + (summary.error || "error");
+        card.appendChild(el("p", "update-summary", text));
+      }
+      updatesList.appendChild(card);
+    });
+  }
+
+  function renderUpdatesBulk() {
+    var count = updatesSelection.size;
+    updatesBulk.hidden = count === 0;
+    updatesApplySelected.disabled = count === 0;
+    updatesApplySelected.textContent = count > 0 ? "Aplicar seleccionadas (" + count + ")" : "Aplicar seleccionadas";
+  }
+
+  async function toggleUpdateNotes(item) {
+    if (updatesExpanded.has(item.id)) {
+      updatesExpanded.delete(item.id);
+      renderUpdates();
+      return;
+    }
+    updatesExpanded.add(item.id);
+    renderUpdates();
+    if (updatesNotes.has(item.id)) return;
+    try {
+      var res = await api("/api/v1/updates/" + encodeURIComponent(item.id) + "/notes");
+      if (!res.ok) {
+        showNotice("No se pudieron leer las novedades.", "error");
+        updatesExpanded.delete(item.id);
+        renderUpdates();
+        return;
+      }
+      var data = await res.json();
+      updatesNotes.set(item.id, Array.isArray(data.releases) ? data.releases : []);
+      if (updatesExpanded.has(item.id)) renderUpdates();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") showNotice("No se pudieron leer las novedades.", "error");
+      updatesExpanded.delete(item.id);
+      renderUpdates();
+    }
+  }
+
+  async function requestUpdateSummary(item) {
+    if (!token) return;
+    updatesSummaries.set(item.id, { status: "pending", text: "", error: null });
+    renderUpdates();
+    try {
+      var res = await api("/api/v1/updates/" + encodeURIComponent(item.id) + "/summary", { method: "POST" });
+      if (!res.ok) {
+        updatesSummaries.set(item.id, { status: "failed", text: "", error: "no disponible" });
+        renderUpdates();
+        return;
+      }
+      pollUpdateSummary(item.id);
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") {
+        updatesSummaries.set(item.id, { status: "failed", text: "", error: "no disponible" });
+        renderUpdates();
+      }
+    }
+  }
+
+  function pollUpdateSummary(id) {
+    if (updatesSummaryTimers.has(id)) clearTimeout(updatesSummaryTimers.get(id));
+    updatesSummaryTimers.set(id, setTimeout(async function () {
+      updatesSummaryTimers.delete(id);
+      try {
+        var res = await api("/api/v1/updates/" + encodeURIComponent(id) + "/summary");
+        if (!res.ok) {
+          updatesSummaries.set(id, { status: "failed", text: "", error: "no disponible" });
+          renderUpdates();
+          return;
+        }
+        var data = await res.json();
+        var status = data.status === "ready" || data.status === "failed" ? data.status : "pending";
+        updatesSummaries.set(id, {
+          status: status,
+          text: typeof data.text === "string" ? data.text : "",
+          error: data.error || null
+        });
+        renderUpdates();
+        if (status === "pending") pollUpdateSummary(id);
+      } catch (err) {
+        if (String(err.message) === "unauthorized") return;
+        updatesSummaries.set(id, { status: "failed", text: "", error: "no disponible" });
+        renderUpdates();
+      }
+    }, UPDATE_POLL_MS));
+  }
+
+  async function applyUpdates(ids, button) {
+    if (!token || !Array.isArray(ids) || ids.length === 0) return;
+    if (button) button.disabled = true;
+    setUpdatesError("");
+    try {
+      var res = await api("/api/v1/updates/apply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: ids })
+      });
+      if (res.status === 202) {
+        var data = await res.json();
+        updatesSelection.clear();
+        renderUpdatesBulk();
+        startUpdatesJob(data.jobId);
+        return;
+      }
+      var code = await readCode(res);
+      if (res.status === 409 || code === "UPDATES_ALREADY_ACTIVE") {
+        setUpdatesError("Ya hay una actualización en curso. Espera a que termine.");
+      } else if (res.status === 429 || code === "UPDATES_TOO_MANY_JOBS") {
+        setUpdatesError("Hay demasiados trabajos de actualización abiertos. Espera unos minutos.");
+      } else if (res.status === 404) {
+        setUpdatesError("Ese elemento ya no está en la lista.");
+        void loadUpdates();
+      } else {
+        setUpdatesError("No se pudo iniciar la actualización.");
+      }
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") setUpdatesError("No se pudo iniciar la actualización.");
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  function renderUpdatesJob() {
+    clear(updatesJobItems);
+    var job = updatesJob;
+    if (!job || !Array.isArray(job.items)) {
+      updatesJobEl.hidden = true;
+      return;
+    }
+    updatesJobEl.hidden = false;
+    updatesJobTitle.textContent = job.status === "done" ? "Última actualización" : "Actualización en curso";
+    updatesJobStatus.textContent = job.status === "done"
+      ? "Terminada"
+      : job.status === "awaiting_confirmation"
+        ? "Espera tu confirmación"
+        : "En curso";
+    job.items.forEach(function (item) {
+      var row = el("article", "update-job-item");
+      row.dataset.state = item.status || "";
+      var head = el("div", "update-job-head");
+      head.appendChild(el("strong", "", item.name || item.id));
+      head.appendChild(el("span", "update-job-status", updateStatusLabel(item.status)));
+      row.appendChild(head);
+      row.appendChild(el("p", "update-job-meta",
+        String(item.from || "?") + " → " + String(item.to || "?") + " · " + updateVerdictLabel(item.verdict)));
+      if (item.note || item.code) row.appendChild(el("p", "update-job-note", item.note || item.code));
+      if (item.outputTail) {
+        var tail = el("pre", "update-job-output", String(item.outputTail).slice(-800));
+        row.appendChild(tail);
+      }
+      if (item.status === "awaiting_confirmation") {
+        var confirm = el("button", "text-button approve", "Confirmar");
+        confirm.type = "button";
+        confirm.addEventListener("click", function () { void confirmUpdates([item.id]); });
+        row.appendChild(confirm);
+      }
+      updatesJobItems.appendChild(row);
+    });
+  }
+
+  function pollUpdatesJob(jobId) {
+    if (updatesJobTimer) clearTimeout(updatesJobTimer);
+    updatesJobTimer = setTimeout(async function () {
+      updatesJobTimer = null;
+      if (!updatesJob || updatesJob.id !== jobId) return;
+      try {
+        var res = await api("/api/v1/updates/jobs/" + encodeURIComponent(jobId));
+        if (res.status === 404) {
+          updatesJob = null;
+          renderUpdatesJob();
+          setUpdatesError("El trabajo de actualización ya no está disponible.");
+          return;
+        }
+        if (!res.ok) {
+          pollUpdatesJob(jobId);
+          return;
+        }
+        updatesJob = await res.json();
+        renderUpdatesJob();
+        if (updatesJob.status === "done") {
+          await loadUpdates();
+          return;
+        }
+        // "running" is the only state that changes on its own; an owner
+        // confirmation restarts the poll from confirmUpdates().
+        if (updatesJob.status === "running") pollUpdatesJob(jobId);
+      } catch (err) {
+        if (String(err.message) === "unauthorized") return;
+        pollUpdatesJob(jobId);
+      }
+    }, UPDATE_POLL_MS);
+  }
+
+  function startUpdatesJob(jobId) {
+    if (!jobId) return;
+    updatesJob = { id: jobId, status: "running", items: [] };
+    renderUpdatesJob();
+    pollUpdatesJob(jobId);
+  }
+
+  async function confirmUpdates(ids) {
+    if (!token || !updatesJob || !updatesJob.id) return;
+    try {
+      var res = await api("/api/v1/updates/jobs/" + encodeURIComponent(updatesJob.id) + "/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: ids })
+      });
+      if (!res.ok) {
+        setUpdatesError("No se pudo confirmar la actualización.");
+        return;
+      }
+      updatesJob = await res.json();
+      renderUpdatesJob();
+      if (updatesJob.status !== "done") pollUpdatesJob(updatesJob.id);
+      else await loadUpdates();
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") setUpdatesError("No se pudo confirmar la actualización.");
+    }
+  }
+
+  async function refreshUpdates() {
+    if (!token) return;
+    updatesRefresh.disabled = true;
+    updates.refreshing = true;
+    renderUpdates();
+    try {
+      var res = await api("/api/v1/updates/refresh", { method: "POST" });
+      if (!res.ok) {
+        setUpdatesError("No se pudieron buscar actualizaciones.");
+        return;
+      }
+      applyUpdatesFeed(await res.json());
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") setUpdatesError("No se pudieron buscar actualizaciones.");
+    } finally {
+      updatesRefresh.disabled = false;
+      updates.refreshing = false;
+      renderUpdates();
+    }
+  }
+
+  updatesRefresh.addEventListener("click", function () { void refreshUpdates(); });
+  updatesApplySelected.addEventListener("click", function () {
+    void applyUpdates(Array.from(updatesSelection), updatesApplySelected);
+  });
+  updatesAuto.addEventListener("change", async function () {
+    var desired = updatesAuto.checked;
+    updatesAuto.disabled = true;
+    try {
+      var res = await api("/api/v1/updates/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ autoUpdate: desired })
+      });
+      if (!res.ok) {
+        updatesAuto.checked = !desired;
+        setUpdatesError("No se pudo guardar la preferencia.");
+      } else {
+        updatesSettingsLoaded = true;
+      }
+    } catch (err) {
+      updatesAuto.checked = !desired;
+      if (String(err.message) !== "unauthorized") setUpdatesError("No se pudo guardar la preferencia.");
+    } finally {
+      updatesAuto.disabled = false;
+    }
+  });
+
   async function replyNotification(item, button) {
     button.disabled = true;
     try {
@@ -2104,6 +2622,10 @@ import { createWaterAnimation } from "./water.mjs";
     computer = data.computer && typeof data.computer === "object"
       ? data.computer
       : { active: false, keepScreenshots: false };
+    setUpdatesBadge(
+      data.updates && Number.isFinite(data.updates.count) ? data.updates.count : 0,
+      { reload: false }
+    );
     projects = Array.isArray(data.projects) ? data.projects : [];
     terminals = Array.isArray(data.terminals) ? data.terminals.filter(function (entry) { return entry && entry.id; }) : [];
     if (followedTerminalId && !followedTerminal()) stopTerminalFollow();
@@ -2191,6 +2713,10 @@ import { createWaterAnimation } from "./water.mjs";
     if (event === "notification_removed" && data && data.id) {
       notifications.delete(data.id);
       renderNotifications();
+      return;
+    }
+    if (event === "updates" && data && Number.isFinite(data.count)) {
+      setUpdatesBadge(data.count, { reload: true });
       return;
     }
     if (event === "terminals" && data) {
