@@ -107,6 +107,13 @@ import { createInboxStore } from "./lib/inbox-store.mjs";
 import { createInboxStyleStore } from "./lib/inbox-style-store.mjs";
 import { createInboxRoutes } from "./lib/inbox-routes.mjs";
 import { createInboxGroupDigestScheduler } from "./lib/inbox-group-scheduler.mjs";
+// Updates inbox (updates-inbox, T1): idu-pi owns detection and the update
+// command; this server keeps the last good feed and serves it to the desk and
+// the phone. The CLI runs as `node <cli.js>`, never through a shell.
+import { createIduPiCli } from "./lib/idupi-cli.mjs";
+import { createUpdatesStore, createUpdatesService } from "./lib/updates-store.mjs";
+import { createUpdatesRoutes } from "./lib/updates-routes.mjs";
+import { createUpdatesScheduler } from "./lib/updates-scheduler.mjs";
 // Phone agent (phone-agent, T1): status ingest plus the PC-to-phone command
 // queue and its two long polls. Status is persisted in data/, commands are
 // memory-only so a restart never replays a stale tap.
@@ -1560,6 +1567,25 @@ const handleInboxRoute = createInboxRoutes({
 const inboxGroupDigestScheduler = createInboxGroupDigestScheduler({
     runGroupDigests: () => handleInboxRoute.runGroupDigests(),
     getIntervalMs: () => inboxStore.getConfig().groupDigestMinutes * 60 * 1000,
+});
+
+// Updates inbox (updates-inbox T1): the last good feed lives in
+// data/updates.json, refreshed every 4 h and on demand. The change hook is the
+// desk SSE badge hook (T4); for now it is one log line.
+const updatesStore = createUpdatesStore({
+    dataDir: fileURLToPath(new URL("./data", import.meta.url)),
+});
+const updatesService = createUpdatesService({
+    cli: createIduPiCli(),
+    store: updatesStore,
+    onChange: (feed) => {
+        const available = feed.items.filter((item) => item?.updateAvailable).length;
+        console.log(`[updates] feed changed: ${available} update(s) of ${feed.tracked} tracked`);
+    },
+});
+const handleUpdatesRoute = createUpdatesRoutes(updatesService);
+const updatesScheduler = createUpdatesScheduler({
+    refresh: () => updatesService.refresh(),
 });
 
 // Project doors (G5e): resume/handoff for a registered project. The brief comes
@@ -3994,6 +4020,9 @@ const handleRequest = async (req, res) => {
     if (await handlePtyRoute(req, res, pathname)) return;
     // File deliveries live in lib/delivery-routes.mjs; behind the same token.
     if (await handleDeliveryRoute(req, res, pathname)) return;
+    // Updates inbox feed (updates-inbox T1): cached snapshot plus on-demand
+    // refresh (lib/updates-routes.mjs); behind the same token.
+    if (await handleUpdatesRoute(req, res, pathname)) return;
     // Phone media uploads live in lib/phone-media-routes.mjs; behind the same token.
     if (await handlePhoneMediaRoute(req, res, pathname)) return;
     // Dashboard metrics live in lib/system-metrics-routes.mjs; behind the same token.
@@ -6219,6 +6248,15 @@ const server = http.createServer(guardedRequest);
 
 // Kill the capture helper when the server process exits so it never outlives us.
 process.on("exit", shutdownScreen);
+// The updates timer is unref'd; stopping it explicitly keeps a test import or
+// an embedder from leaving a refresh queued after the process is done.
+process.on("exit", () => {
+    try {
+        updatesScheduler.stop();
+    } catch {
+        /* process is exiting */
+    }
+});
 // PTY hosts must die with the server too. shutdownAll() closes each host's
 // stdin synchronously (the Go job object reaps the tree) before its promise.
 process.on("exit", () => {
@@ -6246,6 +6284,9 @@ if (process.env.IDUPI_NO_LISTEN !== "1") {
     // Same opt-out shape as the health timer: it only walks open group items
     // and its timer is unref'd, so an idle server stays quiet.
     inboxGroupDigestScheduler.start();
+    // Updates feed: one refresh shortly after start, then every 4 h. The
+    // scheduler logs failures and the last good feed keeps being served.
+    updatesScheduler.start();
     server.listen(PORT, "0.0.0.0", () => {
     console.log(`✅ IDUPI Server listo y escuchando en el Puerto: ${PORT}`);
     console.log("-------------------------------------------------");
