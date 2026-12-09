@@ -123,6 +123,76 @@ export function createUpdatesStore({ dataDir, log = console } = {}) {
     return { load, save, filePath };
 }
 
+// --- Settings (updates-inbox T3, S5/S9) ---
+
+const SETTINGS_FILE = "updates-settings.json";
+const DEFAULT_SETTINGS = { autoUpdate: false };
+
+/** Only the known fields survive; anything else falls back to the default. */
+function normalizeSettings(value) {
+    return { autoUpdate: value?.autoUpdate === true };
+}
+
+/**
+ * data/updates-settings.json, written atomically like the feed.
+ *
+ * A missing, corrupt or ill-typed file reads as the default (auto-update off):
+ * a bad file never blocks the server from starting.
+ *
+ * @param {{ dataDir: string, log?: { warn?: Function } }} options
+ */
+export function createUpdatesSettingsStore({ dataDir, log = console } = {}) {
+    if (typeof dataDir !== "string" || dataDir.length === 0) {
+        throw new TypeError("createUpdatesSettingsStore requires dataDir");
+    }
+    const filePath = join(dataDir, SETTINGS_FILE);
+    let tempCounter = 0;
+
+    function load() {
+        let raw;
+        try {
+            raw = readFileSync(filePath, "utf8");
+        } catch (err) {
+            if (err?.code !== "ENOENT") {
+                log?.warn?.(`[updates] could not read the settings file: ${err?.code || "error"}`);
+            }
+            return { ...DEFAULT_SETTINGS };
+        }
+        try {
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                log?.warn?.("[updates] settings file is corrupt; using defaults");
+                return { ...DEFAULT_SETTINGS };
+            }
+            return normalizeSettings(parsed);
+        } catch {
+            log?.warn?.("[updates] settings file is corrupt; using defaults");
+            return { ...DEFAULT_SETTINGS };
+        }
+    }
+
+    function save(settings) {
+        const payload = normalizeSettings(settings);
+        mkdirSync(dataDir, { recursive: true });
+        tempCounter += 1;
+        const tempPath = `${filePath}.${process.pid}-${tempCounter}.tmp`;
+        writeFileSync(tempPath, JSON.stringify(payload, null, 2) + "\n", "utf8");
+        try {
+            renameWithRetry(tempPath, filePath);
+        } catch (err) {
+            try {
+                unlinkSync(tempPath);
+            } catch {
+                // The rename already failed; a missing temp file is fine.
+            }
+            throw err;
+        }
+        return payload;
+    }
+
+    return { load, save, filePath };
+}
+
 /**
  * Feed snapshot plus refresh lifecycle.
  *

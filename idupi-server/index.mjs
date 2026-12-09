@@ -111,7 +111,8 @@ import { createInboxGroupDigestScheduler } from "./lib/inbox-group-scheduler.mjs
 // command; this server keeps the last good feed and serves it to the desk and
 // the phone. The CLI runs as `node <cli.js>`, never through a shell.
 import { createIduPiCli } from "./lib/idupi-cli.mjs";
-import { createUpdatesStore, createUpdatesService } from "./lib/updates-store.mjs";
+import { createUpdatesStore, createUpdatesService, createUpdatesSettingsStore } from "./lib/updates-store.mjs";
+import { createUpdatesJobs } from "./lib/updates-jobs.mjs";
 import { createUpdatesRoutes } from "./lib/updates-routes.mjs";
 import { createUpdatesScheduler } from "./lib/updates-scheduler.mjs";
 // Phone agent (phone-agent, T1): status ingest plus the PC-to-phone command
@@ -1569,13 +1570,15 @@ const inboxGroupDigestScheduler = createInboxGroupDigestScheduler({
     getIntervalMs: () => inboxStore.getConfig().groupDigestMinutes * 60 * 1000,
 });
 
-// Updates inbox (updates-inbox T1/T2): the last good feed lives in
+// Updates inbox (updates-inbox T1/T2/T3): the last good feed lives in
 // data/updates.json, refreshed every 4 h and on demand. The change hook is the
 // desk SSE badge hook (T4); for now it is one log line. Notes and summaries
-// reuse the same idu-pi CLI and the phone inbox agent runner (S3).
+// reuse the same idu-pi CLI and the phone inbox agent runner (S3). Applies run
+// as async jobs (data/updates-settings.json holds the auto-update setting).
 const iduPiCli = createIduPiCli();
+const updatesDataDir = fileURLToPath(new URL("./data", import.meta.url));
 const updatesStore = createUpdatesStore({
-    dataDir: fileURLToPath(new URL("./data", import.meta.url)),
+    dataDir: updatesDataDir,
 });
 const updatesService = createUpdatesService({
     cli: iduPiCli,
@@ -1585,15 +1588,32 @@ const updatesService = createUpdatesService({
         console.log(`[updates] feed changed: ${available} update(s) of ${feed.tracked} tracked`);
     },
 });
+const updatesSettings = createUpdatesSettingsStore({
+    dataDir: updatesDataDir,
+});
+const updatesJobs = createUpdatesJobs({
+    cli: iduPiCli,
+    service: updatesService,
+    getSettings: () => updatesSettings.load(),
+});
 const handleUpdatesRoute = createUpdatesRoutes(updatesService, {
     cli: iduPiCli,
     // Same runner and agent config as the phone inbox digest: execFile with an
     // argv array, a throwaway cwd and tools disabled.
     runner: inboxRunner,
     getConfig: () => inboxStore.getConfig(),
+    jobs: updatesJobs,
+    settings: updatesSettings,
 });
 const updatesScheduler = createUpdatesScheduler({
-    refresh: () => updatesService.refresh(),
+    // A3: after each scheduled refresh, apply the compatible items when the
+    // owner enabled auto-update. The feed is returned so the scheduler still
+    // reports a failed refresh.
+    refresh: async () => {
+        const feed = await updatesService.refresh();
+        await updatesJobs.autoUpdate();
+        return feed;
+    },
 });
 
 // Project doors (G5e): resume/handoff for a registered project. The brief comes

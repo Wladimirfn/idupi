@@ -9,7 +9,11 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createUpdatesService, createUpdatesStore } from "../lib/updates-store.mjs";
+import {
+    createUpdatesService,
+    createUpdatesSettingsStore,
+    createUpdatesStore,
+} from "../lib/updates-store.mjs";
 
 const silentLog = { log() {}, info() {}, warn() {}, error() {} };
 
@@ -175,4 +179,47 @@ test("onChange fires only when an (id, latest, status) triple changes", async (t
     await service.refresh();
     assert.equal(changes.length, 2, "a version change fires");
     assert.equal(changes[1].items[0].latest, "3.0.0");
+});
+
+// --- Settings (updates-inbox T3, S5/S9) ---
+
+test("settings default to autoUpdate false when the file is missing", async (t) => {
+    const dataDir = await makeTempDir(t);
+    const settings = createUpdatesSettingsStore({ dataDir, log: silentLog });
+
+    assert.deepEqual(settings.load(), { autoUpdate: false });
+});
+
+test("a corrupt or ill-typed settings file falls back to the default", async (t) => {
+    const dataDir = await makeTempDir(t);
+    await writeFile(join(dataDir, "updates-settings.json"), "{ not json");
+    assert.deepEqual(
+        createUpdatesSettingsStore({ dataDir, log: silentLog }).load(),
+        { autoUpdate: false },
+    );
+
+    await writeFile(join(dataDir, "updates-settings.json"), '{"autoUpdate":"yes"}');
+    assert.deepEqual(
+        createUpdatesSettingsStore({ dataDir, log: silentLog }).load(),
+        { autoUpdate: false },
+    );
+});
+
+test("save writes the settings atomically and load reads them back", async (t) => {
+    const dataDir = await makeTempDir(t);
+    const settings = createUpdatesSettingsStore({ dataDir });
+
+    const saved = settings.save({ autoUpdate: true });
+
+    assert.deepEqual(saved, { autoUpdate: true });
+    assert.deepEqual(
+        createUpdatesSettingsStore({ dataDir }).load(),
+        { autoUpdate: true },
+    );
+    assert.deepEqual(
+        JSON.parse(await readFile(join(dataDir, "updates-settings.json"), "utf8")),
+        { autoUpdate: true },
+    );
+    const leftovers = (await readdir(dataDir)).filter((name) => name.endsWith(".tmp"));
+    assert.deepEqual(leftovers, []);
 });
