@@ -127,26 +127,28 @@ fun UpdatesScreen(
         bottomBar = {
             if (selected.isNotEmpty()) {
                 Surface(color = SlateCard, tonalElevation = 0.dp) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = AppSpacing.screenPadding, vertical = AppSpacing.md),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
                     ) {
                         Text(
                             text = if (selected.size == 1) "1 seleccionada" else "${selected.size} seleccionadas",
                             color = TextPrimary,
-                            style = AppTypography.bodySmall,
-                            modifier = Modifier.weight(1f)
+                            style = AppTypography.bodySmall
                         )
                         Button(
                             onClick = applySelected,
                             enabled = !isApplying,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 40.dp),
                             shape = AppShapes.button,
-                            colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo)
+                            colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
+                            contentPadding = ButtonDefaults.ContentPadding
                         ) {
-                            Text("Aplicar seleccionadas")
+                            Text("Aplicar seleccionadas", maxLines = 1)
                         }
                     }
                 }
@@ -161,13 +163,15 @@ fun UpdatesScreen(
                 .padding(horizontal = AppSpacing.screenPadding),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.md)
         ) {
-            Spacer(modifier = Modifier.height(AppSpacing.xs))
-
             OutlinedButton(
                 onClick = { viewModel.refresh() },
                 enabled = !isRefreshing,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 40.dp),
                 shape = AppShapes.button,
-                border = BorderStroke(1.dp, SlateBorder)
+                border = BorderStroke(1.dp, SlateBorder),
+                contentPadding = ButtonDefaults.ContentPadding
             ) {
                 if (isRefreshing) {
                     CircularProgressIndicator(
@@ -184,7 +188,7 @@ fun UpdatesScreen(
                     )
                 }
                 Spacer(modifier = Modifier.width(AppSpacing.sm))
-                Text("Buscar actualizaciones", color = TextPrimary)
+                Text("Buscar actualizaciones", color = TextPrimary, maxLines = 1)
             }
 
             AutoUpdateRow(
@@ -274,9 +278,9 @@ private fun AutoUpdateRow(
             .fillMaxWidth()
             .clip(AppShapes.card)
             .background(SlateCard)
-            .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
+            .padding(AppSpacing.md),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)
+        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -374,9 +378,21 @@ private fun UpdateCard(
             verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
             ) {
+                if (item.canApply) {
+                    Checkbox(
+                        checked = selected,
+                        onCheckedChange = onSelect,
+                        enabled = enabled,
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = PrimaryIndigo,
+                            uncheckedColor = TextSecondary,
+                        )
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.displayName(),
@@ -430,40 +446,58 @@ private fun UpdateCard(
             }
 
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
             ) {
-                TextButton(onClick = onToggleNotes, enabled = !notesLoading) {
-                    Text(if (expanded) "Ocultar novedades" else "Ver novedades")
-                }
-                TextButton(onClick = onSummarize, enabled = !summaryLoading) {
-                    Text(if (summaryLoading) "Resumiendo…" else "Resumir")
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                if (item.canApply) {
-                    Checkbox(
-                        checked = selected,
-                        onCheckedChange = onSelect,
-                        enabled = enabled,
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = PrimaryIndigo,
-                            uncheckedColor = TextSecondary,
-                        )
-                    )
-                    Button(
-                        onClick = onApply,
-                        enabled = enabled,
-                        shape = AppShapes.button,
-                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo)
-                    ) {
-                        Text("Aplicar")
-                    }
-                } else if (item.updateAvailable) {
+                TextButton(
+                    onClick = onToggleNotes,
+                    enabled = !notesLoading,
+                    modifier = Modifier.heightIn(min = 40.dp),
+                    contentPadding = ButtonDefaults.TextButtonContentPadding
+                ) {
                     Text(
-                        text = "Manual",
-                        color = TextSecondary,
-                        style = AppTypography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                        if (expanded) "Ocultar novedades" else "Ver novedades",
+                        maxLines = 1
                     )
+                }
+                TextButton(
+                    onClick = onSummarize,
+                    enabled = !summaryLoading,
+                    modifier = Modifier.heightIn(min = 40.dp),
+                    contentPadding = ButtonDefaults.TextButtonContentPadding
+                ) {
+                    Text(
+                        if (summaryLoading) "Resumiendo…" else "Resumir",
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (item.canApply || item.updateAvailable) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    if (item.canApply) {
+                        Button(
+                            onClick = onApply,
+                            enabled = enabled,
+                            modifier = Modifier.heightIn(min = 40.dp),
+                            shape = AppShapes.button,
+                            colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
+                            contentPadding = ButtonDefaults.ContentPadding
+                        ) {
+                            Text("Aplicar", maxLines = 1)
+                        }
+                    } else {
+                        Text(
+                            text = "Manual",
+                            color = TextSecondary,
+                            style = AppTypography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
                 }
             }
 
@@ -605,10 +639,14 @@ private fun JobCard(
                 Button(
                     onClick = onConfirmAll,
                     enabled = !isApplying,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp),
                     shape = AppShapes.button,
-                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo)
+                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
+                    contentPadding = ButtonDefaults.ContentPadding
                 ) {
-                    Text("Confirmar ${awaiting.size} elementos")
+                    Text("Confirmar ${awaiting.size} elementos", maxLines = 1)
                 }
             }
         }
@@ -679,14 +717,17 @@ private fun JobItemRow(
         }
 
         if (item.status == UpdateJobItem.STATUS_AWAITING_CONFIRMATION) {
-            Spacer(modifier = Modifier.height(AppSpacing.xxs))
             Button(
                 onClick = { onConfirm(listOf(item.id)) },
                 enabled = enabled,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 40.dp),
                 shape = AppShapes.button,
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo)
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
+                contentPadding = ButtonDefaults.ContentPadding
             ) {
-                Text("Confirmar")
+                Text("Confirmar", maxLines = 1)
             }
         }
     }

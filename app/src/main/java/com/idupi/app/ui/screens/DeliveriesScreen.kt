@@ -480,113 +480,148 @@ private fun DeliveryRow(
                 }
             }
 
-            when (state) {
-                DeliveryInstallState.Idle -> {
-                    Button(
-                        onClick = onInstall,
-                        enabled = canInstall,
-                        shape = AppShapes.button,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = PrimaryIndigo,
-                            contentColor = Color.White
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            "Instalar",
-                            style = AppTypography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                        )
-                    }
-                }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    when (state) {
+                        DeliveryInstallState.Idle -> {
+                            Button(
+                                onClick = onInstall,
+                                enabled = canInstall,
+                                modifier = Modifier.heightIn(min = 40.dp),
+                                shape = AppShapes.button,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PrimaryIndigo,
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    "Instalar",
+                                    style = AppTypography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    maxLines = 1
+                                )
+                            }
+                        }
 
-                is DeliveryInstallState.Downloading -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
-                    ) {
-                        Text(
-                            "Descargando…",
-                            style = AppTypography.labelSmall,
-                            color = PrimaryIndigo
-                        )
-                        val progress = state.progress
-                        if (progress != null) {
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(4.dp),
-                                color = PrimaryIndigo,
-                                trackColor = SlateBorder
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(4.dp),
-                                color = PrimaryIndigo,
-                                trackColor = SlateBorder
+                        is DeliveryInstallState.Downloading -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+                            ) {
+                                Text(
+                                    "Descargando…",
+                                    style = AppTypography.labelSmall,
+                                    color = PrimaryIndigo
+                                )
+                                val progress = state.progress
+                                if (progress != null) {
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(4.dp),
+                                        color = PrimaryIndigo,
+                                        trackColor = SlateBorder
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(4.dp),
+                                        color = PrimaryIndigo,
+                                        trackColor = SlateBorder
+                                    )
+                                }
+                            }
+                        }
+
+                        DeliveryInstallState.Installing -> {
+                            Text(
+                                "Esperando confirmación del sistema…",
+                                style = AppTypography.labelSmall,
+                                color = StatusWorking
                             )
                         }
+
+                        DeliveryInstallState.Installed -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+                            ) {
+                                Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = StatusConnected,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    "APK instalada",
+                                    style = AppTypography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = StatusConnected
+                                )
+                            }
+                        }
+
+                        is DeliveryInstallState.Failed -> Unit
                     }
                 }
 
-                DeliveryInstallState.Installing -> {
-                    Text(
-                        "Esperando confirmación del sistema…",
-                        style = AppTypography.labelSmall,
-                        color = StatusWorking
+                Box(modifier = Modifier.weight(1f)) {
+                    // Same save/share machinery file deliveries use; the install
+                    // flow beside it is independent of it.
+                    FileDeliveryActions(
+                        state = fileState,
+                        onSave = onSave,
+                        onOpen = null,
+                        onShare = onShare,
+                        inline = true,
+                        outlinedSave = true,
                     )
-                }
-
-                DeliveryInstallState.Installed -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
-                    ) {
-                        Icon(
-                            Icons.Default.CheckCircle,
-                            contentDescription = null,
-                            tint = StatusConnected,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            "APK instalada",
-                            style = AppTypography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = StatusConnected
-                        )
-                    }
-                }
-
-                is DeliveryInstallState.Failed -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
-                    ) {
-                        Icon(
-                            Icons.Default.ErrorOutline,
-                            contentDescription = null,
-                            tint = StatusError,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            state.message,
-                            style = AppTypography.labelSmall,
-                            color = StatusError
-                        )
-                    }
                 }
             }
 
-            // Same save/share machinery file deliveries use; the install flow
-            // above is independent of it.
-            FileDeliveryActions(
-                state = fileState,
-                onSave = onSave,
-                onOpen = null,
-                onShare = onShare,
-            )
+            if (state is DeliveryInstallState.Failed) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+                ) {
+                    Icon(
+                        Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = StatusError,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        state.message,
+                        style = AppTypography.labelSmall,
+                        color = StatusError
+                    )
+                }
+            }
+
+            if (fileState is DeliveryFileState.Failed) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+                ) {
+                    Icon(
+                        Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = StatusError,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        fileState.message,
+                        style = AppTypography.labelSmall,
+                        color = StatusError
+                    )
+                }
+            }
         }
     }
 }
@@ -697,9 +732,11 @@ private fun FileDeliveryActions(
     onSave: () -> Unit,
     onOpen: (() -> Unit)?,
     onShare: () -> Unit,
+    inline: Boolean = false,
+    outlinedSave: Boolean = false,
 ) {
     when (state) {
-        DeliveryFileState.Idle -> SaveFileButton(onSave)
+        DeliveryFileState.Idle -> SaveFileButton(onSave, outlined = outlinedSave)
 
         is DeliveryFileState.Saving -> {
             Row(
@@ -759,6 +796,7 @@ private fun FileDeliveryActions(
                 }
                 OutlinedButton(
                     onClick = onShare,
+                    modifier = Modifier.heightIn(min = 40.dp),
                     shape = AppShapes.button,
                     border = BorderStroke(1.dp, SlateBorder),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -770,51 +808,75 @@ private fun FileDeliveryActions(
                         "Compartir",
                         style = AppTypography.labelSmall.copy(
                             fontWeight = FontWeight.Bold
-                        )
+                        ),
+                        maxLines = 1
                     )
                 }
             }
         }
 
         is DeliveryFileState.Failed -> {
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
-                ) {
-                    Icon(
-                        Icons.Default.ErrorOutline,
-                        contentDescription = null,
-                        tint = StatusError,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        state.message,
-                        style = AppTypography.labelSmall,
-                        color = StatusError
-                    )
+            if (inline) {
+                SaveFileButton(onSave, outlined = outlinedSave)
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+                    ) {
+                        Icon(
+                            Icons.Default.ErrorOutline,
+                            contentDescription = null,
+                            tint = StatusError,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            state.message,
+                            style = AppTypography.labelSmall,
+                            color = StatusError
+                        )
+                    }
+                    SaveFileButton(onSave, outlined = outlinedSave)
                 }
-                SaveFileButton(onSave)
             }
         }
     }
 }
 
 @Composable
-private fun SaveFileButton(onSave: () -> Unit) {
-    Button(
-        onClick = onSave,
-        shape = AppShapes.button,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = PrimaryIndigo,
-            contentColor = Color.White
-        ),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-    ) {
-        Text(
-            "Guardar",
-            style = AppTypography.labelSmall.copy(fontWeight = FontWeight.Bold)
-        )
+private fun SaveFileButton(onSave: () -> Unit, outlined: Boolean = false) {
+    if (outlined) {
+        OutlinedButton(
+            onClick = onSave,
+            modifier = Modifier.heightIn(min = 40.dp),
+            shape = AppShapes.button,
+            border = BorderStroke(1.dp, SlateBorder),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+        ) {
+            Text(
+                "Guardar",
+                style = AppTypography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                maxLines = 1
+            )
+        }
+    } else {
+        Button(
+            onClick = onSave,
+            modifier = Modifier.heightIn(min = 40.dp),
+            shape = AppShapes.button,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = PrimaryIndigo,
+                contentColor = Color.White
+            ),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+        ) {
+            Text(
+                "Guardar",
+                style = AppTypography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                maxLines = 1
+            )
+        }
     }
 }
 
