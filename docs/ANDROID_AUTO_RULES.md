@@ -83,6 +83,7 @@ the number of template steps. Never hardcode a larger grid.
 | Installing APKs pushed from the PC | [REQUEST_INSTALL_PACKAGES](https://support.google.com/googleplay/android-developer/answer/12085295): installing must be the core purpose | Removed; an APK can only be saved or shared |
 | Updating IDUPI outside Play | [Device and Network Abuse](https://support.google.com/googleplay/android-developer/answer/16559646) | Impossible without the installer |
 | Embedded helper APK, in-app adb, `WRITE_SECURE_SETTINGS` | Same policy: no installing other apps, no bypassing system protections | Removed, helper asset not packaged |
+| adb against the owner's Google TV (Hogar > Cuidar) | Our own line, not a Play quote: it changes packages on another device, so it follows the row above | Removed; only the guided options stay |
 | `READ_MEDIA_IMAGES` | Photo picker must be insufficient | Removed |
 | `READ_CONTACTS` | Contact picker required from 2027-01-27 | Removed |
 | `RECORD_AUDIO`, phone state | Only served the bubble, the phone agent or IDUCar | Removed |

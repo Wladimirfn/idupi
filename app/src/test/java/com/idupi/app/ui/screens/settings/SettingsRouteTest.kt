@@ -56,8 +56,16 @@ class SettingsRouteTest {
     @Test
     fun `saved route names round-trip`() {
         SettingsRoute.entries.forEach { route ->
-            assertEquals(route, SettingsRoute.fromName(route.name))
+            assertEquals(route, SettingsRoute.fromName(route.name) { true })
         }
+    }
+
+    @Test
+    fun `a saved route this edition does not offer falls back to the hub`() {
+        assertEquals(
+            SettingsRoute.Hub,
+            SettingsRoute.fromName("PhoneShell") { it != SettingsRoute.PhoneShell },
+        )
     }
 
     @Test

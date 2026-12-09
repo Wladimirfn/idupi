@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.idupi.app.data.edition.EditionFeatures
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -19,6 +20,11 @@ class GuardianWorker(
 
     override suspend fun doWork(): Result {
         val context = applicationContext
+        if (!EditionFeatures.phoneShell) {
+            // Work scheduled before switching to the Google Play edition.
+            GuardianScheduler.setEnabled(context, false)
+            return Result.success()
+        }
         if (!GuardianStore(context).load().enabled) return Result.success()
         val screenOff = inputData.getBoolean(KEY_SCREEN_OFF, false)
         return try {

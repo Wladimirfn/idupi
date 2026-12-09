@@ -1,5 +1,7 @@
 package com.idupi.app.ui.screens.settings
 
+import com.idupi.app.data.edition.EditionFeatures
+
 /**
  * Screens inside Ajustes (settings redesign T1).
  *
@@ -27,10 +29,21 @@ enum class SettingsRoute {
     Actions;
 
     companion object {
-        /** Restores a route saved by name; an unknown name falls back to [Hub]. */
-        fun fromName(name: String?): SettingsRoute =
-            entries.firstOrNull { it.name == name } ?: Hub
+        /**
+         * Restores a route saved by name. An unknown name, or a screen this
+         * edition does not have, falls back to [Hub].
+         */
+        fun fromName(
+            name: String?,
+            offered: (SettingsRoute) -> Boolean = ::offeredByEdition,
+        ): SettingsRoute = entries.firstOrNull { it.name == name && offered(it) } ?: Hub
     }
+}
+
+private fun offeredByEdition(route: SettingsRoute): Boolean = when (route) {
+    SettingsRoute.PhoneAssistant -> EditionFeatures.phoneControl
+    SettingsRoute.PhoneShell -> EditionFeatures.phoneShell
+    else -> true
 }
 
 /**

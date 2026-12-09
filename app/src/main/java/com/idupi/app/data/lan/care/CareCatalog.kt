@@ -1,5 +1,7 @@
 package com.idupi.app.data.lan.care
 
+import com.idupi.app.data.edition.EditionFeatures
+
 /**
  * The ranked care catalog (home-control T6/T7). Every entry says what it does,
  * why it may help, why it may not, its risk, how to revert it and who has to
@@ -373,10 +375,22 @@ object CareCatalog {
         null -> emptyList()
     }
 
-    fun forDevice(driverId: String?): List<CareOption> = forPlatform(platformFor(driverId))
+    /** The menu this edition may offer; without [networkAdb], nothing that needs adb. */
+    fun forDevice(
+        driverId: String?,
+        networkAdb: Boolean = EditionFeatures.networkAdb,
+    ): List<CareOption> = offered(platformFor(driverId), networkAdb)
 
-    fun find(platform: CarePlatform?, key: String): CareOption? =
-        forPlatform(platform).firstOrNull { it.key == key }
+    fun find(
+        platform: CarePlatform?,
+        key: String,
+        networkAdb: Boolean = EditionFeatures.networkAdb,
+    ): CareOption? = offered(platform, networkAdb).firstOrNull { it.key == key }
+
+    private fun offered(platform: CarePlatform?, networkAdb: Boolean): List<CareOption> =
+        forPlatform(platform).filter {
+            networkAdb || (it.need != CareNeed.ADB_PAIRING && it.method != CareMethod.ADB)
+        }
 
     /** `key<TAB>goal<TAB>risk<TAB>reversible<TAB>needs<TAB>title` */
     fun line(option: CareOption): String = listOf(

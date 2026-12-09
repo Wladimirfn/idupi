@@ -40,7 +40,7 @@ class CareCatalogTest {
 
     @Test
     fun `google tv menu has the adb and guided entries`() {
-        val keys = CareCatalog.forDevice("android-tv").map { it.key }
+        val keys = CareCatalog.forDevice("android-tv", networkAdb = true).map { it.key }
         assertEquals(
             listOf(
                 "gtv.appsonly.guided",
@@ -51,7 +51,7 @@ class CareCatalogTest {
             ),
             keys,
         )
-        val telemetry = CareCatalog.find(CarePlatform.GOOGLE_TV, "gtv.telemetry.adb")!!
+        val telemetry = CareCatalog.find(CarePlatform.GOOGLE_TV, "gtv.telemetry.adb", networkAdb = true)!!
         assertEquals(CareMethod.ADB, telemetry.method)
         assertEquals(CareNeed.ADB_PAIRING, telemetry.need)
         assertEquals(
@@ -63,8 +63,26 @@ class CareCatalogTest {
         )
         assertEquals(
             CareNeed.ADB_PAIRING,
-            CareCatalog.find(CarePlatform.GOOGLE_TV, "gtv.launcher.tvdetox")?.need,
+            CareCatalog.find(
+                CarePlatform.GOOGLE_TV,
+                "gtv.launcher.tvdetox",
+                networkAdb = true,
+            )?.need,
         )
+    }
+
+    @Test
+    fun `without adb no option needs it and the other menus stay whole`() {
+        assertEquals(
+            listOf("gtv.appsonly.guided"),
+            CareCatalog.forDevice("android-tv", networkAdb = false).map { it.key },
+        )
+        assertNull(
+            CareCatalog.find(CarePlatform.GOOGLE_TV, "gtv.optimize.adb", networkAdb = false),
+        )
+        assertEquals(CareCatalog.LG, CareCatalog.forDevice("lg-webos", networkAdb = false))
+        assertEquals(CareCatalog.SAMSUNG, CareCatalog.forDevice("samsung-tizen", networkAdb = false))
+        assertEquals(CareCatalog.ROKU, CareCatalog.forDevice("roku", networkAdb = false))
     }
 
     @Test

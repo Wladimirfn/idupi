@@ -21,6 +21,9 @@ object EditionFeatures {
     /** In-app adb, the shell helper and everything that runs through it. */
     val phoneShell: Boolean = personal
 
+    /** adb against the owner's Google TV from Hogar > Cuidar. */
+    val networkAdb: Boolean = personal
+
     /** Installing APK deliveries from the app. Saving and sharing stay. */
     val apkInstall: Boolean = personal
 

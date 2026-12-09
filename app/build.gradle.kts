@@ -171,8 +171,9 @@ androidComponents {
     }
 }
 
-// Google Play gate: every permission and every component of our own package in
-// the merged play manifest must be listed in src/play/manifest-allowlist.txt.
+// Google Play gate: every permission and component in the merged play manifest
+// must be listed in src/play/manifest-allowlist.txt, with its API cap, permission
+// flags and foreground service type.
 // A new one, ours or from a library, breaks the play build until someone checks
 // it against docs/ANDROID_AUTO_RULES.md.
 androidComponents {
@@ -319,17 +320,26 @@ abstract class VerifyPlayManifestTask : DefaultTask() {
             .apply { isNamespaceAware = true }
             .newDocumentBuilder()
             .parse(mergedManifest.get().asFile)
-        fun names(tag: String): List<String> {
+        // "name attribute=value ...": widening an approved entry is a new entry.
+        val reviewed = listOf("maxSdkVersion", "usesPermissionFlags", "foregroundServiceType")
+        fun entries(tag: String): List<String> {
             val nodes = document.getElementsByTagName(tag)
-            return (0 until nodes.length).map { (nodes.item(it) as Element).getAttributeNS(android, "name") }
+            return (0 until nodes.length).map { index ->
+                val element = nodes.item(index) as Element
+                val attributes = reviewed.mapNotNull { attribute ->
+                    element.getAttributeNS(android, attribute)
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { "$attribute=$it" }
+                }
+                (listOf(element.getAttributeNS(android, "name")) + attributes).joinToString(" ")
+            }
         }
-        val permissions = names("uses-permission") + names("uses-permission-sdk-23")
-        val components = listOf("activity", "activity-alias", "service", "receiver", "provider")
-            .flatMap(::names)
-            .filter { it.startsWith("com.idupi.") }
-        val declared = (permissions + components).toSortedSet()
+        val declared = listOf(
+            "uses-permission", "uses-permission-sdk-23",
+            "activity", "activity-alias", "service", "receiver", "provider",
+        ).flatMap(::entries).toSortedSet()
         val allowed = allowlist.get().asFile.readLines()
-            .map { it.substringBefore('#').trim() }
+            .map { it.substringBefore('#').trim().replace(Regex("\\s+"), " ") }
             .filter { it.isNotEmpty() }
             .toSet()
         report.get().asFile.writeText(declared.joinToString("\n", postfix = "\n"))

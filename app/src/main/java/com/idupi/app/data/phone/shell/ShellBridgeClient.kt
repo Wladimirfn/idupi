@@ -3,6 +3,7 @@ package com.idupi.app.data.phone.shell
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import com.idupi.app.data.edition.EditionFeatures
 import java.util.concurrent.Callable
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
@@ -203,6 +204,8 @@ class ShellBridgeClient private constructor(private val appContext: Context) {
         extras: Bundle?,
         timeoutMs: Long,
     ): Bundle? = withContext(Dispatchers.IO) {
+        // Settings saved by the personal edition must not reach the helper.
+        if (!EditionFeatures.phoneShell) throw BridgeUnavailableException()
         val future = workers.submit(Callable { resolver.call(uri, method, arg, extras) })
         try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)

@@ -1,6 +1,7 @@
 package com.idupi.app.data.lan.care
 
 import android.content.Context
+import com.idupi.app.data.edition.EditionFeatures
 import com.idupi.app.data.lan.LanDevice
 import com.idupi.app.data.lan.LanDriver
 import com.idupi.app.data.lan.lg.LgWebOsDriver
@@ -23,8 +24,10 @@ class LanCareService(
 ) {
 
     val store = LanCareStore(context)
-    private val adb = TvAdbClient(context)
-    private val androidTv = AndroidTvCare(adb, store, nowMillis)
+
+    /** Null in the Google Play edition, which has no adb. */
+    private val androidTv: AndroidTvCare? =
+        if (EditionFeatures.networkAdb) AndroidTvCare(TvAdbClient(context), store, nowMillis) else null
     private val http = OkHttpClient.Builder()
         .connectTimeout(HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -43,7 +46,7 @@ class LanCareService(
 
     suspend fun info(device: LanDevice): CareResult = when (platform(device)) {
         CarePlatform.LG -> lgInfo(device)
-        CarePlatform.GOOGLE_TV -> androidTv.info(device)
+        CarePlatform.GOOGLE_TV -> androidTv?.info(device) ?: NO_ADB
         CarePlatform.SAMSUNG -> CareResult(
             true,
             "«${device.name}»: TV Samsung en ${device.ip}. La versión está en " +
@@ -62,14 +65,14 @@ class LanCareService(
                     "Acerca de esta TV > Buscar actualizaciones.",
             )
         }
-        CarePlatform.GOOGLE_TV -> androidTv.updates(device)
+        CarePlatform.GOOGLE_TV -> androidTv?.updates(device) ?: NO_ADB
         CarePlatform.SAMSUNG -> guidedText(device, "samsung.updates.guided")
         CarePlatform.ROKU -> guidedText(device, "roku.updates.guided")
         null -> CareResult(false, "No tengo opciones de cuidado para este equipo.")
     }
 
     suspend fun optimize(device: LanDevice): CareResult = when (platform(device)) {
-        CarePlatform.GOOGLE_TV -> androidTv.optimize(device)
+        CarePlatform.GOOGLE_TV -> androidTv?.optimize(device) ?: NO_ADB
         CarePlatform.LG, CarePlatform.SAMSUNG, CarePlatform.ROKU -> CareResult(
             true,
             "Esta plataforma no expone un recorte de caché por red. Usa las opciones " +
@@ -86,9 +89,9 @@ class LanCareService(
             option.method == CareMethod.GUIDED -> guidedApply(device, option)
             option.platform == CarePlatform.LG -> lgApply(device, option)
             option.platform == CarePlatform.GOOGLE_TV -> when (option.key) {
-                "gtv.telemetry.adb" -> androidTv.applyTelemetry(device, option)
-                "gtv.optimize.adb" -> androidTv.optimize(device)
-                "gtv.updates.adb" -> androidTv.updates(device)
+                "gtv.telemetry.adb" -> androidTv?.applyTelemetry(device, option) ?: NO_ADB
+                "gtv.optimize.adb" -> androidTv?.optimize(device) ?: NO_ADB
+                "gtv.updates.adb" -> androidTv?.updates(device) ?: NO_ADB
                 else -> guidedApply(device, option)
             }
             else -> guidedApply(device, option)
@@ -102,7 +105,7 @@ class LanCareService(
             option.platform == CarePlatform.LG &&
                 (option.method == CareMethod.SSAP || option.method == CareMethod.LUNA) ->
                 lgRevert(device, option)
-            option.key == "gtv.telemetry.adb" -> androidTv.revertTelemetry(device, key)
+            option.key == "gtv.telemetry.adb" -> androidTv?.revertTelemetry(device, key) ?: NO_ADB
             else -> CareResult(true, option.revert)
         }
     }
@@ -116,21 +119,21 @@ class LanCareService(
         if (platform(device) != CarePlatform.GOOGLE_TV) {
             return CareResult(false, "adb solo se usa con Android TV / Google TV.")
         }
-        return androidTv.pair(device, host, port, code)
+        return androidTv?.pair(device, host, port, code) ?: NO_ADB
     }
 
     suspend fun adbConnect(device: LanDevice, port: Int?): CareResult {
         if (platform(device) != CarePlatform.GOOGLE_TV) {
             return CareResult(false, "adb solo se usa con Android TV / Google TV.")
         }
-        return androidTv.connect(device, port)
+        return androidTv?.connect(device, port) ?: NO_ADB
     }
 
     suspend fun adbShell(device: LanDevice, command: String): CareResult {
         if (platform(device) != CarePlatform.GOOGLE_TV) {
             return CareResult(false, "adb solo se usa con Android TV / Google TV.")
         }
-        return androidTv.shell(device, command)
+        return androidTv?.shell(device, command) ?: NO_ADB
     }
 
     // --- platform implementations ----------------------------------------
@@ -272,6 +275,7 @@ class LanCareService(
         CareCatalog.platformFor(device.driver ?: driverFor(device)?.id)
 
     private companion object {
+        val NO_ADB = CareResult(false, "Esta versión de IDUPI no usa adb con la TV.")
         const val HTTP_TIMEOUT_MS = 3_000L
     }
 }
