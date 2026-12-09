@@ -1569,21 +1569,29 @@ const inboxGroupDigestScheduler = createInboxGroupDigestScheduler({
     getIntervalMs: () => inboxStore.getConfig().groupDigestMinutes * 60 * 1000,
 });
 
-// Updates inbox (updates-inbox T1): the last good feed lives in
+// Updates inbox (updates-inbox T1/T2): the last good feed lives in
 // data/updates.json, refreshed every 4 h and on demand. The change hook is the
-// desk SSE badge hook (T4); for now it is one log line.
+// desk SSE badge hook (T4); for now it is one log line. Notes and summaries
+// reuse the same idu-pi CLI and the phone inbox agent runner (S3).
+const iduPiCli = createIduPiCli();
 const updatesStore = createUpdatesStore({
     dataDir: fileURLToPath(new URL("./data", import.meta.url)),
 });
 const updatesService = createUpdatesService({
-    cli: createIduPiCli(),
+    cli: iduPiCli,
     store: updatesStore,
     onChange: (feed) => {
         const available = feed.items.filter((item) => item?.updateAvailable).length;
         console.log(`[updates] feed changed: ${available} update(s) of ${feed.tracked} tracked`);
     },
 });
-const handleUpdatesRoute = createUpdatesRoutes(updatesService);
+const handleUpdatesRoute = createUpdatesRoutes(updatesService, {
+    cli: iduPiCli,
+    // Same runner and agent config as the phone inbox digest: execFile with an
+    // argv array, a throwaway cwd and tools disabled.
+    runner: inboxRunner,
+    getConfig: () => inboxStore.getConfig(),
+});
 const updatesScheduler = createUpdatesScheduler({
     refresh: () => updatesService.refresh(),
 });
