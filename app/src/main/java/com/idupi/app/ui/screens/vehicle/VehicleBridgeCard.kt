@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -31,7 +30,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,21 +61,17 @@ import com.idupi.app.ui.theme.TextPrimary
 import com.idupi.app.ui.theme.TextSecondary
 
 /**
- * Modular settings card for IDUCar Phase 2:
- *  - Optional Home / Car-Dock Launcher mode (off by default on normal phones)
- *  - Explicit local-only Phone Host service & one-time HMAC pairing controls
+ * Modular settings card for IDUCar Phase 2: the explicit local-only Phone Host
+ * service and its one-time HMAC pairing controls.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VehicleBridgeCard(
     config: IduCarConfig,
-    launcherEnabled: Boolean,
     serverStatus: IduCarBridgeServerStatus,
     discoveredHostIp: String?,
     bridgeFeedback: String?,
     bridgeBusy: Boolean,
-    onToggleLauncherMode: (Boolean) -> Unit,
-    onOpenHomeSettings: () -> Unit,
     onSelectRole: (IduCarBridgeRole) -> Unit,
     onStartHostBridge: () -> Unit,
     onStopHostBridge: () -> Unit,
@@ -113,43 +107,7 @@ internal fun VehicleBridgeCard(
                 color = TextPrimary,
             )
 
-            CollapsibleSettingSection(title = "Puente y launcher") {
-                // Section 1: Optional Car Launcher Mode
-                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Modo Launcher del auto (AI Box / Radio Android)",
-                                style = AppTypography.bodyLarge,
-                                color = TextPrimary,
-                            )
-                            Text(
-                                "Actívalo solo en una AI Box o pantalla Android del auto. Conserva todas tus apps de fábrica y YouTube/Waze desde IDUCar.",
-                                style = AppTypography.bodySmall,
-                                color = TextSecondary,
-                            )
-                        }
-                        Switch(
-                            checked = launcherEnabled,
-                            onCheckedChange = onToggleLauncherMode,
-                        )
-                    }
-                    if (launcherEnabled) {
-                        OutlinedButton(onClick = onOpenHomeSettings, shape = AppShapes.button) {
-                            Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Elegir IDUCar como pantalla de inicio", style = AppTypography.bodySmall)
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = SlateBorder)
-
-                // Section 2: Local Bridge Role Selector
+            CollapsibleSettingSection(title = "Puente") {
                 Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
                     Text(
                         "Puente local Teléfono ↔ Pantalla del auto",

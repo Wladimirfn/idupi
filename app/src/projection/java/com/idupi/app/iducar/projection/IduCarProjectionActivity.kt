@@ -46,7 +46,6 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.google.android.apps.auto.sdk.CarActivity
 import com.idupi.app.MainActivity
 import com.idupi.app.data.vehicle.IduCarDriveLogRecorder
-import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarNativeNavigation
 import com.idupi.app.data.vehicle.obd.ObdRepository
@@ -57,6 +56,7 @@ import com.idupi.app.ui.iducar.IduCarCockpitHost
 import com.idupi.app.ui.iducar.IduCarCockpitHostContent
 import com.idupi.app.ui.iducar.IduCarPlatform
 import com.idupi.app.ui.iducar.IduCarTypedPromptLauncher
+import com.idupi.app.ui.iducar.openCarAndroidSettings
 import com.idupi.app.ui.navigation.AppNavigationIntents
 import com.idupi.app.ui.navigation.Screen
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -249,11 +249,7 @@ class IduCarProjectionActivity :
         }
 
         override fun openAndroidSettings() {
-            IduCarLauncherManager.openAndroidSettings(this@IduCarProjectionActivity)
-        }
-
-        override fun openHomeSettings() {
-            IduCarLauncherManager.openHomeLauncherSettings(this@IduCarProjectionActivity)
+            openCarAndroidSettings(this@IduCarProjectionActivity)
         }
 
         override fun openNavigation(target: IduCarNativeNavTarget) {

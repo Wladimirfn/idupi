@@ -278,7 +278,6 @@ internal fun IduCarCockpitScreen(
     webApps: List<CarWebApp>,
     currentWebApp: CarWebApp?,
     pendingWebUrl: String?,
-    launcherEnabled: Boolean,
     installedApps: List<CarQuickApp>,
     voiceState: CockpitVoiceState,
     liveTranscript: String,
@@ -309,7 +308,6 @@ internal fun IduCarCockpitScreen(
     onRefreshApps: () -> Unit,
     onOpenMainApp: () -> Unit,
     onOpenAndroidSettings: () -> Unit,
-    onOpenHomeSettings: () -> Unit,
     onRequestLocationPermission: () -> Unit,
     onToggleLearnKey: () -> Unit,
     onSelectThemeMode: (IduCarThemeMode) -> Unit,
@@ -638,14 +636,12 @@ internal fun IduCarCockpitScreen(
                                         palette = palette,
                                         installedApps = installedApps,
                                         pinnedPackages = garage.iduCarConfig.quickApps.map { it.packageName }.toSet(),
-                                        launcherEnabled = launcherEnabled,
                                         compact = compactHeight || compactWidth,
                                         onLaunchApp = onLaunchQuickApp,
                                         onTogglePinApp = onTogglePinApp,
                                         onRefreshApps = onRefreshApps,
                                         onOpenMainApp = onOpenMainApp,
                                         onOpenAndroidSettings = onOpenAndroidSettings,
-                                        onOpenHomeSettings = onOpenHomeSettings,
                                     )
                                 }
 

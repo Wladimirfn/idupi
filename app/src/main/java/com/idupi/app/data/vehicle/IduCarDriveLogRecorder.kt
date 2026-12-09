@@ -159,7 +159,6 @@ class IduCarDriveLogRecorder(private val context: Context) {
             "IduCarConsent",
             "IduCarDriveLog",
             "IduCarHeardAlerts",
-            "IduCarLauncher",
             "IduCarMiniMap",
             "IduCarModel",
             "IduCarNav",

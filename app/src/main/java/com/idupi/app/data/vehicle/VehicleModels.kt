@@ -205,7 +205,6 @@ data class IduCarConfig(
     val carModelCreditLicense: String = "",
     /** A5: paint colour of the 3D car; the owner's Celerio is silver. */
     val carPaint: IduCarPaint = IduCarPaint.SILVER,
-    val launcherModeEnabled: Boolean = false,
     val bridgeRole: IduCarBridgeRole = IduCarBridgeRole.STANDALONE,
     /** One-time 6-digit pairing PIN shown on PHONE_HOST until paired or rotated. */
     val bridgePin: String = "",

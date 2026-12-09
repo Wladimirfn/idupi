@@ -11,7 +11,6 @@ import androidx.lifecycle.viewModelScope
 import com.idupi.app.IduPiApp
 import com.idupi.app.data.vehicle.CarQuickApp
 import com.idupi.app.data.vehicle.IduCarBridgeRole
-import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.IduCarPaint
 import com.idupi.app.data.vehicle.IduCarPaletteChoice
 import com.idupi.app.data.vehicle.MaintenanceCategory
@@ -55,9 +54,6 @@ class VehicleViewModel(
     private val _obdBondedDevices = MutableStateFlow<List<ObdBondedDevice>>(emptyList())
     val obdBondedDevices: StateFlow<List<ObdBondedDevice>> = _obdBondedDevices.asStateFlow()
 
-    private val _launcherEnabled = MutableStateFlow(false)
-    val launcherEnabled: StateFlow<Boolean> = _launcherEnabled.asStateFlow()
-
     val bridgeServerStatus: StateFlow<IduCarBridgeServerStatus> = IduCarBridgeServer.status
 
     private val _bridgeFeedback = MutableStateFlow<String?>(null)
@@ -76,7 +72,6 @@ class VehicleViewModel(
             _installedApps.value = repository.loadInstalledLaunchableApps()
             _bondedBluetoothNames.value = readBondedBluetoothNames(appCtx)
             _obdBondedDevices.value = readBondedObdDevices(appCtx)
-            _launcherEnabled.value = IduCarLauncherManager.isLauncherEnabled(appCtx)
             IduCarBridgeServer.refreshLocalIps()
         }
     }
@@ -221,16 +216,6 @@ class VehicleViewModel(
     /** A3: which palette paints the IDUCar cockpit (IDUPI's or a preset). */
     fun setPaletteChoice(choice: IduCarPaletteChoice) {
         viewModelScope.launch { repository.setPaletteChoice(choice) }
-    }
-
-    fun setLauncherMode(context: Context, enabled: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val appCtx = context.applicationContext
-            val ok = IduCarLauncherManager.setLauncherEnabled(appCtx, enabled)
-            val actual = IduCarLauncherManager.isLauncherEnabled(appCtx)
-            _launcherEnabled.value = actual
-            if (ok) repository.setLauncherModeEnabled(actual)
-        }
     }
 
     fun setBridgeRole(context: Context, role: IduCarBridgeRole) {

@@ -21,7 +21,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.idupi.app.MainActivity
-import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarNativeNavigation
 import com.idupi.app.data.vehicle.obd.ObdRepository
@@ -37,7 +36,6 @@ import com.idupi.app.data.vehicle.obd.ObdRepositoryProvider
 class IduCarActivity : ComponentActivity() {
 
     private lateinit var host: IduCarCockpitHost
-    private var launchedAsHome: Boolean = false
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -74,8 +72,6 @@ class IduCarActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyImmersiveFullscreen()
 
-        launchedAsHome = isHomeLaunchIntent(intent)
-
         host = IduCarCockpitHost(
             context = this,
             scope = lifecycleScope,
@@ -94,11 +90,7 @@ class IduCarActivity : ComponentActivity() {
                 }
 
                 override fun exit() {
-                    if (launchedAsHome) {
-                        IduCarLauncherManager.openHomeLauncherSettings(this@IduCarActivity)
-                    } else {
-                        finish()
-                    }
+                    finish()
                 }
 
                 override fun openMainApp() {
@@ -109,11 +101,7 @@ class IduCarActivity : ComponentActivity() {
                 }
 
                 override fun openAndroidSettings() {
-                    IduCarLauncherManager.openAndroidSettings(this@IduCarActivity)
-                }
-
-                override fun openHomeSettings() {
-                    IduCarLauncherManager.openHomeLauncherSettings(this@IduCarActivity)
+                    openCarAndroidSettings(this@IduCarActivity)
                 }
 
                 override fun openNavigation(target: IduCarNativeNavTarget) {
@@ -160,15 +148,14 @@ class IduCarActivity : ComponentActivity() {
 
         if (isInternalLearnExtra(intent)) host.beginSteeringKeyLearning()
 
-        // M6: when running as the device's Home launcher, Back returns to the
-        // voice cockpit instead of calling finish() and flickering Home.
+        // Back returns to the voice cockpit first, then leaves IDUCar.
         onBackPressedDispatcher.addCallback(
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     if (host.activeTab.value != CockpitTab.COCKPIT) {
                         host.selectTab(CockpitTab.COCKPIT)
-                    } else if (!launchedAsHome) {
+                    } else {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
                     }
@@ -189,13 +176,11 @@ class IduCarActivity : ComponentActivity() {
         } else {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
-        if (isHomeLaunchIntent(intent)) launchedAsHome = true
         if (isInternalLearnExtra(intent)) host.beginSteeringKeyLearning()
     }
 
     override fun onResume() {
         super.onResume()
-        host.refreshLauncherEnabled()
         updateLastKnownLocation()
         ObdRepositoryProvider.get(this)
             .setActive(ObdRepository.OWNER_PHONE, active = true)
@@ -248,10 +233,6 @@ class IduCarActivity : ComponentActivity() {
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
     }
-
-    private fun isHomeLaunchIntent(intent: Intent?): Boolean =
-        intent?.hasCategory(Intent.CATEGORY_HOME) == true ||
-            intent?.hasCategory(Intent.CATEGORY_CAR_DOCK) == true
 
     private fun detectProjectedCarDisplay(intent: Intent?): Boolean {
         val displayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

@@ -372,10 +372,6 @@ class VehicleGarageRepository(context: Context) {
         config.copy(customWebApps = config.customWebApps.filterNot { it.id == id })
     }
 
-    suspend fun setLauncherModeEnabled(enabled: Boolean) = updateIduCarConfig { config ->
-        config.copy(launcherModeEnabled = enabled)
-    }
-
     suspend fun setBridgeRole(role: IduCarBridgeRole) = updateIduCarConfig { config ->
         if (role == config.bridgeRole) return@updateIduCarConfig config
         when (role) {

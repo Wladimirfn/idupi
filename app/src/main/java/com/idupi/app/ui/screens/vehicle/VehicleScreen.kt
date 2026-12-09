@@ -56,7 +56,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.idupi.app.data.vehicle.IduCarBridgeRole
 import com.idupi.app.data.vehicle.IduCarHomeStatus
-import com.idupi.app.data.vehicle.IduCarLauncherManager
+import com.idupi.app.data.edition.EditionFeatures
 import com.idupi.app.data.vehicle.IduCarGlbProblem
 import com.idupi.app.data.vehicle.IduCarModelImportResult
 import com.idupi.app.data.vehicle.IduCarModelStore
@@ -93,7 +93,6 @@ fun VehicleScreen(
     val installedApps by viewModel.installedApps.collectAsState()
     val bondedBt by viewModel.bondedBluetoothNames.collectAsState()
     val obdBondedDevices by viewModel.obdBondedDevices.collectAsState()
-    val launcherEnabled by viewModel.launcherEnabled.collectAsState()
     val bridgeServerStatus by viewModel.bridgeServerStatus.collectAsState()
     val discoveredHostIp by viewModel.discoveredHostIp.collectAsState()
     val bridgeFeedback by viewModel.bridgeFeedback.collectAsState()
@@ -292,7 +291,7 @@ fun VehicleScreen(
                     }
                 },
                 actions = {
-                    TextButton(onClick = { launchIduCar(learnSteeringKey = false) }) {
+                    if (EditionFeatures.iduCar) TextButton(onClick = { launchIduCar(learnSteeringKey = false) }) {
                         Icon(
                             Icons.Default.DirectionsCar,
                             contentDescription = null,
@@ -324,7 +323,11 @@ fun VehicleScreen(
                     reminders = reminders,
                     nextService = nextService,
                     lastTrip = lastTrip,
-                    onLaunch = { launchIduCar(learnSteeringKey = false) },
+                    onLaunch = if (EditionFeatures.iduCar) {
+                        { launchIduCar(learnSteeringKey = false) }
+                    } else {
+                        null
+                    },
                 )
             }
 
@@ -435,7 +438,8 @@ fun VehicleScreen(
                             )
                             Text(
                                 "Anota cambios de aceite, frenos, neumáticos o revisión técnica " +
-                                    "con su próximo vencimiento y IDUCar te avisará por voz.",
+                                    "con su próximo vencimiento" +
+                                    if (EditionFeatures.iduCar) " y IDUCar te avisará por voz." else ".",
                                 style = AppTypography.bodySmall,
                                 color = TextSecondary,
                             )
@@ -451,7 +455,7 @@ fun VehicleScreen(
                 }
             }
 
-            item(key = "iducar-settings-header") {
+            if (EditionFeatures.iduCar) item(key = "iducar-settings-header") {
                 Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
                     Text(
                         "Ajustes de IDUCar",
@@ -467,7 +471,7 @@ fun VehicleScreen(
                 }
             }
 
-            item(key = "iducar-config") {
+            if (EditionFeatures.iduCar) item(key = "iducar-config") {
                 IduCarConfigCard(
                     config = state.iduCarConfig,
                     gpsSpeedPermissionGranted = gpsSpeedPermissionGranted,
@@ -562,16 +566,13 @@ fun VehicleScreen(
                 )
             }
 
-            item(key = "iducar-bridge-launcher") {
+            if (EditionFeatures.iduCar) item(key = "iducar-bridge") {
                 VehicleBridgeCard(
                     config = state.iduCarConfig,
-                    launcherEnabled = launcherEnabled,
                     serverStatus = bridgeServerStatus,
                     discoveredHostIp = discoveredHostIp,
                     bridgeFeedback = bridgeFeedback,
                     bridgeBusy = bridgeBusy,
-                    onToggleLauncherMode = { enabled -> viewModel.setLauncherMode(context, enabled) },
-                    onOpenHomeSettings = { IduCarLauncherManager.openHomeLauncherSettings(context) },
                     onSelectRole = { role ->
                         if (role != IduCarBridgeRole.STANDALONE) requestNearbyWifiIfNeeded()
                         viewModel.setBridgeRole(context, role)

@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
@@ -64,7 +63,7 @@ private enum class AppDrawerFilter(val label: String) {
 }
 
 /**
- * Full automotive app drawer inside IDUCar Launcher so every factory car app
+ * Full automotive app drawer inside IDUCar so every factory car app
  * (Radio, Camera/360, Bluetooth, Car Settings, AutoKit/ZLink) plus YouTube,
  * Waze, Maps, and Spotify stay 1 tap away.
  *
@@ -77,14 +76,12 @@ internal fun IduCarAppDrawerPanel(
     palette: CockpitPalette,
     installedApps: List<CarQuickApp>,
     pinnedPackages: Set<String>,
-    launcherEnabled: Boolean,
     compact: Boolean,
     onLaunchApp: (CarQuickApp) -> Unit,
     onTogglePinApp: (CarQuickApp) -> Unit,
     onRefreshApps: () -> Unit,
     onOpenMainApp: () -> Unit,
     onOpenAndroidSettings: () -> Unit,
-    onOpenHomeSettings: () -> Unit,
 ) {
     var filter by remember { mutableStateOf(AppDrawerFilter.ALL) }
     var pinEditMode by remember { mutableStateOf(false) }
@@ -155,16 +152,6 @@ internal fun IduCarAppDrawerPanel(
                     compact = compact,
                     onClick = onOpenAndroidSettings,
                 )
-                if (launcherEnabled) {
-                    DrawerUtilityButton(
-                        icon = Icons.Default.Home,
-                        label = "Inicio",
-                        palette = palette,
-                        highlight = false,
-                        compact = compact,
-                        onClick = onOpenHomeSettings,
-                    )
-                }
                 IconButton(
                     onClick = onRefreshApps,
                     modifier = Modifier

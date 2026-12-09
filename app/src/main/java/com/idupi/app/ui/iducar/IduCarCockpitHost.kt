@@ -35,7 +35,6 @@ import com.idupi.app.data.vehicle.IduCarBridgeRole
 import com.idupi.app.data.vehicle.IduCarBubbleEdge
 import com.idupi.app.data.vehicle.IduCarConfig
 import com.idupi.app.data.vehicle.IduCarHeardAlertsStore
-import com.idupi.app.data.vehicle.IduCarLauncherManager
 import com.idupi.app.data.vehicle.IduCarNativeNavTarget
 import com.idupi.app.data.vehicle.IduCarSignal
 import com.idupi.app.data.vehicle.IduCarSignalBus
@@ -105,7 +104,6 @@ internal interface IduCarPlatform {
     fun exit()
     fun openMainApp()
     fun openAndroidSettings()
-    fun openHomeSettings()
     fun openNavigation(target: com.idupi.app.data.vehicle.IduCarNativeNavTarget)
 
     /**
@@ -175,8 +173,6 @@ internal class IduCarCockpitHost(
     val installedApps: StateFlow<List<CarQuickApp>> = _installedApps
     private val _remoteBridge = MutableStateFlow(RemoteBridgeSnapshot())
     val remoteBridge: StateFlow<RemoteBridgeSnapshot> = _remoteBridge
-    private val _launcherEnabled = MutableStateFlow(false)
-    val launcherEnabled: StateFlow<Boolean> = _launcherEnabled
     private val _projectedCarDisplay = MutableStateFlow(false)
     val projectedCarDisplay: StateFlow<Boolean> = _projectedCarDisplay
     private val _drivingState = MutableStateFlow<IduCarDrivingState>(IduCarDrivingState.Unknown)
@@ -303,7 +299,6 @@ internal class IduCarCockpitHost(
 
         refreshHomeDevices()
         refreshInstalledApps()
-        _launcherEnabled.value = IduCarLauncherManager.isLauncherEnabled(context)
         ObdRepositoryProvider.get(context).attachBus(signalBus)
         observeUrgentIncomingAlerts(lifecycle)
         observeRemoteBridgeLoop(lifecycle)
@@ -366,10 +361,6 @@ internal class IduCarCockpitHost(
     fun beginSteeringKeyLearning() {
         _learningSteeringKey.value = true
         _statusBanner.value = "Presiona ahora el botón de voz de tu volante o control Bluetooth…"
-    }
-
-    fun refreshLauncherEnabled() {
-        _launcherEnabled.value = IduCarLauncherManager.isLauncherEnabled(context)
     }
 
     // --- Driving state (T4b) -------------------------------------------------
@@ -2087,7 +2078,6 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
     val homeMsg by host.homeActionFeedback.collectAsState()
     val allApps by host.installedApps.collectAsState()
     val remote by host.remoteBridge.collectAsState()
-    val isLauncher by host.launcherEnabled.collectAsState()
     val isProjected by host.projectedCarDisplay.collectAsState()
     val driving by host.drivingState.collectAsState()
     val gpsSpeedGranted by host.gpsSpeedPermissionGranted.collectAsState()
@@ -2161,7 +2151,6 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         webApps = webApps,
         currentWebApp = currentWebApp,
         pendingWebUrl = pendingWebUrl,
-        launcherEnabled = isLauncher,
         installedApps = allApps,
         voiceState = vState,
         liveTranscript = transcript,
@@ -2202,7 +2191,6 @@ internal fun IduCarCockpitHostContent(host: IduCarCockpitHost) {
         onRefreshApps = { host.runAction("actualizar apps") { host.refreshInstalledApps() } },
         onOpenMainApp = { host.runAction("abrir IDUPI") { host.platform.openMainApp() } },
         onOpenAndroidSettings = { host.runAction("abrir ajustes") { host.platform.openAndroidSettings() } },
-        onOpenHomeSettings = { host.runAction("ajustes del launcher") { host.platform.openHomeSettings() } },
         onRequestLocationPermission = {
             host.runAction("permiso de ubicación") { host.requestLocationPermission() }
         },
