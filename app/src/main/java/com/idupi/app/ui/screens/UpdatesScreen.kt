@@ -277,8 +277,7 @@ private fun AutoUpdateRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(AppShapes.card)
-            .background(SlateCard)
-            .padding(AppSpacing.md),
+            .background(SlateCard),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
     ) {
@@ -352,6 +351,7 @@ private fun EmptyUpdates(tracked: Int, hasLoaded: Boolean) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun UpdateCard(
     item: UpdateItem,
@@ -367,6 +367,8 @@ private fun UpdateCard(
     onApply: () -> Unit,
     onSelect: (Boolean) -> Unit,
 ) {
+    val textIndent = if (item.canApply) AppSpacing.xxl + AppSpacing.md else 0.dp
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = AppShapes.card,
@@ -374,24 +376,27 @@ private fun UpdateCard(
         border = BorderStroke(1.dp, SlateBorder)
     ) {
         Column(
-            modifier = Modifier.padding(AppSpacing.md),
+            modifier = Modifier.padding(AppSpacing.cardPadding),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)
             ) {
                 if (item.canApply) {
-                    Checkbox(
-                        checked = selected,
-                        onCheckedChange = onSelect,
-                        enabled = enabled,
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = PrimaryIndigo,
-                            uncheckedColor = TextSecondary,
+                    CompositionLocalProvider(LocalMinimumInteractiveComponentEnforcement provides false) {
+                        Checkbox(
+                            checked = selected,
+                            onCheckedChange = onSelect,
+                            enabled = enabled,
+                            modifier = Modifier.size(AppSpacing.xxl),
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = PrimaryIndigo,
+                                uncheckedColor = TextSecondary,
+                            )
                         )
-                    )
+                    }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -409,104 +414,128 @@ private fun UpdateCard(
                             style = AppTypography.labelSmall
                         )
                     }
+                    if (item.installed != null || item.latest != null) {
+                        Text(
+                            text = "${item.installed ?: "—"} → ${item.latest ?: "—"}",
+                            color = TextPrimary,
+                            style = AppTypography.bodySmall
+                        )
+                    }
                 }
                 if (item.isBroken) {
                     StatusPill("Roto", StatusError, StatusError.copy(alpha = 0.14f))
                 }
             }
 
-            if (item.installed != null || item.latest != null) {
-                Text(
-                    text = "${item.installed ?: "—"} → ${item.latest ?: "—"}",
-                    color = TextPrimary,
-                    style = AppTypography.bodySmall
-                )
-            }
-
-            if (item.usedBy.isNotEmpty()) {
-                Text(
-                    text = "En uso por: ${item.usedBy.joinToString(", ")}",
-                    color = TextSecondary,
-                    style = AppTypography.labelSmall
-                )
-            }
-
-            if (item.isBroken && item.notes.isNotEmpty()) {
-                Text(
-                    text = "Motivo: ${item.notes.joinToString(" · ")}",
-                    color = StatusError,
-                    style = AppTypography.bodySmall
-                )
-            }
-
-            SummaryBlock(summary = summary, loading = summaryLoading)
-
-            if (expanded) {
-                ReleaseList(notes = notes, loading = notesLoading)
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = textIndent),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
             ) {
-                TextButton(
-                    onClick = onToggleNotes,
-                    enabled = !notesLoading,
-                    modifier = Modifier.heightIn(min = 40.dp),
-                    contentPadding = ButtonDefaults.TextButtonContentPadding
-                ) {
+                if (item.usedBy.isNotEmpty()) {
                     Text(
-                        if (expanded) "Ocultar novedades" else "Ver novedades",
-                        maxLines = 1
+                        text = "En uso por: ${item.usedBy.joinToString(", ")}",
+                        color = TextSecondary,
+                        style = AppTypography.labelSmall
                     )
                 }
-                TextButton(
-                    onClick = onSummarize,
-                    enabled = !summaryLoading,
-                    modifier = Modifier.heightIn(min = 40.dp),
-                    contentPadding = ButtonDefaults.TextButtonContentPadding
-                ) {
-                    Text(
-                        if (summaryLoading) "Resumiendo…" else "Resumir",
-                        maxLines = 1
-                    )
-                }
-            }
 
-            if (item.canApply || item.updateAvailable) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    if (item.canApply) {
-                        Button(
-                            onClick = onApply,
-                            enabled = enabled,
-                            modifier = Modifier.heightIn(min = 40.dp),
-                            shape = AppShapes.button,
-                            colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
-                            contentPadding = ButtonDefaults.ContentPadding
+                if (item.isBroken && item.notes.isNotEmpty()) {
+                    Text(
+                        text = "Motivo: ${item.notes.joinToString(" · ")}",
+                        color = StatusError,
+                        style = AppTypography.bodySmall
+                    )
+                }
+
+                SummaryBlock(summary = summary, loading = summaryLoading)
+
+                if (expanded) {
+                    ReleaseList(notes = notes, loading = notesLoading)
+                }
+
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    FlowRow(
+                        modifier = Modifier
+                            .requiredWidth(maxWidth + AppSpacing.md)
+                            .offset(x = -AppSpacing.sm),
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
                         ) {
-                            Text("Aplicar", maxLines = 1)
+                            TextButton(
+                                onClick = onToggleNotes,
+                                enabled = !notesLoading,
+                                modifier = Modifier.height(40.dp),
+                                contentPadding = PaddingValues(
+                                    horizontal = AppSpacing.md,
+                                    vertical = AppSpacing.sm
+                                )
+                            ) {
+                                Text(
+                                    if (expanded) "Ocultar novedades" else "Ver novedades",
+                                    maxLines = 1
+                                )
+                            }
+                            TextButton(
+                                onClick = onSummarize,
+                                enabled = !summaryLoading,
+                                modifier = Modifier.height(40.dp),
+                                contentPadding = PaddingValues(
+                                    horizontal = AppSpacing.md,
+                                    vertical = AppSpacing.sm
+                                )
+                            ) {
+                                Text(
+                                    if (summaryLoading) "Resumiendo…" else "Resumir",
+                                    maxLines = 1
+                                )
+                            }
                         }
-                    } else {
-                        Text(
-                            text = "Manual",
-                            color = TextSecondary,
-                            style = AppTypography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                        )
+
+                        if (item.canApply || item.updateAvailable) {
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                if (item.canApply) {
+                                    Button(
+                                        onClick = onApply,
+                                        enabled = enabled,
+                                        modifier = Modifier.height(40.dp),
+                                        shape = AppShapes.button,
+                                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
+                                        contentPadding = PaddingValues(
+                                            horizontal = AppSpacing.xl,
+                                            vertical = AppSpacing.sm
+                                        )
+                                    ) {
+                                        Text("Aplicar", maxLines = 1)
+                                    }
+                                } else {
+                                    Text(
+                                        text = "Manual",
+                                        color = TextSecondary,
+                                        style = AppTypography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
-            }
 
-            if (item.updateAvailable && !item.canApply && item.notes.isNotEmpty()) {
-                Text(
-                    text = "Nota manual: ${item.notes.joinToString(" · ")}",
-                    color = TextSecondary,
-                    style = AppTypography.bodySmall
-                )
+                if (item.updateAvailable && !item.canApply && item.notes.isNotEmpty()) {
+                    Text(
+                        text = "Nota manual: ${item.notes.joinToString(" · ")}",
+                        color = TextSecondary,
+                        style = AppTypography.bodySmall
+                    )
+                }
             }
         }
     }

@@ -485,7 +485,7 @@ private fun DeliveryRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
             ) {
-                Box(modifier = Modifier.weight(1f)) {
+                Box(modifier = Modifier.weight(1f, fill = false)) {
                     when (state) {
                         DeliveryInstallState.Idle -> {
                             Button(
@@ -571,7 +571,7 @@ private fun DeliveryRow(
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f)) {
+                Box(modifier = Modifier.widthIn(max = 120.dp)) {
                     // Same save/share machinery file deliveries use; the install
                     // flow beside it is independent of it.
                     FileDeliveryActions(
