@@ -49,8 +49,8 @@ android {
         // "which APK am I running" is answerable from the system settings.
         // Same-versionCode installs get silently skipped by some phone
         // installers -- that is how a stale build masqueraded as the new one.
-        versionCode = 148
-        versionName = "2.47"
+        versionCode = 149
+        versionName = "2.48"
 
         // IDUCar projection (T1): the manifest keeps one service entry whose
         // android:enabled value follows this placeholder. Without the optional
