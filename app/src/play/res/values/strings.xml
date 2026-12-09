@@ -1,0 +1,12 @@
+<resources>
+    <string name="car_home_app_name">IDUPI Hogar</string>
+    <string name="car_home_title">Hogar</string>
+    <string name="car_home_empty">Aún no hay dispositivos para controlar. Agrégalos en IDUPI, en la sección Hogar de tu teléfono, solo cuando el auto esté detenido.</string>
+    <string name="car_home_state">Estado</string>
+    <string name="car_home_turn_on">Encender</string>
+    <string name="car_home_turn_off">Apagar</string>
+    <string name="car_home_reading">Consultando…</string>
+    <string name="car_home_sending">Enviando…</string>
+    <string name="car_home_unreachable">Sin conexión con tu hogar</string>
+    <string name="car_home_done">Listo</string>
+</resources>

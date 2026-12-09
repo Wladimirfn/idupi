@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Play edition: Car App Library templates only. -->
+<automotiveApp>
+    <uses name="template" />
+</automotiveApp>
