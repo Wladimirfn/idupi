@@ -459,6 +459,114 @@ class DeliveriesViewModelTest {
         assertNull(viewModel.message.value)
     }
 
+    // --- APK rows also save/share (ape-delivery download) ----------------
+
+    @Test
+    fun `saving an apk delivery reports progress then saved and remembers the uri`() = runTest {
+        fake.deliveriesToReturn = listOf(delivery)
+        saver.progressSteps = listOf(512L)
+        saver.gate = CompletableDeferred()
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        viewModel.save(delivery)
+        runCurrent()
+
+        assertEquals(
+            DeliveryFileState.Saving(0.5f),
+            viewModel.fileStates.value[delivery.id],
+        )
+        assertEquals(1, saver.saveCalls)
+        assertEquals(delivery, saver.lastDelivery)
+
+        saver.gate!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(
+            DeliveryFileState.Saved(saver.contentUri),
+            viewModel.fileStates.value[delivery.id],
+        )
+        assertEquals(saver.contentUri, savedState.saved[delivery.id])
+    }
+
+    @Test
+    fun `an apk delivery saved in a previous session is restored on an apk-only list`() = runTest {
+        savedState.saved[delivery.id] = "content://media/external/downloads/99"
+        savedState.resolvable += delivery.id
+        fake.deliveriesToReturn = listOf(delivery)
+
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        assertEquals(
+            DeliveryFileState.Saved("content://media/external/downloads/99"),
+            viewModel.fileStates.value[delivery.id],
+        )
+    }
+
+    @Test
+    fun `sharing a saved apk delivery uses the opener`() = runTest {
+        savedState.saved[delivery.id] = "content://media/external/downloads/99"
+        savedState.resolvable += delivery.id
+        fake.deliveriesToReturn = listOf(delivery)
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        viewModel.share(delivery)
+
+        assertEquals(1, opener.shareCalls)
+        assertEquals("content://media/external/downloads/99", opener.lastUri)
+        assertNull(viewModel.message.value)
+    }
+
+    @Test
+    fun `opening an apk delivery is not offered and stays a no-op`() = runTest {
+        savedState.saved[delivery.id] = "content://media/external/downloads/99"
+        savedState.resolvable += delivery.id
+        fake.deliveriesToReturn = listOf(delivery)
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        viewModel.open(delivery)
+
+        assertEquals(0, opener.openCalls)
+    }
+
+    @Test
+    fun `an apk delivery can be saved and installed independently`() = runTest {
+        fake.deliveriesToReturn = listOf(delivery)
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        viewModel.save(delivery)
+        advanceUntilIdle()
+
+        assertEquals(
+            DeliveryFileState.Saved(saver.contentUri),
+            viewModel.fileStates.value[delivery.id],
+        )
+
+        viewModel.install(delivery)
+        advanceUntilIdle()
+
+        assertEquals(1, installer.installCalls)
+        assertEquals(DeliveryInstallState.Installing, viewModel.installStates.value[delivery.id])
+    }
+
+    @Test
+    fun `deleting an apk delivery forgets its saved uri`() = runTest {
+        savedState.saved[delivery.id] = "content://media/external/downloads/99"
+        savedState.resolvable += delivery.id
+        fake.deliveriesToReturn = listOf(delivery)
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        viewModel.delete(delivery)
+        advanceUntilIdle()
+
+        assertNull(savedState.saved[delivery.id])
+    }
+
     @Test
     fun `delete removes the row and calls the client`() = runTest {
         fake.deliveriesToReturn = listOf(delivery)

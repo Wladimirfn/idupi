@@ -212,7 +212,11 @@ fun DeliveriesScreen(
                                     delivery = delivery,
                                     state = installStates[delivery.id]
                                         ?: DeliveryInstallState.Idle,
+                                    fileState = fileStates[delivery.id]
+                                        ?: DeliveryFileState.Idle,
                                     onInstall = { viewModel.install(delivery) },
+                                    onSave = { viewModel.save(delivery) },
+                                    onShare = { viewModel.share(delivery) },
                                     onDelete = { viewModel.delete(delivery) },
                                     canInstall = permissionGranted
                                 )
@@ -387,11 +391,20 @@ private fun EmptyDeliveries() {
     }
 }
 
+/**
+ * One APK delivery: "Instalar" keeps the install flow untouched, and the row
+ * also offers "Guardar"/"Compartir" (deliveries-everything T2 machinery) so
+ * the owner can keep the APK in Downloads/IDUPI and publish it later. There is
+ * no "Abrir" here: "Instalar" is the APK's open action.
+ */
 @Composable
 private fun DeliveryRow(
     delivery: DeliveryInfo,
     state: DeliveryInstallState,
+    fileState: DeliveryFileState,
     onInstall: () -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
     onDelete: () -> Unit,
     canInstall: Boolean,
 ) {
@@ -455,7 +468,8 @@ private fun DeliveryRow(
                     onClick = onDelete,
                     modifier = Modifier.size(32.dp),
                     enabled = state !is DeliveryInstallState.Downloading &&
-                        state !is DeliveryInstallState.Installing
+                        state !is DeliveryInstallState.Installing &&
+                        fileState !is DeliveryFileState.Saving
                 ) {
                     Icon(
                         Icons.Default.Delete,
@@ -564,6 +578,15 @@ private fun DeliveryRow(
                     }
                 }
             }
+
+            // Same save/share machinery file deliveries use; the install flow
+            // above is independent of it.
+            FileDeliveryActions(
+                state = fileState,
+                onSave = onSave,
+                onOpen = null,
+                onShare = onShare,
+            )
         }
     }
 }
@@ -653,103 +676,125 @@ private fun FileDeliveryRow(
                 }
             }
 
-            when (state) {
-                DeliveryFileState.Idle -> SaveFileButton(onSave)
+            FileDeliveryActions(
+                state = state,
+                onSave = onSave,
+                onOpen = onOpen,
+                onShare = onShare,
+            )
+        }
+    }
+}
 
-                is DeliveryFileState.Saving -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+/**
+ * "Guardar" -> progress -> "Abrir"/"Compartir" (deliveries-everything T2),
+ * driven by [DeliveryFileState]. Shared by file rows and APK rows; APK rows
+ * pass `onOpen = null` because "Instalar" is their open action.
+ */
+@Composable
+private fun FileDeliveryActions(
+    state: DeliveryFileState,
+    onSave: () -> Unit,
+    onOpen: (() -> Unit)?,
+    onShare: () -> Unit,
+) {
+    when (state) {
+        DeliveryFileState.Idle -> SaveFileButton(onSave)
+
+        is DeliveryFileState.Saving -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+            ) {
+                Text(
+                    "Guardando…",
+                    style = AppTypography.labelSmall,
+                    color = PrimaryIndigo
+                )
+                val progress = state.progress
+                if (progress != null) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.dp),
+                        color = PrimaryIndigo,
+                        trackColor = SlateBorder
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.dp),
+                        color = PrimaryIndigo,
+                        trackColor = SlateBorder
+                    )
+                }
+            }
+        }
+
+        is DeliveryFileState.Saved -> {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onOpen != null) {
+                    Button(
+                        onClick = onOpen,
+                        shape = AppShapes.button,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PrimaryIndigo,
+                            contentColor = Color.White
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         Text(
-                            "Guardando…",
-                            style = AppTypography.labelSmall,
-                            color = PrimaryIndigo
+                            "Abrir",
+                            style = AppTypography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold
+                            )
                         )
-                        val progress = state.progress
-                        if (progress != null) {
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(4.dp),
-                                color = PrimaryIndigo,
-                                trackColor = SlateBorder
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(4.dp),
-                                color = PrimaryIndigo,
-                                trackColor = SlateBorder
-                            )
-                        }
                     }
                 }
+                OutlinedButton(
+                    onClick = onShare,
+                    shape = AppShapes.button,
+                    border = BorderStroke(1.dp, SlateBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = TextPrimary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        "Compartir",
+                        style = AppTypography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+            }
+        }
 
-                is DeliveryFileState.Saved -> {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Button(
-                            onClick = onOpen,
-                            shape = AppShapes.button,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = PrimaryIndigo,
-                                contentColor = Color.White
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                "Abrir",
-                                style = AppTypography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold
-                                )
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onShare,
-                            shape = AppShapes.button,
-                            border = BorderStroke(1.dp, SlateBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = TextPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                "Compartir",
-                                style = AppTypography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold
-                                )
-                            )
-                        }
-                    }
+        is DeliveryFileState.Failed -> {
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+                ) {
+                    Icon(
+                        Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = StatusError,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        state.message,
+                        style = AppTypography.labelSmall,
+                        color = StatusError
+                    )
                 }
-
-                is DeliveryFileState.Failed -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
-                        ) {
-                            Icon(
-                                Icons.Default.ErrorOutline,
-                                contentDescription = null,
-                                tint = StatusError,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                state.message,
-                                style = AppTypography.labelSmall,
-                                color = StatusError
-                            )
-                        }
-                        SaveFileButton(onSave)
-                    }
-                }
+                SaveFileButton(onSave)
             }
         }
     }
