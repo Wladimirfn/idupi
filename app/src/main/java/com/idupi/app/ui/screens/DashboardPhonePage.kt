@@ -42,6 +42,7 @@ import com.idupi.app.ui.theme.PrimaryIndigo
 import com.idupi.app.ui.theme.SlateBorder
 import com.idupi.app.ui.theme.SlateCard
 import com.idupi.app.ui.theme.StatusError
+import com.idupi.app.data.edition.EditionFeatures
 import com.idupi.app.ui.theme.StatusWorking
 import com.idupi.app.ui.theme.TextPrimary
 import com.idupi.app.ui.theme.TextSecondary
@@ -98,7 +99,7 @@ internal fun PhoneDashboardPage(
         PhoneNetworkCard(snapshot.network, snapshot.signal)
         PhoneAppStorageCard(snapshot, onOpenUsageAccess)
         PhoneTopAppsCard(snapshot)
-        OptimizePhoneButton()
+        if (EditionFeatures.phoneControl) OptimizePhoneButton()
     }
 }
 

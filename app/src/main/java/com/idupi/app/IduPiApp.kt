@@ -11,6 +11,7 @@ import com.idupi.app.data.inbox.InboxAlertHost
 import com.idupi.app.data.inbox.InboxLocalNoticesProvider
 import com.idupi.app.data.notification.DeliveryWatcher
 import com.idupi.app.data.notification.IduPiWaterDropSound
+import com.idupi.app.data.edition.EditionFeatures
 import com.idupi.app.data.phone.control.AccessibilityKick
 import com.idupi.app.data.routines.RoutineSuggestionScheduler
 import com.idupi.app.data.settings.AppSettingsProvider
@@ -70,7 +71,7 @@ class IduPiApp : Application() {
         // phone-shell T7b: after an app start the accessibility service may be
         // enabled in Settings but not bound. The request waits a short grace so
         // the system can bind it first, then the kick only runs if it did not.
-        AccessibilityKick.request(this)
+        if (EditionFeatures.phoneControl) AccessibilityKick.request(this)
 
         // Task D1: ensure the hourly health-nudge pass is scheduled while the
         // owner switch stays on (idempotent UPDATE of the unique periodic work).
@@ -82,7 +83,8 @@ class IduPiApp : Application() {
 
         // Phase 3: observe Android Auto projection so voice assistant & alert
         // cards appear only while connected to the car and clean up on unplug.
-        CarConnectionMonitor.start(this) { connected ->
+        // Without it no car surface of IDUCar ever turns on (Play edition).
+        if (EditionFeatures.iduCar) CarConnectionMonitor.start(this) { connected ->
             carConnectJob?.cancel()
             carConnectJob = null
             if (connected) {

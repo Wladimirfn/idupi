@@ -223,7 +223,7 @@ Requirements:
    test, run it, show it failing, then implement. Server tests are
    `node --test idupi-server/test/*.test.mjs` (run from the repo root — at
    least one test resolves paths relative to it). App tests are
-   `./gradlew :app:testDebugUnitTest`.
+   `./gradlew :app:testPersonalDebugUnitTest`.
 4. **Pure logic goes in its own module and gets unit tests.** Coordinate
    mapping, the quality ladder, and dirty-tile selection are all pure
    functions. Test them without a screen.

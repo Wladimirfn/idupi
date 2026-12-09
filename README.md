@@ -319,14 +319,16 @@ Política de privacidad completa: [`PRIVACY.md`](PRIVACY.md).
 ```bash
 git clone https://github.com/Wladimirfn/idupi.git
 cd idupi
-gradlew :app:assembleDebug
+gradlew :app:assemblePersonalDebug
 ```
 
-El APK de debug queda en `app/build/outputs/apk/debug/`. Para una compilación de release, copia `keystore.properties.example` a `keystore.properties`, completa las credenciales de firma y ejecuta:
+El APK de debug queda en `app/build/outputs/apk/personal/debug/`. Para una compilación de release, copia `keystore.properties.example` a `keystore.properties`, completa las credenciales de firma y ejecuta:
 
 ```bash
-gradlew :app:assembleRelease
+gradlew :app:assemblePersonalRelease
 ```
+
+Hay dos ediciones: `personal` (completa, se instala con el APK) y `play` (la única que se puede subir a Google Play; `gradlew :app:bundlePlayRelease`). Las reglas y diferencias están en [`docs/ANDROID_AUTO_RULES.md`](docs/ANDROID_AUTO_RULES.md).
 
 ### Servidor
 
@@ -355,7 +357,7 @@ go test ./...
 ### Pruebas de la app
 
 ```bash
-gradlew :app:testDebugUnitTest
+gradlew :app:testPersonalDebugUnitTest :app:testPlayDebugUnitTest
 ```
 
 ## Documentación

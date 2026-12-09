@@ -42,6 +42,15 @@ interface ApkInstaller {
     suspend fun install(delivery: DeliveryInfo, onProgress: (Long) -> Unit)
 }
 
+/** For editions without the install permission: a delivery can only be saved or shared. */
+object UnavailableApkInstaller : ApkInstaller {
+    override fun canInstallPackages(): Boolean = false
+
+    override suspend fun install(delivery: DeliveryInfo, onProgress: (Long) -> Unit) {
+        error("Esta edición no instala APK")
+    }
+}
+
 /**
  * [ApkInstaller] over the PackageInstaller Session API.
  *

@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.idupi.app.data.car.CarConnectionKind
+import com.idupi.app.data.edition.EditionFeatures
 import com.idupi.app.data.car.CarConnectionMonitor
 import com.idupi.app.data.car.CarMessagingBridge
 import com.idupi.app.data.inbox.InboxCaptureState
@@ -184,7 +185,8 @@ fun InboxAlertsSection(
             onClick = { onOpenRoute(SettingsRoute.FollowedApps) },
         )
 
-        QuietAlertsCard(
+        // Muting other apps' channels runs through the phone shell.
+        if (EditionFeatures.phoneShell) QuietAlertsCard(
             enabled = settings.quietAlertsEnabled,
             state = quietState,
             onToggle = viewModel::setQuietAlertsEnabled,
@@ -208,7 +210,7 @@ fun InboxAlertsSection(
             onMinImportanceSelect = viewModel::setRemindMinImportance
         )
 
-        BubbleAlertsCard(
+        if (EditionFeatures.phoneControl) BubbleAlertsCard(
             level = settings.bubbleAlertLevel,
             onSelect = viewModel::setBubbleAlertLevel
         )
@@ -243,7 +245,7 @@ fun InboxAlertsSection(
             onTest = viewModel::runOnDeviceAiSelfTest,
         )
 
-        AndroidAutoCard(
+        if (EditionFeatures.iduCar) AndroidAutoCard(
             connectionKind = carConnectionKind,
             alertsEnabled = settings.androidAutoAlertsEnabled,
             assistantCardEnabled = settings.androidAutoAssistantCardEnabled,

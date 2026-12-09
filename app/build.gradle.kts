@@ -1,13 +1,17 @@
 import java.io.File
 import java.util.Properties
+import javax.xml.parsers.DocumentBuilderFactory
 import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import org.w3c.dom.Element
 
 plugins {
     alias(libs.plugins.android.application)
@@ -52,13 +56,6 @@ android {
         versionCode = 151
         versionName = "2.50"
 
-        // IDUCar projection (T1): the manifest keeps one service entry whose
-        // android:enabled value follows this placeholder. Without the optional
-        // aauto.aar the service stays disabled and no projection class is
-        // compiled into the APK.
-        manifestPlaceholders["iducarProjectionEnabled"] = iducarProjectionEnabled.toString()
-        buildConfigField("boolean", "IDUCAR_PROJECTION", iducarProjectionEnabled.toString())
-
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
@@ -70,10 +67,36 @@ android {
         }
     }
 
+    // Two editions of one codebase (docs/ANDROID_AUTO_RULES.md):
+    //  - personal: the owner's sideloaded build, with every feature.
+    //  - play: the only one that may be uploaded to Google Play. Its manifest
+    //    overlay (src/play) removes what Play policy forbids and adds the
+    //    templated Android Auto app.
+    flavorDimensions += "edition"
+    productFlavors {
+        create("personal") {
+            dimension = "edition"
+            isDefault = true
+            buildConfigField("boolean", "PLAY_EDITION", "false")
+            // IDUCar projection (T1): the manifest keeps one service entry
+            // whose android:enabled value follows this placeholder. Without
+            // the optional aauto.aar the service stays disabled and no
+            // projection class is compiled into the APK.
+            manifestPlaceholders["iducarProjectionEnabled"] = iducarProjectionEnabled.toString()
+            buildConfigField("boolean", "IDUCAR_PROJECTION", iducarProjectionEnabled.toString())
+        }
+        create("play") {
+            dimension = "edition"
+            buildConfigField("boolean", "PLAY_EDITION", "true")
+            manifestPlaceholders["iducarProjectionEnabled"] = "false"
+            buildConfigField("boolean", "IDUCAR_PROJECTION", "false")
+        }
+    }
+
     sourceSets {
         // AGP 9 built-in Kotlin compiles the `kotlin` source directories; a
         // srcDir on `java` alone would leave the projection .kt files out.
-        getByName("main") {
+        getByName("personal") {
             if (iducarProjectionEnabled) {
                 kotlin.srcDir("src/projection/java")
             }
@@ -138,11 +161,35 @@ val copyShellHelperApk = tasks.register<CopyShellHelperApkTask>("copyShellHelper
 }
 
 androidComponents {
-    onVariants { variant ->
+    // Personal edition only: Play forbids an app that carries and installs
+    // another APK, so the play bundle never packages the helper.
+    onVariants(selector().withFlavor("edition" to "personal")) { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(
             copyShellHelperApk,
             CopyShellHelperApkTask::outputDir
         )
+    }
+}
+
+// Google Play gate: every permission and every component of our own package in
+// the merged play manifest must be listed in src/play/manifest-allowlist.txt.
+// A new one, ours or from a library, breaks the play build until someone checks
+// it against docs/ANDROID_AUTO_RULES.md.
+androidComponents {
+    // Its own id, so the play edition can be tried on the DHU next to the
+    // owner's personal install. The release id is what Play gets.
+    onVariants(selector().withFlavor("edition" to "play").withBuildType("debug")) { variant ->
+        variant.applicationId.set("com.idupi.app.play")
+    }
+    onVariants(selector().withFlavor("edition" to "play")) { variant ->
+        val name = variant.name.replaceFirstChar { it.uppercase() }
+        val verify = tasks.register<VerifyPlayManifestTask>("verify${name}Manifest") {
+            mergedManifest.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.MERGED_MANIFEST))
+            allowlist.set(layout.projectDirectory.file("src/play/manifest-allowlist.txt"))
+            report.set(layout.buildDirectory.file("reports/play-manifest/${variant.name}.txt"))
+        }
+        tasks.matching { it.name == "assemble$name" || it.name == "bundle$name" || it.name == "test${name}UnitTest" }
+            .configureEach { dependsOn(verify) }
     }
 }
 
@@ -209,6 +256,8 @@ dependencies {
     // CarConnection projection detection + Car MessagingStyle voice replies).
     implementation(libs.androidx.media)
     implementation(libs.androidx.car.app)
+    // Android Auto host support for the templated (Car App Library) home app.
+    "playImplementation"(libs.androidx.car.app.projected)
 
     // IDUCar A5 3D car (S2): raw Filament + gltfio, Apache-2.0. The model
     // itself is imported at runtime by the owner and never bundled.
@@ -223,7 +272,7 @@ dependencies {
     // aauto.aar provides CarActivityService/CarActivity; it is git-ignored, so
     // an ordinary checkout has neither the dependency nor the source set.
     if (iducarProjectionEnabled) {
-        implementation(files(iducarAautoAar))
+        "personalImplementation"(files(iducarAautoAar))
     }
 
     // In-app adb client (phone-shell T2): pairing + `shell:` over the phone's
@@ -236,15 +285,64 @@ dependencies {
     implementation(libs.bouncycastle.bcprov)
 
     testImplementation(libs.junit)
+    "testPlayImplementation"(libs.androidx.car.app.projected)
     testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
+    "androidTestPlayImplementation"(libs.androidx.car.app.testing)
     // Device-matrix smoke test (T2): Compose semantics drive the drawer and
     // UiAutomator gets the device for screenshots; the manifest artifact lets
     // the test activity share the app process.
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.6.1")
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.6.1")
+}
+
+/** Fails when the merged play manifest declares something nobody approved. */
+abstract class VerifyPlayManifestTask : DefaultTask() {
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val mergedManifest: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val allowlist: RegularFileProperty
+
+    @get:OutputFile
+    abstract val report: RegularFileProperty
+
+    @TaskAction
+    fun verify() {
+        val android = "http://schemas.android.com/apk/res/android"
+        val document = DocumentBuilderFactory.newInstance()
+            .apply { isNamespaceAware = true }
+            .newDocumentBuilder()
+            .parse(mergedManifest.get().asFile)
+        fun names(tag: String): List<String> {
+            val nodes = document.getElementsByTagName(tag)
+            return (0 until nodes.length).map { (nodes.item(it) as Element).getAttributeNS(android, "name") }
+        }
+        val permissions = names("uses-permission") + names("uses-permission-sdk-23")
+        val components = listOf("activity", "activity-alias", "service", "receiver", "provider")
+            .flatMap(::names)
+            .filter { it.startsWith("com.idupi.") }
+        val declared = (permissions + components).toSortedSet()
+        val allowed = allowlist.get().asFile.readLines()
+            .map { it.substringBefore('#').trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        report.get().asFile.writeText(declared.joinToString("\n", postfix = "\n"))
+        val unknown = declared - allowed
+        if (unknown.isNotEmpty()) {
+            throw GradleException(
+                "The play manifest declares entries that are not approved:\n" +
+                    unknown.joinToString("\n") { "  - $it" } +
+                    "\nRemove them in app/src/play/AndroidManifest.xml, or check them against " +
+                    "docs/ANDROID_AUTO_RULES.md and add them to app/src/play/manifest-allowlist.txt."
+            )
+        }
+    }
 }
 
 /**

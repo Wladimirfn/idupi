@@ -17,6 +17,7 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.idupi.app.MainActivity
+import com.idupi.app.data.edition.EditionFeatures
 import com.idupi.app.data.phone.shell.ShellBridgeRecovery
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +98,7 @@ class IduPiForegroundService : Service() {
      * active-bridge check make that a cheap no-op.
      */
     private fun registerWifiRecovery() {
+        if (!EditionFeatures.phoneShell) return
         val manager = getSystemService(ConnectivityManager::class.java) ?: return
         connectivity = manager
         val callback = object : ConnectivityManager.NetworkCallback() {

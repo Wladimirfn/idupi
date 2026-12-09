@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.idupi.app.data.edition.EditionFeatures
 import com.idupi.app.data.notification.DeliveryNotifications
 import com.idupi.app.data.notification.NotificationPermissionState
 import com.idupi.app.data.notification.POST_NOTIFICATIONS_API
@@ -184,7 +185,7 @@ fun DeliveriesScreen(
                 .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
         ) {
-            if (!permissionGranted && deliveries.any { it.isApk }) {
+            if (EditionFeatures.apkInstall && !permissionGranted && deliveries.any { it.isApk }) {
                 InstallPermissionCard(onOpenSettings = openInstallSettings)
             }
 
@@ -488,7 +489,7 @@ private fun DeliveryRow(
                 Box(modifier = Modifier.weight(1f, fill = false)) {
                     when (state) {
                         DeliveryInstallState.Idle -> {
-                            Button(
+                            if (EditionFeatures.apkInstall) Button(
                                 onClick = onInstall,
                                 enabled = canInstall,
                                 modifier = Modifier.heightIn(min = 40.dp),

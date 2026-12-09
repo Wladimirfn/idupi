@@ -57,6 +57,7 @@ import com.idupi.app.ui.screens.settings.HELP_CATEGORY_SUMMARY
 import com.idupi.app.ui.screens.settings.PC_SERVER_CATEGORY_SUMMARY
 import com.idupi.app.ui.screens.settings.PcServerSection
 import com.idupi.app.ui.screens.settings.SettingsCategoryRow
+import com.idupi.app.data.edition.EditionFeatures
 import com.idupi.app.ui.screens.settings.SettingsRoute
 import com.idupi.app.ui.screens.settings.SettingsSubScreen
 import com.idupi.app.ui.screens.settings.accountsHubRows
@@ -306,7 +307,7 @@ private fun SettingsHub(
 
     // The summary is read from the process-wide holder; this only refreshes it
     // when Ajustes opens (no connection is started by the read).
-    LaunchedEffect(Unit) { phoneShellViewModel.refresh() }
+    LaunchedEffect(Unit) { if (EditionFeatures.phoneShell) phoneShellViewModel.refresh() }
 
     Scaffold(
         topBar = {
@@ -365,14 +366,14 @@ private fun SettingsHub(
                 onClick = { onOpenRoute(SettingsRoute.Alerts) },
             )
 
-            SettingsCategoryRow(
+            if (EditionFeatures.phoneControl) SettingsCategoryRow(
                 icon = IdupiIcons.PhoneAssistant,
                 title = "Asistente del teléfono",
                 summary = phoneAssistantSummary(phoneControlEnabled, pendingApprovals.pending.size),
                 onClick = { onOpenRoute(SettingsRoute.PhoneAssistant) },
             )
 
-            SettingsCategoryRow(
+            if (EditionFeatures.phoneShell) SettingsCategoryRow(
                 icon = IdupiIcons.PhoneShell,
                 title = "Acceso avanzado del teléfono",
                 summary = phoneShellStatusLabel(phoneShellState.stage),

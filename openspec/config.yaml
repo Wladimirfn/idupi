@@ -15,8 +15,8 @@ strict_tdd: true   # Android has a real, verified JUnit runner and 83 passing te
 testing:
   android:
     strict_tdd: true
-    test_command: "./gradlew :app:testDebugUnitTest"
-    build_command: "./gradlew :app:assembleDebug"
+    test_command: "./gradlew :app:testPersonalDebugUnitTest :app:testPlayDebugUnitTest"
+    build_command: "./gradlew :app:assemblePersonalDebug"
     framework: "JUnit4 + kotlinx-coroutines-test"
     verified: true
     verified_result: "BUILD SUCCESSFUL, 112 test cases across 12 test files (verified via test-results XML on 2026-08-18, session-listing-accuracy-perf PR4-PR6)"
@@ -46,10 +46,10 @@ rules:
     guidelines:
       - Follow existing code patterns (Kotlin: MVVM + Compose; Node: plain ESM, no new deps without explicit approval)
     tdd: true            # applies to app/ only; false in effect for idupi-server/ until a test runner exists
-    test_command: "./gradlew :app:testDebugUnitTest"
+    test_command: "./gradlew :app:testPersonalDebugUnitTest :app:testPlayDebugUnitTest"
   verify:
-    test_command: "./gradlew :app:testDebugUnitTest"
-    build_command: "./gradlew :app:assembleDebug"
+    test_command: "./gradlew :app:testPersonalDebugUnitTest :app:testPlayDebugUnitTest"
+    build_command: "./gradlew :app:assemblePersonalDebug"
     coverage_threshold: 0
   archive:
     - Warn before merging destructive deltas

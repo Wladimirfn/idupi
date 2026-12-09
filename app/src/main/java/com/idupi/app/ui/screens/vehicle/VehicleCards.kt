@@ -77,7 +77,8 @@ internal fun CarSummaryCard(
     reminders: List<MaintenanceReminder>,
     nextService: IduCarHomeChip?,
     lastTrip: DriveTripSummary?,
-    onLaunch: () -> Unit,
+    /** Null in an edition without IDUCar. */
+    onLaunch: (() -> Unit)?,
 ) {
     val worstStatus = reminders.maxOfOrNull { it.status } ?: MaintenanceStatus.OK
     val statusColor = when (worstStatus) {
@@ -141,7 +142,8 @@ internal fun CarSummaryCard(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = vehicle?.displayTitle ?: "IDUCar · Modo manejo",
+                            text = vehicle?.displayTitle
+                                ?: if (onLaunch != null) "IDUCar · Modo manejo" else "Tu vehículo",
                             style = AppTypography.appBarTitle,
                             color = TextPrimary,
                             maxLines = 1,
@@ -149,7 +151,11 @@ internal fun CarSummaryCard(
                         )
                         Text(
                             text = vehicle?.subtitle?.takeIf { it.isNotBlank() }
-                                ?: "Cabina horizontal con voz IDUPI, alertas y accesos rápidos",
+                                ?: if (onLaunch != null) {
+                                    "Cabina horizontal con voz IDUPI, alertas y accesos rápidos"
+                                } else {
+                                    "Kilometraje, documentos y mantenciones de tu auto"
+                                },
                             style = AppTypography.bodySmall,
                             color = TextSecondary,
                         )
@@ -199,7 +205,7 @@ internal fun CarSummaryCard(
                     )
                 }
 
-                TextButton(
+                if (onLaunch != null) TextButton(
                     onClick = onLaunch,
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                 ) {

@@ -30,7 +30,7 @@ powershell -File scripts/device-matrix.ps1 -Apk C:\builds\idupi.apk
 
 ## What it does
 
-1. `./gradlew :app:assembleDebug :app:assembleDebugAndroidTest` once.
+1. `./gradlew :app:assemblePersonalDebug :app:assemblePersonalDebugAndroidTest` once.
 2. For each AVD (two in parallel): boot headless
    (`-no-window -no-snapshot -no-audio -gpu swiftshader_indirect`), wait for
    `sys.boot_completed`, disable animations, apply the font scale, install both

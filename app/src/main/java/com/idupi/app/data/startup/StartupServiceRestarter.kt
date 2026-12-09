@@ -2,6 +2,7 @@ package com.idupi.app.data.startup
 
 import android.content.Context
 import android.util.Log
+import com.idupi.app.data.edition.EditionFeatures
 import com.idupi.app.data.phone.control.AccessibilityKick
 import com.idupi.app.data.settings.SettingsProvider
 import com.idupi.app.data.vehicle.IduCarBridgeRole
@@ -46,8 +47,8 @@ object StartupServiceRestarter {
 
     suspend fun restartEnabled(context: Context, trigger: String) {
         val appContext = context.applicationContext
-        restartBridge(appContext, trigger)
-        rebindAccessibility(appContext, trigger)
+        if (EditionFeatures.iduCar) restartBridge(appContext, trigger)
+        if (EditionFeatures.phoneControl) rebindAccessibility(appContext, trigger)
     }
 
     private suspend fun restartBridge(context: Context, trigger: String) {

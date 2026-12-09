@@ -15,7 +15,9 @@ import com.idupi.app.data.install.DeliverySavedStore
 import com.idupi.app.data.install.InstallOutcome
 import com.idupi.app.data.install.InstallResultStore
 import com.idupi.app.data.install.MediaStoreDeliveryFileSaver
+import com.idupi.app.data.edition.EditionFeatures
 import com.idupi.app.data.install.PackageInstallerApkInstaller
+import com.idupi.app.data.install.UnavailableApkInstaller
 import com.idupi.app.domain.model.DeliveryInfo
 import com.idupi.app.domain.repository.IduPiClientSource
 import kotlinx.coroutines.CancellationException
@@ -72,8 +74,12 @@ sealed interface DeliveryFileState {
 class DeliveriesViewModel(
     private val clientSource: IduPiClientSource = IduPiClientProvider,
     private val installerProvider: () -> ApkInstaller = {
-        PackageInstallerApkInstaller(IduPiApp.instance.applicationContext) { id ->
-            clientSource.client.downloadDelivery(id)
+        if (EditionFeatures.apkInstall) {
+            PackageInstallerApkInstaller(IduPiApp.instance.applicationContext) { id ->
+                clientSource.client.downloadDelivery(id)
+            }
+        } else {
+            UnavailableApkInstaller
         }
     },
     private val resultStore: InstallResultStore = InstallResultStore.shared,

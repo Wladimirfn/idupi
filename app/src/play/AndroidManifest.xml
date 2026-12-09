@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Google Play edition overlay. It removes every component and permission that
+    Play policy does not allow for IDUPI and adds the templated Android Auto
+    app. Each removal is explained in docs/ANDROID_AUTO_RULES.md. Do not add a
+    runtime switch that brings a removed feature back.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- APK installs and the battery exemption: not a permitted use. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" tools:node="remove" />
+
+    <!-- Phone shell (in-app adb + helper APK). -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:node="remove" />
+    <uses-permission android:name="com.idupi.shell.permission.BRIDGE" tools:node="remove" />
+
+    <!-- Phone agent and bubble data sources. -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
+
+    <!-- Merged in by a library without a maxSdkVersion; MediaStore needs none. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
+
+    <!-- IDUCar services. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" tools:node="remove" />
+    <uses-feature android:name="android.hardware.gamepad" tools:node="remove" />
+
+    <!-- Location only serves the Android 10-11 BLE scale scan here. -->
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.ACCESS_COARSE_LOCATION"
+        android:maxSdkVersion="30" />
+
+    <application
+        android:appCategory="productivity"
+        tools:replace="android:appCategory">
+
+        <!-- Android Auto: Car App Library, IoT category. The only car surface
+             of this edition. -->
+        <meta-data
+            android:name="androidx.car.app.minCarApiLevel"
+            android:value="1" />
+        <service
+            android:name="com.idupi.app.car.home.CarHomeService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/car_home_app_name">
+            <intent-filter>
+                <action android:name="androidx.car.app.CarAppService" />
+                <category android:name="androidx.car.app.category.IOT" />
+            </intent-filter>
+        </service>
+
+        <!-- Accessibility: phone agent, bubble and assistant key. -->
+        <service android:name="com.idupi.app.data.phone.control.IdupiAccessibilityService" tools:node="remove" />
+        <receiver android:name="com.idupi.app.data.phone.control.PackageReplacedReceiver" tools:node="remove" />
+        <receiver android:name="com.idupi.app.data.phone.approval.ApprovalActionReceiver" tools:node="remove" />
+        <activity android:name="com.idupi.app.data.phone.bubble.VoiceInputActivity" tools:node="remove" />
+        <activity android:name="com.idupi.app.data.phone.bubble.MicPermissionActivity" tools:node="remove" />
+        <activity android:name="com.idupi.app.data.phone.bubble.AssistEntryActivity" tools:node="remove" />
+
+        <!-- APK installer. -->
+        <receiver android:name="com.idupi.app.data.install.InstallResultReceiver" tools:node="remove" />
+
+        <!-- Phone shell. -->
+        <service android:name="com.idupi.app.data.phone.shell.PhoneShellService" tools:node="remove" />
+        <receiver android:name="com.idupi.app.data.phone.shell.PhoneShellPairingReceiver" tools:node="remove" />
+        <receiver android:name="com.idupi.app.data.phone.shell.BootRecoveryReceiver" tools:node="remove" />
+
+        <!-- IDUCar: cockpit, parked entry, projection, bridge, media menu. -->
+        <activity-alias android:name="com.idupi.app.ui.iducar.IduCarAutoParkedAlias" tools:node="remove" />
+        <activity android:name="com.idupi.app.ui.iducar.IduCarActivity" tools:node="remove" />
+        <activity android:name="com.idupi.app.ui.iducar.IduCarWebAccountActivity" tools:node="remove" />
+        <activity android:name="com.idupi.app.ui.iducar.IduCarTypePromptActivity" tools:node="remove" />
+        <service android:name="com.idupi.app.data.vehicle.bridge.IduCarBridgeService" tools:node="remove" />
+        <receiver android:name="com.idupi.app.data.vehicle.VehicleBluetoothReceiver" tools:node="remove" />
+        <service android:name="com.idupi.app.iducar.projection.IduCarProjectionService" tools:node="remove" />
+        <service android:name="com.idupi.app.data.car.IdupiCarMediaService" tools:node="remove" />
+        <receiver android:name="com.idupi.app.data.car.CarMessagingReceiver" tools:node="remove" />
+
+    </application>
+
+</manifest>

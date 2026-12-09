@@ -1,0 +1,60 @@
+# Everything the Google Play edition may declare. One name per line.
+# Check docs/ANDROID_AUTO_RULES.md before adding a line.
+
+# Network and the link with the owner's PC
+android.permission.INTERNET
+android.permission.ACCESS_NETWORK_STATE
+android.permission.ACCESS_WIFI_STATE
+android.permission.CHANGE_WIFI_MULTICAST_STATE
+android.permission.NEARBY_WIFI_DEVICES
+android.permission.POST_NOTIFICATIONS
+android.permission.FOREGROUND_SERVICE
+android.permission.FOREGROUND_SERVICE_DATA_SYNC   # Play Console declaration
+android.permission.WAKE_LOCK
+android.permission.RECEIVE_BOOT_COMPLETED         # WorkManager
+
+# Agenda and routines
+android.permission.READ_CALENDAR
+android.permission.WRITE_CALENDAR
+com.android.alarm.permission.SET_ALARM
+
+# Salud: Health apps declaration, one justification per type
+android.permission.health.READ_STEPS
+android.permission.health.READ_DISTANCE
+android.permission.health.READ_TOTAL_CALORIES_BURNED
+android.permission.health.READ_ACTIVE_CALORIES_BURNED
+android.permission.health.READ_HEART_RATE
+android.permission.health.READ_RESTING_HEART_RATE
+android.permission.health.READ_SLEEP
+android.permission.health.READ_EXERCISE
+android.permission.health.READ_WEIGHT
+android.permission.health.WRITE_WEIGHT
+android.permission.health.WRITE_HEART_RATE
+android.permission.health.READ_OXYGEN_SATURATION
+android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND
+android.permission.PACKAGE_USAGE_STATS            # prominent disclosure
+
+# Bluetooth scale (location only up to API 30)
+android.permission.BLUETOOTH_SCAN
+android.permission.BLUETOOTH_CONNECT
+android.permission.BLUETOOTH
+android.permission.BLUETOOTH_ADMIN
+android.permission.ACCESS_FINE_LOCATION
+android.permission.ACCESS_COARSE_LOCATION
+
+# Libraries
+com.google.android.apps.aicore.service.BIND_SERVICE
+com.idupi.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+com.idupi.app.play.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION   # debug id
+
+# Our components
+com.idupi.app.MainActivity
+com.idupi.app.car.home.CarHomeService
+com.idupi.app.service.IduPiForegroundService
+com.idupi.app.data.inbox.InboxNotificationListener   # prominent disclosure
+com.idupi.app.data.inbox.InboxStackActionReceiver
+com.idupi.app.data.health.HealthPermissionsRationaleActivity
+com.idupi.app.data.health.ViewPermissionUsageActivity
+com.idupi.app.data.notification.DeliverySaveAndOpenReceiver
+com.idupi.app.data.routines.RoutineSuggestionActionReceiver
+com.idupi.app.data.calendar.CalendarUndoReceiver

@@ -13,7 +13,7 @@
     AVD names, comma separated. Defaults to the six IDUPI prototype phones.
 
 .PARAMETER Apk
-    App APK under test. Defaults to app/build/outputs/apk/debug/app-debug.apk.
+    App APK under test. Defaults to app/build/outputs/apk/personal/debug/app-personal-debug.apk.
 
 .PARAMETER FontScale
     System font scale applied to AVDs whose name contains "large" (default 1.3).
@@ -68,11 +68,11 @@ if ($missing.Count -gt 0) {
 }
 
 $appApk = if ([string]::IsNullOrWhiteSpace($Apk)) {
-    Join-Path $repoRoot "app\build\outputs\apk\debug\app-debug.apk"
+    Join-Path $repoRoot "app\build\outputs\apk\personal\debug\app-personal-debug.apk"
 } else {
     $Apk
 }
-$testApk = Join-Path $repoRoot "app\build\outputs\apk\androidTest\debug\app-debug-androidTest.apk"
+$testApk = Join-Path $repoRoot "app\build\outputs\apk\androidTest\personal\debug\app-personal-debug-androidTest.apk"
 $outputRoot = Join-Path $repoRoot "build\device-matrix"
 
 Write-Host "== IDUPI device matrix =="
@@ -82,7 +82,7 @@ Write-Host "Build: assembling debug + androidTest APKs"
 
 Push-Location $repoRoot
 try {
-    & .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
+    & .\gradlew.bat :app:assemblePersonalDebug :app:assemblePersonalDebugAndroidTest
     if ($LASTEXITCODE -ne 0) {
         throw "Gradle build failed with exit code $LASTEXITCODE"
     }
