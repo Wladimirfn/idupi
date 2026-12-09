@@ -20,7 +20,7 @@ Assumptions: A1 the personal edition keeps `com.idupi.app`, its signature and ev
 
 - [x] T1 (S3) Rules document. Inline. 9790f0d
 - [x] T2 (S1, S5, S6) `edition` flavors, play manifest, personal-only dependencies and helper asset, manifest allowlist gate. Inline. 6d0348f
-- [x] T3 (S1) Hide the removed features in the play UI and startup. Inline. 6d0348f, 3a554ee
+- [x] T3 (S1) Hide the removed features in the play UI and startup. Inline. 6d0348f, 3a554ee, 83293dc
 - [x] T4 (S4) Remove the HOME launcher from both editions. Inline. 3a554ee
 - [x] T5 (S2) IoT `CarAppService` with templates. Inline. c2f576d
 - [ ] T6 (S2) Live check. Emulator done; DHU pending: the emulator only has an Android Auto stub, so it needs the owner's phone (`app-play-debug.apk` installs next to the personal app as `com.idupi.app.play`).
@@ -40,3 +40,4 @@ Assumptions: A1 the personal edition keeps `com.idupi.app`, its signature and ev
 - L7 (2026-12-09) The play AAB has no helper APK, no `aauto` classes and no projection activity. It still carries IDUCar and accessibility classes as undeclared dead code: T7 removes them and must be done before the first upload.
 - L8 (2026-12-09, owner, verbatim): "y si me buemo de sistema operativo y uso https://github.com/grapheneos". Answered in chat; no scope change.
 - L9 (2026-12-09) Emulator walk of the play edition: Vehicle, Deliveries, Dashboard, Settings and Alerts offer no IDUCar, bubble, phone agent or APK install. Personal edition: IDUCar opens and IDUPI is no longer a HOME candidate.
+- L10 (2026-12-09) Independent audit (audit-5) of b4d8fe5..d056208: S1 failed, S2-S5 passed. One blocker: the play edition still offered and ran adb care actions on a Google TV. Three minor: the manifest gate compared names only, saved phone agent screens could reopen, and guardian work kept running after switching editions. All four fixed in 83293dc. Unit suites: personal 3461, play 3470, 0 failures. The gate fails when the location cap or a library component is not approved (negative control). Both release artifacts rebuilt; the play debug build starts on the emulator without a crash. The Google TV menu was checked by unit tests only: the emulator has no TV to open it with. The recheck confirmed the four fixes and found no regression in the personal edition.
