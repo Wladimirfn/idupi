@@ -35,6 +35,11 @@ import com.idupi.app.domain.model.SessionCounts
 import com.idupi.app.domain.model.SessionCountsResponse
 import com.idupi.app.domain.model.SessionsPage
 import com.idupi.app.domain.model.SupervisorAlert
+import com.idupi.app.domain.model.UpdateJob
+import com.idupi.app.domain.model.UpdateNotes
+import com.idupi.app.domain.model.UpdateSummary
+import com.idupi.app.domain.model.UpdatesFeed
+import com.idupi.app.domain.model.UpdatesSettings
 import com.idupi.app.domain.repository.AiModelItem
 import com.idupi.app.domain.repository.IduPiClient
 import com.idupi.app.domain.repository.IduPiClientSource
@@ -1328,6 +1333,116 @@ class FakeIduPiClient : IduPiClient {
         maybeFail()
         if (agentCatalogGetFailures.isNotEmpty()) throw agentCatalogGetFailures.removeFirst()
         return agentCatalogToReturn
+    }
+
+    // --- Updates inbox (updates-inbox T5) ---------------------------------
+
+    var updatesFeedToReturn: UpdatesFeed = UpdatesFeed()
+
+    /** Overrides the answer of [refreshUpdates]; null falls back to the feed. */
+    var refreshUpdatesFeedToReturn: UpdatesFeed? = null
+
+    /** When non-empty, each [getUpdates] call consumes one feed in FIFO order. */
+    val updatesFeedQueue: ArrayDeque<UpdatesFeed> = ArrayDeque()
+    var updatesNotesToReturn: Map<String, UpdateNotes> = emptyMap()
+    val updatesNotesQueue: ArrayDeque<UpdateNotes> = ArrayDeque()
+
+    /** GET summary answer when [updateSummaryQueue] is empty. */
+    var updateSummaryToReturn: UpdateSummary = UpdateSummary()
+
+    /** When non-empty, each [getUpdateSummary] call consumes one record. */
+    val updateSummaryQueue: ArrayDeque<UpdateSummary> = ArrayDeque()
+    var applyUpdatesResult: String = "job-1"
+    var failApplyWith: Exception? = null
+    var updateJobToReturn: UpdateJob = UpdateJob()
+
+    /** When non-empty, each [getUpdateJob] call consumes one job. */
+    val updateJobQueue: ArrayDeque<UpdateJob> = ArrayDeque()
+    var confirmUpdateJobResult: UpdateJob? = null
+    var failConfirmWith: Exception? = null
+    var updatesSettingsToReturn: UpdatesSettings = UpdatesSettings()
+    var savedUpdatesSettings: UpdatesSettings? = null
+    var failRefreshWith: Exception? = null
+    var failSettingsWith: Exception? = null
+
+    // Recorders so tests can assert the call history.
+    var getUpdatesCalls: Int = 0
+    var refreshUpdatesCalls: Int = 0
+    val notesRequests: MutableList<String> = mutableListOf()
+    val summaryRequests: MutableList<String> = mutableListOf()
+    var summaryPolls: Int = 0
+    val applyRequests: MutableList<List<String>> = mutableListOf()
+    val jobPolls: MutableList<String> = mutableListOf()
+    val confirmRequests: MutableList<Pair<String, List<String>>> = mutableListOf()
+    val updatesSettingsPuts: MutableList<Boolean> = mutableListOf()
+    var updatesSettingsLoads: Int = 0
+
+    override suspend fun getUpdates(): UpdatesFeed {
+        maybeFail()
+        getUpdatesCalls++
+        if (updatesFeedQueue.isNotEmpty()) return updatesFeedQueue.removeFirst()
+        return updatesFeedToReturn
+    }
+
+    override suspend fun refreshUpdates(): UpdatesFeed {
+        maybeFail()
+        failRefreshWith?.let { throw it }
+        refreshUpdatesCalls++
+        return refreshUpdatesFeedToReturn ?: updatesFeedToReturn
+    }
+
+    override suspend fun getUpdateNotes(id: String): UpdateNotes {
+        maybeFail()
+        notesRequests += id
+        if (updatesNotesQueue.isNotEmpty()) return updatesNotesQueue.removeFirst()
+        return updatesNotesToReturn[id] ?: UpdateNotes(id = id)
+    }
+
+    override suspend fun requestUpdateSummary(id: String): UpdateSummary {
+        maybeFail()
+        summaryRequests += id
+        return UpdateSummary(status = UpdateSummary.STATUS_PENDING)
+    }
+
+    override suspend fun getUpdateSummary(id: String): UpdateSummary {
+        maybeFail()
+        summaryPolls++
+        if (updateSummaryQueue.isNotEmpty()) return updateSummaryQueue.removeFirst()
+        return updateSummaryToReturn
+    }
+
+    override suspend fun applyUpdates(ids: List<String>): String {
+        maybeFail()
+        failApplyWith?.let { throw it }
+        applyRequests += ids
+        return applyUpdatesResult
+    }
+
+    override suspend fun getUpdateJob(jobId: String): UpdateJob {
+        maybeFail()
+        jobPolls += jobId
+        if (updateJobQueue.isNotEmpty()) return updateJobQueue.removeFirst()
+        return updateJobToReturn
+    }
+
+    override suspend fun confirmUpdateJob(jobId: String, ids: List<String>): UpdateJob {
+        maybeFail()
+        failConfirmWith?.let { throw it }
+        confirmRequests += jobId to ids
+        return confirmUpdateJobResult ?: updateJobToReturn
+    }
+
+    override suspend fun getUpdatesSettings(): UpdatesSettings {
+        maybeFail()
+        updatesSettingsLoads++
+        return updatesSettingsToReturn
+    }
+
+    override suspend fun setUpdatesSettings(autoUpdate: Boolean): UpdatesSettings {
+        maybeFail()
+        failSettingsWith?.let { throw it }
+        updatesSettingsPuts += autoUpdate
+        return savedUpdatesSettings ?: UpdatesSettings(autoUpdate = autoUpdate)
     }
 }
 

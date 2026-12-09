@@ -638,6 +638,54 @@ class RealIduPiClient : IduPiClient {
             setBody(event)
         }
     }
+
+    // --- Updates inbox (updates-inbox T5, S7/S9) --------------------------
+
+    override suspend fun getUpdates(): UpdatesFeed =
+        send(HttpMethod.Get, "/api/v1/updates").body()
+
+    override suspend fun refreshUpdates(): UpdatesFeed =
+        send(HttpMethod.Post, "/api/v1/updates/refresh").body()
+
+    override suspend fun getUpdateNotes(id: String): UpdateNotes =
+        send(HttpMethod.Get, "/api/v1/updates/${updatesPathSegment(id)}/notes").body()
+
+    override suspend fun requestUpdateSummary(id: String): UpdateSummary =
+        send(HttpMethod.Post, "/api/v1/updates/${updatesPathSegment(id)}/summary").body()
+
+    override suspend fun getUpdateSummary(id: String): UpdateSummary =
+        send(HttpMethod.Get, "/api/v1/updates/${updatesPathSegment(id)}/summary").body()
+
+    override suspend fun applyUpdates(ids: List<String>): String {
+        val accepted: UpdateApplyAccepted =
+            send(HttpMethod.Post, "/api/v1/updates/apply") {
+                contentType(ContentType.Application.Json)
+                setBody(UpdateIdsPayload(ids))
+            }.body()
+        return accepted.jobId
+    }
+
+    override suspend fun getUpdateJob(jobId: String): UpdateJob =
+        send(HttpMethod.Get, "/api/v1/updates/jobs/${updatesPathSegment(jobId)}").body()
+
+    override suspend fun confirmUpdateJob(jobId: String, ids: List<String>): UpdateJob =
+        send(
+            HttpMethod.Post,
+            "/api/v1/updates/jobs/${updatesPathSegment(jobId)}/confirm"
+        ) {
+            contentType(ContentType.Application.Json)
+            setBody(UpdateIdsPayload(ids))
+        }.body()
+
+    override suspend fun getUpdatesSettings(): UpdatesSettings =
+        send(HttpMethod.Get, "/api/v1/updates/settings").body()
+
+    override suspend fun setUpdatesSettings(autoUpdate: Boolean): UpdatesSettings =
+        send(HttpMethod.Put, "/api/v1/updates/settings") {
+            contentType(ContentType.Application.Json)
+            setBody(UpdateSettingsPayload(autoUpdate))
+        }.body()
+
     // --- Shared app settings (desk-phone parity P3) -----------------------
 
     override suspend fun getAppSettings(): AppSettings =
@@ -1626,4 +1674,27 @@ private data class PtyInputPayload(val data: String)
 /** POST /api/v1/pty/{id}/resize body. */
 @Serializable
 private data class PtyResizePayload(val cols: Int, val rows: Int)
+
+// --- Updates inbox wire payloads (updates-inbox T5) ---
+
+/** `{ids}` body shared by apply and confirm. The argv never travels. */
+@Serializable
+private data class UpdateIdsPayload(val ids: List<String>)
+
+/** `PUT /api/v1/updates/settings` body. */
+@Serializable
+private data class UpdateSettingsPayload(val autoUpdate: Boolean)
+
+/**
+ * Encodes one updates feed id as a SINGLE URL path segment.
+ *
+ * Feed ids contain ':', '/' and '@' (`npm:@scope/pkg`, `winget:Vendor.Tool`).
+ * An unencoded '/' turns one id into two path segments and the server answers
+ * 404, so every non-unreserved character is percent-encoded; `URLEncoder`
+ * would render a space as '+', which is not path-segment syntax, so it is
+ * normalized to `%20`. The server `decodeURIComponent`s the segment, so the
+ * round trip is exact.
+ */
+internal fun updatesPathSegment(id: String): String =
+    java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")
 

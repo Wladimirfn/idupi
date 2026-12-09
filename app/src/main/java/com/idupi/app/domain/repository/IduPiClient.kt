@@ -411,4 +411,25 @@ interface IduPiClient {
 
     /** Sends one mouse event with NORMALISED coordinates (hito 6). */
     suspend fun sendScreenInput(event: ScreenInputEvent)
+
+    // Updates inbox (updates-inbox T5, S7/S9). idu-pi owns detection, notes,
+    // previews and installers on the PC; the phone only reads the server's
+    // cached feed and starts server-side jobs. Item ids contain ':' '/' '@',
+    // so RealIduPiClient percent-encodes each one as a SINGLE path segment.
+    suspend fun getUpdates(): UpdatesFeed
+    suspend fun refreshUpdates(): UpdatesFeed
+    suspend fun getUpdateNotes(id: String): UpdateNotes
+    suspend fun requestUpdateSummary(id: String): UpdateSummary
+    suspend fun getUpdateSummary(id: String): UpdateSummary
+
+    /** Starts the async apply job and returns its `jobId` (202). */
+    suspend fun applyUpdates(ids: List<String>): String
+    suspend fun getUpdateJob(jobId: String): UpdateJob
+
+    /** Confirms `review`/`unchecked` items; answers the updated job. */
+    suspend fun confirmUpdateJob(jobId: String, ids: List<String>): UpdateJob
+
+    /** Auto-update applies only items whose preview verdict is `compatible`. */
+    suspend fun getUpdatesSettings(): UpdatesSettings
+    suspend fun setUpdatesSettings(autoUpdate: Boolean): UpdatesSettings
 }

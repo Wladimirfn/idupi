@@ -4,6 +4,8 @@ import androidx.compose.foundation.verticalScroll
 
 import androidx.compose.foundation.rememberScrollState
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,6 +57,7 @@ enum class Screen(val title: String) {
     PTY_TERMINAL("Terminal interactiva"),
     FOLLOW_TERMINAL("Seguir terminal"),
     DELIVERIES("Entregas"),
+    UPDATES("Actualizaciones"),
     REMOTE("Escritorio Remoto"),
     SETTINGS("Ajustes"),
     COMMANDS("Comandos IDUPI")
@@ -91,6 +94,7 @@ fun AppNavigation() {
     val terminalFollowViewModel: TerminalFollowViewModel = viewModel()
     val remoteViewModel: RemoteScreenViewModel = viewModel()
     val deliveriesViewModel: DeliveriesViewModel = viewModel()
+    val updatesViewModel: UpdatesViewModel = viewModel()
     val dashboardViewModel: DashboardViewModel = viewModel()
     val phoneDashboardViewModel: PhoneDashboardViewModel = viewModel()
     val homeViewModel: HomeViewModel = viewModel()
@@ -100,6 +104,16 @@ fun AppNavigation() {
     // ViewModel publishes this while Alertas polls, so the badge is live.
     val unreadHighAlerts by alertsViewModel.unreadCount.collectAsState()
     val serverStatus by mainViewModel.status.collectAsState()
+
+    // Updates inbox (updates-inbox T5, S7/S8): pull only, never push. The
+    // app-scoped watcher polls every 15 min so the drawer entry can appear with
+    // its count before the owner opens the screen; the screen itself polls
+    // every 60 s while visible.
+    val updatesCount by updatesViewModel.count.collectAsState()
+    DisposableEffect(updatesViewModel) {
+        updatesViewModel.startWatching()
+        onDispose { updatesViewModel.stopWatching() }
+    }
 
     // Interactive terminal target chosen from the Terminals screen. The
     // Terminals screen creates the PTY first and passes its id; null would
@@ -307,15 +321,21 @@ fun AppNavigation() {
                                 Spacer(modifier = Modifier.height(8.dp))
 
                                 // Grouped drawer destinations using IDUPI's bespoke soul-icons family.
+                                // Actualizaciones only exists while something is new or broken
+                                // (S8: "nothing shows when everything is current").
+                                val workspaceItems = buildList {
+                                    add(Screen.TERMINALS to IdupiIcons.Terminal)
+                                    if (updatesCount > 0) {
+                                        add(Screen.UPDATES to Icons.Default.SystemUpdate)
+                                    }
+                                    add(Screen.DELIVERIES to IdupiIcons.Deliveries)
+                                    add(Screen.CONSOLE to IdupiIcons.Processes)
+                                    add(Screen.DASHBOARD to IdupiIcons.Dashboard)
+                                    add(Screen.PROJECTS to IdupiIcons.Projects)
+                                    add(Screen.REMOTE to IdupiIcons.Remote)
+                                }
                                 val navSections: List<Pair<String, List<Pair<Screen, ImageVector>>>> = listOf(
-                                    "Espacio de trabajo" to listOf(
-                                        Screen.TERMINALS to IdupiIcons.Terminal,
-                                        Screen.DELIVERIES to IdupiIcons.Deliveries,
-                                        Screen.CONSOLE to IdupiIcons.Processes,
-                                        Screen.DASHBOARD to IdupiIcons.Dashboard,
-                                        Screen.PROJECTS to IdupiIcons.Projects,
-                                        Screen.REMOTE to IdupiIcons.Remote,
-                                    ),
+                                    "Espacio de trabajo" to workspaceItems,
                                     "Vida y entorno" to listOf(
                                         Screen.ALERTS to IdupiIcons.Alerts,
                                         Screen.VEHICLE to IdupiIcons.Vehicle,
@@ -380,7 +400,11 @@ fun AppNavigation() {
                                                 },
                                                 label = {
                                                     Text(
-                                                        text = screen.title,
+                                                        text = if (screen == Screen.UPDATES) {
+                                                            "${screen.title} ($updatesCount)"
+                                                        } else {
+                                                            screen.title
+                                                        },
                                                         style = AppTypography.bodyLarge.copy(
                                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                                         )
@@ -488,6 +512,10 @@ fun AppNavigation() {
                             }
                             Screen.DELIVERIES -> DeliveriesScreen(
                                 viewModel = deliveriesViewModel,
+                                onMenuClick = { scope.launch { drawerState.open() } }
+                            )
+                            Screen.UPDATES -> UpdatesScreen(
+                                viewModel = updatesViewModel,
                                 onMenuClick = { scope.launch { drawerState.open() } }
                             )
                             Screen.REMOTE -> RemoteScreen(
