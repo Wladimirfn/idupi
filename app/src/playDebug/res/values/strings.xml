@@ -1,0 +1,4 @@
+<resources>
+    <!-- Test build that sits next to the personal app on the same phone. -->
+    <string name="app_name">IDUPI Play</string>
+</resources>
