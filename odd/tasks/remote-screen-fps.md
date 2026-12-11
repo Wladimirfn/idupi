@@ -18,7 +18,7 @@ Objective: raise the remote desktop stream past ~12 fps and remove the stutter. 
 - [x] T2 (S3) Server: fixed-deadline capture scheduling (setImmediate past the deadline; 15 ms floor only after a skipped/failed tick). Route: inline. Commit: 7349a1f
 - [x] T3 (S4) Server: ladder fed with ack age, auto starts at alta, window 8, avgAckMs in stats. Route: inline. Commit: 7349a1f
 - [x] T4 (S5) Helper: in-place convert, bytes.Equal diff, parallel tile encode, no cache copy. Route: inline. Commit: 3a484de
-- [x] T5 (S6) Helper: DXGI Desktop Duplication at native size, any failure falls back to GDI (5 s backoff); downscaled captures keep GDI HALFTONE; IDUPI_CAPTURE=gdi disables it. Route: inline. Commit: SHA5
+- [x] T5 (S6) Helper: DXGI Desktop Duplication at native size, any failure falls back to GDI (5 s backoff); downscaled captures keep GDI HALFTONE; IDUPI_CAPTURE=gdi disables it. Route: inline. Commit: efd879f
 - [x] T6 (S7) Telemetry: phone status line shows the measured ack round trip next to srv/decode ms; server stats() reports avgAckMs. Route: inline. Commit: 4b4bd4c
 
 ## Log
