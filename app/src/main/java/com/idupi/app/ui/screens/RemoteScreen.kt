@@ -1005,7 +1005,7 @@ private fun ScreenControls(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = statusLine(state.lastRenderMs, state.lastFrameBytes, state.fps, state.frameMeta?.helperMs ?: 0),
+                text = statusLine(state.lastRenderMs, state.lastFrameBytes, state.fps, state.frameMeta?.helperMs ?: 0, state.lastAckMs),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1478,8 +1478,9 @@ private fun Trackpad(
  * seconds or ten minutes. The rate is what says whether the stream is healthy,
  * and it drops the moment the stream does.
  */
-private fun statusLine(renderMs: Long, bytes: Int, fps: Int, helperMs: Int): String =
-    "$fps fps · ${bytes / 1024} KB · srv ${helperMs} ms · decode ${renderMs} ms"
+private fun statusLine(renderMs: Long, bytes: Int, fps: Int, helperMs: Int, ackMs: Long): String =
+    "$fps fps · ${bytes / 1024} KB · srv ${helperMs} ms · decode ${renderMs} ms · ack " +
+        (if (ackMs >= 0) "$ackMs ms" else "-")
 
 /**
  * Bounds for a panned/scaled picture: at scale S the image sticks out

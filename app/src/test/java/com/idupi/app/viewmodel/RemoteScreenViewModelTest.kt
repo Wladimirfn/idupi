@@ -248,10 +248,15 @@ class RemoteScreenViewModelTest {
         // All three frames were shown while no ack had landed.
         assertEquals(3L, viewModel.uiState.value.frameCount)
         assertEquals(0, fake.screenAcks.size)
+        assertEquals("no ack has landed yet", -1L, viewModel.uiState.value.lastAckMs)
 
         gate.complete(Unit)
         runCurrent()
         assertEquals(listOf(1, 2, 3), fake.screenAcks.map { it.frameId }.sorted())
+        assertTrue(
+            "the ack round trip must be measured once one lands, got ${viewModel.uiState.value.lastAckMs}",
+            viewModel.uiState.value.lastAckMs >= 0,
+        )
     }
 
     @Test

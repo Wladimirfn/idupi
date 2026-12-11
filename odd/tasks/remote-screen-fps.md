@@ -17,9 +17,9 @@ Objective: raise the remote desktop stream past ~12 fps and remove the stutter. 
 - [x] T1 (S1, S2) Android: async ack + decode off Main. Route: inline. Commit: afa0bdc (RED: 2 new tests failed; GREEN: full suite 3422 passed)
 - [x] T2 (S3) Server: fixed-deadline capture scheduling (setImmediate past the deadline; 15 ms floor only after a skipped/failed tick). Route: inline. Commit: 7349a1f
 - [x] T3 (S4) Server: ladder fed with ack age, auto starts at alta, window 8, avgAckMs in stats. Route: inline. Commit: 7349a1f
-- [x] T4 (S5) Helper: in-place convert, bytes.Equal diff, parallel tile encode, no cache copy. Route: inline. Commit: SHA4
+- [x] T4 (S5) Helper: in-place convert, bytes.Equal diff, parallel tile encode, no cache copy. Route: inline. Commit: 3a484de
 - [ ] T5 (S6) Helper: DXGI duplication with GDI fallback. Route: inline. Commit: -
-- [ ] T6 (S7) Telemetry: ack RTT + helperMs on screen. Route: inline. Commit: -
+- [x] T6 (S7) Telemetry: phone status line shows the measured ack round trip next to srv/decode ms; server stats() reports avgAckMs. Route: inline. Commit: SHA6
 
 ## Log
 

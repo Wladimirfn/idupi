@@ -46,6 +46,9 @@ data class RemoteScreenUiState(
     val frameMeta: com.idupi.app.domain.model.ScreenFrameMeta? = null,
     val lastRenderMs: Long = 0,
     val lastFrameBytes: Int = 0,
+    /** Round trip of the last ack that landed (ms); -1 until one has. Shows
+     *  whether the link, not the phone or the PC, is what limits the stream. */
+    val lastAckMs: Long = -1,
     /** Frames fully rendered and acked since the stream started. */
     val frameCount: Long = 0,
     /** Rate over the last couple of seconds -- what says the stream is healthy. */
@@ -362,11 +365,15 @@ class RemoteScreenViewModel(
         var backoffMs = ACK_RETRY_BASE_MS
         for (attempt in 1..ACK_MAX_ATTEMPTS) {
             try {
+                val sentAt = System.nanoTime()
                 client.acknowledgeScreenFrame(
                     sid = sid,
                     frameId = frame.meta.id,
                     bytes = frame.jpeg.size,
                     renderMs = renderMs
+                )
+                _uiState.value = _uiState.value.copy(
+                    lastAckMs = (System.nanoTime() - sentAt) / 1_000_000
                 )
                 break
             } catch (e: CancellationException) {
