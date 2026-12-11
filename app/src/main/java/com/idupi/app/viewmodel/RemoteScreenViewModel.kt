@@ -629,9 +629,12 @@ class RemoteScreenViewModel(
         const val ACK_MAX_ATTEMPTS = 8
         const val ACK_RETRY_BASE_MS = 100L
         const val ACK_RETRY_CAP_MS = 2_000L
-        /** Acks allowed in flight at once; beyond it they are skipped and the
-         *  server's stale-ack timeout reclaims the slots. */
-        const val MAX_ACKS_IN_FLIGHT = 6
+        /** Acks allowed in flight at once. At 30fps over a 200ms RTT about six
+         *  are legitimately pending, so the cap must sit well above that: it
+         *  exists to bound a real stall, not to throttle a healthy link. Past
+         *  it the extra acks are skipped and the server's stale-ack timeout
+         *  reclaims their window slots. */
+        const val MAX_ACKS_IN_FLIGHT = 16
         /** How long acks still in flight get to land once the stream closes. */
         const val ACK_DRAIN_MS = 1_000L
         /** Pacing between sequential presses inside [sendKeys] (bug-1 fix).

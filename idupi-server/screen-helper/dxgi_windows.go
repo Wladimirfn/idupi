@@ -171,8 +171,13 @@ func newDXGIState(m Monitor) (*dxgiState, error) {
 				// DesktopCoordinates sits after the 32-char device name.
 				left := int32(*(*uint32)(unsafe.Pointer(&s.outDesc[64])))
 				top := int32(*(*uint32)(unsafe.Pointer(&s.outDesc[68])))
+				right := int32(*(*uint32)(unsafe.Pointer(&s.outDesc[72])))
+				bottom := int32(*(*uint32)(unsafe.Pointer(&s.outDesc[76])))
 				rotation := *(*uint32)(unsafe.Pointer(&s.outDesc[84]))
-				if left == m.X && top == m.Y && rotation == dxgiRotationNone {
+				// Origin AND size: a sub-rectangle that merely starts at a
+				// monitor's corner (an agent screenshot) is not that output.
+				if left == m.X && top == m.Y && right-left == m.Width && bottom-top == m.Height &&
+					rotation == dxgiRotationNone {
 					output = candidate
 					found = true
 					break
@@ -298,21 +303,30 @@ func (s *dxgiState) grab(dst []byte) error {
 	return copyPitched(dst, src, s.w, s.h, pitch)
 }
 
+// monitorRect identifies one capture rectangle; each one that matches an
+// output gets its own duplication, so a stream on one monitor and a screenshot
+// of another do not keep tearing each other down.
+type monitorRect struct{ x, y, w, h int32 }
+
+func rectOf(m Monitor) monitorRect { return monitorRect{m.X, m.Y, m.Width, m.Height} }
+
 var (
-	dxgiCurrent *dxgiState
-	dxgiRetryAt time.Time
-	dxgiLogged  bool
+	dxgiStates  = map[monitorRect]*dxgiState{}
+	dxgiRetryAt = map[monitorRect]time.Time{}
+	dxgiLogged  = map[monitorRect]bool{}
 	dxgiOff     = os.Getenv("IDUPI_CAPTURE") == "gdi" // escape hatch for debugging
 )
 
 // dxgiGrab fills dst with the monitor's native-size BGRA pixels through
 // Desktop Duplication, or reports why it could not so the caller uses GDI.
-// The helper handles one command at a time, so no locking is needed.
+// The helper handles one command at a time, so no locking is needed. A
+// failure only affects ITS rectangle: it is closed and backed off on its own.
 func dxgiGrab(m Monitor, dst []byte) (err error) {
 	if dxgiOff {
 		return errors.New("disabled by IDUPI_CAPTURE=gdi")
 	}
-	if time.Now().Before(dxgiRetryAt) {
+	key := rectOf(m)
+	if time.Now().Before(dxgiRetryAt[key]) {
 		return errors.New("backing off after a recent failure")
 	}
 	defer func() {
@@ -320,33 +334,30 @@ func dxgiGrab(m Monitor, dst []byte) (err error) {
 			err = fmt.Errorf("dxgi panic: %v", r)
 		}
 		if err != nil {
-			if dxgiCurrent != nil {
-				dxgiCurrent.close()
-				dxgiCurrent = nil
+			if st := dxgiStates[key]; st != nil {
+				st.close()
+				delete(dxgiStates, key)
 			}
-			dxgiRetryAt = time.Now().Add(dxgiRetryAfter)
-			if !dxgiLogged {
-				dxgiLogged = true
-				fmt.Fprintf(os.Stderr, "[capture] DXGI unavailable, using GDI: %v\n", err)
+			dxgiRetryAt[key] = time.Now().Add(dxgiRetryAfter)
+			if !dxgiLogged[key] {
+				dxgiLogged[key] = true
+				fmt.Fprintf(os.Stderr, "[capture] DXGI unavailable for %dx%d at (%d,%d), using GDI: %v\n", m.Width, m.Height, m.X, m.Y, err)
 			}
 		}
 	}()
 
-	if dxgiCurrent != nil && (dxgiCurrent.mon.X != m.X || dxgiCurrent.mon.Y != m.Y ||
-		dxgiCurrent.mon.Width != m.Width || dxgiCurrent.mon.Height != m.Height) {
-		dxgiCurrent.close()
-		dxgiCurrent = nil
-	}
-	if dxgiCurrent == nil {
-		s, e := newDXGIState(m)
+	st := dxgiStates[key]
+	if st == nil {
+		created, e := newDXGIState(m)
 		if e != nil {
 			return e
 		}
-		dxgiCurrent = s
+		st = created
+		dxgiStates[key] = st
 	}
-	if e := dxgiCurrent.grab(dst); e != nil {
+	if e := st.grab(dst); e != nil {
 		return e
 	}
-	dxgiLogged = false // it works again: the next failure is news
+	delete(dxgiLogged, key) // it works again: the next failure is news
 	return nil
 }

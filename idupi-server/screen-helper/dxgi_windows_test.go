@@ -28,11 +28,13 @@ func primaryMonitor(t testing.TB) Monitor {
 func resetDXGI(t testing.TB) {
 	t.Helper()
 	closeIt := func() {
-		if dxgiCurrent != nil {
-			dxgiCurrent.close()
-			dxgiCurrent = nil
+		for key, st := range dxgiStates {
+			st.close()
+			delete(dxgiStates, key)
 		}
-		dxgiRetryAt = time.Time{}
+		for key := range dxgiRetryAt {
+			delete(dxgiRetryAt, key)
+		}
 		dxgiOff = false
 	}
 	closeIt()
@@ -52,7 +54,7 @@ func TestDXGIAndGDISeeTheSameDesktop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dxgiCurrent == nil {
+	if len(dxgiStates) == 0 {
 		t.Skip("DXGI duplication is not available in this session; GDI carried the capture")
 	}
 
@@ -82,7 +84,7 @@ func TestDXGIAndGDISeeTheSameDesktop(t *testing.T) {
 func TestACaptureStillWorksWhileDXGIIsBackingOff(t *testing.T) {
 	resetDXGI(t)
 	m := primaryMonitor(t)
-	dxgiRetryAt = time.Now().Add(time.Hour)
+	dxgiRetryAt[rectOf(m)] = time.Now().Add(time.Hour)
 	img, err := captureRGBA(m, int(m.Width), int(m.Height))
 	if err != nil {
 		t.Fatalf("GDI must carry the capture while DXGI backs off: %v", err)
@@ -90,7 +92,7 @@ func TestACaptureStillWorksWhileDXGIIsBackingOff(t *testing.T) {
 	if img.Bounds().Dx() != int(m.Width) || img.Bounds().Dy() != int(m.Height) {
 		t.Fatalf("got %v, want %dx%d", img.Bounds(), m.Width, m.Height)
 	}
-	if dxgiCurrent != nil {
+	if len(dxgiStates) != 0 {
 		t.Fatal("DXGI must not start while it is backing off")
 	}
 }
@@ -105,7 +107,7 @@ func TestADownscaledCaptureNeverUsesDXGI(t *testing.T) {
 	if img.Bounds().Dx() != int(m.Width)/2 {
 		t.Fatalf("unexpected size %v", img.Bounds())
 	}
-	if dxgiCurrent != nil {
+	if len(dxgiStates) != 0 {
 		t.Fatal("a resized capture keeps GDI's HALFTONE scaling, DXGI must stay out of it")
 	}
 }
@@ -123,3 +125,51 @@ func benchCaptureNative(b *testing.B, gdi bool) {
 
 func BenchmarkCaptureNativeDXGI(b *testing.B) { benchCaptureNative(b, false) }
 func BenchmarkCaptureNativeGDI(b *testing.B)  { benchCaptureNative(b, true) }
+
+// The stream may serve one monitor while the agent screenshots another (or a
+// sub-rectangle starting at a monitor's origin): each rectangle gets its own
+// duplication, and a request that does not match any output must not tear
+// down the live one nor put the healthy monitor into backoff.
+func TestEachMonitorKeepsItsOwnDuplication(t *testing.T) {
+	resetDXGI(t)
+	dpiOnce.Do(enableDPIAwareness)
+	ms, err := enumerateMonitors()
+	if err != nil || len(ms) < 2 {
+		t.Skip("needs two monitors")
+	}
+	for round := 0; round < 2; round++ {
+		for _, m := range ms[:2] {
+			if _, err := captureRGBA(m, int(m.Width), int(m.Height)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(dxgiStates) == 0 {
+		t.Skip("DXGI duplication is not available in this session")
+	}
+	if len(dxgiStates) != 2 {
+		t.Fatalf("alternating two monitors must keep two live duplications, got %d", len(dxgiStates))
+	}
+}
+
+func TestAnOriginOnlyRectDoesNotDisturbTheLiveDuplication(t *testing.T) {
+	resetDXGI(t)
+	m := primaryMonitor(t)
+	w, h := int(m.Width), int(m.Height)
+	if _, err := captureRGBA(m, w, h); err != nil {
+		t.Fatal(err)
+	}
+	if len(dxgiStates) == 0 {
+		t.Skip("DXGI duplication is not available in this session")
+	}
+	half := Monitor{Name: "desktop", X: m.X, Y: m.Y, Width: m.Width / 2, Height: m.Height / 2}
+	if _, err := captureRGBA(half, int(half.Width), int(half.Height)); err != nil {
+		t.Fatalf("a rectangle that is not an output must still capture through GDI: %v", err)
+	}
+	if st := dxgiStates[rectOf(m)]; st == nil {
+		t.Fatal("the monitor's own duplication must survive an unrelated request")
+	}
+	if !dxgiRetryAt[rectOf(m)].IsZero() {
+		t.Fatal("the monitor must not be put in backoff by another rectangle's failure")
+	}
+}

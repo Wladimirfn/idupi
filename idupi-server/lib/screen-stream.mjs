@@ -63,7 +63,7 @@ export function createScreenStream({
   let ladder = auto ? createLadderController() : null;
   // Auto starts at the ladder's default (ALTA): one congested frame steps down.
   let currentQuality = auto
-    ? QUALITY_LADDER[1].jpegQuality
+    ? ladder.preset().jpegQuality
     : (initialPreset ? initialPreset.jpegQuality : quality);
   let capW = width;
   let capH = height;
