@@ -1,0 +1,29 @@
+# remote-screen-fps
+
+Objective: raise the remote desktop stream past ~12 fps and remove the stutter. Branch: `perf/remote-screen-fps` (from `main`). Delivery: `ask-on-risk`. Runners: `gradlew :app:testPersonalDebugUnitTest --tests ...` (Android), `node --test idupi-server/test/screen-*.test.mjs` (server), `go test ./...` in `idupi-server/screen-helper` (helper).
+
+## Specs
+
+- S1. The phone must not wait for the ack HTTP round trip before reading the next frame: the ack is sent without blocking frame processing (bounded in flight; failures still retried; a frame that fails to decode is still acked).
+- S2. JPEG decode and tile compositing must not run on the main thread.
+- S3. Server capture is scheduled on a fixed deadline from the previous capture START (no extra post-capture floor), so the period is `max(helperMs, preset interval)`.
+- S4. The auto quality ladder must see the real bottleneck (helperMs and frame bytes, not only renderMs), `auto` must start at `alta`, and the unacked window must be wider than 4.
+- S5. The Go helper must stop doing avoidable per-frame work (enumerate monitors per capture, per-pixel BGRA to RGBA copy, full-frame cache copy, single-threaded tile encode).
+- S6. Capture uses DXGI Desktop Duplication instead of GDI StretchBlt (target helperMs 15-25 ms). Assumption: GDI stays as fallback.
+- S7. Telemetry that proves the fix: ack round trip and helperMs visible in the existing stats line.
+
+## Tasks
+
+- [ ] T1 (S1, S2) Android: async ack + decode off Main. Route: inline. Commit: -
+- [ ] T2 (S3) Server: fixed-deadline capture scheduling. Route: inline. Commit: -
+- [ ] T3 (S4) Server: ladder fed with helperMs/bytes, auto starts at alta, window 8. Route: inline. Commit: -
+- [ ] T4 (S5) Helper: remove per-frame waste, parallel tile encode. Route: inline. Commit: -
+- [ ] T5 (S6) Helper: DXGI duplication with GDI fallback. Route: inline. Commit: -
+- [ ] T6 (S7) Telemetry: ack RTT + helperMs on screen. Route: inline. Commit: -
+
+## Log
+
+- L1 (2026-12-11, user): "puedes revisar el modeo de escritotio remoto enviar a investigar con idu-pi el por que y como podemos mejorar la velocidad de trasmicion, ejemplo cuando lo uso aun que tenga mucho ancho de vanda se ve muy lageado o con trbanoes no llego a superar los 12 fps"
+- L2 (2026-12-11, user): "percto me pare super , los demas igual debemos trabajarlos para que la apps funcione bien"
+- Evidence: two idu-pi explore-2 reports (runs IDU-20261211100338-explore-2-icj1 client, IDU-20261211100338-explore-2-xoe4 server) agree: serial capture with a 15 ms floor (`screen-stream.mjs:120-125`), ack awaited inside the frame loop (`RemoteScreenViewModel.kt:180-185`, `305-325`), decode on Main, ladder blind to helperMs. Worker claims; confirm with T6 telemetry.
+- Decision: the full-bitmap copy in `drawTilesOn` is deferred; it is ~1-2 ms of memcpy and double-buffering risks tearing. Revisit only if T6 shows decode/composite still dominating.

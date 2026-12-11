@@ -15,6 +15,7 @@ import com.idupi.app.domain.model.SpecialKey
 import com.idupi.app.domain.model.keyboardDiffs
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -32,6 +33,9 @@ class RemoteScreenViewModelTest {
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    /** Runs the decode inline so the virtual-time tests stay deterministic. */
+    private val inline: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.Unconfined
 
     private val primaryMonitor = ScreenMonitor(
         id = 0, name = "\\\\.\\DISPLAY2", primary = true, x = 0, y = 0, width = 1920, height = 1080
@@ -63,7 +67,7 @@ class RemoteScreenViewModelTest {
         fake.screenMonitorsToReturn = listOf(primaryMonitor)
         fake.screenFramesToEmit = listOf(frame(1))
         val events = mutableListOf<String>()
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { events.add("decode"); stubBitmap }
         )
@@ -89,7 +93,7 @@ class RemoteScreenViewModelTest {
         val fake = FakeIduPiClient()
         fake.screenMonitorsToReturn = listOf(primaryMonitor)
         fake.screenFramesToEmit = listOf(frame(1))
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap }
         )
@@ -121,7 +125,7 @@ class RemoteScreenViewModelTest {
     fun `the stream is requested at the given viewport`() = runTest {
         val fake = FakeIduPiClient()
         fake.screenMonitorsToReturn = listOf(primaryMonitor)
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap }
         )
@@ -144,7 +148,7 @@ class RemoteScreenViewModelTest {
             ScreenMonitor(id = 1, name = "left", x = -1920, y = 0, width = 1920, height = 1080),
             primaryMonitor
         )
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap }
         )
@@ -172,7 +176,7 @@ class RemoteScreenViewModelTest {
         val fake = FakeIduPiClient()
         fake.screenMonitorsToReturn = listOf(primaryMonitor)
         fake.screenFramesToEmit = listOf(frame(5))
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { null } // decoder fails
         )
@@ -200,7 +204,7 @@ class RemoteScreenViewModelTest {
         // the session -- the exact freeze seen live after ~a minute of streaming.
         fake.failNextAcks = 2
         fake.screenFramesToEmit = listOf(frame(1), frame(2))
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap }
         )
@@ -210,17 +214,75 @@ class RemoteScreenViewModelTest {
         viewModel.startStreaming(viewportW = 800, viewportH = 450)
         advanceUntilIdle()
 
+        // Acks ride their own coroutines now, so a retried one may land after
+        // a later frame's: what matters is that every frame is acked.
         assertEquals(2, fake.screenAcks.size)
-        assertEquals(listOf(1, 2), fake.screenAcks.map { it.frameId })
+        assertEquals(listOf(1, 2), fake.screenAcks.map { it.frameId }.sorted())
     }
-    
+
+    /**
+     * The phone used to await each ack POST inside the frame loop, so the
+     * stream could never present faster than 1/(decode + ack round trip) --
+     * ~12fps at 70-80ms of RTT whatever the bandwidth. A slow ack must not
+     * hold the next frame back.
+     */
+    @Test
+    fun `a slow ack never holds back the next frame`() = runTest {
+        val fake = FakeIduPiClient()
+        fake.screenMonitorsToReturn = listOf(primaryMonitor)
+        fake.screenFramesToEmit = listOf(frame(1), frame(2), frame(3))
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        fake.screenAckGate = gate // every ack hangs until we open it
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
+            clientSource = FakeClientSource(fake),
+            decodeJpeg = { stubBitmap }
+        )
+        viewModel.refreshMonitors()
+        advanceUntilIdle()
+
+        viewModel.startStreaming(viewportW = 800, viewportH = 450)
+        // runCurrent, not advanceUntilIdle: stay inside the short window the
+        // ViewModel gives pending acks once the (fake) stream closes.
+        runCurrent()
+
+        // All three frames were shown while no ack had landed.
+        assertEquals(3L, viewModel.uiState.value.frameCount)
+        assertEquals(0, fake.screenAcks.size)
+
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(1, 2, 3), fake.screenAcks.map { it.frameId }.sorted())
+    }
+
+    @Test
+    fun `decode runs off the thread that collects the stream`() = runTest {
+        val fake = FakeIduPiClient()
+        fake.screenMonitorsToReturn = listOf(primaryMonitor)
+        fake.screenFramesToEmit = listOf(frame(1))
+        val decodedOn = kotlinx.coroutines.CompletableDeferred<Thread>()
+        val viewModel = RemoteScreenViewModel(
+            workDispatcher = kotlinx.coroutines.Dispatchers.Default,
+            clientSource = FakeClientSource(fake),
+            decodeJpeg = { decodedOn.complete(Thread.currentThread()); stubBitmap }
+        )
+        viewModel.refreshMonitors()
+        advanceUntilIdle()
+
+        val callerThread = Thread.currentThread()
+        viewModel.startStreaming(viewportW = 800, viewportH = 450)
+        // A real thread does the decode, so wait in real time, not virtual.
+        val thread = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(5_000) { decodedOn.await() }
+        }
+        assertTrue("decode must not run on the collecting thread", thread !== callerThread)
+    }
 
     @Test
     fun `input is not sent while the server has it disabled`() = runTest {
         val fake = FakeIduPiClient()
         fake.screenConfigToReturn = ScreenRemoteConfig(remoteInputEnabled = false)
         fake.screenMonitorsToReturn = listOf(primaryMonitor)
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap },
         )
@@ -239,7 +301,7 @@ class RemoteScreenViewModelTest {
     fun `input flows once the server opted in`() = runTest {
         val fake = FakeIduPiClient()
         fake.screenConfigToReturn = ScreenRemoteConfig(remoteInputEnabled = true)
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap },
         )
@@ -257,7 +319,7 @@ class RemoteScreenViewModelTest {
     fun `keystrokes are gated like the mouse while input is disabled`() = runTest {
         val fake = FakeIduPiClient()
         fake.screenConfigToReturn = ScreenRemoteConfig(remoteInputEnabled = false)
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap },
         )
@@ -276,7 +338,7 @@ class RemoteScreenViewModelTest {
     fun `a keystroke travels the moment it is pressed, one wire event per key`() = runTest {
         val fake = FakeIduPiClient()
         fake.screenConfigToReturn = ScreenRemoteConfig(remoteInputEnabled = true)
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap },
         )
@@ -309,7 +371,7 @@ class RemoteScreenViewModelTest {
     fun `a paste travels the chars in order, not interleaved`() = runTest {
         val fake = FakeIduPiClient()
         fake.screenConfigToReturn = ScreenRemoteConfig(remoteInputEnabled = true)
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap },
         )
@@ -342,7 +404,7 @@ class RemoteScreenViewModelTest {
     fun `a single-key list takes the realtime path`() = runTest {
         val fake = FakeIduPiClient()
         fake.screenConfigToReturn = ScreenRemoteConfig(remoteInputEnabled = true)
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap },
         )
@@ -366,7 +428,7 @@ class RemoteScreenViewModelTest {
     fun `a paste is dropped as a whole while input is disabled`() = runTest {
         val fake = FakeIduPiClient()
         fake.screenConfigToReturn = ScreenRemoteConfig(remoteInputEnabled = false)
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap },
         )
@@ -392,7 +454,7 @@ class RemoteScreenViewModelTest {
     fun `a Ctrl+C chord is keydown char then keyup in order`() = runTest {
         val fake = FakeIduPiClient()
         fake.screenConfigToReturn = ScreenRemoteConfig(remoteInputEnabled = true)
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap },
         )
@@ -433,7 +495,7 @@ class RemoteScreenViewModelTest {
                     .encodeToByteArray(),
             ),
         )
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap },
         )
@@ -452,7 +514,7 @@ class RemoteScreenViewModelTest {
     fun `starting with auto quality requests the ladder over the wire`() = runTest {
         val fake = FakeIduPiClient()
         fake.screenMonitorsToReturn = listOf(primaryMonitor)
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { stubBitmap },
         )
@@ -485,7 +547,7 @@ class RemoteScreenViewModelTest {
         val decoded = mutableListOf<ByteArray>()
         val compositions = mutableListOf<Pair<ImageBitmap, List<Triple<ImageBitmap, Int, Int>>>>()
         val composed = stubBitmap
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { bytes -> decoded.add(bytes); stubBitmap },
             compositeTiles = { base, tiles -> compositions.add(base to tiles); composed },
@@ -521,7 +583,7 @@ class RemoteScreenViewModelTest {
             ),
         )
         var decodes = 0
-        val viewModel = RemoteScreenViewModel(
+        val viewModel = RemoteScreenViewModel(workDispatcher = inline,
             clientSource = FakeClientSource(fake),
             decodeJpeg = { decodes++; stubBitmap },
         )

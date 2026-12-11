@@ -21,6 +21,14 @@ import com.idupi.app.domain.model.tileRect
 import com.idupi.app.domain.model.tileSlices
 import com.idupi.app.domain.repository.IduPiClientSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.job
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -94,7 +102,9 @@ class RemoteScreenViewModel(
     private val compositeTiles:
         (base: ImageBitmap, tiles: List<Triple<ImageBitmap, Int, Int>>) -> ImageBitmap =
         ::drawTilesOn,
-    private val clockMs: () -> Long = System::currentTimeMillis
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    /** Where JPEG decode and tile compositing run: never the main thread. */
+    private val workDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.Default,
 ) : ViewModel() {
 
     private val client get() = clientSource.client
@@ -177,11 +187,28 @@ class RemoteScreenViewModel(
 
         streamJob = viewModelScope.launch {
             try {
-                client.screenFrames(request).collect { message ->
-                    when (message) {
-                        is ScreenWireMessage.Frame -> renderAndAcknowledge(request.sid, message)
-                        is ScreenWireMessage.Control -> applyControl(message.json)
+                // Acks ride child coroutines of this scope so the frame loop
+                // never waits on an HTTP round trip (that wait capped the
+                // stream near 12fps at ~75ms of RTT, whatever the bandwidth).
+                coroutineScope {
+                    val ackPermits = Semaphore(MAX_ACKS_IN_FLIGHT)
+                    client.screenFrames(request).collect { message ->
+                        when (message) {
+                            is ScreenWireMessage.Frame ->
+                                renderAndAcknowledge(this, ackPermits, request.sid, message)
+                            is ScreenWireMessage.Control -> applyControl(message.json)
+                        }
                     }
+                    // The stream is over: give the acks still in flight a
+                    // moment to land, then drop them so a dead socket cannot
+                    // keep the "streaming" state alive through their retries.
+                    // (Captured outside the timeout block: inside it,
+                    // coroutineContext is the timeout's own, childless job.)
+                    val scopeJob = coroutineContext.job
+                    withTimeoutOrNull(ACK_DRAIN_MS) {
+                        scopeJob.children.toList().joinAll()
+                    }
+                    scopeJob.cancelChildren()
                 }
                 // Stream ended cleanly (server closed): surface it as stopped.
                 if (jobId == streamJobId) {
@@ -246,38 +273,18 @@ class RemoteScreenViewModel(
      * the receiver-paced session, while showing one stale frame costs a beat
      * nobody perceives.
      */
-    private suspend fun renderAndAcknowledge(sid: String, frame: ScreenWireMessage.Frame) {
+    private suspend fun renderAndAcknowledge(
+        ackScope: CoroutineScope,
+        ackPermits: Semaphore,
+        sid: String,
+        frame: ScreenWireMessage.Frame,
+    ) {
         val startedAt = System.nanoTime()
-        val bitmap: ImageBitmap?
-        if (isTileFrame(frame.meta)) {
-            val base = frameCache
-            bitmap = when {
-                // Unchanged screen: an empty tile set keeps the pacing loop
-                // alive at near-zero wire cost and changes nothing visually.
-                frame.meta.tiles.isEmpty() -> base
-                // No cached keyframe to patch (shouldn't happen -- servers
-                // lead with a keyframe) -- show nothing new rather than a
-                // half-patched picture.
-                base == null -> null
-                else -> try {
-                    val tiles = tileSlices(frame.jpeg, frame.meta.tiles)
-                        .mapNotNull { (ref, chunk) ->
-                            decodeJpeg(chunk)?.let { decoded ->
-                                val rect = tileRect(ref.i, frame.meta.w, frame.meta.h, frame.meta.tw)
-                                Triple(decoded, rect.left, rect.top)
-                            }
-                        }
-                    compositeTiles(base, tiles).also { frameCache = it }
-                } catch (_: IllegalStateException) {
-                    // Malformed tile map: keep the previous picture; the next
-                    // keyframe (monitor switch, quality change) heals us.
-                    null
-                }
-            }
-        } else {
-            bitmap = decodeJpeg(frame.jpeg)
-            if (bitmap != null) frameCache = bitmap
-        }
+        // Decode and compositing are CPU work: off the main thread, so they
+        // neither stutter the UI nor inflate renderMs (which steers the ladder).
+        val base = frameCache
+        val bitmap = withContext(workDispatcher) { decodeFrame(frame, base) }
+        if (bitmap != null) frameCache = bitmap
         val renderMs = (System.nanoTime() - startedAt) / 1_000_000
 
         if (bitmap != null) {
@@ -298,10 +305,60 @@ class RemoteScreenViewModel(
         // receiver paces -- while acknowledging it costs one frame of picture
         // that the previous frame covers for.
         //
-        // And an ack that FAILS must be retried: after a failed capture the
-        // server hands the ack back and waits for exactly this redelivery.
-        // Giving up after one attempt froze live sessions at their first
-        // hiccup until the socket timeout killed them.
+        // The ack goes out WITHOUT blocking the next frame, bounded by
+        // [ackPermits]: when the link is so slow that acks pile up, the extra
+        // ones are skipped and the server's stale-ack timeout frees their
+        // window slots, so a stall can never spawn an unbounded backlog.
+        if (!ackPermits.tryAcquire()) return
+        ackScope.launch {
+            try {
+                sendAckWithRetry(sid, frame, renderMs)
+            } finally {
+                ackPermits.release()
+            }
+        }
+    }
+
+    /**
+     * Decodes a frame into the picture to show, or null when it cannot be
+     * rendered. Pure with respect to [base] (the cached picture, read by the
+     * caller before hopping threads): the caller stores the result, so a
+     * cancelled stream can never write into the cache of the next one.
+     */
+    private fun decodeFrame(frame: ScreenWireMessage.Frame, base: ImageBitmap?): ImageBitmap? {
+        if (!isTileFrame(frame.meta)) return decodeJpeg(frame.jpeg)
+        return when {
+            // Unchanged screen: an empty tile set keeps the pacing loop
+            // alive at near-zero wire cost and changes nothing visually.
+            frame.meta.tiles.isEmpty() -> base
+            // No cached keyframe to patch (shouldn't happen -- servers
+            // lead with a keyframe) -- show nothing new rather than a
+            // half-patched picture.
+            base == null -> null
+            else -> try {
+                val tiles = tileSlices(frame.jpeg, frame.meta.tiles)
+                    .mapNotNull { (ref, chunk) ->
+                        decodeJpeg(chunk)?.let { decoded ->
+                            val rect = tileRect(ref.i, frame.meta.w, frame.meta.h, frame.meta.tw)
+                            Triple(decoded, rect.left, rect.top)
+                        }
+                    }
+                compositeTiles(base, tiles)
+            } catch (_: IllegalStateException) {
+                // Malformed tile map: keep the previous picture; the next
+                // keyframe (monitor switch, quality change) heals us.
+                null
+            }
+        }
+    }
+
+    /**
+     * An ack that FAILS must be retried: after a failed capture the server
+     * hands the ack back and waits for exactly this redelivery. Giving up
+     * after one attempt froze live sessions at their first hiccup until the
+     * socket timeout killed them.
+     */
+    private suspend fun sendAckWithRetry(sid: String, frame: ScreenWireMessage.Frame, renderMs: Long) {
         var backoffMs = ACK_RETRY_BASE_MS
         for (attempt in 1..ACK_MAX_ATTEMPTS) {
             try {
@@ -565,6 +622,11 @@ class RemoteScreenViewModel(
         const val ACK_MAX_ATTEMPTS = 8
         const val ACK_RETRY_BASE_MS = 100L
         const val ACK_RETRY_CAP_MS = 2_000L
+        /** Acks allowed in flight at once; beyond it they are skipped and the
+         *  server's stale-ack timeout reclaims the slots. */
+        const val MAX_ACKS_IN_FLIGHT = 6
+        /** How long acks still in flight get to land once the stream closes. */
+        const val ACK_DRAIN_MS = 1_000L
         /** Pacing between sequential presses inside [sendKeys] (bug-1 fix).
          *  3ms is well below human perception of "instant" (~80ms) and
          *  comfortably above the SendInput queue's inter-event resolution

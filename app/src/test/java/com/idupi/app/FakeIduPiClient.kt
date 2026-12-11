@@ -1259,7 +1259,11 @@ class FakeIduPiClient : IduPiClient {
         maybeFail()
         screenInputs.add(event)
     }
+    /** When set, every ack suspends on it first (a slow round trip). */
+    var screenAckGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun acknowledgeScreenFrame(sid: String, frameId: Int, bytes: Int, renderMs: Long) {
+        screenAckGate?.await()
         maybeFail()
         if (failNextAcks > 0) {
             failNextAcks--
