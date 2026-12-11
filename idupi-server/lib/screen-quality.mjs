@@ -11,13 +11,25 @@ export const QUALITY_LADDER = [
     { name: "ultra", scale: 1.0, jpegQuality: 80, maxFps: 30 },
 ];
 
-export function createLadderController({ startIndex = 1 } = {}) {
+/** Auto starts at ALTA: the helper and the link get to prove they cannot keep
+ *  up (one congested frame steps down), instead of starting at 15fps and
+ *  needing eight good frames before ever reaching a smooth rate. */
+export const DEFAULT_START_INDEX = 2;
+
+export function createLadderController({ startIndex = DEFAULT_START_INDEX } = {}) {
     let index = Math.min(Math.max(startIndex, 0), QUALITY_LADDER.length - 1);
     let goodStreak = 0;
 
     return {
         /** Render time over which a frame counts as congested. */
         BAD_RENDER_MS: 200,
+
+        /**
+         * How old an ack may be (frame sent -> ack received: network round trip
+         * plus the phone's render) before the link counts as congested. The
+         * stream retires unacked frames at 1s, so this must sit below that.
+         */
+        BAD_ACK_MS: 800,
 
         /** Consecutive good frames required before trusting the link again. */
         GOOD_FRAMES_TO_STEP_UP: 8,
@@ -31,9 +43,10 @@ export function createLadderController({ startIndex = 1 } = {}) {
          * "down" on the FIRST congested frame, "up" only after
          * GOOD_FRAMES_TO_STEP_UP consecutive good ones, else "stay".
          */
-        observe({ renderMs }) {
+        observe({ renderMs, ackMs }) {
             const bad =
-                typeof renderMs === "number" && renderMs > this.BAD_RENDER_MS;
+                (typeof renderMs === "number" && renderMs > this.BAD_RENDER_MS) ||
+                (typeof ackMs === "number" && ackMs > this.BAD_ACK_MS);
             if (bad) {
                 if (index > 0) {
                     index -= 1;

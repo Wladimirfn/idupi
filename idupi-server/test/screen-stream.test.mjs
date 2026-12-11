@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createScreenStream } from "../lib/screen-stream.mjs";
+import { createScreenStream, UNACKED_WINDOW } from "../lib/screen-stream.mjs";
 
 function fakeHelper({ latencyMs = 5 } = {}) {
     const calls = [];
@@ -85,7 +85,10 @@ test("an unacked window bounds how far the server runs ahead", async (t) => {
     const plateau = frames.length;
     await settle(150);
     assert.equal(frames.length, plateau, "window full must stop new captures");
-    assert.ok(plateau <= 6, `plateau should sit near the window size, got ${plateau}`);
+    assert.ok(
+        plateau <= UNACKED_WINDOW + 1,
+        `plateau should sit near the window size (${UNACKED_WINDOW}), got ${plateau}`,
+    );
     await stream.stop();
 });
 
@@ -102,12 +105,15 @@ test("acking reopens the window and the flow continues", async (t) => {
     await stream.stop();
 });
 
-test("auto starts at MEDIA: scaled capture dimensions and its jpeg quality", async (t) => {
-    const stream = streamFor(t, fakeHelper(), { quality: "auto" });
+test("auto starts at ALTA: full-size capture at the alta jpeg quality", async (t) => {
+    const helper = fakeHelper();
+    const stream = streamFor(t, helper, { quality: "auto" });
     const frames = [];
     stream.onFrame((f) => frames.push(f));
     await stream.start();
     assert.equal(frames.length, 1);
+    assert.equal(helper.calls[0].width, 800); // alta scale is 1.0
+    assert.equal(helper.calls[0].quality, 75);
     await stream.stop();
 });
 
@@ -120,16 +126,16 @@ test("a congested ack steps down fast and announces it as a control", async (t) 
     await stream.start();
     while (frames.length === 0) await settle(10);
 
-    // One bad ack must fall to BAJA immediately...
+    // One bad ack must fall one step (ALTA -> MEDIA) immediately...
     await stream.onAck({ frameId: frames[0].meta.id, renderMs: 400 });
-    const changed = controls.find((c) => c.type === "quality_changed");
+    const changed = controls.filter((c) => c.type === "quality_changed").at(-1);
     assert.ok(changed, "a quality_changed control must be announced");
-    assert.equal(changed.name, "baja");
+    assert.equal(changed.name, "media");
 
     // ...and subsequent captures ride the new preset's geometry.
     await settle(60);
     const recent = frames.at(-1);
-    assert.equal(recent.meta.w, Math.round(800 * 0.4)); // 320
+    assert.equal(recent.meta.w, Math.round(800 * 0.7)); // 560
     await stream.stop();
 });
 
@@ -200,7 +206,7 @@ test("setQuality('auto') hands the ladder back the wheel", async (t) => {
 
     const changed = controls.find((c) => c.type === "quality_changed");
     assert.ok(changed, "switching to auto must announce the ladder's preset");
-    assert.equal(changed.name, "media"); // a fresh ladder starts at MEDIA
+    assert.equal(changed.name, "alta"); // a fresh ladder starts at ALTA
     await stream.stop();
 });
 
@@ -247,5 +253,80 @@ test("each frame's meta carries the measured helper latency", async (t) => {
     const f = frames[0];
     assert.equal(typeof f.meta.helperMs, "number");
     assert.ok(f.meta.helperMs >= 0);
+    await stream.stop();
+});
+
+// --- Pacing: the period is max(helper time, preset interval), nothing added.
+// A fixed 15ms floor AFTER every capture turned a 65ms helper into an 80ms
+// period (~12fps) at any preset.
+
+test("the next capture starts right after a slow one, with no extra floor", async (t) => {
+    const starts = [];
+    const ends = [];
+    let seq = 0;
+    const helper = {
+        async capture({ width, height }) {
+            starts.push(Date.now());
+            await new Promise((r) => setTimeout(r, 30));
+            ends.push(Date.now());
+            const id = ++seq;
+            return { meta: { id, w: width, h: height }, jpeg: Buffer.from([0xff, 0xd8, id]) };
+        },
+    };
+    // Interval (10ms) is shorter than the helper (30ms): helper-bound.
+    const stream = streamFor(t, helper, { paceIntervalMs: 10 });
+    const frames = [];
+    stream.onFrame((f) => {
+        frames.push(f);
+        stream.onAck({ frameId: f.meta.id, renderMs: 5 }); // keep the window open
+    });
+    await stream.start();
+    const deadline = Date.now() + 3000;
+    while (frames.length < 10 && Date.now() < deadline) await settle(15);
+    await stream.stop();
+    assert.ok(frames.length >= 10, `needs 10 frames, got ${frames.length}`);
+
+    const gaps = [];
+    for (let i = 1; i < 10; i++) gaps.push(starts[i] - ends[i - 1]);
+    gaps.sort((a, b) => a - b);
+    const median = gaps[Math.floor(gaps.length / 2)];
+    assert.ok(median < 10, `median gap between captures should be ~0ms, got ${median}ms (${gaps})`);
+});
+
+test("a skipped or failed capture still waits, never spins the CPU", async (t) => {
+    let calls = 0;
+    const helper = {
+        async capture() {
+            calls += 1;
+            throw new Error("capture boom");
+        },
+    };
+    const originalError = console.error;
+    console.error = () => {};
+    t.after(() => { console.error = originalError; });
+    const stream = streamFor(t, helper, { paceIntervalMs: 1 });
+    await stream.start();
+    await settle(200);
+    await stream.stop();
+    // 200ms with a 15ms retry floor is ~13 attempts; a hot loop would be thousands.
+    assert.ok(calls < 40, `failed captures must back off, got ${calls} calls`);
+});
+
+// --- Ladder wiring: the ack's AGE (round trip + render) reaches the ladder.
+
+test("an ack that comes back very late counts as congestion", async (t) => {
+    let clock = 1_000_000;
+    const stream = streamFor(t, fakeHelper(), { quality: "auto", now: () => clock });
+    const frames = [];
+    const controls = [];
+    stream.onFrame((f) => frames.push(f));
+    stream.onControl((c) => controls.push(c));
+    await stream.start();
+    while (frames.length === 0) await settle(10);
+
+    clock += 900; // the ack takes 900ms to come home; the phone rendered in 5ms
+    await stream.onAck({ frameId: frames[0].meta.id, renderMs: 5 });
+    const changed = controls.filter((c) => c.type === "quality_changed").at(-1);
+    assert.equal(changed.name, "media", "a late ack must step the ladder down");
     await stream.stop();
 });

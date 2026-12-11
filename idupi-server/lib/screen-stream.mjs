@@ -18,8 +18,12 @@ import { EventEmitter } from "node:events";
 
 import { createLadderController, QUALITY_LADDER } from "./screen-quality.mjs";
 
-/** Max frames sent without any ack returning before captures skip. */
-const UNACKED_WINDOW = 4;
+/**
+ * Max frames sent without any ack returning before captures skip. Sized for a
+ * ~30fps stream over a link with a few hundred ms of RTT: 4 capped it near
+ * 25fps at 130ms and left no slack for a late ack.
+ */
+export const UNACKED_WINDOW = 8;
 
 /**
  * Unacked frames older than this are assumed lost and their slot is
@@ -30,6 +34,9 @@ const UNACKED_WINDOW = 4;
  */
 const STALE_ACK_TIMEOUT_MS = 1000;
 
+/** Wait before retrying when a tick captured nothing (window full / failure). */
+const IDLE_RETRY_MS = 15;
+
 export function createScreenStream({
   helper,
   monitor = 0,
@@ -38,11 +45,14 @@ export function createScreenStream({
   quality = 55,
   /** Test hook: overrides the preset-derived pacing interval. */
   paceIntervalMs = null,
+  /** Clock, injectable so tests can age acks without waiting. */
+  now = Date.now,
 }) {
   const events = new EventEmitter();
   let stopped = false;
   let capturing = false;
   let timerHandle = null;
+  let immediateHandle = null;
 
   // Quality: "auto" hands the ladder controller the wheel; a preset NAME or
   // a number pins that choice manually (the human owns it).
@@ -51,7 +61,7 @@ export function createScreenStream({
   let auto = quality === "auto";
   const initialPreset = QUALITY_LADDER.find((p) => p.name === quality);
   let ladder = auto ? createLadderController() : null;
-  // Auto starts at MEDIA (index 1): good default, room to climb and to fall.
+  // Auto starts at the ladder's default (ALTA): one congested frame steps down.
   let currentQuality = auto
     ? QUALITY_LADDER[1].jpegQuality
     : (initialPreset ? initialPreset.jpegQuality : quality);
@@ -75,6 +85,8 @@ export function createScreenStream({
   // Instrumentation (optimization phase B): where do the milliseconds go?
   let framesEmitted = 0;
   let helperMsTotal = 0;
+  let acksSeen = 0;
+  let ackMsTotal = 0;
 
   function applyPreset() {
     const p = ladder.preset();
@@ -87,29 +99,32 @@ export function createScreenStream({
 
   if (auto) applyPreset();
 
+  /** Resolves true when a frame was captured and emitted. */
   async function captureOnce() {
-    if (stopped || capturing) return;
+    if (stopped || capturing) return false;
     capturing = true;
     try {
-      lastCaptureStartedAt = Date.now();
+      lastCaptureStartedAt = now();
       const frame = await helper.capture({
         monitor,
         width: capW,
         height: capH,
         quality: currentQuality,
       });
-      if (stopped) return; // receiver left mid-capture: discard, never queue
+      if (stopped) return false; // receiver left mid-capture: discard, never queue
       lastFrameId = frame.meta.id;
       // Per-frame latency of the Go helper round trip (capture+diff+encode),
       // surfaced in the frame meta and rolled into stats().
-      frame.meta.helperMs = Date.now() - lastCaptureStartedAt;
+      frame.meta.helperMs = now() - lastCaptureStartedAt;
       framesEmitted += 1;
       helperMsTotal += frame.meta.helperMs;
-      outstanding.set(frame.meta.id, Date.now());
+      outstanding.set(frame.meta.id, now());
       events.emit("frame", frame);
+      return true;
     } catch (err) {
       // One failed capture costs one frame; the timer brings the next one.
       console.error("[screen-stream] capture failed:", err.message);
+      return false;
     } finally {
       capturing = false;
     }
@@ -117,11 +132,28 @@ export function createScreenStream({
 
   let lastFrameId = null;
 
-  function scheduleNext() {
+  /**
+   * Fixed-deadline pacing: the next capture is due one preset interval after
+   * the PREVIOUS ONE STARTED, so the period is max(helper time, interval) and
+   * nothing is added on top. (A 15ms floor after every capture used to turn a
+   * 65ms helper into an 80ms period -- ~12fps at any preset.)
+   *
+   * The floor survives only where nothing was captured -- window full or a
+   * failed capture -- because an immediate retry there would spin the CPU.
+   */
+  function scheduleNext(captured) {
     if (stopped) return;
-    const elapsed = Date.now() - lastCaptureStartedAt;
-    const wait = Math.max(15, minIntervalMs - elapsed);
-    timerHandle = setTimeout(tick, wait);
+    const elapsed = now() - lastCaptureStartedAt;
+    const floor = captured ? 0 : IDLE_RETRY_MS;
+    const wait = Math.max(floor, minIntervalMs - elapsed);
+    if (wait <= 0) {
+      // Already past the deadline: go now. A setTimeout(0) is NOT immediate on
+      // Windows -- timers tick at the ~15.6ms system resolution -- and that
+      // alone would put the floor we just removed right back.
+      immediateHandle = setImmediate(tick);
+    } else {
+      timerHandle = setTimeout(tick, wait);
+    }
   }
 
   /**
@@ -130,8 +162,8 @@ export function createScreenStream({
    * is full, tick() stops capturing for the rest of the session -- the
    * freeze only a monitor switch could clear.
    */
-  function pruneStale(now = Date.now()) {
-    const cutoff = now - STALE_ACK_TIMEOUT_MS;
+  function pruneStale(at = now()) {
+    const cutoff = at - STALE_ACK_TIMEOUT_MS;
     for (const [id, sentAt] of outstanding) {
       if (sentAt <= cutoff) outstanding.delete(id);
     }
@@ -143,10 +175,10 @@ export function createScreenStream({
     // link cannot sustain this rate -- skipping keeps content FRESH (the next
     // successful tick captures the screen as it is THEN).
     pruneStale();
-    if (outstanding.size < UNACKED_WINDOW) {
-      await captureOnce();
-    }
-    scheduleNext();
+    const captured = outstanding.size < UNACKED_WINDOW
+      ? await captureOnce()
+      : false;
+    scheduleNext(captured);
   }
 
   return {
@@ -160,8 +192,8 @@ export function createScreenStream({
     /** Sends the first frame immediately, then starts the pace timer. */
     async start() {
       if (stopped) throw new Error("screen stream is stopped");
-      await captureOnce();
-      scheduleNext();
+      const captured = await captureOnce();
+      scheduleNext(captured);
     },
 
     /**
@@ -171,9 +203,14 @@ export function createScreenStream({
      */
     async onAck({ frameId, renderMs }) {
       if (stopped) throw new Error("screen stream is stopped");
+      const sentAt = outstanding.get(frameId);
       if (!outstanding.delete(frameId)) return; // stale, duplicate or unknown
+      // Frame sent -> ack home: the network round trip plus the phone's render.
+      const ackMs = Math.max(0, now() - sentAt);
+      acksSeen += 1;
+      ackMsTotal += ackMs;
       if (ladder) {
-        const decision = ladder.observe({ renderMs });
+        const decision = ladder.observe({ renderMs, ackMs });
         if (decision.direction !== "stay") applyPreset();
       }
     },
@@ -230,11 +267,13 @@ export function createScreenStream({
       return {
         frames: framesEmitted,
         avgHelperMs: framesEmitted > 0 ? helperMsTotal / framesEmitted : 0,
+        avgAckMs: acksSeen > 0 ? ackMsTotal / acksSeen : 0,
       };
     },
     stop() {
       stopped = true;
       if (timerHandle) clearTimeout(timerHandle);
+      if (immediateHandle) clearImmediate(immediateHandle);
       events.removeAllListeners();
     },
   };

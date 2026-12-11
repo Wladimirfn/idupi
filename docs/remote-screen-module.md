@@ -162,6 +162,16 @@ headroom.** Same shape as adaptive-bitrate video and TCP congestion control.
 Reacting late ruins the session; climbing eagerly re-breaks it. Require several
 consecutive good frames before stepping up; step down on a single bad one.
 
+Current tuning (measured symptom: the stream never passed ~12fps):
+
+- Auto starts at **Alta**, not Media, and one congested frame steps it down.
+- "Congested" is a render time over 200ms **or** an ack older than 800ms
+  (frame sent to ack received: network round trip plus render).
+- Captures are paced on a fixed deadline from the previous capture's start, so
+  the period is `max(helper time, preset interval)`; nothing is added after the
+  capture. The phone acks without blocking its frame loop.
+- The unacked window is 8 frames; a frame unacked for 1s is retired.
+
 ### 4.5 Input never queues behind video
 
 A mouse move must not wait behind a 160 KB frame. Separate endpoint, separate

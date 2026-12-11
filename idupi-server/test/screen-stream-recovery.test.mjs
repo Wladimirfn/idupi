@@ -5,7 +5,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createScreenStream } from "../lib/screen-stream.mjs";
+import { createScreenStream, UNACKED_WINDOW } from "../lib/screen-stream.mjs";
 
 function fakeHelper() {
     let nextId = 1;
@@ -106,10 +106,13 @@ test("lost acks expire so a stalled window recovers on its own", async () => {
     stream.onFrame((f) => frames.push(f));
 
     await stream.start();
-    // No acks at all: the unacked window fills and capture stalls.
-    await settle(200);
+    // No acks at all: the unacked window fills and capture stalls. Wait (bounded)
+    // for the fill instead of assuming how many ticks a fixed sleep buys.
+    const fillDeadline = Date.now() + 1500;
+    while (frames.length < UNACKED_WINDOW && Date.now() < fillDeadline) await settle(15);
+    await settle(60);
     const stalled = frames.length;
-    assert.ok(stalled >= 4, `window should fill before stalling, got ${stalled}`);
+    assert.ok(stalled >= UNACKED_WINDOW, `window should fill before stalling, got ${stalled}`);
     // Still inside STALE_ACK_TIMEOUT_MS -> the stall holds.
     await settle(80);
     assert.equal(frames.length, stalled, "captures must stay stalled while frames are fresh");

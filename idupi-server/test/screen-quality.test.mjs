@@ -27,31 +27,42 @@ test("the ladder carries the four documented presets", () => {
     );
 });
 
-test("auto starts at MEDIA by default", () => {
+test("auto starts at ALTA by default", () => {
     const c = createLadderController();
-    assert.equal(c.preset().name, "media");
+    assert.equal(c.preset().name, "alta");
 });
 
 test("one congested frame steps DOWN immediately and resets the streak", () => {
-    const c = createLadderController(); // media
+    const c = createLadderController(); // alta
     const decision = c.observe({ renderMs: 400 });
     assert.equal(decision.direction, "down");
-    assert.equal(c.preset().name, "baja");
+    assert.equal(c.preset().name, "media");
 
     // The streak must be gone: one good frame after the fall does NOT climb.
     c.observe({ renderMs: 10 });
-    assert.equal(c.preset().name, "baja");
+    assert.equal(c.preset().name, "media");
 });
 
 test("stepping up requires several consecutive good frames", () => {
-    const c = createLadderController(); // media
+    const c = createLadderController(); // alta
     for (let i = 0; i < c.GOOD_FRAMES_TO_STEP_UP - 1; i++) {
         const d = c.observe({ renderMs: 8 });
         assert.equal(d.direction, "stay");
     }
     const last = c.observe({ renderMs: 8 });
     assert.equal(last.direction, "up");
-    assert.equal(c.preset().name, "alta");
+    assert.equal(c.preset().name, "ultra");
+});
+
+test("a very late ack is congestion even when the phone rendered fast", () => {
+    const c = createLadderController();
+    const late = c.observe({ renderMs: 5, ackMs: c.BAD_ACK_MS + 1 });
+    assert.equal(late.direction, "down");
+    assert.equal(c.preset().name, "media");
+
+    // Just under the line is fine, and a missing ackMs is never congestion.
+    assert.equal(c.observe({ renderMs: 5, ackMs: c.BAD_ACK_MS - 1 }).direction, "stay");
+    assert.equal(c.observe({ renderMs: 5 }).direction, "stay");
 });
 
 test("ultra is the ceiling and baja is the floor", () => {
