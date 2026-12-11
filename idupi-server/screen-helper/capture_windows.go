@@ -65,22 +65,28 @@ func captureRGBA(m Monitor, targetW, targetH int) (*image.RGBA, error) {
 		procDeleteObject.Call(hBitmap)
 	}()
 
-	// HALFTONE wants SetBrushOrgEx afterwards or stretched output can show
-	// brush-alignment artifacts on some drivers.
-	procSetStretchBltMode.Call(memDC, halftoneMode)
-	procSetBrushOrgEx.Call(memDC, 0, 0, 0)
+	pix := unsafe.Slice((*byte)(bits), uintptr(tw)*uintptr(th)*4)
 
-	if r, _, err := procStretchBlt.Call(
-		memDC, 0, 0, uintptr(tw), uintptr(th),
-		screenDC, uintptr(m.X), uintptr(m.Y), uintptr(m.Width), uintptr(m.Height),
-		srcCopy); r == 0 {
-		return nil, fmt.Errorf("StretchBlt failed: %v", err)
+	// Native-size captures try Desktop Duplication first (a few ms instead of
+	// GDI's ~25); anything else, or any DXGI failure, takes the GDI path.
+	viaDXGI := tw == m.Width && th == m.Height && dxgiGrab(m, pix) == nil
+	if !viaDXGI {
+		// HALFTONE wants SetBrushOrgEx afterwards or stretched output can show
+		// brush-alignment artifacts on some drivers.
+		procSetStretchBltMode.Call(memDC, halftoneMode)
+		procSetBrushOrgEx.Call(memDC, 0, 0, 0)
+
+		if r, _, err := procStretchBlt.Call(
+			memDC, 0, 0, uintptr(tw), uintptr(th),
+			screenDC, uintptr(m.X), uintptr(m.Y), uintptr(m.Width), uintptr(m.Height),
+			srcCopy); r == 0 {
+			return nil, fmt.Errorf("StretchBlt failed: %v", err)
+		}
 	}
 	drawCursor(memDC, m, int(tw), int(th)) // composite the pointer Windows never blits
 
-	src := unsafe.Slice((*byte)(bits), uintptr(tw)*uintptr(th)*4)
 	img := image.NewRGBA(image.Rect(0, 0, int(tw), int(th)))
-	if err := BGRAToRGBAInto(img.Pix, src); err != nil {
+	if err := BGRAToRGBAInto(img.Pix, pix); err != nil {
 		return nil, err
 	}
 
