@@ -80,7 +80,9 @@ func captureRGBA(m Monitor, targetW, targetH int) (*image.RGBA, error) {
 
 	src := unsafe.Slice((*byte)(bits), uintptr(tw)*uintptr(th)*4)
 	img := image.NewRGBA(image.Rect(0, 0, int(tw), int(th)))
-	copy(img.Pix, BGRAToRGBA(src))
+	if err := BGRAToRGBAInto(img.Pix, src); err != nil {
+		return nil, err
+	}
 
 	return img, nil
 }

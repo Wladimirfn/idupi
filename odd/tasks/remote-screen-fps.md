@@ -8,16 +8,16 @@ Objective: raise the remote desktop stream past ~12 fps and remove the stutter. 
 - S2. JPEG decode and tile compositing must not run on the main thread.
 - S3. Server capture is scheduled on a fixed deadline from the previous capture START (no extra post-capture floor), so the period is `max(helperMs, preset interval)`.
 - S4. The auto quality ladder must also see network congestion (the ack's age: sent to ack received), not only renderMs; `auto` must start at `alta`; the unacked window must be wider than 4. (Assumption changed from the first draft: helperMs is NOT a ladder input, because stepping down does not fix a slow helper; that is T4/T5.)
-- S5. The Go helper must stop doing avoidable per-frame work (enumerate monitors per capture, per-pixel BGRA to RGBA copy, full-frame cache copy, single-threaded tile encode).
+- S5. The Go helper must stop doing avoidable per-frame work, MEASURED first (see Log): double BGRA to RGBA allocation/copy, full-frame cache copy, byte-by-byte tile diff, single-threaded tile encode. (enumerateMonitors was claimed by a worker but measures 9 microseconds: dropped.)
 - S6. Capture uses DXGI Desktop Duplication instead of GDI StretchBlt (target helperMs 15-25 ms). Assumption: GDI stays as fallback.
 - S7. Telemetry that proves the fix: ack round trip and helperMs visible in the existing stats line.
 
 ## Tasks
 
 - [x] T1 (S1, S2) Android: async ack + decode off Main. Route: inline. Commit: afa0bdc (RED: 2 new tests failed; GREEN: full suite 3422 passed)
-- [x] T2 (S3) Server: fixed-deadline capture scheduling (setImmediate past the deadline; 15 ms floor only after a skipped/failed tick). Route: inline. Commit: SHA2
-- [x] T3 (S4) Server: ladder fed with ack age, auto starts at alta, window 8, avgAckMs in stats. Route: inline. Commit: SHA2
-- [ ] T4 (S5) Helper: remove per-frame waste, parallel tile encode. Route: inline. Commit: -
+- [x] T2 (S3) Server: fixed-deadline capture scheduling (setImmediate past the deadline; 15 ms floor only after a skipped/failed tick). Route: inline. Commit: 7349a1f
+- [x] T3 (S4) Server: ladder fed with ack age, auto starts at alta, window 8, avgAckMs in stats. Route: inline. Commit: 7349a1f
+- [x] T4 (S5) Helper: in-place convert, bytes.Equal diff, parallel tile encode, no cache copy. Route: inline. Commit: SHA4
 - [ ] T5 (S6) Helper: DXGI duplication with GDI fallback. Route: inline. Commit: -
 - [ ] T6 (S7) Telemetry: ack RTT + helperMs on screen. Route: inline. Commit: -
 
@@ -28,3 +28,5 @@ Objective: raise the remote desktop stream past ~12 fps and remove the stutter. 
 - Evidence: two idu-pi explore-2 reports (runs IDU-20261211100338-explore-2-icj1 client, IDU-20261211100338-explore-2-xoe4 server) agree: serial capture with a 15 ms floor (`screen-stream.mjs:120-125`), ack awaited inside the frame loop (`RemoteScreenViewModel.kt:180-185`, `305-325`), decode on Main, ladder blind to helperMs. Worker claims; confirm with T6 telemetry.
 - Decision: the full-bitmap copy in `drawTilesOn` is deferred; it is ~1-2 ms of memcpy and double-buffering risks tearing. Revisit only if T6 shows decode/composite still dominating.
 - Evidence T2/T3: RED = new tests failed (floor gap 15 ms, ladder/ack-age missing); GREEN = `node --test test/` 1671 tests, 0 failed. Windows timers tick at ~15.6 ms, so `setTimeout(0)` is not immediate: setImmediate is used when the deadline already passed. Known residual: a positive wait below ~15 ms is quantised by that tick (a 30 fps preset can land at 31-47 ms); revisit after T4/T5 lower helperMs.
+- Evidence T4 (this PC, Ryzen 5 5600X, 1080p, go test -bench): enumerateMonitors 9 us; GDI capture 21-28 ms at ANY scale (the floor, hence T5); full-frame JPEG 27 ms; static-frame diff 4.05 ms -> 0.40 ms; tile encode 30 ms serial -> 6.4 ms with 6 workers; ~50% dirty frame total 3.9 ms. YCbCr input to the encoder barely helped (26 vs 28 ms): dropped. RED = compile errors on the new functions; GREEN = `go test ./...` ok.
+- Deploy note: idupi-screen.exe is gitignored and built locally; the running server holds it, so deploying T4 needs a rebuild plus a server restart (check /api/v1/pty first, PTY agents die with the server).

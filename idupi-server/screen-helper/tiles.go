@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"image"
 )
 
@@ -57,11 +58,10 @@ func DirtyTiles(cur, prev []byte, w, h, tile int) []int {
 func regionDiffers(cur, prev []byte, stride int, r image.Rectangle) bool {
 	for y := r.Min.Y; y < r.Max.Y; y++ {
 		row := y*stride*4 + r.Min.X*4
-		a, b := cur[row:row+(r.Dx())*4], prev[row:row+(r.Dx())*4]
-		for i := range a {
-			if a[i] != b[i] {
-				return true
-			}
+		// bytes.Equal is a vectorised memcmp: a byte-by-byte loop here cost
+		// ~4ms per 1080p frame even when nothing had changed.
+		if !bytes.Equal(cur[row:row+(r.Dx())*4], prev[row:row+(r.Dx())*4]) {
+			return true
 		}
 	}
 	return false

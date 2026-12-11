@@ -243,7 +243,9 @@ func captureCommand(out *bufio.Writer, req *request) {
 		return
 	}
 	meta.Monitor = m.Name
-	frameCacheStore.store(cacheKey, append([]byte(nil), img.Pix...))
+	// captureRGBA hands back a FRESH image every frame and nothing writes to
+	// it afterwards, so the cache can keep the pixels without copying 8MB.
+	frameCacheStore.store(cacheKey, img.Pix)
 
 	metaJSON, err := json.Marshal(meta)
 	if err != nil {

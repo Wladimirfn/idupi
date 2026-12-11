@@ -12,6 +12,27 @@ func BGRAToRGBA(src []byte) []byte {
 	return out
 }
 
+var errBadDestination = errors.New("destination length differs from the source")
+
+// BGRAToRGBAInto converts straight into dst (same length as src), so the
+// capture path fills the image it will encode without an intermediate 8MB
+// buffer and a second copy. The source is left untouched.
+func BGRAToRGBAInto(dst, src []byte) error {
+	if len(src)%4 != 0 {
+		return errNotPixelAligned
+	}
+	if len(dst) != len(src) {
+		return errBadDestination
+	}
+	for i := 0; i < len(src); i += 4 {
+		dst[i+0] = src[i+2]
+		dst[i+1] = src[i+1]
+		dst[i+2] = src[i+0]
+		dst[i+3] = 0xFF
+	}
+	return nil
+}
+
 var errNotPixelAligned = errors.New("buffer length is not a multiple of 4 bytes")
 
 func safeConvert(src []byte) ([]byte, error) {
@@ -19,11 +40,8 @@ func safeConvert(src []byte) ([]byte, error) {
 		return nil, errNotPixelAligned
 	}
 	out := make([]byte, len(src))
-	for i := 0; i < len(src); i += 4 {
-		out[i+0] = src[i+2] // R <- B slot
-		out[i+1] = src[i+1] // G stays
-		out[i+2] = src[i+0] // B <- R slot
-		out[i+3] = 0xFF     // GDI alpha is undefined; force opaque
+	if err := BGRAToRGBAInto(out, src); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

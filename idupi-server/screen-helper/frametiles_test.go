@@ -125,3 +125,59 @@ func TestFrameCacheRoundTripsAndInvalidates(t *testing.T) {
 		t.Fatalf("different key must miss")
 	}
 }
+
+// noisyFrame builds a frame whose tiles all encode differently, so a worker
+// pool that mixed up ordering would show in the bytes.
+func noisyFrame(w, h int) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	seed := uint32(12345)
+	for i := 0; i < len(img.Pix); i += 4 {
+		seed = seed*1664525 + 1013904223
+		img.Pix[i+0] = byte(seed >> 24)
+		img.Pix[i+1] = byte(seed >> 16)
+		img.Pix[i+2] = byte(seed >> 8)
+		img.Pix[i+3] = 0xFF
+	}
+	return img
+}
+
+// The parallel encoder must be indistinguishable from encoding the dirty
+// tiles one after another: same refs, same order, same bytes.
+func TestEncodeTilesInParallelMatchesTheSerialEncoding(t *testing.T) {
+	img := noisyFrame(320, 192) // 5x3 tiles of 64
+	dirty := []int{0, 2, 3, 7, 8, 14}
+
+	var wantBody []byte
+	var wantRefs []tileRef
+	for _, i := range dirty {
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img.SubImage(TileRect(i, 320, 192, 64)), &jpeg.Options{Quality: 60}); err != nil {
+			t.Fatal(err)
+		}
+		wantRefs = append(wantRefs, tileRef{I: i, Len: buf.Len()})
+		wantBody = append(wantBody, buf.Bytes()...)
+	}
+
+	refs, body, err := encodeTiles(img, dirty, 64, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != len(wantRefs) {
+		t.Fatalf("refs = %d, want %d", len(refs), len(wantRefs))
+	}
+	for i := range refs {
+		if refs[i] != wantRefs[i] {
+			t.Fatalf("ref %d = %+v, want %+v", i, refs[i], wantRefs[i])
+		}
+	}
+	if !bytes.Equal(body, wantBody) {
+		t.Fatal("the concatenated tile bytes differ from the serial encoding")
+	}
+}
+
+func TestEncodeTilesWithNothingDirtyIsEmpty(t *testing.T) {
+	refs, body, err := encodeTiles(noisyFrame(64, 64), nil, 64, 60)
+	if err != nil || len(refs) != 0 || len(body) != 0 {
+		t.Fatalf("got refs=%v body=%d err=%v, want all empty", refs, len(body), err)
+	}
+}
