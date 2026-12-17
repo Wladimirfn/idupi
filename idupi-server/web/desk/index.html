@@ -234,6 +234,7 @@
       <div id="terminal-composer-context" class="terminal-composer-context" hidden><span id="terminal-composer-dot" class="terminal-dot" data-state="idle" aria-hidden="true"></span><span id="terminal-composer-title"></span></div>
       <div id="selection" class="selection" hidden><span><i data-icon="folder"></i><strong id="selection-name"></strong></span><button id="selection-clear" type="button" class="icon-button" aria-label="Quitar proyecto"><i data-icon="close"></i></button></div>
       <div id="attachments" class="attachments"></div>
+      <div id="quick-suggestions" class="quick-suggestions" hidden></div>
       <div class="composer-context">
         <button id="agent-shortcut" class="agent-chip" type="button" title="Cambiar agente y tema" aria-label="Cambiar agente en Ajustes">
           <i data-icon="sliders"></i><span id="agent-chip-model">claude-sonnet-5-5 · medium</span><span class="agent-chip-separator" aria-hidden="true">·</span><span id="agent-chip-terminal">Terminal: Claude Code</span>
@@ -241,6 +242,7 @@
       </div>
       <div class="composer-row">
         <label class="attach-button" title="Adjuntar archivos"><i data-icon="paperclip"></i><span class="sr-only">Adjuntar archivos</span><input id="file-input" type="file" multiple aria-label="Adjuntar archivos"></label>
+        <button id="capture-button" class="attach-button" type="button" title="Capturar pantalla (Ctrl+Shift+S)" aria-label="Capturar pantalla"><i data-icon="monitor"></i></button>
         <textarea id="input" rows="1" placeholder="¿Qué necesitas?" aria-label="Mensaje"></textarea>
         <button id="send" class="send-button" type="submit" aria-label="Enviar mensaje"><i data-icon="send"></i></button>
       </div>
@@ -248,6 +250,17 @@
     </form>
     <div id="dropzone" class="dropzone" hidden><i data-icon="paperclip"></i><span>Suelta los archivos aquí</span></div>
     <span id="notice" class="notice glass" role="status" aria-live="polite" hidden></span>
+    <div id="capture-overlay" class="capture-overlay" role="dialog" aria-modal="true"
+         aria-label="Selecciona una parte de la captura" tabindex="-1" hidden>
+      <div class="capture-head">
+        <span>Arrastra para recortar · Enter confirma · Enter sin selección toma toda la pantalla</span>
+        <span>Esc cancela</span>
+      </div>
+      <div id="capture-stage" class="capture-stage">
+        <img id="capture-image" alt="Captura de pantalla congelada">
+        <div id="capture-selection" class="capture-selection" hidden></div>
+      </div>
+    </div>
   </main>
 
   <script type="module" src="app.js"></script>

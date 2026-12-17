@@ -13,6 +13,7 @@ func TestParsePanelMessage(t *testing.T) {
 		want panelMessage
 	}{
 		{"hide", `{"type":"hide"}`, panelMessageHide},
+		{"show", `{"type":"show"}`, panelMessageShow},
 		{"drag", `{"type":"drag"}`, panelMessageDrag},
 		{"maximize", `{"type":"maximize"}`, panelMessageMaximize},
 		{"drawer open is ignored", `{"type":"drawer","open":true}`, panelMessageNone},

@@ -173,6 +173,11 @@ func (p *panel) run() {
 		case panelMessageHide:
 			p.app.noteOwnerPanel(false)
 			p.app.hidePanel()
+		case panelMessageShow:
+			// The page hides the panel for a moment (a frozen capture must not
+			// include it) and asks for it back; the owner's intent is "open".
+			p.app.noteOwnerPanel(true)
+			p.app.showPanel()
 		case panelMessageDrag:
 			p.beginDrag()
 		case panelMessageMaximize:
@@ -839,7 +844,7 @@ func panelInitScript(token string) string {
     };
     var controlKind = function (value) {
       if (!value || typeof value !== "object") return "";
-      return value.type === "hide" || value.type === "drag" || value.type === "maximize" ? value.type : "";
+      return value.type === "hide" || value.type === "show" || value.type === "drag" || value.type === "maximize" ? value.type : "";
     };
     var patchHost = function () {
       try {

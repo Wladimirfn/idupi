@@ -1338,6 +1338,13 @@ export function createDeskRoutes({
             sendError(res, 400, "body must be a JSON object", "INVALID_CAPTURE");
             return;
         }
+        if (body.preview !== undefined && typeof body.preview !== "boolean") {
+            sendError(res, 400, "preview must be a boolean", "INVALID_CAPTURE");
+            return;
+        }
+        // A preview hands the frozen image to the page and stores nothing:
+        // cancelling the crop must not leave an orphan attachment.
+        const preview = body.preview === true;
         let region;
         try {
             region = validateCaptureRegion(body.region);
@@ -1350,6 +1357,17 @@ export function createDeskRoutes({
         try {
             shot = await computerService.captureOnce({ region });
             const bytes = readFileSync(shot.path);
+            if (preview) {
+                sendJson(res, 200, {
+                    preview: {
+                        image: bytes.toString("base64"),
+                        contentType: "image/png",
+                        width: shot.width,
+                        height: shot.height,
+                    },
+                });
+                return;
+            }
             const info = attachments.save({
                 name: region
                     ? `captura-${region.width}x${region.height}-${Date.now()}.png`

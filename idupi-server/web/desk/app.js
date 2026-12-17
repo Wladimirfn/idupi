@@ -4,6 +4,7 @@ import { applyTheme, DEFAULT_APP_SETTINGS, mergeAppSettings, normalizeAppSetting
 import { filterModels, modelEffort, modelsForProvider, providersWithActiveKeys, shouldRefetchCatalog } from "./agent-catalog.mjs";
 import { createWaterAnimation } from "./water.mjs";
 import { planTurnSpeech, sanitizeForSpeech, shouldPreempt, SPEECH_PRIORITY, toggleMessagePlayback } from "./voice.mjs";
+import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, normalizeSelection } from "./capture.mjs";
 
 /*
  * IDUPI Desk: a thin, streaming client with a liquid-glass shell.
@@ -81,6 +82,12 @@ import { planTurnSpeech, sanitizeForSpeech, shouldPreempt, SPEECH_PRIORITY, togg
   var selectionName = document.getElementById("selection-name");
   var selectionClear = document.getElementById("selection-clear");
   var attachmentsEl = document.getElementById("attachments");
+  var quickSuggestions = document.getElementById("quick-suggestions");
+  var captureButton = document.getElementById("capture-button");
+  var captureOverlay = document.getElementById("capture-overlay");
+  var captureStage = document.getElementById("capture-stage");
+  var captureImage = document.getElementById("capture-image");
+  var captureSelection = document.getElementById("capture-selection");
   var composer = document.getElementById("composer");
   var inputEl = document.getElementById("input");
   var sendButton = document.getElementById("send");
@@ -2660,6 +2667,169 @@ import { planTurnSpeech, sanitizeForSpeech, shouldPreempt, SPEECH_PRIORITY, togg
   });
   setDrawerOpen(false);
 
+  // --- capture overlay (WP-08B) ------------------------------------------
+
+  var captureState = { bounds: { width: 0, height: 0 }, start: null, selection: null };
+
+  /** One panel message; the bridge is optional in a plain browser. */
+  function sendPanelControl(kind) {
+    if (typeof window.idupiPanelMessage !== "function") return;
+    try {
+      window.idupiPanelMessage(JSON.stringify({ type: kind }));
+    } catch {
+      /* the bridge is optional */
+    }
+  }
+
+  function wait(ms) {
+    return new Promise(function (resolve) { window.setTimeout(resolve, ms); });
+  }
+
+  /**
+   * Hides the panel so it never appears in its own capture, takes the frozen
+   * image (nothing is stored yet), and brings the panel back with the overlay.
+   * A blocked window restores the panel with a clear notice and no capture.
+   */
+  async function requestCapture() {
+    if (!captureOverlay) return;
+    sendPanelControl("hide");
+    // Longer than the shell's reveal/hide animation.
+    await wait(700);
+    try {
+      var res = await api("/api/v1/desk/capture", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ preview: true })
+      });
+      if (res.status === 403) {
+        var blocked = await res.json().catch(function () { return {}; });
+        sendPanelControl("show");
+        showNotice(
+          blocked && blocked.error ? blocked.error : "No puedo capturar: hay una ventana protegida al frente.",
+          "error"
+        );
+        return;
+      }
+      if (!res.ok) {
+        sendPanelControl("show");
+        showNotice("No pude tomar la captura.", "error");
+        return;
+      }
+      var body = await res.json();
+      openCapture(body && body.preview ? body.preview : {});
+    } catch (err) {
+      sendPanelControl("show");
+      showNotice("No pude tomar la captura.", "error");
+    }
+  }
+
+  function openCapture(preview) {
+    if (!preview.image) {
+      sendPanelControl("show");
+      showNotice("No pude tomar la captura.", "error");
+      return;
+    }
+    captureState = { bounds: { width: 0, height: 0 }, start: null, selection: null };
+    captureSelection.hidden = true;
+    captureImage.onload = function () {
+      captureState.bounds = {
+        width: captureImage.naturalWidth,
+        height: captureImage.naturalHeight
+      };
+      captureOverlay.hidden = false;
+      captureOverlay.focus();
+      sendPanelControl("show");
+    };
+    captureImage.src = "data:" + (preview.contentType || "image/png") + ";base64," + preview.image;
+  }
+
+  /** Discards the frozen capture: no attachment and no server temporary. */
+  function closeCapture() {
+    captureOverlay.hidden = true;
+    captureImage.removeAttribute("src");
+    captureState = { bounds: { width: 0, height: 0 }, start: null, selection: null };
+    captureSelection.hidden = true;
+  }
+
+  /** Pointer position in frozen-image pixels. */
+  function stagePoint(event) {
+    var box = captureImage.getBoundingClientRect();
+    return { x: event.clientX - box.left, y: event.clientY - box.top };
+  }
+
+  function renderCaptureSelection() {
+    var selection = captureState.selection;
+    if (!selection) {
+      captureSelection.hidden = true;
+      return;
+    }
+    var stage = captureStage.getBoundingClientRect();
+    var image = captureImage.getBoundingClientRect();
+    captureSelection.hidden = false;
+    captureSelection.style.left = (image.left - stage.left + selection.x) + "px";
+    captureSelection.style.top = (image.top - stage.top + selection.y) + "px";
+    captureSelection.style.width = selection.width + "px";
+    captureSelection.style.height = selection.height + "px";
+  }
+
+  /** Crops the frozen image (or uses all of it) and uploads the PNG only. */
+  async function confirmCapture(selection) {
+    var bounds = captureState.bounds;
+    if (!bounds.width || !bounds.height) return;
+    var width = selection ? selection.width : bounds.width;
+    var height = selection ? selection.height : bounds.height;
+    var canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    var context = canvas.getContext("2d");
+    if (!context) {
+      closeCapture();
+      showNotice("No pude procesar la captura.", "error");
+      return;
+    }
+    context.drawImage(
+      captureImage,
+      selection ? selection.x : 0,
+      selection ? selection.y : 0,
+      width,
+      height,
+      0,
+      0,
+      width,
+      height
+    );
+    var blob = await new Promise(function (resolve) { canvas.toBlob(resolve, "image/png"); });
+    closeCapture();
+    if (!blob) {
+      showNotice("No pude procesar la captura.", "error");
+      return;
+    }
+    await attachFiles([
+      new File([blob], captureFileName(selection, Date.now()), { type: "image/png" })
+    ]);
+  }
+
+  /** Chips for the attached capture: they fill the composer, never send it. */
+  function renderQuickSuggestions() {
+    if (!quickSuggestions) return;
+    clear(quickSuggestions);
+    var visible = attachments.length > 0;
+    quickSuggestions.hidden = !visible;
+    if (!visible) return;
+    QUICK_SUGGESTIONS.forEach(function (suggestion) {
+      var chip = el("button", "text-button quick-suggestion", suggestion.label);
+      chip.type = "button";
+      chip.addEventListener("click", function () {
+        var current = inputEl.value.trim();
+        inputEl.value = current.length > 0 ? current + " " + suggestion.text : suggestion.text;
+        autosize();
+        saveDraft();
+        inputEl.focus();
+      });
+      quickSuggestions.appendChild(chip);
+    });
+  }
+
   // --- rendering: attachments --------------------------------------------
 
   function renderAttachments() {
@@ -2677,6 +2847,7 @@ import { planTurnSpeech, sanitizeForSpeech, shouldPreempt, SPEECH_PRIORITY, togg
       chip.appendChild(remove);
       attachmentsEl.appendChild(chip);
     });
+    renderQuickSuggestions();
   }
 
   // --- snapshot / SSE -----------------------------------------------------
@@ -3258,6 +3429,54 @@ import { planTurnSpeech, sanitizeForSpeech, shouldPreempt, SPEECH_PRIORITY, togg
   fileInput.addEventListener("change", function () {
     void attachFiles(fileInput.files);
     fileInput.value = "";
+  });
+  captureButton.addEventListener("click", function () {
+    void requestCapture();
+  });
+  // Ctrl+Shift+S is the same action without hunting the button.
+  window.addEventListener("keydown", function (event) {
+    if (event.ctrlKey && event.shiftKey && String(event.key).toLowerCase() === "s") {
+      event.preventDefault();
+      void requestCapture();
+    }
+  });
+  captureStage.addEventListener("pointerdown", function (event) {
+    if (captureOverlay.hidden) return;
+    var point = stagePoint(event);
+    if (
+      point.x < 0 || point.y < 0 ||
+      point.x > captureState.bounds.width || point.y > captureState.bounds.height
+    ) return;
+    captureState.start = point;
+    captureState.selection = null;
+    renderCaptureSelection();
+    try {
+      captureStage.setPointerCapture(event.pointerId);
+    } catch {
+      /* optional pointer capture */
+    }
+  });
+  captureStage.addEventListener("pointermove", function (event) {
+    if (!captureState.start) return;
+    captureState.selection = normalizeSelection(
+      captureState.start,
+      stagePoint(event),
+      captureState.bounds
+    );
+    renderCaptureSelection();
+  });
+  captureStage.addEventListener("pointerup", function () {
+    captureState.start = null;
+  });
+  captureOverlay.addEventListener("keydown", function (event) {
+    var action = captureKeyAction(event.key, captureState.selection !== null);
+    if (action === "ignore") return;
+    event.preventDefault();
+    if (action === "cancel") {
+      closeCapture();
+      return;
+    }
+    void confirmCapture(action === "confirm" ? captureState.selection : null);
   });
   inputEl.addEventListener("keydown", function (event) {
     if (event.key === "Enter" && !event.shiftKey) {
