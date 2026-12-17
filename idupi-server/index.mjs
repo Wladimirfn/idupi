@@ -19,6 +19,7 @@ import { createAuthGuard, loadToken } from "../server-auth.mjs";
 import { TaskRegistry } from "./lib/task-registry.mjs";
 import { parseSubagentNotify, resolveNoticeCard, describeNoticeResult } from "./lib/subagent-notify.mjs";
 import { SubagentCards } from "./lib/subagent-cards.mjs";
+import { discoverSkills } from "./lib/skill-discovery.mjs";
 import { planAssistantMessage } from "./lib/claude-stream.mjs";
 import { MessageBoundary } from "./lib/message-boundary.mjs";
 import { describeRateLimit } from "./lib/rate-limit-notice.mjs";
@@ -826,24 +827,19 @@ function readPiCliBuiltinCommands() {
 }
 
 // Skills locales de Pi CLI, expuestos en el propio CLI como comandos "/skill:<nombre>"
-// (documentado en README.md: "skills are available as /skill:name"). Se listan a
-// partir de ~/.pi/agent/skills/*/SKILL.md, que sí existen de verdad en esta PC.
+// (documentado en README.md: "skills are available as /skill:name"). El nombre sale
+// del frontmatter, no de la carpeta; lib/skill-discovery.mjs camina anidado y valida
+// que cada SKILL.md quede dentro de su carpeta.
 function readPiCliSkillCommands() {
     const result = [];
     try {
         const skillsDir = join(homedir(), ".pi", "agent", "skills");
-        if (!existsSync(skillsDir)) return result;
-
-        const entries = readdirSync(skillsDir);
-        for (const entry of entries) {
-            try {
-                const skillFile = join(skillsDir, entry, "SKILL.md");
-                if (!existsSync(skillFile) || !statSync(skillFile).isFile()) continue;
-                const description = parseCommandMarkdownFile(skillFile);
-                result.push({ command: `/skill:${entry}`, description, category: "Pi CLI · Skill" });
-            } catch (e) {
-                // Skill individual ilegible: se omite sin abortar el resto
-            }
+        for (const skill of discoverSkills({ root: skillsDir })) {
+            result.push({
+                command: `/skill:${skill.name}`,
+                description: skill.description,
+                category: "Pi CLI · Skill",
+            });
         }
     } catch (e) {
         console.error("[Pi CLI Skills Detection Error]", e.message);
