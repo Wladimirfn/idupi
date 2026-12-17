@@ -63,6 +63,7 @@ object HealthSampleBuilder {
             tzOffsetMinutes = tzOffsetMinutes,
             samples = samples,
             installedApps = installedApps,
+            schemaVersion = HealthSamplesUpload.CURRENT_SCHEMA_VERSION,
         )
     }
 

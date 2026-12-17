@@ -16,6 +16,12 @@
 import { randomBytes } from "node:crypto";
 
 import { hasAnyMetric, parseHealthApp, toStoreMetrics } from "./health-profiles.mjs";
+import {
+    HEALTH_SCHEMA_VERSION,
+    MAX_INSTALLED_APPS,
+    MAX_SAMPLES_PER_POST,
+    METRIC_KEYS,
+} from "./health-store.mjs";
 
 const PREFIX = "/api/v1/health";
 const MAX_BODY_BYTES = 512 * 1024;
@@ -368,6 +374,21 @@ export function createHealthRoutes({
         }
     }
 
+    /**
+     * Forward-compatibility handshake: a phone reads this before an upload and
+     * knows which schema version and metric keys this PC understands.
+     */
+    function getCapabilities(req, res) {
+        sendJson(res, 200, {
+            schemaVersion: HEALTH_SCHEMA_VERSION,
+            metrics: [...METRIC_KEYS],
+            samplesMax: MAX_SAMPLES_PER_POST,
+            installedAppsMax: MAX_INSTALLED_APPS,
+            tzOffsetMinutes: true,
+            installedApps: true,
+        });
+    }
+
     function getSummary(req, res) {
         const raw = queryValue(req, "days");
         let days = 7;
@@ -532,6 +553,15 @@ export function createHealthRoutes({
                 return true;
             }
             getSummary(req, res);
+            return true;
+        }
+
+        if (parts[0] === "capabilities" && parts.length === 1) {
+            if (req.method !== "GET") {
+                methodNotAllowed(res, "GET");
+                return true;
+            }
+            getCapabilities(req, res);
             return true;
         }
 

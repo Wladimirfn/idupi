@@ -1199,7 +1199,8 @@ Source: [`lib/health-routes.mjs`](../lib/health-routes.mjs), store in
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| POST | `/api/v1/health/samples` | Phone  server: `{tzOffsetMinutes, samples[], installedApps?}` (max 60 samples, 512 KiB); strict schema, `400` on an unknown metric |
+| POST | `/api/v1/health/samples` | Phone  server: `{tzOffsetMinutes, schemaVersion?, samples[], installedApps?}` (max 60 samples, 512 KiB); a known metric is stored and an unknown one is skipped and listed in `ignoredMetrics` |
+| GET | `/api/v1/health/capabilities` | `{schemaVersion, metrics[], samplesMax, installedAppsMax, tzOffsetMinutes, installedApps}`: what this PC understands |
 | GET | `/api/v1/health/summary?days=7` | Merged per-day view plus which source provided each metric; `days` 1..120 |
 | GET | `/api/v1/health/sources` | Known sources with their last capture, plus the phone-reported installed health apps and the future `huawei_health_kit` source |
 | POST | `/api/v1/health/refresh` | `{sources?: ["huawei_health"]}`; `202 {job}` and an in-memory job id |
@@ -1253,8 +1254,14 @@ connector shape live in [`huawei-health-kit.md`](huawei-health-kit.md).
   `health_connect`, `wellbeing`, `samsung_health`, `mi_fitness`.
 - The latest capture per source/day wins. Its non-null metrics overwrite the
   older ones; keys the new capture omitted keep the older value.
-- History keeps 120 days. A future date, a date outside that window, an unknown
-  metric key or an out-of-range value rejects the whole upload with `400`.
+- History keeps 120 days. A future date, a date outside that window or an
+  out-of-range value rejects the whole upload with `400`.
+- `schemaVersion` (optional, 1..1000) is the client's contract version. An
+  older client omits it and keeps working; a newer one is accepted, and the
+  response echoes `schemaVersion` (the PC's) and `clientSchemaVersion`.
+- An unknown metric key is forward compatibility, not an error: the known
+  metrics are stored and the response lists the skipped keys in
+  `ignoredMetrics`.
 - `installedApps[].route` is one of `health_connect`, `hidden_display`,
   `not_supported` (any `^[a-z][a-z0-9_]{0,39}$` is accepted and stored).
 

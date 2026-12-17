@@ -220,4 +220,44 @@ class HealthReporterTest {
 
         assertEquals(1, fake.postedHealthUploads.size)
     }
+
+    @Test
+    fun `a failed required source keeps the success stamp`() = runTest {
+        var outcome = HealthSourceOutcome("health_connect", ok = false)
+        val reporter = HealthReporter(
+            clientSource = FakeClientSource(fake),
+            snapshotProvider = { upload() },
+            canReport = { true },
+            sourceOutcomes = { listOf(outcome) },
+            nowMillis = { testScheduler.currentTime },
+        )
+
+        assertFalse(reporter.reportNow())
+        assertNull(reporter.reportState.value.lastSuccessAtMillis)
+        assertEquals(false, reporter.reportState.value.success)
+        assertEquals(setOf("health_connect"), reporter.reportState.value.sources.failed)
+
+        outcome = outcome.copy(ok = true)
+        advanceTimeBy(1_000L)
+        assertTrue(reporter.reportNow())
+        assertEquals(1_000L, reporter.reportState.value.lastSuccessAtMillis)
+        assertTrue(reporter.reportState.value.sources.failed.isEmpty())
+    }
+
+    @Test
+    fun `an optional source failure does not block success`() = runTest {
+        val reporter = HealthReporter(
+            clientSource = FakeClientSource(fake),
+            snapshotProvider = { upload() },
+            canReport = { true },
+            sourceOutcomes = {
+                listOf(HealthSourceOutcome("wellbeing", ok = false, required = false))
+            },
+            nowMillis = { testScheduler.currentTime },
+        )
+
+        assertTrue(reporter.reportNow())
+        assertEquals(true, reporter.reportState.value.success)
+        assertTrue(reporter.reportState.value.sources.failed.isEmpty())
+    }
 }

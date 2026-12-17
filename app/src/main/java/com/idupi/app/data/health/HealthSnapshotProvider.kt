@@ -16,10 +16,24 @@ class HealthSnapshotProvider(
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
 
+    /**
+     * Outcomes of the last [collect], read by HealthReporter right after it in
+     * the same coroutine. A Health Connect failure is a failed REQUIRED read;
+     * wellbeing is optional and never blocks the success stamp alone.
+     */
+    @Volatile
+    var lastOutcomes: List<HealthSourceOutcome> = emptyList()
+        private set
+
     suspend fun collect(): HealthSamplesUpload {
         val now = nowMillis()
-        val connect = runCatching { reader.read(now) }.getOrElse { HealthConnectReader.Read() }
+        val connectResult = runCatching { reader.read(now) }
+        val connect = connectResult.getOrElse { HealthConnectReader.Read() }
         val wellbeingDays = runCatching { wellbeing.collect(now) }.getOrNull()
+        lastOutcomes = listOf(
+            HealthSourceOutcome(HealthSampleBuilder.SOURCE_HEALTH_CONNECT, connectResult.isSuccess),
+            HealthSourceOutcome(HealthSampleBuilder.SOURCE_WELLBEING, wellbeingDays != null, required = false),
+        )
 
         val tzOffsetMinutes = HealthDays.offsetMinutesAt(now)
         val today = HealthDays.ownerDayKey(now, tzOffsetMinutes)

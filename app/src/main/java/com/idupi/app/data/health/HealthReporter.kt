@@ -19,12 +19,61 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** One source's result in the last snapshot; [required] ones gate success. */
+data class HealthSourceOutcome(
+    val source: String,
+    val ok: Boolean,
+    val required: Boolean = true,
+)
+
+/**
+ * Per-source report state (WP-04). A partial failure never advances that
+ * source's [lastSuccessAtMillis], and [failed] keeps the required sources that
+ * did not make it.
+ */
+data class HealthSourceState(
+    val lastAttemptAtMillis: Map<String, Long> = emptyMap(),
+    val lastSuccessAtMillis: Map<String, Long> = emptyMap(),
+    val failed: Set<String> = emptySet(),
+) {
+    val allRequiredHealthy: Boolean get() = failed.isEmpty()
+}
+
+/**
+ * Folds one snapshot's outcomes into the previous state. A failed required
+ * read keeps its old success stamp; a successful delivery clears it. When the
+ * post itself failed ([delivered] false), no source advances its success.
+ */
+fun foldSourceState(
+    previous: HealthSourceState,
+    outcomes: List<HealthSourceOutcome>,
+    nowMillis: Long,
+    delivered: Boolean,
+): HealthSourceState {
+    if (outcomes.isEmpty()) return previous
+    val attempts = previous.lastAttemptAtMillis.toMutableMap()
+    val successes = previous.lastSuccessAtMillis.toMutableMap()
+    val failed = previous.failed.toMutableSet()
+    for (outcome in outcomes) {
+        if (outcome.source.isBlank()) continue
+        attempts[outcome.source] = nowMillis
+        if (outcome.ok && delivered) {
+            successes[outcome.source] = nowMillis
+            failed.remove(outcome.source)
+        } else if (outcome.required) {
+            failed.add(outcome.source)
+        }
+    }
+    return HealthSourceState(attempts, successes, failed)
+}
+
 /** Last health report, for Ajustes > SALUD. */
 data class HealthReportState(
     val lastAttemptAtMillis: Long? = null,
     val lastSuccessAtMillis: Long? = null,
     val success: Boolean? = null,
     val sampleCount: Int = 0,
+    val sources: HealthSourceState = HealthSourceState(),
 )
 
 /**
@@ -43,6 +92,12 @@ class HealthReporter(
     private val clientSource: IduPiClientSource,
     private val snapshotProvider: suspend () -> HealthSamplesUpload?,
     private val canReport: () -> Boolean,
+    /**
+     * Per-source outcomes of the same snapshot. Called right after
+     * [snapshotProvider] by the same coroutine, so a provider may publish them
+     * from its last collect. Empty keeps the single-source behavior.
+     */
+    private val sourceOutcomes: suspend () -> List<HealthSourceOutcome> = { emptyList() },
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val tickMillis: Long = DEFAULT_TICK_MS,
     private val intervalMillis: Long = DEFAULT_INTERVAL_MS,
@@ -110,7 +165,16 @@ class HealthReporter(
             null
         } ?: return false
 
-        val ok = try {
+        val outcomes = try {
+            sourceOutcomes()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "health sources failed: ${e.javaClass.simpleName}")
+            emptyList()
+        }
+
+        val delivered = try {
             clientSource.client.postHealthSamples(upload)
             true
         } catch (e: CancellationException) {
@@ -120,11 +184,16 @@ class HealthReporter(
             false
         }
         val now = nowMillis()
+        val sources = foldSourceState(state.value.sources, outcomes, now, delivered)
+        // A required source that failed keeps lastSuccessAt where it was, even
+        // when the partial upload reached the PC.
+        val ok = delivered && sources.allRequiredHealthy
         state.value = state.value.copy(
             lastAttemptAtMillis = now,
             lastSuccessAtMillis = if (ok) now else state.value.lastSuccessAtMillis,
             success = ok,
             sampleCount = upload.samples.size,
+            sources = sources,
         )
         return ok
     }
@@ -168,18 +237,21 @@ object HealthReporting {
     fun start(context: Context) {
         val application = context.applicationContext
         appContext = application
-        val current = reporter ?: HealthReporter(
-            clientSource = IduPiClientProvider,
-            snapshotProvider = {
-                HealthSnapshotProvider(
-                    reader = HealthConnectReader(application),
-                    wellbeing = AndroidWellbeingCollector(application),
-                    sources = AndroidHealthSources(application),
-                ).collect()
-            },
-            canReport = { IduPiClientProvider.configureFromStorage(application) },
-            state = state,
-        ).also { reporter = it }
+        val current = reporter ?: run {
+            val provider = HealthSnapshotProvider(
+                reader = HealthConnectReader(application),
+                wellbeing = AndroidWellbeingCollector(application),
+                sources = AndroidHealthSources(application),
+            )
+            HealthReporter(
+                clientSource = IduPiClientProvider,
+                snapshotProvider = { provider.collect() },
+                canReport = { IduPiClientProvider.configureFromStorage(application) },
+                // Sequential: the reporter calls this right after collect().
+                sourceOutcomes = { provider.lastOutcomes },
+                state = state,
+            )
+        }.also { reporter = it }
         current.start(scope)
     }
 

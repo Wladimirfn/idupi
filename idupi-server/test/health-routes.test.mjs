@@ -12,7 +12,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { createHealthStore } from "../lib/health-store.mjs";
+import { createHealthStore, HEALTH_SCHEMA_VERSION } from "../lib/health-store.mjs";
 import {
     createHealthCollector,
     createHealthRoutes,
@@ -71,7 +71,7 @@ function makeCollector(overrides = {}) {
     };
 }
 
-async function startHarness(t, { collector = makeCollector(), adb = fakeAdb() } = {}) {
+async function startHarness(t, { collector = makeCollector(), adb = fakeAdb(), log = silentLog } = {}) {
     const dir = await mkdtemp(join(tmpdir(), "idupi-health-routes-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const store = createHealthStore({ dataDir: dir, now: () => NOW, log: silentLog });
@@ -80,7 +80,7 @@ async function startHarness(t, { collector = makeCollector(), adb = fakeAdb() } 
         adb,
         collector,
         now: () => NOW,
-        log: silentLog,
+        log,
     });
     const server = http.createServer(async (req, res) => {
         try {
@@ -150,14 +150,108 @@ test("POST /samples stores the upload and GET /summary merges it", async (t) => 
     assert.equal(sources.json.installedApps[0].packageName, "com.huawei.health");
 });
 
-test("POST /samples rejects an unknown metric with 400 and stores nothing", async (t) => {
+test("GET /capabilities exposes the schema version and metric keys", async (t) => {
+    const harness = await startHarness(t);
+    const res = await harness.request("GET", "/api/v1/health/capabilities");
+    assert.equal(res.status, 200);
+    assert.equal(res.json.schemaVersion, HEALTH_SCHEMA_VERSION);
+    assert.ok(res.json.metrics.includes("steps"));
+    assert.ok(res.json.metrics.includes("heartRateBpm"));
+    assert.equal(res.json.samplesMax > 0, true);
+
+    const wrong = await harness.request("POST", "/api/v1/health/capabilities");
+    assert.equal(wrong.status, 405);
+});
+
+test("schemaVersion is optional, echoed and validated", async (t) => {
+    const harness = await startHarness(t);
+
+    // A newer client is accepted: the PC answers with its own version.
+    const newer = await harness.request("POST", "/api/v1/health/samples", {
+        ...sampleBody(),
+        schemaVersion: 99,
+    });
+    assert.equal(newer.status, 200);
+    assert.equal(newer.json.schemaVersion, HEALTH_SCHEMA_VERSION);
+    assert.equal(newer.json.clientSchemaVersion, 99);
+
+    // An old client that omits it keeps working.
+    const old = await harness.request("POST", "/api/v1/health/samples", sampleBody());
+    assert.equal(old.status, 200);
+    assert.equal(old.json.clientSchemaVersion, null);
+
+    const bad = await harness.request("POST", "/api/v1/health/samples", {
+        ...sampleBody(),
+        schemaVersion: "dos",
+    });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.json.code, "INVALID_SAMPLE");
+});
+
+test("an unknown metric is ignored and reported instead of failing the upload", async (t) => {
     const harness = await startHarness(t);
     const body = sampleBody();
-    body.samples[0].metrics = { invented: 1 };
+    body.samples[0].metrics = { steps: 2500, invented: 1 };
+
     const res = await harness.request("POST", "/api/v1/health/samples", body);
-    assert.equal(res.status, 400);
-    assert.equal(res.json.code, "INVALID_SAMPLE");
-    assert.equal(harness.store.sampleCount(), 0);
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.json.ignoredMetrics, ["invented"]);
+    assert.equal(res.json.stored, 1);
+
+    const summary = await harness.request("GET", "/api/v1/health/summary?days=1");
+    assert.equal(summary.json.days[0].metrics.steps, 2500);
+});
+
+test("a failed source read never advances its last capture", async (t) => {
+    const failing = {
+        collect: async () => {
+            throw Object.assign(new Error("com.huawei.health:app_not_visible"), {
+                code: "COLLECT_FAILED",
+            });
+        },
+    };
+    const harness = await startHarness(t, { collector: failing });
+    const started = await harness.request("POST", "/api/v1/health/refresh", {});
+    const job = await waitForJob(harness.request, started.json.job.id);
+    assert.equal(job.status, "failed");
+    assert.equal(job.results[0].ok, false);
+
+    const sources = await harness.request("GET", "/api/v1/health/sources");
+    assert.equal(
+        sources.json.sources.find((entry) => entry.id === "huawei_health").lastCaptureAt,
+        null,
+    );
+});
+
+test("health logs never carry numeric health values", async (t) => {
+    const lines = [];
+    const capturing = {
+        warn: (...args) => lines.push(args.join(" ")),
+        info: (...args) => lines.push(args.join(" ")),
+    };
+    const harness = await startHarness(t, { log: capturing });
+
+    await harness.request("POST", "/api/v1/health/samples", sampleBody());
+    const unknown = sampleBody();
+    unknown.samples[0].metrics = { steps: 13579, invented: 24680 };
+    await harness.request("POST", "/api/v1/health/samples", unknown);
+
+    const failing = {
+        collect: async () => {
+            throw Object.assign(new Error("com.huawei.health:app_not_visible"), {
+                code: "COLLECT_FAILED",
+            });
+        },
+    };
+    const failingHarness = await startHarness(t, { log: capturing, collector: failing });
+    const started = await failingHarness.request("POST", "/api/v1/health/refresh", {});
+    await waitForJob(failingHarness.request, started.json.job.id);
+
+    const text = lines.join("\n");
+    assert.ok(text.length > 0, "the failed refresh must log something to test");
+    for (const value of ["13579", "24680", "2444", "509", "72"]) {
+        assert.equal(text.includes(value), false, `log leaked ${value}: ${text}`);
+    }
 });
 
 test("GET /health root answers the default summary and rejects bad days", async (t) => {

@@ -161,10 +161,16 @@ test("a rejected upload leaves no half-applied state", async (t) => {
 
     assert.throws(() => store.recordSamples({
         tzOffsetMinutes: 120,
-        samples: [sample({ metrics: { nonsense: 1 } })],
+        samples: [sample({ metrics: { steps: -1 } })],
     }));
     assert.equal(store.tzOffsetMinutes(), -180);
     assert.equal(store.installedApps().length, 1);
+
+    // An unknown metric is no longer a rejection: it is skipped and reported.
+    const tolerant = store.recordSamples({
+        samples: [sample({ metrics: { steps: 10, nonsense: 1 } })],
+    });
+    assert.deepEqual(tolerant.ignoredMetrics, ["nonsense"]);
 });
 
 test("installed apps are validated, deduped and updated", async (t) => {

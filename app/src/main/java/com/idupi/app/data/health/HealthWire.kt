@@ -8,9 +8,9 @@ import kotlinx.serialization.Serializable
  * The wire shape is the contract in `idupi-server/docs/phone.md` ("Sample wire
  * shape"). Every optional metric keeps a `null` default so kotlinx omits it on
  * encode: the server merges per day and an omitted key preserves the older
- * value, while an explicit null would be dropped by the server anway. Only the
- * metric keys listed here are valid; an unknown key rejects the whole upload
- * with a 400.
+ * value, while an explicit null would be dropped by the server anyway. Only the
+ * metric keys listed here are valid; a newer phone's unknown key is skipped by
+ * the server and listed in the response's `ignoredMetrics`.
  *
  * @property tzOffsetMinutes the phone's offset at capture time, so day keys are
  *   the owner's local days on both sides.
@@ -20,6 +20,28 @@ data class HealthSamplesUpload(
     val tzOffsetMinutes: Int,
     val samples: List<HealthSample>,
     val installedApps: List<HealthInstalledApp> = emptyList(),
+    /**
+     * Wire contract version of this build. Older servers ignore the field;
+     * a newer server reports unsupported metrics instead of rejecting all.
+     */
+    val schemaVersion: Int? = null,
+) {
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 2
+    }
+}
+
+/**
+ * `GET /api/v1/health/capabilities` (WP-04): the PC's schema version and the
+ * metric keys it understands. Unknown keys are listed by the server as
+ * `ignoredMetrics` in the upload response, never as a whole-request 400.
+ */
+@Serializable
+data class HealthCapabilities(
+    val schemaVersion: Int = 0,
+    val metrics: List<String> = emptyList(),
+    val samplesMax: Int = 0,
+    val installedAppsMax: Int = 0,
 )
 
 /** One source's view of one owner-local day (`date` = `YYYY-MM-DD`). */

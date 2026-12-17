@@ -19,6 +19,8 @@ import { join } from "node:path";
 import { renameWithRetry } from "./atomic-rename.mjs";
 
 export const HEALTH_FILE = "health.json";
+/** Wire contract version served by GET /api/v1/health/capabilities. */
+export const HEALTH_SCHEMA_VERSION = 2;
 export const RETENTION_DAYS = 120;
 export const MAX_SAMPLES_PER_POST = 60;
 export const MAX_STORED_SAMPLES = 4000;
@@ -194,7 +196,12 @@ function normalizeTopApps(value) {
  * Validates and normalizes the metrics object. Unknown keys reject the sample;
  * null/undefined values are dropped so they never overwrite older data.
  */
-export function normalizeMetrics(raw) {
+/**
+ * Validates one metric bag. With [ignored] the unknown keys are collected and
+ * skipped, so a newer phone can post to an older PC; without it they throw,
+ * which keeps the strict behavior for direct callers.
+ */
+export function normalizeMetrics(raw, { ignored = null } = {}) {
     if (!isPlainObject(raw)) {
         throw typedError("INVALID_SAMPLE", "metrics must be an object");
     }
@@ -202,6 +209,10 @@ export function normalizeMetrics(raw) {
     for (const key of Object.keys(raw)) {
         const field = METRIC_FIELDS[key];
         if (!field) {
+            if (Array.isArray(ignored)) {
+                ignored.push(key);
+                continue;
+            }
             throw typedError("INVALID_SAMPLE", `unknown metric "${key}"`);
         }
         const value = raw[key];
@@ -419,7 +430,7 @@ export function createHealthStore({ dataDir, now = () => new Date(), log } = {})
         });
     }
 
-    function validateSample(raw, { floorDate }) {
+    function validateSample(raw, { floorDate, ignoredMetrics = null }) {
         if (!isPlainObject(raw)) {
             throw typedError("INVALID_SAMPLE", "each sample must be an object");
         }
@@ -435,7 +446,7 @@ export function createHealthStore({ dataDir, now = () => new Date(), log } = {})
         if (typeof raw.source !== "string" || !SOURCE_PATTERN.test(raw.source)) {
             throw typedError("INVALID_SAMPLE", "source is invalid");
         }
-        const metrics = normalizeMetrics(raw.metrics);
+        const metrics = normalizeMetrics(raw.metrics, { ignored: ignoredMetrics });
         const capturedAt = raw.capturedAt === undefined || raw.capturedAt === null
             ? now().toISOString()
             : isoOrNull(raw.capturedAt, "capturedAt");
@@ -483,17 +494,29 @@ export function createHealthStore({ dataDir, now = () => new Date(), log } = {})
         return before - state.samples.length;
     }
 
+    function validateSchemaVersion(value) {
+        if (value === undefined || value === null) return null;
+        if (!Number.isInteger(value) || value < 1 || value > 1000) {
+            throw typedError("INVALID_SAMPLE", "schemaVersion must be an integer between 1 and 1000");
+        }
+        return value;
+    }
+
     /**
      * Stores a phone upload. One bad sample rejects the whole request with a
-     * 400 so a contract mismatch is visible instead of half-stored.
+     * 400 so a contract mismatch is visible instead of half-stored. Metrics a
+     * newer phone knows and this PC does not are the exception: they are
+     * skipped, reported back in `ignoredMetrics`, and the known ones are kept.
      */
-    function recordSamples({ tzOffsetMinutes, samples, installedApps } = {}) {
+    function recordSamples({ tzOffsetMinutes, schemaVersion, samples, installedApps } = {}) {
         const offset = validateTzOffset(tzOffsetMinutes);
         const previousOffset = state.tzOffsetMinutes;
         const previousApps = state.installedApps;
         if (offset !== null) state.tzOffsetMinutes = offset;
+        const ignoredMetrics = [];
 
         try {
+            const clientSchema = validateSchemaVersion(schemaVersion);
             const floorDate = addDays(todayKey(), -(RETENTION_DAYS - 1));
 
             let appsApplied = 0;
@@ -511,7 +534,7 @@ export function createHealthStore({ dataDir, now = () => new Date(), log } = {})
             if (list.length > MAX_SAMPLES_PER_POST) {
                 throw typedError("INVALID_SAMPLE", `samples is capped at ${MAX_SAMPLES_PER_POST}`);
             }
-            const normalized = list.map((sample) => validateSample(sample, { floorDate }));
+            const normalized = list.map((sample) => validateSample(sample, { floorDate, ignoredMetrics }));
 
             let stored = 0;
             let merged = 0;
@@ -529,6 +552,9 @@ export function createHealthStore({ dataDir, now = () => new Date(), log } = {})
                 installedApps: appsApplied,
                 dates: [...new Set(normalized.map((sample) => sample.date))].sort(),
                 tzOffsetMinutes: tzOffset(),
+                schemaVersion: HEALTH_SCHEMA_VERSION,
+                clientSchemaVersion: clientSchema,
+                ignoredMetrics: [...new Set(ignoredMetrics)],
             };
         } catch (err) {
             // A rejected upload must not leave half-applied state behind.
