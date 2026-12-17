@@ -39,6 +39,9 @@ type panel struct {
 	chrome   panelChromePlan
 	backdrop panelBackdrop
 	geometry panelDockGeometry
+	// captureExpanded records that the capture overlay maximized the panel,
+	// so closing it restores the owner's layout and never flips it.
+	captureExpanded bool
 
 	ready     chan struct{}
 	readyOnce sync.Once
@@ -182,6 +185,10 @@ func (p *panel) run() {
 			p.app.startDictation()
 		case panelMessageDictateStop:
 			p.app.stopDictation()
+		case panelMessageCaptureBegin:
+			p.expandForCapture()
+		case panelMessageCaptureEnd:
+			p.restoreAfterCapture()
 		case panelMessageDrag:
 			p.beginDrag()
 		case panelMessageMaximize:
@@ -586,9 +593,9 @@ func panelMonitorWorkArea(panelRect rect) rect {
 	return work
 }
 
-func (p *panel) toggleMaximize() {
+func (p *panel) toggleMaximize() bool {
 	if p.app.cellBusy() {
-		return
+		return false
 	}
 	p.app.placeMu.Lock()
 	p.mu.Lock()
@@ -596,19 +603,49 @@ func (p *panel) toggleMaximize() {
 	p.mu.Unlock()
 	if hwnd == 0 || !visible {
 		p.app.placeMu.Unlock()
-		return
+		return false
 	}
 	current := windowRectOf(hwnd)
+	changed := false
 	if current.valid() {
 		p.mu.Lock()
 		next := p.geometry.toggleMaximize(current, panelMonitorWorkArea(current))
 		p.mu.Unlock()
 		if next.valid() {
 			setWindowPos(hwnd, 0, next, swpNoZOrder|swpNoActivate)
+			changed = true
 		}
 	}
 	p.app.placeMu.Unlock()
 	p.app.persistPanelRect(hwnd)
+	return changed
+}
+
+// expandForCapture fills the monitor while the capture overlay is open so the
+// frozen image is read at full size. An already maximized panel is left alone.
+func (p *panel) expandForCapture() {
+	p.mu.Lock()
+	already := p.geometry.maximized || p.captureExpanded
+	p.mu.Unlock()
+	if already {
+		return
+	}
+	if p.toggleMaximize() {
+		p.mu.Lock()
+		p.captureExpanded = true
+		p.mu.Unlock()
+	}
+}
+
+// restoreAfterCapture puts the owner's layout back exactly once.
+func (p *panel) restoreAfterCapture() {
+	p.mu.Lock()
+	expanded := p.captureExpanded
+	p.captureExpanded = false
+	p.mu.Unlock()
+	if expanded {
+		p.toggleMaximize()
+	}
 }
 
 // --- load watchdog ----------------------------------------------------------

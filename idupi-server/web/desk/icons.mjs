@@ -17,6 +17,7 @@ const paths = {
   mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3m-3 0h6"/>',
   speaker: '<path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="2"/>',
+  waves: '<path d="M3 10v4M7 7v10M11 4v16M15 7v10M19 10v4"/>',
   logout: '<path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m4-4 4-4-4-4m4 4H9"/>',
   maximize: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
   terminal: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/>',

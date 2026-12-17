@@ -205,6 +205,8 @@ const (
 	panelMessageShow
 	panelMessageDictateStart
 	panelMessageDictateStop
+	panelMessageCaptureBegin
+	panelMessageCaptureEnd
 	panelMessageDrag
 	panelMessageMaximize
 	panelMessageReady
@@ -253,6 +255,10 @@ func parsePanelMessageDetails(raw string) panelMessageDetails {
 		return panelMessageDetails{kind: panelMessageDictateStart}
 	case "dictate_stop":
 		return panelMessageDetails{kind: panelMessageDictateStop}
+	case "capture_begin":
+		return panelMessageDetails{kind: panelMessageCaptureBegin}
+	case "capture_end":
+		return panelMessageDetails{kind: panelMessageCaptureEnd}
 	case "drag":
 		return panelMessageDetails{kind: panelMessageDrag}
 	case "maximize":

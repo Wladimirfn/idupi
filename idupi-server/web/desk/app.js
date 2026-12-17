@@ -6,6 +6,7 @@ import { createWaterAnimation } from "./water.mjs";
 import { planTurnSpeech, sanitizeForSpeech, shouldPreempt, SPEECH_PRIORITY, toggleMessagePlayback } from "./voice.mjs";
 import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, normalizeSelection } from "./capture.mjs";
 import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictationPartial, dictationPermission, dictationStop, initialDictation } from "./dictation.mjs";
+import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, liveFinal, liveListening, liveSpeechEnded, liveTurnFinished, startLive, stopLive } from "./live.mjs";
 
 /*
  * IDUPI Desk: a thin, streaming client with a liquid-glass shell.
@@ -90,6 +91,7 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
   var captureImage = document.getElementById("capture-image");
   var captureSelection = document.getElementById("capture-selection");
   var dictationButton = document.getElementById("dictation-button");
+  var liveButton = document.getElementById("live-button");
   var composer = document.getElementById("composer");
   var inputEl = document.getElementById("input");
   var sendButton = document.getElementById("send");
@@ -204,6 +206,10 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
   var composerDictated = false;
   var dictation = initialDictation();
   var dictationBase = "";
+  // Live conversation: one finished phrase is sent, the answer is spoken,
+  // and only then does the microphone reopen (see live.mjs).
+  var live = initialLive();
+  var liveReopenTimer = null;
   var attachments = [];
   var streamGeneration = 0;
   var streamAbort = null;
@@ -2178,7 +2184,13 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
     var utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = "es-419";
     utterance.onend = function () {
-      if (speech.utterance === utterance) stopSpeech();
+      // A cancel (barge-in, new turn, panic) clears speech.utterance first;
+      // only a natural end may reopen the Live microphone.
+      if (speech.utterance !== utterance) return;
+      stopSpeech();
+      live = liveSpeechEnded(live);
+      renderLiveButton();
+      if (liveListening(live)) scheduleLiveListen(250);
     };
     utterance.onerror = utterance.onend;
     speech.utterance = utterance;
@@ -2308,6 +2320,7 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
   async function cancelTurn(id) {
     stopSpeech();
     stopDictation();
+    endLive();
     try {
       await api("/api/v1/desk/turns/" + encodeURIComponent(id) + "/cancel", { method: "POST" });
     } catch (err) {
@@ -2713,8 +2726,73 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
   }
 
   function toggleDictation() {
-    if (dictationBusy(dictation)) stopDictation();
-    else startDictation();
+    if (dictationBusy(dictation)) {
+      // Stopping the microphone also ends the Live loop it belonged to.
+      if (live.active) {
+        live = stopLive(live);
+        cancelLiveListen();
+        renderLiveButton();
+      }
+      stopDictation();
+      return;
+    }
+    // Pressing the mic while the answer speaks is the barge-in this machine
+    // can do honestly: cut the voice and listen, never while an approval waits.
+    if (live.active && approvals.size === 0) {
+      live = liveBargeIn(live);
+      renderLiveButton();
+    }
+    startDictation();
+  }
+
+  // --- Live conversation (WP-07C) ----------------------------------------
+
+  function renderLiveButton() {
+    if (!liveButton) return;
+    liveButton.classList.toggle("active", live.active);
+    liveButton.setAttribute("aria-pressed", live.active ? "true" : "false");
+    liveButton.setAttribute(
+      "aria-label",
+      live.active ? "Detener conversación continua" : "Conversación continua"
+    );
+    liveButton.title = live.active
+      ? "Detener conversación continua (Ctrl+Shift+L)"
+      : "Conversación continua (Ctrl+Shift+L)";
+  }
+
+  /** Reopens the microphone after the answer, never while it still speaks. */
+  function scheduleLiveListen(delay) {
+    cancelLiveListen();
+    if (!liveListening(live)) return;
+    liveReopenTimer = window.setTimeout(function () {
+      liveReopenTimer = null;
+      if (!liveListening(live) || approvals.size > 0 || speech.utterance !== null) return;
+      if (!dictationBusy(dictation)) startDictation();
+    }, delay);
+  }
+
+  function cancelLiveListen() {
+    if (liveReopenTimer === null) return;
+    window.clearTimeout(liveReopenTimer);
+    liveReopenTimer = null;
+  }
+
+  function endLive() {
+    if (!live.active) return;
+    live = stopLive(live);
+    cancelLiveListen();
+    renderLiveButton();
+  }
+
+  function toggleLive() {
+    if (live.active) {
+      endLive();
+      stopDictation();
+    } else {
+      live = startLive(live);
+      startDictation();
+    }
+    renderLiveButton();
   }
 
   // The shell streams the local recognizer here: partials only fill the
@@ -2726,14 +2804,24 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
         dictation = dictationPartial(dictation, payload.text);
         applyDictationText();
         break;
-      case "final":
+      case "final": {
         dictation = dictationFinal(dictation, payload.text);
         applyDictationText();
         composerDictated = dictation.partial.length > 0;
         saveDraft();
+        // Live sends the finished phrase once; the owner still owns approvals.
+        var decision = liveFinal(live, dictation.partial);
+        live = decision.live;
+        renderLiveButton();
+        if (decision.send) void sendMessage();
         break;
+      }
       case "error":
         dictation = dictationFail(dictation, payload.text);
+        // A real recognizer failure ends the loop instead of retrying forever.
+        live = stopLive(live);
+        cancelLiveListen();
+        renderLiveButton();
         showNotice("No pude dictar: " + dictation.error, "error");
         break;
       case "stopped":
@@ -2768,6 +2856,9 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
    */
   async function requestCapture() {
     if (!captureOverlay) return;
+    // The overlay fills the monitor while it is open, so the frozen image is
+    // read at full size instead of inside the small panel.
+    sendPanelControl("capture_begin");
     sendPanelControl("hide");
     // Longer than the shell's reveal/hide animation.
     await wait(700);
@@ -2780,6 +2871,7 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
       if (res.status === 403) {
         var blocked = await res.json().catch(function () { return {}; });
         sendPanelControl("show");
+        sendPanelControl("capture_end");
         showNotice(
           blocked && blocked.error ? blocked.error : "No puedo capturar: hay una ventana protegida al frente.",
           "error"
@@ -2788,6 +2880,7 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
       }
       if (!res.ok) {
         sendPanelControl("show");
+        sendPanelControl("capture_end");
         showNotice("No pude tomar la captura.", "error");
         return;
       }
@@ -2795,6 +2888,7 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
       openCapture(body && body.preview ? body.preview : {});
     } catch (err) {
       sendPanelControl("show");
+      sendPanelControl("capture_end");
       showNotice("No pude tomar la captura.", "error");
     }
   }
@@ -2802,6 +2896,7 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
   function openCapture(preview) {
     if (!preview.image) {
       sendPanelControl("show");
+      sendPanelControl("capture_end");
       showNotice("No pude tomar la captura.", "error");
       return;
     }
@@ -2816,6 +2911,11 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
       captureOverlay.focus();
       sendPanelControl("show");
     };
+    captureImage.onerror = function () {
+      sendPanelControl("show");
+      closeCapture();
+      showNotice("No pude mostrar la captura.", "error");
+    };
     captureImage.src = "data:" + (preview.contentType || "image/png") + ";base64," + preview.image;
   }
 
@@ -2825,6 +2925,8 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
     captureImage.removeAttribute("src");
     captureState = { bounds: { width: 0, height: 0 }, start: null, selection: null };
     captureSelection.hidden = true;
+    // Back to the owner's layout (a no-op unless the capture expanded it).
+    sendPanelControl("capture_end");
   }
 
   /** Pointer position in frozen-image pixels (the image is usually scaled). */
@@ -3039,12 +3141,23 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
         answer: bubbleText(data.turn),
         approvalActive: approvals.size > 0
       });
-      if (speechPlan) speakNow(speechPlan.speechText, data.turn.id, SPEECH_PRIORITY.ANSWER);
+      var willSpeak = speechPlan
+        ? speakNow(speechPlan.speechText, data.turn.id, SPEECH_PRIORITY.ANSWER)
+        : false;
+      // Another answer may still be speaking: the mic waits for its end too.
+      live = liveTurnFinished(live, {
+        willSpeak: willSpeak || speech.utterance !== null,
+        approvalActive: approvals.size > 0
+      });
+      renderLiveButton();
+      if (liveListening(live)) scheduleLiveListen(300);
       return;
     }
     if (event === "approval" && data) {
       approvals.set(data.id, data);
       renderApprovals();
+      live = liveApprovalPending(live);
+      renderLiveButton();
       // The approval voice outranks an answer, and it never reads the command.
       speakNow("Tienes una aprobación pendiente en IDUPI.", "approval:" + data.id, SPEECH_PRIORITY.APPROVAL);
       return;
@@ -3053,6 +3166,9 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
       if (speech.id === "approval:" + data.id) stopSpeech();
       approvals.delete(data.id);
       renderApprovals();
+      live = liveApprovalResolved(live);
+      renderLiveButton();
+      if (liveListening(live) && speech.utterance === null) scheduleLiveListen(300);
       return;
     }
     if (event === "notification" && data && data.id) {
@@ -3325,6 +3441,8 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
         })
       });
       if (res.status !== 202) {
+        // The phrase never became a turn: keep the text, end the loop.
+        endLive();
         showNotice(
           res.status === 503 ? "El agente del escritorio no está disponible." : "No se pudo enviar el pedido.",
           "error"
@@ -3339,6 +3457,7 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
       autosize();
       if (body && body.turn) applyTurn(body.turn, { forceLatest: true });
     } catch (err) {
+      endLive();
       if (String(err.message) !== "unauthorized") showNotice("No se pudo enviar el pedido.", "error");
     } finally {
       sendButton.disabled = false;
@@ -3348,6 +3467,7 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
   async function stopComputer() {
     stopSpeech();
     stopDictation();
+    endLive();
     computerStop.disabled = true;
     computerStopSettings.disabled = true;
     try {
@@ -3519,7 +3639,8 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
     void requestCapture();
   });
   dictationButton.addEventListener("click", toggleDictation);
-  // Ctrl+Shift+S captures; Ctrl+Shift+D dictates.
+  if (liveButton) liveButton.addEventListener("click", toggleLive);
+  // Ctrl+Shift+S captures; Ctrl+Shift+D dictates; Ctrl+Shift+L toggles Live.
   window.addEventListener("keydown", function (event) {
     if (!event.ctrlKey || !event.shiftKey) return;
     var key = String(event.key).toLowerCase();
@@ -3529,6 +3650,9 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
     } else if (key === "d") {
       event.preventDefault();
       toggleDictation();
+    } else if (key === "l") {
+      event.preventDefault();
+      toggleLive();
     }
   });
   captureStage.addEventListener("pointerdown", function (event) {

@@ -16,6 +16,8 @@ func TestParsePanelMessage(t *testing.T) {
 		{"show", `{"type":"show"}`, panelMessageShow},
 		{"drag", `{"type":"drag"}`, panelMessageDrag},
 		{"maximize", `{"type":"maximize"}`, panelMessageMaximize},
+		{"capture begin", `{"type":"capture_begin"}`, panelMessageCaptureBegin},
+		{"capture end", `{"type":"capture_end"}`, panelMessageCaptureEnd},
 		{"drawer open is ignored", `{"type":"drawer","open":true}`, panelMessageNone},
 		{"drawer closed is ignored", `{"type":"drawer","open":false}`, panelMessageNone},
 		{"whitespace around json", "  { \"type\" : \"hide\" }\n", panelMessageHide},

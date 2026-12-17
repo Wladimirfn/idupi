@@ -1006,6 +1006,9 @@ i[data-icon] {
 .attach-button { color: var(--muted); cursor: pointer; }
 .attach-button:hover,
 .icon-button:hover { color: var(--light); background: rgba(var(--primary-rgb), 0.1); }
+.attach-button.active { color: var(--light); background: rgba(var(--primary-rgb), 0.18); }
+.attach-button.active svg { animation: live-pulse 1.6s ease-in-out infinite; }
+@keyframes live-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
 .attach-button input { display: none; }
 .attach-button svg,
 .send-button svg { width: 16px; height: 16px; }
