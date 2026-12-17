@@ -2150,9 +2150,10 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
 
   function updateSpeechButtons() {
     Array.from(messagesEl.querySelectorAll("[data-speak-id]")).forEach(function (button) {
-      button.textContent = speech.id !== null && button.dataset.speakId === speech.id
-        ? "Detener"
-        : "Escuchar";
+      var active = speech.id !== null && button.dataset.speakId === speech.id;
+      button.replaceChildren(createIcon(active ? "stop" : "speaker"));
+      button.setAttribute("aria-label", active ? "Detener lectura" : "Escuchar respuesta");
+      button.title = active ? "Detener lectura" : "Escuchar respuesta";
     });
   }
 
@@ -2225,9 +2226,13 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
       meta.appendChild(state);
       if (turn.createdAt) meta.appendChild(el("span", "", timeLabel(turn.createdAt)));
       if (speech.supported && bubbleText(turn).trim().length > 0) {
-        var speak = el("button", "text-button", speech.id === turn.id ? "Detener" : "Escuchar");
+        var active = speech.id === turn.id;
+        var speak = el("button", "text-button");
         speak.type = "button";
         speak.dataset.speakId = turn.id;
+        speak.title = active ? "Detener lectura" : "Escuchar respuesta";
+        speak.setAttribute("aria-label", speak.title);
+        speak.appendChild(createIcon(active ? "stop" : "speaker"));
         speak.addEventListener("click", function () { toggleTurnSpeech(turn); });
         meta.appendChild(speak);
       }
@@ -2677,7 +2682,10 @@ import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictation
 
   function updateDictationButton() {
     if (!dictationButton) return;
-    dictationButton.textContent = dictationBusy(dictation) ? "Detener" : "Dictar";
+    var busy = dictationBusy(dictation);
+    dictationButton.replaceChildren(createIcon(busy ? "stop" : "mic"));
+    dictationButton.setAttribute("aria-label", busy ? "Detener dictado" : "Dictar");
+    dictationButton.title = busy ? "Detener dictado (Ctrl+Shift+D)" : "Dictar (Ctrl+Shift+D)";
   }
 
   function applyDictationText() {
