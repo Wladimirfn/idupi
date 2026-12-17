@@ -5,6 +5,24 @@
 export const MIN_SELECTION_PX = 4;
 
 /**
+ * Maps a pointer position (viewport CSS pixels) to frozen-image pixels. The
+ * image is usually displayed smaller than its natural size, so a raw CSS
+ * offset would crop the wrong region.
+ */
+export function imagePoint(clientX, clientY, box, bounds) {
+    const width = Math.max(1, Number(bounds?.width) || 1);
+    const height = Math.max(1, Number(bounds?.height) || 1);
+    const boxWidth = Math.max(1, Number(box?.width) || 1);
+    const boxHeight = Math.max(1, Number(box?.height) || 1);
+    const x = (Number(clientX) - Number(box?.left || 0)) * width / boxWidth;
+    const y = (Number(clientY) - Number(box?.top || 0)) * height / boxHeight;
+    return {
+        x: Math.max(0, Math.min(width, x)),
+        y: Math.max(0, Math.min(height, y)),
+    };
+}
+
+/**
  * Clamps one drag (in frozen-image pixels) to the image and returns null when
  * it is too small to be a real selection. A drag may run in any direction.
  */

@@ -4,7 +4,7 @@ import { applyTheme, DEFAULT_APP_SETTINGS, mergeAppSettings, normalizeAppSetting
 import { filterModels, modelEffort, modelsForProvider, providersWithActiveKeys, shouldRefetchCatalog } from "./agent-catalog.mjs";
 import { createWaterAnimation } from "./water.mjs";
 import { planTurnSpeech, sanitizeForSpeech, shouldPreempt, SPEECH_PRIORITY, toggleMessagePlayback } from "./voice.mjs";
-import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, normalizeSelection } from "./capture.mjs";
+import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, normalizeSelection } from "./capture.mjs";
 
 /*
  * IDUPI Desk: a thin, streaming client with a liquid-glass shell.
@@ -2751,10 +2751,14 @@ import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, normalizeSelectio
     captureSelection.hidden = true;
   }
 
-  /** Pointer position in frozen-image pixels. */
+  /** Pointer position in frozen-image pixels (the image is usually scaled). */
   function stagePoint(event) {
-    var box = captureImage.getBoundingClientRect();
-    return { x: event.clientX - box.left, y: event.clientY - box.top };
+    return imagePoint(
+      event.clientX,
+      event.clientY,
+      captureImage.getBoundingClientRect(),
+      captureState.bounds
+    );
   }
 
   function renderCaptureSelection() {

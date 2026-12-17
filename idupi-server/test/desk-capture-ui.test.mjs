@@ -8,6 +8,7 @@ import {
     QUICK_SUGGESTIONS,
     captureFileName,
     captureKeyAction,
+    imagePoint,
     normalizeSelection,
 } from "../web/desk/capture.mjs";
 
@@ -28,6 +29,17 @@ test("a drag normalizes in any direction and clamps to the image", () => {
         normalizeSelection({ x: -50, y: -10 }, { x: 5000, y: 5000 }, BOUNDS),
         { x: 0, y: 0, width: 1280, height: 720 },
     );
+});
+
+test("a scaled image maps CSS pointers back to natural pixels", () => {
+    // Natural 1280x720 shown at 640x360, offset 100,50 in the viewport.
+    const box = { left: 100, top: 50, width: 640, height: 360 };
+    const bounds = { width: 1280, height: 720 };
+    assert.deepEqual(imagePoint(100, 50, box, bounds), { x: 0, y: 0 });
+    assert.deepEqual(imagePoint(420, 230, box, bounds), { x: 640, y: 360 });
+    // A pointer outside the image is clamped, never negative.
+    assert.deepEqual(imagePoint(0, 0, box, bounds), { x: 0, y: 0 });
+    assert.deepEqual(imagePoint(5000, 5000, box, bounds), { x: 1280, y: 720 });
 });
 
 test("a tiny or degenerate selection is discarded", () => {
