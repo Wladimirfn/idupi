@@ -203,6 +203,8 @@ const (
 	panelMessageNone panelMessage = iota
 	panelMessageHide
 	panelMessageShow
+	panelMessageDictateStart
+	panelMessageDictateStop
 	panelMessageDrag
 	panelMessageMaximize
 	panelMessageReady
@@ -247,6 +249,10 @@ func parsePanelMessageDetails(raw string) panelMessageDetails {
 		return panelMessageDetails{kind: panelMessageHide}
 	case "show":
 		return panelMessageDetails{kind: panelMessageShow}
+	case "dictate_start":
+		return panelMessageDetails{kind: panelMessageDictateStart}
+	case "dictate_stop":
+		return panelMessageDetails{kind: panelMessageDictateStop}
 	case "drag":
 		return panelMessageDetails{kind: panelMessageDrag}
 	case "maximize":

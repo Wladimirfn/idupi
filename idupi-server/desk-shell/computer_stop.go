@@ -60,6 +60,8 @@ func (a *app) stopComputerControl() {
 	if a.panel != nil {
 		a.panel.stopSpeech()
 	}
+	// Panic stop also owns the microphone: no recognition outlives it.
+	a.stopDictation()
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 		defer cancel()

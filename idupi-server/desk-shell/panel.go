@@ -178,6 +178,10 @@ func (p *panel) run() {
 			// include it) and asks for it back; the owner's intent is "open".
 			p.app.noteOwnerPanel(true)
 			p.app.showPanel()
+		case panelMessageDictateStart:
+			p.app.startDictation()
+		case panelMessageDictateStop:
+			p.app.stopDictation()
 		case panelMessageDrag:
 			p.beginDrag()
 		case panelMessageMaximize:
@@ -537,6 +541,20 @@ func (p *panel) stopSpeech() {
 	w.Dispatch(func() { w.Eval("window.idupiStopSpeech && window.idupiStopSpeech()") })
 }
 
+// evalDictation delivers one recognizer state line to the page hook. An older
+// page without it simply ignores the call.
+func (p *panel) evalDictation(payload string) {
+	p.mu.Lock()
+	w := p.webview
+	p.mu.Unlock()
+	if w == nil {
+		return
+	}
+	w.Dispatch(func() {
+		w.Eval("window.idupiDictation && window.idupiDictation(" + payload + ")")
+	})
+}
+
 // moveToWorkArea re-places a visible panel beside the (already moved) bubble
 // on the destination monitor. A maximized panel stays maximized there; a
 // hidden one is simply placed on its next show, which reads the bubble.
@@ -844,7 +862,8 @@ func panelInitScript(token string) string {
     };
     var controlKind = function (value) {
       if (!value || typeof value !== "object") return "";
-      return value.type === "hide" || value.type === "show" || value.type === "drag" || value.type === "maximize" ? value.type : "";
+      return value.type === "hide" || value.type === "show" || value.type === "drag" || value.type === "maximize" ||
+        value.type === "dictate_start" || value.type === "dictate_stop" ? value.type : "";
     };
     var patchHost = function () {
       try {

@@ -5,6 +5,7 @@ import { filterModels, modelEffort, modelsForProvider, providersWithActiveKeys, 
 import { createWaterAnimation } from "./water.mjs";
 import { planTurnSpeech, sanitizeForSpeech, shouldPreempt, SPEECH_PRIORITY, toggleMessagePlayback } from "./voice.mjs";
 import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, normalizeSelection } from "./capture.mjs";
+import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictationPartial, dictationPermission, dictationStop, initialDictation } from "./dictation.mjs";
 
 /*
  * IDUPI Desk: a thin, streaming client with a liquid-glass shell.
@@ -88,6 +89,7 @@ import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, norma
   var captureStage = document.getElementById("capture-stage");
   var captureImage = document.getElementById("capture-image");
   var captureSelection = document.getElementById("capture-selection");
+  var dictationButton = document.getElementById("dictation-button");
   var composer = document.getElementById("composer");
   var inputEl = document.getElementById("input");
   var sendButton = document.getElementById("send");
@@ -197,8 +199,11 @@ import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, norma
     priority: null
   };
   var lastTurnStatus = new Map();
-  // Set by a future dictation input through window.idupiSetDictated.
+  // Set by dictation (or window.idupiSetDictated) so the next turn carries
+  // dictated: true and WP-07 reads the answer aloud.
   var composerDictated = false;
+  var dictation = initialDictation();
+  var dictationBase = "";
   var attachments = [];
   var streamGeneration = 0;
   var streamAbort = null;
@@ -2297,6 +2302,7 @@ import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, norma
 
   async function cancelTurn(id) {
     stopSpeech();
+    stopDictation();
     try {
       await api("/api/v1/desk/turns/" + encodeURIComponent(id) + "/cancel", { method: "POST" });
     } catch (err) {
@@ -2667,6 +2673,68 @@ import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, norma
   });
   setDrawerOpen(false);
 
+  // --- dictation (WP-07B) -------------------------------------------------
+
+  function updateDictationButton() {
+    if (!dictationButton) return;
+    dictationButton.textContent = dictationBusy(dictation) ? "Detener" : "Dictar";
+  }
+
+  function applyDictationText() {
+    inputEl.value = (dictationBase ? dictationBase + " " : "") + dictation.partial;
+    autosize();
+  }
+
+  /** Starts listening; any spoken answer stops at once. */
+  function startDictation() {
+    if (dictationBusy(dictation)) return;
+    stopSpeech();
+    dictationBase = inputEl.value.trim();
+    // The shell's local recognizer needs no page permission prompt; the
+    // machine is the permission boundary.
+    dictation = dictationPermission(beginDictation(dictation), true);
+    sendPanelControl("dictate_start");
+    updateDictationButton();
+  }
+
+  function stopDictation() {
+    if (!dictationBusy(dictation)) return;
+    dictation = dictationStop(dictation);
+    sendPanelControl("dictate_stop");
+    updateDictationButton();
+  }
+
+  function toggleDictation() {
+    if (dictationBusy(dictation)) stopDictation();
+    else startDictation();
+  }
+
+  // The shell streams the local recognizer here: partials only fill the
+  // composer, a final keeps the text, and an error is readable.
+  window.idupiDictation = function (payload) {
+    if (!payload || typeof payload !== "object") return;
+    switch (payload.kind) {
+      case "partial":
+        dictation = dictationPartial(dictation, payload.text);
+        applyDictationText();
+        break;
+      case "final":
+        dictation = dictationFinal(dictation, payload.text);
+        applyDictationText();
+        composerDictated = dictation.partial.length > 0;
+        saveDraft();
+        break;
+      case "error":
+        dictation = dictationFail(dictation, payload.text);
+        showNotice("No pude dictar: " + dictation.error, "error");
+        break;
+      case "stopped":
+        dictation = dictationStop(dictation);
+        break;
+    }
+    updateDictationButton();
+  };
+
   // --- capture overlay (WP-08B) ------------------------------------------
 
   var captureState = { bounds: { width: 0, height: 0 }, start: null, selection: null };
@@ -2932,7 +3000,10 @@ import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, norma
     }
     if (event === "turn" && data && data.turn) {
       lastTurnStatus.set(data.turn.id, data.turn.status);
-      if (data.turn.status === "queued" || data.turn.status === "running") stopAnswerSpeech();
+      if (data.turn.status === "queued" || data.turn.status === "running") {
+        stopAnswerSpeech();
+        stopDictation();
+      }
       applyTurn(data.turn);
       return;
     }
@@ -3231,8 +3302,9 @@ import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, norma
     }
     sendButton.disabled = true;
     stopSpeech();
-    var dictated = composerDictated;
+    var dictated = composerDictated || dictation.partial.length > 0;
     composerDictated = false;
+    if (dictationBusy(dictation)) stopDictation();
     try {
       var res = await api("/api/v1/desk/turns", {
         method: "POST",
@@ -3267,6 +3339,7 @@ import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, norma
 
   async function stopComputer() {
     stopSpeech();
+    stopDictation();
     computerStop.disabled = true;
     computerStopSettings.disabled = true;
     try {
@@ -3437,11 +3510,17 @@ import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, norma
   captureButton.addEventListener("click", function () {
     void requestCapture();
   });
-  // Ctrl+Shift+S is the same action without hunting the button.
+  dictationButton.addEventListener("click", toggleDictation);
+  // Ctrl+Shift+S captures; Ctrl+Shift+D dictates.
   window.addEventListener("keydown", function (event) {
-    if (event.ctrlKey && event.shiftKey && String(event.key).toLowerCase() === "s") {
+    if (!event.ctrlKey || !event.shiftKey) return;
+    var key = String(event.key).toLowerCase();
+    if (key === "s") {
       event.preventDefault();
       void requestCapture();
+    } else if (key === "d") {
+      event.preventDefault();
+      toggleDictation();
     }
   });
   captureStage.addEventListener("pointerdown", function (event) {

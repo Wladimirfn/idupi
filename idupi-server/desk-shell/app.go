@@ -77,6 +77,10 @@ type app struct {
 	// back when the session ends; see retract.go.
 	retract *panelRetract
 
+	// dictation is the one local recognizer child; see dictation_windows.go.
+	dictationMu sync.Mutex
+	dictation   *dictationProcess
+
 	// sprite is the liquid animator; nil until the bubble window exists. It is
 	// swapped atomically because the stream goroutine pokes it from a command
 	// callback while the window thread uploads frames.
