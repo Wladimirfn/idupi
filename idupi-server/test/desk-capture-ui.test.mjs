@@ -10,6 +10,7 @@ import {
     captureKeyAction,
     imagePoint,
     normalizeSelection,
+    screenRectToImage,
 } from "../web/desk/capture.mjs";
 
 const BOUNDS = { width: 1280, height: 720 };
@@ -40,6 +41,24 @@ test("a scaled image maps CSS pointers back to natural pixels", () => {
     // A pointer outside the image is clamped, never negative.
     assert.deepEqual(imagePoint(0, 0, box, bounds), { x: 0, y: 0 });
     assert.deepEqual(imagePoint(5000, 5000, box, bounds), { x: 1280, y: 720 });
+});
+
+test("a native screen selection maps onto a downscaled preview", () => {
+    // A 2560x1440 desktop starting at -1920,0, previewed at 1280x720.
+    const source = { x: -1920, y: 0, width: 2560, height: 1440 };
+    assert.deepEqual(
+        screenRectToImage({ x: -1920, y: 0, width: 1280, height: 720 }, source, BOUNDS),
+        { x: 0, y: 0, width: 640, height: 360 },
+    );
+    // A window on the second monitor maps to its half of the image.
+    assert.deepEqual(
+        screenRectToImage({ x: 0, y: 360, width: 640, height: 360 }, source, BOUNDS),
+        { x: 960, y: 180, width: 320, height: 180 },
+    );
+    // Degenerate input never yields a selection.
+    assert.equal(screenRectToImage(null, source, BOUNDS), null);
+    assert.equal(screenRectToImage({ x: 0, y: 0, width: 10, height: 10 }, { width: 0, height: 0 }, BOUNDS), null);
+    assert.equal(screenRectToImage({ x: 0, y: 0, width: 1, height: 1 }, source, BOUNDS), null);
 });
 
 test("a tiny or degenerate selection is discarded", () => {

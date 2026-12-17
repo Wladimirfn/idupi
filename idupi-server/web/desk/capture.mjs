@@ -23,6 +23,28 @@ export function imagePoint(clientX, clientY, box, bounds) {
 }
 
 /**
+ * Maps a screen rectangle (physical desktop pixels, what the native overlay
+ * returns) to frozen-image pixels. The preview is usually downscaled and the
+ * virtual desktop may start at a negative origin.
+ */
+export function screenRectToImage(selection, source, bounds) {
+    const sourceWidth = Number(source?.width) || 0;
+    const sourceHeight = Number(source?.height) || 0;
+    const width = Math.max(0, Number(bounds?.width) || 0);
+    const height = Math.max(0, Number(bounds?.height) || 0);
+    if (!selection || sourceWidth <= 0 || sourceHeight <= 0 || width === 0 || height === 0) {
+        return null;
+    }
+    const scaleX = width / sourceWidth;
+    const scaleY = height / sourceHeight;
+    const x1 = (Number(selection.x) - (Number(source.x) || 0)) * scaleX;
+    const y1 = (Number(selection.y) - (Number(source.y) || 0)) * scaleY;
+    const x2 = x1 + Number(selection.width) * scaleX;
+    const y2 = y1 + Number(selection.height) * scaleY;
+    return normalizeSelection({ x: x1, y: y1 }, { x: x2, y: y2 }, { width, height });
+}
+
+/**
  * Clamps one drag (in frozen-image pixels) to the image and returns null when
  * it is too small to be a real selection. A drag may run in any direction.
  */

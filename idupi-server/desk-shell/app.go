@@ -81,6 +81,11 @@ type app struct {
 	dictationMu sync.Mutex
 	dictation   *dictationProcess
 
+	// captureOpen guards the one native capture overlay; see
+	// capture_overlay_windows.go.
+	captureMu   sync.Mutex
+	captureOpen bool
+
 	// sprite is the liquid animator; nil until the bubble window exists. It is
 	// swapped atomically because the stream goroutine pokes it from a command
 	// callback while the window thread uploads frames.

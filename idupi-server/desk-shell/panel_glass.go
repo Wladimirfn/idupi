@@ -4,9 +4,14 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"unsafe"
 )
+
+// panelCapturePathMax bounds the frozen-capture path the page may hand the
+// native overlay; the whole panel message is already capped at 512 bytes.
+const panelCapturePathMax = 400
 
 // panel_glass.go owns the "glass panel" half of the WebView2 window: the
 // frameless style, the DWM attributes (rounded corners, dark titlebar, acrylic
@@ -207,6 +212,7 @@ const (
 	panelMessageDictateStop
 	panelMessageCaptureBegin
 	panelMessageCaptureEnd
+	panelMessageCaptureOverlay
 	panelMessageDrag
 	panelMessageMaximize
 	panelMessageReady
@@ -217,6 +223,9 @@ const (
 type panelMessageDetails struct {
 	kind panelMessage
 	boot string
+	// path is the frozen capture the native overlay paints; it is empty for
+	// every other message.
+	path string
 }
 
 // parsePanelMessage accepts the native title-bar vocabulary. Unknown types,
@@ -236,6 +245,7 @@ func parsePanelMessageDetails(raw string) panelMessageDetails {
 	var msg struct {
 		Type string `json:"type"`
 		Boot string `json:"boot"`
+		Path string `json:"path"`
 	}
 	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
 		return panelMessageDetails{}
@@ -259,6 +269,13 @@ func parsePanelMessageDetails(raw string) panelMessageDetails {
 		return panelMessageDetails{kind: panelMessageCaptureBegin}
 	case "capture_end":
 		return panelMessageDetails{kind: panelMessageCaptureEnd}
+	case "capture_overlay":
+		path := strings.TrimSpace(msg.Path)
+		if path == "" || len(path) > panelCapturePathMax || !filepath.IsAbs(path) ||
+			!strings.HasSuffix(strings.ToLower(path), ".png") {
+			return panelMessageDetails{}
+		}
+		return panelMessageDetails{kind: panelMessageCaptureOverlay, path: path}
 	case "drag":
 		return panelMessageDetails{kind: panelMessageDrag}
 	case "maximize":

@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -146,6 +146,22 @@ test("capture without an active turn returns an attachment and starts nothing", 
     assert.ok(h.attachments.get(attachment.id));
     // The temporary capture is gone; the attachment is the only copy.
     assert.deepEqual(pngLeftovers(h.dir), []);
+});
+
+test("a preview hands the shell the source and a file copy of the frozen image", async (t) => {
+    const h = await startHarness(t);
+    const res = await postJson(h.base, "/api/v1/desk/capture", { preview: true });
+    assert.equal(res.status, 200);
+    const { preview } = await res.json();
+    assert.equal(preview.contentType, "image/png");
+    assert.equal(preview.width, 320);
+    assert.equal(preview.height, 180);
+    assert.deepEqual(preview.source, { x: 0, y: 0, width: 1920, height: 1080 });
+    // The native overlay reads the file; the base64 copy is the same image.
+    assert.ok(existsSync(preview.imagePath));
+    assert.equal(readFileSync(preview.imagePath).toString("base64"), preview.image);
+    // Nothing was attached and only the overlay copy remains on disk.
+    assert.deepEqual(pngLeftovers(h.dir), ["captura-overlay.png"]);
 });
 
 test("a blocked window refuses the capture and stores nothing", async (t) => {

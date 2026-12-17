@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"runtime"
 	"strconv"
@@ -189,6 +190,8 @@ func (p *panel) run() {
 			p.expandForCapture()
 		case panelMessageCaptureEnd:
 			p.restoreAfterCapture()
+		case panelMessageCaptureOverlay:
+			p.app.startCaptureOverlay(msg.path)
 		case panelMessageDrag:
 			p.beginDrag()
 		case panelMessageMaximize:
@@ -559,6 +562,31 @@ func (p *panel) evalDictation(payload string) {
 	}
 	w.Dispatch(func() {
 		w.Eval("window.idupiDictation && window.idupiDictation(" + payload + ")")
+	})
+}
+
+// evalCaptureResult hands the native overlay's choice back to the page. The
+// panel is still hidden at this point; the page decides when to show it.
+func (p *panel) evalCaptureResult(selection rect, ok bool) {
+	p.mu.Lock()
+	w := p.webview
+	p.mu.Unlock()
+	if w == nil {
+		return
+	}
+	payload := map[string]any{"cancelled": !ok}
+	if ok {
+		payload["x"] = selection.X
+		payload["y"] = selection.Y
+		payload["width"] = selection.W
+		payload["height"] = selection.H
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	w.Dispatch(func() {
+		w.Eval("window.idupiCaptureResult && window.idupiCaptureResult(" + string(raw) + ")")
 	})
 }
 

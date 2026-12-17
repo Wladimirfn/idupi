@@ -18,7 +18,7 @@
 // lines carry only the opaque turn id and a fixed outcome word.
 
 import { mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 import {
     MAX_TURN_TEXT_CHARS,
@@ -1358,12 +1358,21 @@ export function createDeskRoutes({
             shot = await computerService.captureOnce({ region });
             const bytes = readFileSync(shot.path);
             if (preview) {
+                // The shell paints the selection over the real screen from a
+                // file copy: the image is read at native size and never has to
+                // travel through the 512-byte panel message bridge. The shell
+                // deletes it after reading; a leftover is overwritten by the
+                // next capture. The base64 copy stays for the in-page fallback.
+                const overlayPath = join(dirname(shot.path), "captura-overlay.png");
+                writeFileSync(overlayPath, bytes);
                 sendJson(res, 200, {
                     preview: {
                         image: bytes.toString("base64"),
                         contentType: "image/png",
                         width: shot.width,
                         height: shot.height,
+                        source: shot.source,
+                        imagePath: overlayPath,
                     },
                 });
                 return;

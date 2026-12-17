@@ -43,6 +43,25 @@ func TestParsePanelMessage(t *testing.T) {
 	}
 }
 
+func TestParseCaptureOverlayPath(t *testing.T) {
+	path := `C:\Users\elmas\data\desk\computer\captura-overlay.png`
+	escaped := strings.ReplaceAll(path, `\`, `\\`)
+	got := parsePanelMessageDetails(`{"type":"capture_overlay","path":"` + escaped + `"}`)
+	if got.kind != panelMessageCaptureOverlay || got.path != path {
+		t.Fatalf("got (%v, %q), want (%v, %q)", got.kind, got.path, panelMessageCaptureOverlay, path)
+	}
+	for _, raw := range []string{
+		`{"type":"capture_overlay"}`,
+		`{"type":"capture_overlay","path":"relative.png"}`,
+		`{"type":"capture_overlay","path":"C:\\Users\\x.txt"}`,
+		`{"type":"capture_overlay","path":"C:\\` + strings.Repeat("x", panelCapturePathMax) + `.png"}`,
+	} {
+		if kind := parsePanelMessage(raw); kind != panelMessageNone {
+			t.Errorf("parsePanelMessage(%.40q...) = %v, want ignored", raw, kind)
+		}
+	}
+}
+
 func TestParsePanelMessageDetailsReady(t *testing.T) {
 	tests := []struct {
 		name string

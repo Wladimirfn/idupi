@@ -4,7 +4,7 @@ import { applyTheme, DEFAULT_APP_SETTINGS, mergeAppSettings, normalizeAppSetting
 import { filterModels, modelEffort, modelsForProvider, providersWithActiveKeys, shouldRefetchCatalog } from "./agent-catalog.mjs";
 import { createWaterAnimation } from "./water.mjs";
 import { planTurnSpeech, sanitizeForSpeech, shouldPreempt, SPEECH_PRIORITY, toggleMessagePlayback } from "./voice.mjs";
-import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, normalizeSelection } from "./capture.mjs";
+import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, normalizeSelection, screenRectToImage } from "./capture.mjs";
 import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictationPartial, dictationPermission, dictationStop, initialDictation } from "./dictation.mjs";
 import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, liveFinal, liveListening, liveSpeechEnded, liveTurnFinished, startLive, stopLive } from "./live.mjs";
 
@@ -2833,13 +2833,17 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
 
   // --- capture overlay (WP-08B) ------------------------------------------
 
-  var captureState = { bounds: { width: 0, height: 0 }, start: null, selection: null };
+  var captureState = { bounds: { width: 0, height: 0 }, start: null, selection: null, preview: null };
+
+  function panelBridge() {
+    return typeof window.idupiPanelMessage === "function";
+  }
 
   /** One panel message; the bridge is optional in a plain browser. */
-  function sendPanelControl(kind) {
-    if (typeof window.idupiPanelMessage !== "function") return;
+  function sendPanelControl(kind, extra) {
+    if (!panelBridge()) return;
     try {
-      window.idupiPanelMessage(JSON.stringify({ type: kind }));
+      window.idupiPanelMessage(JSON.stringify(Object.assign({ type: kind }, extra || {})));
     } catch {
       /* the bridge is optional */
     }
@@ -2856,9 +2860,6 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
    */
   async function requestCapture() {
     if (!captureOverlay) return;
-    // The overlay fills the monitor while it is open, so the frozen image is
-    // read at full size instead of inside the small panel.
-    sendPanelControl("capture_begin");
     sendPanelControl("hide");
     // Longer than the shell's reveal/hide animation.
     await wait(700);
@@ -2871,7 +2872,6 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
       if (res.status === 403) {
         var blocked = await res.json().catch(function () { return {}; });
         sendPanelControl("show");
-        sendPanelControl("capture_end");
         showNotice(
           blocked && blocked.error ? blocked.error : "No puedo capturar: hay una ventana protegida al frente.",
           "error"
@@ -2880,15 +2880,27 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
       }
       if (!res.ok) {
         sendPanelControl("show");
-        sendPanelControl("capture_end");
         showNotice("No pude tomar la captura.", "error");
         return;
       }
       var body = await res.json();
-      openCapture(body && body.preview ? body.preview : {});
+      var preview = body && body.preview ? body.preview : {};
+      if (panelBridge() && preview.imagePath) {
+        // The shell paints the selection over the real screen from the file,
+        // so the frozen image is never shrunk into the panel. The panel stays
+        // hidden until idupiCaptureResult answers.
+        captureState = {
+          bounds: { width: preview.width || 0, height: preview.height || 0 },
+          start: null,
+          selection: null,
+          preview: preview
+        };
+        sendPanelControl("capture_overlay", { path: preview.imagePath });
+        return;
+      }
+      openCapture(preview);
     } catch (err) {
       sendPanelControl("show");
-      sendPanelControl("capture_end");
       showNotice("No pude tomar la captura.", "error");
     }
   }
@@ -2896,19 +2908,28 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
   function openCapture(preview) {
     if (!preview.image) {
       sendPanelControl("show");
-      sendPanelControl("capture_end");
       showNotice("No pude tomar la captura.", "error");
       return;
     }
-    captureState = { bounds: { width: 0, height: 0 }, start: null, selection: null };
+    captureState = {
+      bounds: { width: preview.width || 0, height: preview.height || 0 },
+      start: null,
+      selection: null,
+      preview: preview
+    };
     captureSelection.hidden = true;
     captureImage.onload = function () {
-      captureState.bounds = {
-        width: captureImage.naturalWidth,
-        height: captureImage.naturalHeight
-      };
+      if (!captureState.bounds.width || !captureState.bounds.height) {
+        captureState.bounds = {
+          width: captureImage.naturalWidth,
+          height: captureImage.naturalHeight
+        };
+      }
       captureOverlay.hidden = false;
       captureOverlay.focus();
+      // The in-panel overlay reads the frozen image best on a full monitor;
+      // a no-op in a plain browser and when the panel is already maximized.
+      sendPanelControl("capture_begin");
       sendPanelControl("show");
     };
     captureImage.onerror = function () {
@@ -2923,11 +2944,86 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
   function closeCapture() {
     captureOverlay.hidden = true;
     captureImage.removeAttribute("src");
-    captureState = { bounds: { width: 0, height: 0 }, start: null, selection: null };
+    captureState = { bounds: { width: 0, height: 0 }, start: null, selection: null, preview: null };
     captureSelection.hidden = true;
     // Back to the owner's layout (a no-op unless the capture expanded it).
     sendPanelControl("capture_end");
   }
+
+  /** Crops the frozen preview (or all of it) into a PNG file for the composer. */
+  function cropPreview(preview, selection) {
+    return new Promise(function (resolve) {
+      if (!preview || !preview.image) {
+        resolve(null);
+        return;
+      }
+      var img = new Image();
+      img.onload = function () {
+        var bounds = { width: img.naturalWidth, height: img.naturalHeight };
+        var sel = selection
+          ? normalizeSelection(
+            { x: selection.x, y: selection.y },
+            { x: selection.x + selection.width, y: selection.y + selection.height },
+            bounds
+          )
+          : null;
+        var width = sel ? sel.width : bounds.width;
+        var height = sel ? sel.height : bounds.height;
+        var canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        var context = canvas.getContext("2d");
+        if (!context) {
+          resolve(null);
+          return;
+        }
+        context.drawImage(
+          img,
+          sel ? sel.x : 0,
+          sel ? sel.y : 0,
+          width,
+          height,
+          0,
+          0,
+          width,
+          height
+        );
+        canvas.toBlob(function (blob) {
+          resolve(blob
+            ? new File([blob], captureFileName(sel, Date.now()), { type: "image/png" })
+            : null);
+        }, "image/png");
+      };
+      img.onerror = function () { resolve(null); };
+      img.src = "data:" + (preview.contentType || "image/png") + ";base64," + preview.image;
+    });
+  }
+
+  // The native full-screen overlay (desk shell) answers here with the chosen
+  // screen rectangle; the frozen preview turns it into image pixels.
+  window.idupiCaptureResult = async function (result) {
+    var preview = captureState.preview;
+    sendPanelControl("show");
+    if (!result || result.cancelled || !preview || !preview.image) return;
+    var source = preview.source || {
+      x: 0,
+      y: 0,
+      width: preview.width,
+      height: preview.height
+    };
+    var selection = screenRectToImage(
+      result,
+      source,
+      { width: preview.width, height: preview.height }
+    );
+    if (!selection) return;
+    var file = await cropPreview(preview, selection);
+    if (!file) {
+      showNotice("No pude procesar la captura.", "error");
+      return;
+    }
+    await attachFiles([file]);
+  };
 
   /** Pointer position in frozen-image pixels (the image is usually scaled). */
   function stagePoint(event) {
@@ -2956,39 +3052,15 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
 
   /** Crops the frozen image (or uses all of it) and uploads the PNG only. */
   async function confirmCapture(selection) {
-    var bounds = captureState.bounds;
-    if (!bounds.width || !bounds.height) return;
-    var width = selection ? selection.width : bounds.width;
-    var height = selection ? selection.height : bounds.height;
-    var canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    var context = canvas.getContext("2d");
-    if (!context) {
-      closeCapture();
-      showNotice("No pude procesar la captura.", "error");
-      return;
-    }
-    context.drawImage(
-      captureImage,
-      selection ? selection.x : 0,
-      selection ? selection.y : 0,
-      width,
-      height,
-      0,
-      0,
-      width,
-      height
-    );
-    var blob = await new Promise(function (resolve) { canvas.toBlob(resolve, "image/png"); });
+    var preview = captureState.preview;
+    if (!preview) return;
+    var file = await cropPreview(preview, selection);
     closeCapture();
-    if (!blob) {
+    if (!file) {
       showNotice("No pude procesar la captura.", "error");
       return;
     }
-    await attachFiles([
-      new File([blob], captureFileName(selection, Date.now()), { type: "image/png" })
-    ]);
+    await attachFiles([file]);
   }
 
   /** Chips for the attached capture: they fill the composer, never send it. */
