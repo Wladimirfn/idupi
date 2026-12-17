@@ -14,9 +14,6 @@ import (
 )
 
 const (
-	// bubbleLogicalSize is the circle's size at 96 DPI: half of the original
-	// 120 px sprite, matching the phone's compact collapsed pill.
-	bubbleLogicalSize = 60
 	// The panel opens at the owner's compact size, matching the gentle-dot
 	// reference. panelMaxLogicalW caps the normal (non-maximized) width so a
 	// stale state or a resize accident cannot bring back the old
@@ -43,6 +40,7 @@ type app struct {
 	statePath string
 	stateMu   sync.Mutex
 	state     deskState
+	monitors  []deskMonitor
 
 	// bubbleHWND and bubbleSize are read from the animator, the panel and the
 	// dock callbacks as well as the window thread; a DPI/display change writes
@@ -139,25 +137,40 @@ func (a *app) webviewDataDir() string {
 // --- persisted window state -------------------------------------------------
 
 func (a *app) loadOrInitState() deskState {
-	a.dpi = systemDPI()
-	a.bubbleSize.Store(scaleFor(a.dpi, bubbleLogicalSize))
-	work := primaryWorkArea()
-	panelW := scaleFor(a.dpi, panelLogicalW)
-	panelH := scaleFor(a.dpi, panelLogicalH)
+	monitors := enumerateDeskMonitors()
+	a.stateMu.Lock()
+	a.monitors = monitors
+	a.stateMu.Unlock()
 
-	s, migrated, err := loadNormalizedState(a.statePath, work, a.bubbleSize.Load(), panelW, panelH, scaleFor(a.dpi, panelMaxLogicalW))
+	// Logical sizes travel into the loader; it scales them for the resolved
+	// monitor so a bubble restored on a 144 DPI display keeps its real size.
+	s, migrated, err := loadNormalizedStateForMonitors(
+		a.statePath, monitors, bubbleLogicalSize, panelLogicalW, panelLogicalH, panelMaxLogicalW,
+	)
 	if err != nil {
 		a.logf("estado: no se pudo leer (%v); uso los valores por defecto", errKind(err))
-	} else if migrated {
+	}
+	selected := resolveMonitorForState(s, monitors)
+	a.dpi = selected.DPI
+	a.bubbleSize.Store(scaleFor(a.dpi, bubbleLogicalSize))
+	s.Monitor.Name = selected.Name
+	s.Monitor.DPI = selected.DPI
+	s.Bubble = clampRect(s.Bubble, selected.Work)
+	s.Panel = clampRect(s.Panel, selected.Work)
+	if migrated {
 		// Persist the upgrade now: the next start must not need to migrate
-		// again, and the inflated v1 panel geometry must leave the disk.
+		// again, and the resolved monitor identity replaces raw pixels.
 		if saveErr := saveState(a.statePath, s); saveErr != nil {
 			a.logf("estado: no se pudo guardar la migración (%v)", errKind(saveErr))
 		}
 	}
-	s.Bubble = clampRect(s.Bubble, work)
-	s.Panel = clampRect(s.Panel, work)
 	return s
+}
+
+func (a *app) deskMonitors() []deskMonitor {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	return append([]deskMonitor(nil), a.monitors...)
 }
 
 func (a *app) stateSnapshot() deskState {
@@ -188,6 +201,9 @@ func (a *app) persistBubbleRect() {
 	}
 	a.stateMu.Lock()
 	a.state.Bubble = r
+	// The anchor follows every owner drag: v3 identity is the monitor the
+	// circle actually rests on, never the one it started on.
+	a.state.Monitor = anchorFromRect(r, a.monitors)
 	a.stateMu.Unlock()
 	a.saveState()
 }
@@ -229,6 +245,7 @@ func (a *app) reflowAfterDisplayChange() {
 	setWindowPos(a.bubbleHWND.Load(), hWndTopMost, r, swpNoActivate)
 	a.stateMu.Lock()
 	a.state.Bubble = r
+	a.state.Monitor = anchorFromRect(r, a.monitors)
 	a.stateMu.Unlock()
 	// The sprite size follows the DPI; rebuild the cached layers for it.
 	a.startBubbleAnimator()
@@ -236,6 +253,48 @@ func (a *app) reflowAfterDisplayChange() {
 	if a.panel != nil {
 		a.panel.reflow()
 	}
+}
+
+// moveToMonitor is the one shared helper behind the tray submenu: it carries
+// the bubble's side/ratioY anchor (not raw pixels) to the chosen monitor,
+// refreshes the DPI-dependent sprite, drops the old dock geometry and re-anchors
+// a visible panel, keeping it maximized on the destination when it was.
+func (a *app) moveToMonitor(m deskMonitor) {
+	if m.Work.W <= 0 || m.Work.H <= 0 {
+		return
+	}
+	a.markBubbleActivity()
+	a.resetDockForDisplay()
+	a.dpi = m.DPI
+	size := scaleFor(m.DPI, bubbleLogicalSize)
+	a.bubbleSize.Store(size)
+
+	a.stateMu.Lock()
+	anchor := a.state.Monitor
+	anchor.Name = m.Name
+	anchor.DPI = m.DPI
+	if anchor.Side != "left" && anchor.Side != "right" {
+		anchor.Side = "right"
+	}
+	if anchor.RatioY < 0 || anchor.RatioY > 1 {
+		anchor.RatioY = 0.5
+	}
+	bubble := bubbleRectForAnchor(anchor, m, size)
+	a.state.Monitor = anchor
+	a.state.Bubble = bubble
+	a.stateMu.Unlock()
+
+	if hwnd := a.bubbleHWND.Load(); hwnd != 0 {
+		setWindowPos(hwnd, hWndTopMost, bubble, swpNoActivate)
+	}
+	if a.panel != nil {
+		a.panel.moveToWorkArea(m.Work)
+	}
+	a.startBubbleAnimator()
+	a.requestRedraw()
+	a.saveState()
+	// Only the device name is logged: it is not owner content.
+	a.logf("pantalla: burbuja movida a %s", m.Name)
 }
 
 // --- badge / status state ---------------------------------------------------

@@ -23,6 +23,11 @@ const (
 	menuHide = 2
 	menuQuit = 3
 	menuStop = 4
+
+	// menuMonitorBase is the first id of the "Mover a pantalla" submenu. The
+	// index is only a menu command id; identity always comes from SzDevice.
+	menuMonitorBase = 100
+	maxTrayMonitors = 16
 )
 
 type trayIcon struct {
@@ -225,6 +230,8 @@ func (a *app) showTrayMenu() {
 	procAppendMenuW.Call(menu, openFlags, menuOpen, uintptr(unsafe.Pointer(utf16Ptr("Abrir"))))
 	procAppendMenuW.Call(menu, hideFlags, menuHide, uintptr(unsafe.Pointer(utf16Ptr("Ocultar"))))
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+	a.appendMonitorMenu(menu)
+	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	procAppendMenuW.Call(menu, mfString, menuStop, uintptr(unsafe.Pointer(utf16Ptr("Detener el control del PC"))))
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	procAppendMenuW.Call(menu, mfString, menuQuit, uintptr(unsafe.Pointer(utf16Ptr("Salir"))))
@@ -252,6 +259,47 @@ func (a *app) showTrayMenu() {
 		a.stopComputerControl()
 	case menuQuit:
 		a.quit()
+	default:
+		if cmd >= menuMonitorBase && cmd < menuMonitorBase+maxTrayMonitors {
+			monitors := a.deskMonitors()
+			index := int(cmd - menuMonitorBase)
+			if index < len(monitors) {
+				a.moveToMonitor(monitors[index])
+			}
+		}
+	}
+}
+
+// appendMonitorMenu builds the "Mover a pantalla" submenu from the live
+// topology. The command id is only a slot; the chosen monitor is looked up by
+// its device name before the shared move helper runs.
+func (a *app) appendMonitorMenu(parent uintptr) {
+	// Enumerate now, not from the startup cache: a monitor plugged or
+	// unplugged while the shell runs must appear (or disappear) in the menu.
+	monitors := enumerateDeskMonitors()
+	a.stateMu.Lock()
+	a.monitors = monitors
+	a.stateMu.Unlock()
+	if len(monitors) == 0 {
+		return
+	}
+	submenu, _, _ := procCreatePopupMenu.Call()
+	if submenu == 0 {
+		return
+	}
+	for i, m := range monitors {
+		if i >= maxTrayMonitors {
+			break
+		}
+		label := m.Name
+		if m.Primary {
+			label += " (principal)"
+		}
+		procAppendMenuW.Call(submenu, uintptr(mfString), uintptr(menuMonitorBase+i), uintptr(unsafe.Pointer(utf16Ptr(label))))
+	}
+	if r, _, _ := procAppendMenuW.Call(parent, uintptr(mfPopup|mfString), submenu, uintptr(unsafe.Pointer(utf16Ptr("Mover a pantalla")))); r == 0 {
+		// The parent never took ownership: destroy the orphan submenu.
+		procDestroyMenu.Call(submenu)
 	}
 }
 

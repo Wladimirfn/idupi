@@ -520,6 +520,29 @@ func (p *panel) anchorWithDock(candidate, work rect) rect {
 	return p.geometry.anchorRect(candidate, work)
 }
 
+// moveToWorkArea re-places a visible panel beside the (already moved) bubble
+// on the destination monitor. A maximized panel stays maximized there; a
+// hidden one is simply placed on its next show, which reads the bubble.
+func (p *panel) moveToWorkArea(work rect) {
+	if work.W <= 0 || work.H <= 0 {
+		return
+	}
+	p.mu.Lock()
+	hwnd, visible := p.hwnd, p.visible
+	p.mu.Unlock()
+	if hwnd == 0 || !visible {
+		return
+	}
+	p.app.placeMu.Lock()
+	candidate := p.app.panelInitialRect(hwnd)
+	next := p.anchorWithDock(candidate, work)
+	if next.valid() {
+		setWindowPos(hwnd, 0, next, swpNoZOrder|swpNoActivate)
+	}
+	p.app.placeMu.Unlock()
+	p.app.persistPanelRect(hwnd)
+}
+
 func panelMonitorWorkArea(panelRect rect) rect {
 	work := workAreaFor(point32{X: panelRect.X + panelRect.W/2, Y: panelRect.Y + panelRect.H/2})
 	if work.W <= 0 || work.H <= 0 {

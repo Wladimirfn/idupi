@@ -3,6 +3,7 @@
 package main
 
 import (
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -14,6 +15,7 @@ import (
 var (
 	user32   = syscall.NewLazyDLL("user32.dll")
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
+	shcore   = syscall.NewLazyDLL("shcore.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	shell32  = syscall.NewLazyDLL("shell32.dll")
 	dwmapi   = syscall.NewLazyDLL("dwmapi.dll")
@@ -56,7 +58,9 @@ var (
 	procSetProcessDpiCtx    = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware  = user32.NewProc("SetProcessDPIAware")
 	procMonitorFromPoint    = user32.NewProc("MonitorFromPoint")
+	procEnumDisplayMonitors = user32.NewProc("EnumDisplayMonitors")
 	procGetMonitorInfoW     = user32.NewProc("GetMonitorInfoW")
+	procGetDpiForMonitor    = shcore.NewProc("GetDpiForMonitor")
 	procGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
 	procLoadCursorW         = user32.NewProc("LoadCursorW")
 	procUpdateLayeredWindow = user32.NewProc("UpdateLayeredWindow")
@@ -220,6 +224,7 @@ const (
 	tpmReturnCmd   = 0x0100
 
 	mfString    = 0x00000000
+	mfPopup     = 0x00000010
 	mfSeparator = 0x00000800
 	mfGrayed    = 0x00000001
 	mfDisabled  = 0x00000002
@@ -354,6 +359,21 @@ type monitorInfo struct {
 	DwFlags   uint32
 }
 
+// monitorInfoEx is MONITORINFOEXW: the extra SzDevice field is the stable
+// identity used by v3 state. Enumeration order is never persisted.
+type monitorInfoEx struct {
+	CbSize    uint32
+	RcMonitor winRect
+	RcWork    winRect
+	DwFlags   uint32
+	SzDevice  [32]uint16
+}
+
+const (
+	monitorPrimaryFlag = 1
+	dpiEffective       = 0 // MDT_EFFECTIVE_DPI for GetDpiForMonitor
+)
+
 type minMaxInfo struct {
 	PtReserved     point32
 	PtMaxSize      point32
@@ -440,6 +460,50 @@ func workAreaFor(pt point32) rect {
 
 func primaryWorkArea() rect {
 	return workAreaFor(point32{X: 0, Y: 0})
+}
+
+var (
+	deskEnumMu      sync.Mutex
+	deskEnumScratch []deskMonitor
+)
+
+var enumDeskMonitorsCb = syscall.NewCallback(func(hMon, hdc uintptr, lprc *winRect, data uintptr) uintptr {
+	var mi monitorInfoEx
+	mi.CbSize = uint32(unsafe.Sizeof(mi))
+	if r, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); r != 0 {
+		var dx, dy uint32
+		if r, _, _ := procGetDpiForMonitor.Call(hMon, uintptr(dpiEffective),
+			uintptr(unsafe.Pointer(&dx)), uintptr(unsafe.Pointer(&dy))); r == 0 || dx == 0 {
+			dx = 96
+		}
+		deskEnumScratch = append(deskEnumScratch, deskMonitor{
+			Name:    syscall.UTF16ToString(mi.SzDevice[:]),
+			Primary: mi.DwFlags&monitorPrimaryFlag != 0,
+			Work:    rectFromWin(mi.RcWork),
+			DPI:     dx,
+		})
+	}
+	return 1
+})
+
+// enumerateDeskMonitors mirrors screen-helper's Win32 pattern: device name,
+// primary flag, work rect and effective DPI. The order is deliberately not
+// used as identity by the placement model.
+func enumerateDeskMonitors() []deskMonitor {
+	deskEnumMu.Lock()
+	defer deskEnumMu.Unlock()
+	deskEnumScratch = deskEnumScratch[:0]
+	procEnumDisplayMonitors.Call(0, 0, enumDeskMonitorsCb, 0)
+	out := append([]deskMonitor(nil), deskEnumScratch...)
+	if len(out) == 0 {
+		out = []deskMonitor{{
+			Name:    `\\.\DISPLAY1`,
+			Primary: true,
+			Work:    primaryWorkArea(),
+			DPI:     systemDPI(),
+		}}
+	}
+	return out
 }
 
 func windowRectOf(hwnd uintptr) rect {

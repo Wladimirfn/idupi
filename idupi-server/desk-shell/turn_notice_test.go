@@ -202,12 +202,12 @@ func TestDeskStateStillPersistsOnlyGeometry(t *testing.T) {
 	if err := json.Unmarshal(data, &payload); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"version", "bubble", "panel"} {
+	for _, key := range []string{"version", "bubble", "panel", "monitor"} {
 		if _, ok := payload[key]; !ok {
-			t.Errorf("missing geometry key %q", key)
+			t.Errorf("missing placement key %q", key)
 		}
 	}
-	if len(payload) != 3 {
+	if len(payload) != 4 {
 		t.Fatalf("state carried non-geometry fields: %s", data)
 	}
 }

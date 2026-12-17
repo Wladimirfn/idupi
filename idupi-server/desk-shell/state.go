@@ -20,18 +20,20 @@ type rect struct {
 func (r rect) valid() bool { return r.W > 0 && r.H > 0 }
 
 // deskState is the persisted window state. Every field has a default so a
-// legacy or partial JSON file still loads (see loadState).
+// legacy or partial JSON file still loads (see loadState). Only geometry and
+// placement live here: answers, errors and steps are never persisted.
 type deskState struct {
-	Version int  `json:"version"`
-	Bubble  rect `json:"bubble"`
-	Panel   rect `json:"panel"`
+	Version int           `json:"version"`
+	Bubble  rect          `json:"bubble"`
+	Panel   rect          `json:"panel"`
+	Monitor monitorAnchor `json:"monitor,omitempty"`
 }
 
-// currentStateVersion 2 drops the panel geometry a v1 file may carry: the
-// removed drawer dock widened the window by 260 px per open, and the restore
-// path persisted the inflated width, so those files must start from the
-// compact default instead of restoring a panel wider than the design.
-const currentStateVersion = 2
+// v2 dropped the panel geometry a v1 file may carry. v3 keeps that compact
+// panel but replaces the raw primary-work-area clamp with a monitor device
+// name and a side/ratioY anchor, so a bubble on a secondary display survives
+// a restart or a DPI change.
+const currentStateVersion = 3
 
 // defaultState places the bubble near the bottom-right of the work area and the
 // panel centered on it. Sizes are the logical defaults; the caller scales them
@@ -58,21 +60,63 @@ func defaultState(work rect, bubbleSize, panelW, panelH int32) deskState {
 // from the removed drawer dock, and its position is always re-anchored beside
 // the bubble on the first show, exactly like a fresh install.
 func normalizeState(s deskState, work rect, bubbleSize, panelW, panelH int32) deskState {
+	return normalizeStateWithMonitor(
+		s,
+		[]deskMonitor{{Name: "primary", Primary: true, Work: work, DPI: 96}},
+		bubbleSize, panelW, panelH,
+	)
+}
+
+// normalizeStateWithMonitor migrates a v1/v2 file to v3 and resolves the
+// saved placement against the real monitor topology. A v2 file carries only
+// raw pixels, so the bubble position becomes an anchor on the monitor with
+// the largest overlap; v3 keeps its device name and only re-scales the bubble
+// for the target monitor's effective DPI.
+func normalizeStateWithMonitor(s deskState, monitors []deskMonitor, bubbleSize, panelW, panelH int32) deskState {
+	// Resolve the saved identity BEFORE replacing any pixels: a v2 file has no
+	// device name, so its raw rect is the only evidence of which monitor it
+	// was on.
+	selected := resolveMonitorForState(s, monitors)
+	work := selected.Work
+	// Callers pass logical sizes; the target monitor's effective DPI decides
+	// the physical pixels, so a secondary at 144 DPI gets a larger bubble.
+	bubbleSize = scaleForDPI(selected.DPI, bubbleSize)
+	panelW = scaleForDPI(selected.DPI, panelW)
+	panelH = scaleForDPI(selected.DPI, panelH)
 	def := defaultState(work, bubbleSize, panelW, panelH)
-	legacy := s.Version < currentStateVersion
-	if legacy {
+	if s.Version < 2 {
+		// The removed drawer dock inflated v1 panel widths; start compact.
 		s.Panel = def.Panel
 	}
 	if !s.Bubble.valid() {
+		// A fresh install keeps the bottom-right resting place.
 		s.Bubble = def.Bubble
 	}
-	// The circle is square by definition: a legacy file may carry the old
-	// 120 px sprite (or another DPI's size), and the persisted W/H must never
-	// win over the current logical size.
-	s.Bubble.W, s.Bubble.H = bubbleSize, bubbleSize
+	if s.Monitor.Name == "" {
+		s.Monitor = anchorFromRect(s.Bubble, monitors)
+	}
+	s.Monitor.Name = selected.Name
+	s.Monitor.DPI = selected.DPI
+	if s.Monitor.Side != "left" && s.Monitor.Side != "right" {
+		s.Monitor.Side = "right"
+	}
+	if s.Monitor.RatioY < 0 || s.Monitor.RatioY > 1 {
+		s.Monitor.RatioY = anchorFromRect(s.Bubble, monitors).RatioY
+	}
+	if s.Version >= currentStateVersion {
+		// A v3 file stores the anchor, so the saved pixels may be stale after a
+		// DPI or topology change; rebuild them on the target monitor.
+		s.Bubble = bubbleRectForAnchor(s.Monitor, selected, bubbleSize)
+	} else {
+		// A v1/v2 file has no anchor: keep the owner's exact spot on the
+		// resolved monitor and only refresh the sprite size for its DPI.
+		s.Bubble = clampRect(s.Bubble, work)
+		s.Bubble.W, s.Bubble.H = bubbleSize, bubbleSize
+	}
 	if !s.Panel.valid() {
 		s.Panel = def.Panel
 	}
+	s.Panel = clampRect(s.Panel, work)
 	s.Version = currentStateVersion
 	return s
 }
@@ -100,12 +144,24 @@ func clampPanelSize(r rect, work rect, maxW int32) rect {
 // still yields a complete default state; its load error is returned for the
 // caller's log.
 func loadNormalizedState(path string, work rect, bubbleSize, panelW, panelH, maxPanelW int32) (s deskState, migrated bool, err error) {
+	return loadNormalizedStateForMonitors(
+		path,
+		[]deskMonitor{{Name: "primary", Primary: true, Work: work, DPI: 96}},
+		bubbleSize, panelW, panelH, maxPanelW,
+	)
+}
+
+// loadNormalizedStateForMonitors resolves the saved anchor against the
+// topology the shell actually sees at startup. A monitor that was unplugged
+// falls back to overlap and then to primary, never to a forced primary clamp.
+func loadNormalizedStateForMonitors(path string, monitors []deskMonitor, bubbleSize, panelW, panelH, maxPanelW int32) (s deskState, migrated bool, err error) {
 	loaded, err := loadState(path)
 	if err != nil {
 		loaded = deskState{}
 	}
-	s = normalizeState(loaded, work, bubbleSize, panelW, panelH)
-	s.Panel = clampPanelSize(s.Panel, work, maxPanelW)
+	s = normalizeStateWithMonitor(loaded, monitors, bubbleSize, panelW, panelH)
+	selected := resolveMonitorForState(s, monitors)
+	s.Panel = clampPanelSize(s.Panel, selected.Work, scaleForDPI(selected.DPI, maxPanelW))
 	return s, err == nil && loaded.Version < currentStateVersion, err
 }
 
