@@ -90,6 +90,7 @@ test("serves the panel files from loopback with security headers", async (t) => 
         ["/desk/theme.mjs", "text/javascript; charset=utf-8", "resolveTheme"],
         ["/desk/agent-catalog.mjs", "text/javascript; charset=utf-8", "providersWithActiveKeys"],
         ["/desk/water.mjs", "text/javascript; charset=utf-8", "createWaterAnimation"],
+        ["/desk/voice.mjs", "text/javascript; charset=utf-8", "sanitizeForSpeech"],
     ];
     for (const [path, contentType, marker] of cases) {
         const res = await fetch(base + path);
@@ -210,7 +211,7 @@ test("every asset the panel references is served, and app.js imports resolve", a
 
     const appSource = await (await fetch(base + "/desk/app.js")).text();
     const imports = [...appSource.matchAll(/from\s+"(\.[^"]+)"/g)].map((match) => match[1]);
-    assert.deepEqual(imports, ["./icons.mjs", "./ui-state.mjs", "./theme.mjs", "./agent-catalog.mjs", "./water.mjs"]);
+    assert.deepEqual(imports, ["./icons.mjs", "./ui-state.mjs", "./theme.mjs", "./agent-catalog.mjs", "./water.mjs", "./voice.mjs"]);
     for (const specifier of imports) {
         const res = await fetch(new URL(specifier, base + "/desk/"));
         assert.equal(res.status, 200, specifier);

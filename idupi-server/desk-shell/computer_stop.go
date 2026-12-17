@@ -54,8 +54,12 @@ func postComputerStop(ctx context.Context, client *http.Client, baseURL, token s
 }
 
 // stopComputerControl runs in the background so the hotkey window never blocks
-// its message loop on a dead server.
+// its message loop on a dead server. Speech stops at once, before the server
+// round trip, so panic stop cuts the voice even when the server is unreachable.
 func (a *app) stopComputerControl() {
+	if a.panel != nil {
+		a.panel.stopSpeech()
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 		defer cancel()

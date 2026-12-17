@@ -3,6 +3,7 @@ import { adjacentPanelTab, mergeTerminalLines, nextUnreadCount, normalizePanelTa
 import { applyTheme, DEFAULT_APP_SETTINGS, mergeAppSettings, normalizeAppSettings, PRESET_COLORS } from "./theme.mjs";
 import { filterModels, modelEffort, modelsForProvider, providersWithActiveKeys, shouldRefetchCatalog } from "./agent-catalog.mjs";
 import { createWaterAnimation } from "./water.mjs";
+import { planTurnSpeech, sanitizeForSpeech, shouldPreempt, SPEECH_PRIORITY, toggleMessagePlayback } from "./voice.mjs";
 
 /*
  * IDUPI Desk: a thin, streaming client with a liquid-glass shell.
@@ -181,6 +182,16 @@ import { createWaterAnimation } from "./water.mjs";
   var notifications = new Map();
   var turns = new Map(); // id -> turn record from the server
   var streamText = new Map(); // id -> live assistant text
+  // One spoken utterance at a time; the id is the turn (or approval) it reads.
+  var speech = {
+    supported: typeof window !== "undefined" && "speechSynthesis" in window,
+    utterance: null,
+    id: null,
+    priority: null
+  };
+  var lastTurnStatus = new Map();
+  // Set by a future dictation input through window.idupiSetDictated.
+  var composerDictated = false;
   var attachments = [];
   var streamGeneration = 0;
   var streamAbort = null;
@@ -2123,6 +2134,61 @@ import { createWaterAnimation } from "./water.mjs";
     return "ok";
   }
 
+  // --- speech (TTS parity with the phone) ---------------------------------
+
+  function updateSpeechButtons() {
+    Array.from(messagesEl.querySelectorAll("[data-speak-id]")).forEach(function (button) {
+      button.textContent = speech.id !== null && button.dataset.speakId === speech.id
+        ? "Detener"
+        : "Escuchar";
+    });
+  }
+
+  function stopSpeech() {
+    if (!speech.supported) return;
+    window.speechSynthesis.cancel();
+    speech.utterance = null;
+    speech.id = null;
+    speech.priority = null;
+    updateSpeechButtons();
+  }
+
+  /** Stops only an answer reading: an approval voice keeps going. */
+  function stopAnswerSpeech() {
+    if (speech.priority === SPEECH_PRIORITY.ANSWER) stopSpeech();
+  }
+
+  function speakNow(text, id, priority) {
+    if (!speech.supported || !text) return false;
+    if (!shouldPreempt(speech.priority, priority)) return false;
+    window.speechSynthesis.cancel();
+    var utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "es-419";
+    utterance.onend = function () {
+      if (speech.utterance === utterance) stopSpeech();
+    };
+    utterance.onerror = utterance.onend;
+    speech.utterance = utterance;
+    speech.id = id;
+    speech.priority = priority;
+    window.speechSynthesis.speak(utterance);
+    updateSpeechButtons();
+    return true;
+  }
+
+  function toggleTurnSpeech(turn) {
+    var result = toggleMessagePlayback({
+      speakingId: speech.id,
+      tappedId: turn.id,
+      messageText: bubbleText(turn)
+    });
+    if (result.action === "stop") {
+      stopSpeech();
+    } else if (result.action === "speak") {
+      speakNow(result.speechText, turn.id, SPEECH_PRIORITY.ANSWER);
+    }
+  }
+
   function renderTurns({ incoming = false, forceLatest = false } = {}) {
     var previousTop = messagesEl.scrollTop;
     if (!forceLatest) chatScroll.unread = nextUnreadCount(chatScroll.unread, chatScroll.following, incoming ? 1 : 0);
@@ -2146,6 +2212,13 @@ import { createWaterAnimation } from "./water.mjs";
       state.dataset.state = stateCode(turn);
       meta.appendChild(state);
       if (turn.createdAt) meta.appendChild(el("span", "", timeLabel(turn.createdAt)));
+      if (speech.supported && bubbleText(turn).trim().length > 0) {
+        var speak = el("button", "text-button", speech.id === turn.id ? "Detener" : "Escuchar");
+        speak.type = "button";
+        speak.dataset.speakId = turn.id;
+        speak.addEventListener("click", function () { toggleTurnSpeech(turn); });
+        meta.appendChild(speak);
+      }
       if (turn.status === "running") {
         var cancel = el("button", "text-button", "Cancelar");
         cancel.type = "button";
@@ -2216,6 +2289,7 @@ import { createWaterAnimation } from "./water.mjs";
   }
 
   async function cancelTurn(id) {
+    stopSpeech();
     try {
       await api("/api/v1/desk/turns/" + encodeURIComponent(id) + "/cancel", { method: "POST" });
     } catch (err) {
@@ -2682,6 +2756,8 @@ import { createWaterAnimation } from "./water.mjs";
       return;
     }
     if (event === "turn" && data && data.turn) {
+      lastTurnStatus.set(data.turn.id, data.turn.status);
+      if (data.turn.status === "queued" || data.turn.status === "running") stopAnswerSpeech();
       applyTurn(data.turn);
       return;
     }
@@ -2697,17 +2773,30 @@ import { createWaterAnimation } from "./water.mjs";
       return;
     }
     if (event === "turn_finished" && data && data.turn) {
+      var previousStatus = lastTurnStatus.get(data.turn.id) || null;
+      lastTurnStatus.set(data.turn.id, data.turn.status);
       streamText.delete(data.turn.id);
       applyTurn(data.turn, { resetLive: true });
       updateStall();
+      var speechPlan = planTurnSpeech({
+        previousStatus: previousStatus,
+        status: data.turn.status,
+        origin: data.turn.origin,
+        answer: bubbleText(data.turn),
+        approvalActive: approvals.size > 0
+      });
+      if (speechPlan) speakNow(speechPlan.speechText, data.turn.id, SPEECH_PRIORITY.ANSWER);
       return;
     }
     if (event === "approval" && data) {
       approvals.set(data.id, data);
       renderApprovals();
+      // The approval voice outranks an answer, and it never reads the command.
+      speakNow("Tienes una aprobación pendiente en IDUPI.", "approval:" + data.id, SPEECH_PRIORITY.APPROVAL);
       return;
     }
     if (event === "approval_resolved" && data && data.id) {
+      if (speech.id === "approval:" + data.id) stopSpeech();
       approvals.delete(data.id);
       renderApprovals();
       return;
@@ -2966,6 +3055,9 @@ import { createWaterAnimation } from "./water.mjs";
       return;
     }
     sendButton.disabled = true;
+    stopSpeech();
+    var dictated = composerDictated;
+    composerDictated = false;
     try {
       var res = await api("/api/v1/desk/turns", {
         method: "POST",
@@ -2973,7 +3065,8 @@ import { createWaterAnimation } from "./water.mjs";
         body: JSON.stringify({
           text: text,
           attachmentIds: attachments.map(function (attachment) { return attachment.id; }),
-          projectId: project ? project.id : null
+          projectId: project ? project.id : null,
+          dictated: dictated
         })
       });
       if (res.status !== 202) {
@@ -2998,6 +3091,7 @@ import { createWaterAnimation } from "./water.mjs";
   }
 
   async function stopComputer() {
+    stopSpeech();
     computerStop.disabled = true;
     computerStopSettings.disabled = true;
     try {
@@ -3298,6 +3392,14 @@ import { createWaterAnimation } from "./water.mjs";
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }
   });
+
+  // Hooks the shell and a future dictation input use. The shell calls the
+  // first on panic stop; the second marks the next request as dictated so its
+  // answer may be read aloud.
+  window.idupiStopSpeech = stopSpeech;
+  window.idupiSetDictated = function (value) {
+    composerDictated = value === true;
+  };
 
   boot();
 })();

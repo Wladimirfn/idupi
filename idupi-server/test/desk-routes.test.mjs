@@ -370,6 +370,20 @@ test("a normal turn has no origin and an unknown relay source is refused", async
     runner.calls[0].resolve("Listo.");
 });
 
+test("a dictated turn is marked as its origin and an invalid flag is refused", async (t) => {
+    const runner = controlledRunner();
+    const h = await startHarness(t, { runner });
+    const bad = await postJson(h.base, "/api/v1/desk/turns", { text: "hola", dictated: "yes" });
+    assert.equal(bad.status, 400);
+
+    const res = await postJson(h.base, "/api/v1/desk/turns", { text: "hola", dictated: true });
+    assert.equal(res.status, 202);
+    const { turn } = await res.json();
+    assert.equal(turn.origin, "dictated");
+    await waitFor(() => runner.calls.length === 1);
+    runner.calls[0].resolve("Listo.");
+});
+
 test("a project turn uses the project path and resolves attachments", async (t) => {
     const runner = controlledRunner();
     const h = await startHarness(t, { runner });

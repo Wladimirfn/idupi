@@ -824,7 +824,7 @@ export function createDeskRoutes({
         }
     }
 
-    function beginTurn({ text, attachmentIds = [], projectId = null, relayedFrom = null } = {}) {
+    function beginTurn({ text, attachmentIds = [], projectId = null, relayedFrom = null, dictated = false } = {}) {
         const normalized = typeof text === "string" ? text.trim() : "";
         if (normalized.length === 0) {
             throw typedError("INVALID_TEXT", "text is required");
@@ -832,7 +832,9 @@ export function createDeskRoutes({
         if (normalized.length > MAX_TURN_TEXT_CHARS) {
             throw typedError("INVALID_TEXT", `text exceeds ${MAX_TURN_TEXT_CHARS} characters`);
         }
-        const origin = relayedFrom === "phone" ? "phone" : null;
+        // A relayed request keeps its phone origin; otherwise a dictated one is
+        // marked so the panel may read the answer aloud.
+        const origin = relayedFrom === "phone" ? "phone" : dictated ? "dictated" : null;
 
         const config = runnerConfig();
         if (!runnerSupports(config)) {
@@ -975,12 +977,17 @@ export function createDeskRoutes({
             sendError(res, 400, "relayedFrom must be \"phone\"", "INVALID_RELAY");
             return;
         }
+        if (body.dictated !== undefined && typeof body.dictated !== "boolean") {
+            sendError(res, 400, "dictated must be a boolean", "INVALID_TEXT");
+            return;
+        }
         try {
             const turn = beginTurn({
                 text: body.text,
                 attachmentIds: body.attachmentIds,
                 projectId: typeof body.projectId === "string" ? body.projectId : null,
                 relayedFrom,
+                dictated: body.dictated === true,
             });
             sendJson(res, 202, { turn });
         } catch (err) {

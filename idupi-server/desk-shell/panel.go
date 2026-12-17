@@ -520,6 +520,18 @@ func (p *panel) anchorWithDock(candidate, work rect) rect {
 	return p.geometry.anchorRect(candidate, work)
 }
 
+// stopSpeech tells the loaded page to cancel any spoken answer. The page hook
+// is optional, so an older page simply ignores it.
+func (p *panel) stopSpeech() {
+	p.mu.Lock()
+	w := p.webview
+	p.mu.Unlock()
+	if w == nil {
+		return
+	}
+	w.Dispatch(func() { w.Eval("window.idupiStopSpeech && window.idupiStopSpeech()") })
+}
+
 // moveToWorkArea re-places a visible panel beside the (already moved) bubble
 // on the destination monitor. A maximized panel stays maximized there; a
 // hidden one is simply placed on its next show, which reads the bubble.
