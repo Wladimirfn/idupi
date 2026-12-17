@@ -3,6 +3,10 @@ package com.idupi.app.data.health.nudge
 import android.content.Context
 import android.util.Log
 import com.idupi.app.data.IduPiClientProvider
+import com.idupi.app.data.health.AndroidHealthSources
+import com.idupi.app.data.health.HealthConnectReader
+import com.idupi.app.data.health.PulseRouteDiagnosis
+import com.idupi.app.data.health.PulseRouteDiagnostics
 import com.idupi.app.domain.model.HealthSummary
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -25,6 +29,24 @@ class HealthNudgeEngine(
     },
     private val loadHourly: suspend () -> Map<LocalDate, List<Int>> = {
         HealthHourlyStepsReader(context).read()
+    },
+    // Structured pulse-route evidence: which app produced the last heart-rate
+    // sample and which installed apps can write to Health Connect. Any failure
+    // is a quiet null, which keeps the generic copy; no health value is logged.
+    private val loadPulseRoute: suspend () -> PulseRouteDiagnostics? = {
+        try {
+            val reader = HealthConnectReader(context)
+            PulseRouteDiagnosis.from(
+                lastHeartRateApp = reader.readLastHeartRateOriginPackage(),
+                installedApps = AndroidHealthSources(context)
+                    .installedApps(reader.readOriginPackages()),
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "pulse route unavailable: ${error.javaClass.simpleName}")
+            null
+        }
     },
     private val store: HealthNudgeStore = HealthNudgeStore(context),
     private val notifier: HealthNudgeNotifier = HealthNudgeNotifier(context),
@@ -63,7 +85,8 @@ class HealthNudgeEngine(
             today = now.toLocalDate(),
             lookbackDays = HealthNudgePolicy.LOOKBACK_DAYS,
         )
-        val decision = HealthNudgePolicy.decide(days, now, nowMs, state) ?: return null
+        val pulse = loadPulseRoute()
+        val decision = HealthNudgePolicy.decide(days, now, nowMs, state, pulse) ?: return null
 
         // Nothing pings at night, whatever the kind: the worker runs hourly and
         // the owner only sees it again after 08:00.

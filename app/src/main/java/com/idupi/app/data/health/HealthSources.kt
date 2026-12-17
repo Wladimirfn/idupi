@@ -73,6 +73,101 @@ object HealthAppCatalog {
  * - Package names are filtered to the server's accepted shape and the list is
  *   capped at the server's 40 entries.
  */
+/** Whether a health app is known to publish heart rate to Health Connect. */
+enum class HeartRateExport { EXPORTS, DOES_NOT_EXPORT, UNKNOWN }
+
+/** Why IDUPI has no recent pulse, when the route can tell. */
+enum class PulseGapCause {
+    HIDDEN_DISPLAY_SOURCE,
+    NO_HEALTH_CONNECT_WRITER,
+    WRITER_WITHOUT_HEART_RATE_EXPORT,
+    EXPORTER_WITHOUT_RECENT_SAMPLE,
+    UNKNOWN,
+}
+
+/**
+ * Structured pulse-route evidence: where the last heart-rate sample came from,
+ * which installed apps can write to Health Connect and which are read from the
+ * PC through the hidden display. No numeric health value is carried.
+ */
+data class PulseRouteDiagnostics(
+    val lastHeartRateApp: String? = null,
+    val healthConnectWriters: List<HealthInstalledApp> = emptyList(),
+    val hiddenDisplayApps: List<HealthInstalledApp> = emptyList(),
+) {
+    val lastHeartRateLabel: String?
+        get() = (healthConnectWriters + hiddenDisplayApps)
+            .firstOrNull { it.packageName == lastHeartRateApp }
+            ?.label
+}
+
+/**
+ * Pure pulse-route rules (WP-03B).
+ *
+ * A watch connects to its vendor app, never to IDUPI: heart rate reaches IDUPI
+ * only when that app writes it to Health Connect. Huawei Health 17.x declares
+ * Health Connect writes for steps, active calories and sleep only, and no heart
+ * rate, so its watch data stays in HiHealth/Health Kit.
+ */
+object PulseRouteDiagnosis {
+
+    private val NO_HEART_RATE_EXPORT = setOf("com.huawei.health", "com.hihonor.health")
+
+    private val KNOWN_HEART_RATE_EXPORTERS = setOf(
+        "com.sec.android.app.shealth",
+        "com.mi.health",
+        "com.xiaomi.wearable",
+        "com.fitbit.FitbitMobile",
+        "com.garmin.android.apps.connectmobile",
+        "com.google.android.apps.fitness",
+        "com.ouraring.oura",
+        "fi.polar.polarflow",
+    )
+
+    fun exportFor(packageName: String?): HeartRateExport = when {
+        packageName == null -> HeartRateExport.UNKNOWN
+        packageName in NO_HEART_RATE_EXPORT -> HeartRateExport.DOES_NOT_EXPORT
+        packageName in KNOWN_HEART_RATE_EXPORTERS -> HeartRateExport.EXPORTS
+        else -> HeartRateExport.UNKNOWN
+    }
+
+    /** Splits one upload's installed apps into the two routes IDUPI can read. */
+    fun from(
+        lastHeartRateApp: String?,
+        installedApps: List<HealthInstalledApp>,
+    ): PulseRouteDiagnostics = PulseRouteDiagnostics(
+        lastHeartRateApp = lastHeartRateApp,
+        healthConnectWriters = installedApps.filter { it.route == HealthRoute.HEALTH_CONNECT.wire },
+        hiddenDisplayApps = installedApps.filter { it.route == HealthRoute.HIDDEN_DISPLAY.wire },
+    )
+
+    /** Null keeps the generic copy: no evidence is not a cause. */
+    fun cause(diagnostics: PulseRouteDiagnostics?): PulseGapCause? {
+        if (diagnostics == null) return null
+        val last = diagnostics.lastHeartRateApp
+        if (diagnostics.hiddenDisplayApps.any { it.packageName == last }) {
+            return PulseGapCause.HIDDEN_DISPLAY_SOURCE
+        }
+        if (diagnostics.healthConnectWriters.isEmpty()) {
+            return if (diagnostics.hiddenDisplayApps.isNotEmpty()) {
+                PulseGapCause.HIDDEN_DISPLAY_SOURCE
+            } else {
+                PulseGapCause.NO_HEALTH_CONNECT_WRITER
+            }
+        }
+        if (exportFor(last) == HeartRateExport.DOES_NOT_EXPORT) {
+            return PulseGapCause.WRITER_WITHOUT_HEART_RATE_EXPORT
+        }
+        if (diagnostics.healthConnectWriters.any { exportFor(it.packageName) == HeartRateExport.EXPORTS }) {
+            return PulseGapCause.EXPORTER_WITHOUT_RECENT_SAMPLE
+        }
+        if (diagnostics.healthConnectWriters.all { exportFor(it.packageName) == HeartRateExport.DOES_NOT_EXPORT }) {
+            return PulseGapCause.WRITER_WITHOUT_HEART_RATE_EXPORT
+        }
+        return PulseGapCause.UNKNOWN
+    }
+}
+
 object HealthSourceDetection {
 
     const val MAX_INSTALLED_APPS = 40

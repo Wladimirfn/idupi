@@ -1,5 +1,8 @@
 package com.idupi.app.data.health.nudge
 
+import com.idupi.app.data.health.PulseGapCause
+import com.idupi.app.data.health.PulseRouteDiagnosis
+import com.idupi.app.data.health.PulseRouteDiagnostics
 import com.idupi.app.domain.model.HealthDaySummary
 import com.idupi.app.domain.model.HealthSummary
 import java.time.LocalDate
@@ -167,17 +170,21 @@ object HealthNudgePolicy {
         }
     }
 
-    /** At most one nudge, or null. */
+    /**
+     * At most one nudge, or null. [pulse] is the structured route evidence for
+     * the heart-rate gap; null keeps the generic sync copy.
+     */
     fun decide(
         days: List<HealthNudgeDay>,
         now: LocalDateTime,
         nowMillis: Long,
         state: HealthNudgeState,
+        pulse: PulseRouteDiagnostics? = null,
     ): HealthNudgeDecision? {
         if (!state.enabled) return null
         val today = now.toLocalDate()
         val ordered = days.sortedBy { it.date }
-        missingDecision(ordered, today, nowMillis, state)?.let { return it }
+        missingDecision(ordered, today, nowMillis, state, pulse)?.let { return it }
         return patternDecision(ordered, now, nowMillis, state)
     }
 
@@ -186,6 +193,7 @@ object HealthNudgePolicy {
         today: LocalDate,
         nowMillis: Long,
         state: HealthNudgeState,
+        pulse: PulseRouteDiagnostics?,
     ): HealthNudgeDecision? {
         if (days.isEmpty()) return null
         for (spec in MISSING_SPECS) {
@@ -208,11 +216,15 @@ object HealthNudgePolicy {
             val last = state.lastAskedByKind[spec.kind.token]
             if (last != null && nowMillis - last < DAY_MILLIS) continue
 
+            val tail = if (spec.kind == HealthNudgeKind.MISSING_HEART_RATE) {
+                heartRateTail(pulse)
+            } else {
+                askTail(spec.kind)
+            }
             return HealthNudgeDecision(
                 kind = spec.kind,
                 title = spec.title,
-                body = "Hace $daysWithout días que no registras ${spec.phrase}. " +
-                    askTail(spec.kind),
+                body = "Hace $daysWithout días que no registras ${spec.phrase}. " + tail,
                 actionLabel = spec.actionLabel,
                 atMillis = nowMillis,
             )
@@ -222,13 +234,27 @@ object HealthNudgePolicy {
 
     private fun askTail(kind: HealthNudgeKind): String = when (kind) {
         HealthNudgeKind.MISSING_WEIGHT -> "¿Te subes a la báscula hoy?"
-        // A connected watch is linked to its vendor app, not to IDUPI; heart
-        // rate reaches Health Connect only after that app syncs. Asking the
-        // owner to measure a pulse again implied a disconnected watch.
-        HealthNudgeKind.MISSING_HEART_RATE ->
-            "Abre tu app de salud y sincroniza los datos para que IDUPI vea el pulso."
         else -> "¿Revisas tu app de salud un momento?"
     }
+
+    /**
+     * A connected watch is linked to its vendor app, not to IDUPI. The ask
+     * follows the real cause, and only a source that exports heart rate may
+     * suggest measuring one.
+     */
+    private fun heartRateTail(pulse: PulseRouteDiagnostics?): String =
+        when (PulseRouteDiagnosis.cause(pulse)) {
+            PulseGapCause.HIDDEN_DISPLAY_SOURCE ->
+                "Tu reloj se conecta a su app, no a IDUPI: abre esa app y sincroniza."
+            PulseGapCause.WRITER_WITHOUT_HEART_RATE_EXPORT ->
+                "Tu app de salud no exporta el pulso a Health Connect: actívalo en sus ajustes."
+            PulseGapCause.NO_HEALTH_CONNECT_WRITER ->
+                "Ninguna app instalada escribe salud en Health Connect: conecta tu reloj a su app."
+            PulseGapCause.EXPORTER_WITHOUT_RECENT_SAMPLE ->
+                "Abre tu app de salud y sincroniza; si el reloj no toma el pulso, mídete el pulso."
+            PulseGapCause.UNKNOWN, null ->
+                "Abre tu app de salud y sincroniza los datos para que IDUPI vea el pulso."
+        }
 
     private fun patternDecision(
         days: List<HealthNudgeDay>,

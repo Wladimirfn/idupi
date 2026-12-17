@@ -196,6 +196,27 @@ class HealthConnectReader(private val context: Context) {
         return origins
     }
 
+    /**
+     * Data-origin package of the newest heart-rate record, for the pulse route
+     * diagnostics. Only the package name leaves the read: no heart-rate value
+     * is returned, stored or logged.
+     */
+    suspend fun readLastHeartRateOriginPackage(nowMillis: Long = System.currentTimeMillis()): String? {
+        if (healthConnectAvailability(context) != HealthConnectAvailability.AVAILABLE) {
+            return null
+        }
+        val granted = HealthConnectPermissions.granted(context)
+        if (!hasRead(granted, HeartRateRecord::class)) return null
+        val client = runCatching { HealthConnectClient.getOrCreate(context) }.getOrNull()
+            ?: return null
+        val window = TimeRangeFilter.before(Instant.ofEpochMilli(nowMillis))
+        var origin: String? = null
+        readRecords<HeartRateRecord>(client, window, 1, ascending = false) { record ->
+            if (origin == null) origin = record.metadata.dataOrigin.packageName
+        }
+        return origin?.takeIf { HealthSourceDetection.isValidPackageName(it) }
+    }
+
     private suspend fun <T : Any> aggregate(
         client: HealthConnectClient,
         granted: Set<String>,

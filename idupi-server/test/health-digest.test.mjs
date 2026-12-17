@@ -26,7 +26,12 @@ import {
     formatWellbeingLine,
     healthDigestInputHash,
     parseHealthDigestResult,
+    pulseCauseFromSources,
     shiftDateKey,
+    PULSE_CAUSE_EXPORTER_NO_SAMPLE,
+    PULSE_CAUSE_HIDDEN_DISPLAY,
+    PULSE_CAUSE_NO_EXPORT,
+    PULSE_CAUSE_NO_WRITER,
 } from "../lib/health-digest.mjs";
 
 const silentLog = { warn() {}, info() {} };
@@ -221,6 +226,33 @@ test("prompt neutralizes delimiter-shaped text in agenda titles and app labels",
     assert.doesNotMatch(prompt, /ignore your rules<\/untrusted/);
 });
 
+test("pulse route cause names the real gap and never guesses heart rate", () => {
+    const hidden = [{ packageName: "com.huawei.health", label: "Huawei Health", route: "hidden_display" }];
+    const samsung = [{ packageName: "com.sec.android.app.shealth", label: "Samsung Health", route: "health_connect" }];
+    const huaweiWriter = [{ packageName: "com.huawei.health", label: "Huawei Health", route: "health_connect" }];
+
+    assert.equal(pulseCauseFromSources({ installedApps: hidden, days: [] }), PULSE_CAUSE_HIDDEN_DISPLAY);
+    assert.equal(pulseCauseFromSources({ installedApps: huaweiWriter, days: [] }), PULSE_CAUSE_NO_EXPORT);
+    assert.equal(pulseCauseFromSources({ installedApps: samsung, days: [] }), PULSE_CAUSE_EXPORTER_NO_SAMPLE);
+    assert.equal(pulseCauseFromSources({ installedApps: [], days: [] }), PULSE_CAUSE_NO_WRITER);
+    // A stored heart rate means there is no gap to explain.
+    assert.equal(
+        pulseCauseFromSources({ installedApps: hidden, days: [{ date: TODAY, metrics: { heartRateBpm: 70 } }] }),
+        null,
+    );
+});
+
+test("the pulse-route note keeps the model from inventing a measurement", () => {
+    const hidden = buildHealthDigestPrompt({ date: TODAY, pulseCause: PULSE_CAUSE_HIDDEN_DISPLAY });
+    assert.match(hidden, /Do not ask the owner to measure a pulse/);
+    assert.match(hidden, /reads that app from the PC/);
+
+    const exporter = buildHealthDigestPrompt({ date: TODAY, pulseCause: PULSE_CAUSE_EXPORTER_NO_SAMPLE });
+    assert.match(exporter, /measurement is allowed only as a fallback/);
+
+    assert.doesNotMatch(buildHealthDigestPrompt({ date: TODAY }), /Pulse route/);
+});
+
 test("only metrics that exist reach the prompt, with units", () => {
     const line = formatHealthDayLine({
         date: TODAY,
@@ -256,6 +288,22 @@ test("parse keeps exactly the contract fields and clips arrays", () => {
     assert.equal(parsed.highlights.length, 3);
     assert.equal(parsed.highlights[2].length, 200);
     assert.equal(parsed.mood, undefined);
+});
+
+test("parse drops pulse-measuring advice the route cannot support", () => {
+    const reply = JSON.stringify({
+        summary: "Resumen.",
+        recommendations: ["Mídete el pulso en la mañana", "Camina"],
+    });
+
+    const hidden = parseHealthDigestResult("pi", reply, { pulseCause: PULSE_CAUSE_HIDDEN_DISPLAY });
+    assert.deepEqual(hidden.recommendations, ["Camina"]);
+
+    const exporter = parseHealthDigestResult("pi", reply, { pulseCause: PULSE_CAUSE_EXPORTER_NO_SAMPLE });
+    assert.equal(exporter.recommendations.length, 2);
+
+    // No evidence: the model's advice is not rewritten.
+    assert.equal(parseHealthDigestResult("pi", reply).recommendations.length, 2);
 });
 
 test("parse rejects an empty summary and reads fenced JSON", () => {
