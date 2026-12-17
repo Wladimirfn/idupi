@@ -222,6 +222,11 @@ object HealthNudgePolicy {
 
     private fun askTail(kind: HealthNudgeKind): String = when (kind) {
         HealthNudgeKind.MISSING_WEIGHT -> "¿Te subes a la báscula hoy?"
+        // A connected watch is linked to its vendor app, not to IDUPI; heart
+        // rate reaches Health Connect only after that app syncs. Asking the
+        // owner to measure a pulse again implied a disconnected watch.
+        HealthNudgeKind.MISSING_HEART_RATE ->
+            "Abre tu app de salud y sincroniza los datos para que IDUPI vea el pulso."
         else -> "¿Revisas tu app de salud un momento?"
     }
 
