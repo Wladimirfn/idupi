@@ -3289,5 +3289,15 @@ import { createWaterAnimation } from "./water.mjs";
     } else showTokenForm("");
   }
 
+  // The panel stays loaded when the shell hides it with swHide. A later
+  // balloon click only changes the fragment, so boot() does not run again.
+  window.addEventListener("hashchange", function () {
+    var turnId = turnFromHash();
+    if (turnId && token) focusTurnWhenReady(turnId, 12);
+    if (window.location.hash) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  });
+
   boot();
 })();

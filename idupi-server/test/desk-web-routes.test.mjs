@@ -355,3 +355,11 @@ test("paths outside /desk return false so the route chain continues", async () =
         assert.equal(res.ended, false, pathname);
     }
 });
+
+test("app.js refocuses a turn from hashchange while the panel stays loaded", async () => {
+    const source = await readFile(join(WEB_ROOT, "app.js"), "utf8");
+    assert.match(source, /addEventListener\(\s*["']hashchange["']/, "hashchange listener is required");
+    assert.match(source, /turnFromHash\(\)/, "listener reads the turn from the fragment");
+    assert.match(source, /focusTurnWhenReady\(turnId,\s*\d+\)/, "listener focuses the finished turn");
+    assert.match(source, /replaceState\(/, "fragment is cleared after it is consumed");
+});
