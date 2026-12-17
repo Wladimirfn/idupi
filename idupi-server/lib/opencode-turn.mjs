@@ -217,27 +217,22 @@ export function buildPhoneOpenCodePermissions({ phoneCliPath = "" } = {}) {
 
 /**
  * Parses OpenCode `--format json` NDJSON frames into text, tool steps and the
- * two runaway guards (tool-call budget and identical-step streak).
+ * identical-step streak guard.
  *
  * Observed frame types (v2.4.3):
  *   step_start, text, tool_use, step_finish
  *
  * @param {{
- *   maxToolCalls?: number,
  *   maxIdenticalSteps?: number,
  *   summariseCommand?: (command: string) => string,
  *   isPassiveTool?: (tool: string) => boolean,
  * }} [options]
  */
 export function createOpenCodeTurnParser({
-    maxToolCalls = Infinity,
     maxIdenticalSteps = 4,
     summariseCommand = (command) => String(command ?? "").trim(),
     isPassiveTool = () => false,
 } = {}) {
-    const limitCalls = Number.isInteger(maxToolCalls) && maxToolCalls > 0
-        ? maxToolCalls
-        : Infinity;
     const limitIdentical = Number.isInteger(maxIdenticalSteps) && maxIdenticalSteps > 0
         ? maxIdenticalSteps
         : 4;
@@ -248,7 +243,7 @@ export function createOpenCodeTurnParser({
 
     /**
      * Feeds one line and returns what the runner must do with it:
-     * `{ text }`, `{ step }`, `{ budgetExceeded }` or `{ stuckLoop }`.
+     * `{ text }`, `{ step }` or `{ stuckLoop }`.
      * Malformed and non-JSON lines are ignored.
      */
     function pushLine(line) {
@@ -271,7 +266,6 @@ export function createOpenCodeTurnParser({
         if (frame?.type !== "tool_use") return null;
 
         toolCalls += 1;
-        if (toolCalls > limitCalls) return { budgetExceeded: true };
 
         const part = frame.part && typeof frame.part === "object" ? frame.part : {};
         const state = part.state && typeof part.state === "object" ? part.state : {};
@@ -321,8 +315,8 @@ export function createOpenCodeTurnParser({
 
 /**
  * Runs one OpenCode turn process and returns the answer text. Owns the stream,
- * timeout, abort, output ceiling, tool-call budget and identical-step guard;
- * desk and phone only supply the permission env, cwd and message caps.
+ * timeout, abort, output ceiling and identical-step guard; desk and phone only
+ * supply the permission env, cwd and message caps.
  *
  * @param {{
  *   spawnImpl: Function,
@@ -331,7 +325,6 @@ export function createOpenCodeTurnParser({
  *   cwd: string,
  *   env: Record<string, string | undefined>,
  *   timeoutMs?: number,
- *   maxToolCalls?: number,
  *   maxIdenticalSteps?: number,
  *   summariseCommand?: (command: string) => string,
  *   isPassiveTool?: (tool: string) => boolean,
@@ -351,7 +344,6 @@ export function runOpenCodeTurnProcess({
     cwd,
     env,
     timeoutMs = 10 * 60 * 1000,
-    maxToolCalls = Infinity,
     maxIdenticalSteps = 4,
     summariseCommand,
     isPassiveTool,
@@ -369,9 +361,6 @@ export function runOpenCodeTurnProcess({
     const limitMs = Number.isFinite(timeoutMs) && timeoutMs > 0
         ? timeoutMs
         : 10 * 60 * 1000;
-    const limitCalls = Number.isInteger(maxToolCalls) && maxToolCalls > 0
-        ? maxToolCalls
-        : Infinity;
     const limitAnswer = Number.isInteger(maxAnswerChars) && maxAnswerChars > 0
         ? maxAnswerChars
         : 1200;
@@ -384,7 +373,6 @@ export function runOpenCodeTurnProcess({
         let timer = null;
 
         const parser = createOpenCodeTurnParser({
-            maxToolCalls: limitCalls,
             maxIdenticalSteps,
             summariseCommand,
             isPassiveTool,
@@ -472,18 +460,6 @@ export function runOpenCodeTurnProcess({
                         // A broken delta collector never fails the turn.
                     }
                 }
-                return;
-            }
-            if (event.budgetExceeded) {
-                try {
-                    child.kill?.("SIGTERM");
-                } catch {
-                    // Already gone.
-                }
-                fail(
-                    `El agente superó el límite de ${limitCalls} pasos.`,
-                    code("STEP_BUDGET"),
-                );
                 return;
             }
             if (event.stuckLoop) {

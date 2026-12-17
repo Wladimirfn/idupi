@@ -2,8 +2,8 @@
 //
 // These pin the non-negotiable spike conditions: the pinned agent, no --auto,
 // the model/variant selector, the deny-all permission JSON with the owner
-// profile, NDJSON parsing to the final answer, the tool-call budget kill and
-// the identical-step guard.
+// profile, NDJSON parsing to the final answer, long tool runs without a call
+// budget and the identical-step guard.
 //
 // Run (from repo root):
 //   node --test idupi-server/test/opencode-turn.test.mjs
@@ -81,7 +81,6 @@ function makeProcess(spec, overrides = {}) {
         cwd: "C:\\work",
         env: { PATH: "C:\\Windows" },
         timeoutMs: 5_000,
-        maxToolCalls: 40,
         maxIdenticalSteps: 4,
         summariseCommand: (command) => String(command ?? "").split(" ")[0] || "cmd",
         isPassiveTool: (tool) => ["read", "glob", "grep", "list"].includes(tool),
@@ -192,22 +191,18 @@ test("parser returns the final answer and ignores noise and unknown frames", () 
     assert.equal(parser.answer(), "OK");
 });
 
-test("parser summarises shell commands and counts tool calls", () => {
-    const seen = [];
+test("parser summarises tool calls and keeps counting without a call budget", () => {
     const parser = createOpenCodeTurnParser({
-        maxToolCalls: 2,
         summariseCommand: (command) => String(command ?? "").trim().split(/\s+/).slice(0, 2).join(" "),
         isPassiveTool: (tool) => tool === "read",
     });
     const first = parser.pushLine(JSON.stringify(toolFrame("shell", { command: `node ${PHONE_CLI} status` })));
     assert.deepEqual(first, { step: { kind: "cli", summary: `node ${PHONE_CLI}` }, stuckLoop: false });
-    seen.push(first);
     const second = parser.pushLine(JSON.stringify(toolFrame("read", { path: "note.txt" })));
     assert.deepEqual(second.step, { kind: "cli", summary: "read" });
     const third = parser.pushLine(JSON.stringify(toolFrame("shell", { command: `node ${PHONE_CLI} status` })));
-    assert.deepEqual(third, { budgetExceeded: true });
+    assert.deepEqual(third, { step: { kind: "cli", summary: `node ${PHONE_CLI}` }, stuckLoop: false });
     assert.equal(parser.getToolCalls(), 3);
-    assert.equal(seen.length, 1);
 });
 
 test("parser flags the identical-step streak and lets different commands pass", () => {
@@ -240,20 +235,18 @@ test("runs a turn, streams steps and answers from the text frames", async () => 
     assert.equal(deps.calls[0].options.cwd, "C:\\work");
 });
 
-test("kills the child when the tool-call budget is exceeded", async () => {
-    const { promise, deps } = makeProcess({
-        stdout: frameLines([
-            toolFrame("read", { path: "a.txt" }),
-            toolFrame("read", { path: "b.txt" }),
-            toolFrame("read", { path: "c.txt" }),
-        ]),
-    }, { maxToolCalls: 2 });
+test("long turns stream every tool call without a budget kill", async () => {
+    const frames = Array.from(
+        { length: 80 },
+        (_, index) => toolFrame("read", { path: `file-${index}.txt` }),
+    );
+    frames.push(textFrame("Listo."));
+    const { promise, deps, steps } = makeProcess({ stdout: frameLines(frames) });
 
-    await assert.rejects(promise, (error) => {
-        assert.equal(error.code, "TEST_TURN_STEP_BUDGET");
-        return true;
-    });
-    assert.deepEqual(deps.calls[0].child.signals, ["SIGTERM"]);
+    const answer = await promise;
+    assert.equal(answer, "Listo.");
+    assert.equal(steps.length, 80);
+    assert.deepEqual(deps.calls[0].child.signals, []);
 });
 
 test("fails on a non-zero exit without leaking stderr", async () => {

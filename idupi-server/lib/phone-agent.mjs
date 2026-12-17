@@ -33,8 +33,7 @@
 //     config and a compound-command smuggling attempt.
 //
 // The CLI streams frames; each allowed command call becomes a step, which is
-// what lets the route and T3 count the step budget and the bubble show
-// progress.
+// what lets the bubble show progress.
 
 import { spawn as nodeSpawn } from "node:child_process";
 import { mkdtemp as nodeMkdtemp, rm as nodeRm } from "node:fs/promises";
@@ -64,9 +63,6 @@ export const PHONE_TURN_AGENTS = ["claude", "opencode"];
 
 /** One turn: ten minutes covers an optimization with approvals and waits. */
 export const DEFAULT_PHONE_TURN_TIMEOUT_MS = 10 * 60 * 1000;
-
-/** The prompt promises 40 CLI calls per turn; T3 enforces it. */
-export const MAX_PHONE_CLI_CALLS = 40;
 
 /** Consecutive identical non-scroll/non-wait CLI calls before aborting a stuck loop. */
 export const MAX_IDENTICAL_STEP_STREAK = 4;
@@ -179,8 +175,7 @@ export function buildPhoneArgv({
         command: "claude",
         args: [
             "-p",
-            // stream-json exposes each Bash tool call, which becomes a bubble
-            // step and the input of the T3 step budget.
+            // stream-json exposes each Bash tool call, which becomes a bubble step.
             "--output-format", "stream-json",
             "--verbose",
             // R10h: stream thinking/partial chunks while the model reasons, so
@@ -509,7 +504,6 @@ export function buildPhonePrompt({
         "- A word in the owner's answer that matches part of a contact or chat name you asked about is part of that name. Speech-to-text gets names wrong (\"llamada\" for \"Amada\", \"mi cachonín llamada\" for contact \"Mi Canchonini Amada\"), so \"llamada\" there answers the recipient question and is not a request to call.",
         "- Never tap IDUPI's own controls. The phone already hides IDUPI's own overlay windows from the screen dump, but if you still see IDUPI, the bubble panel, \"Minimizar\", \"Enviar\", \"Dictar\", \"Aprobar\" or \"Rechazar\", ignore it and read the screen again: the bubble is not the app you are operating.",
         "- If the command says the phone did not respond, retry at most once, then tell the owner the phone is not available.",
-        `- Use at most ${MAX_PHONE_CLI_CALLS} commands in this turn. If you cannot finish within that, stop and explain what you did and what is missing.`,
         "- Never use adb, never run any other command, and never read files on this computer.",
         "- Never claim an action you did not perform. Never claim a message was sent unless the screen shows it; if an action waits for approval, say so.",
         "",
@@ -638,7 +632,6 @@ function extractPhoneAnswer(raw, finalFrame) {
  *   resolveCommand?: (agent: string) => { command: string, prefixArgs?: string[] },
  *   env?: Record<string, string | undefined>,
  *   timeoutMs?: number,
- *   maxSteps?: number,
  *   now?: () => Date | number | string,
  * }} [deps]
  */
@@ -649,16 +642,12 @@ export function createPhoneAgentRunner({
     resolveCommand = null,
     env = process.env,
     timeoutMs = DEFAULT_PHONE_TURN_TIMEOUT_MS,
-    maxSteps = MAX_PHONE_CLI_CALLS,
     cliPath = DEFAULT_PHONE_CLI_PATH,
     now = () => new Date(),
 } = {}) {
     const limitMs = Number.isFinite(timeoutMs) && timeoutMs > 0
         ? timeoutMs
         : DEFAULT_PHONE_TURN_TIMEOUT_MS;
-    const limitSteps = Number.isInteger(maxSteps) && maxSteps > 0
-        ? maxSteps
-        : MAX_PHONE_CLI_CALLS;
 
     function phoneEnv(turnGrant = null, { agent = "", cwd = "" } = {}) {
         const next = { ...env };
@@ -772,7 +761,6 @@ export function createPhoneAgentRunner({
                     cwd: dir,
                     env: phoneEnv(grant, { agent, cwd: dir }),
                     timeoutMs: limitMs,
-                    maxToolCalls: limitSteps,
                     maxIdenticalSteps: MAX_IDENTICAL_STEP_STREAK,
                     summariseCommand: summarisePhoneCommand,
                     isPassiveTool: (tool) => ["read", "glob", "grep", "list"].includes(tool),
@@ -790,7 +778,6 @@ export function createPhoneAgentRunner({
                 let stdoutBytes = 0;
                 let pendingLine = "";
                 let finalFrame = null;
-                let cliCalls = 0;
                 let lastCommandKey = "";
                 let repeatStreak = 0;
                 let timer = null;
@@ -883,22 +870,6 @@ export function createPhoneAgentRunner({
                     if (frame?.type !== "assistant" || !Array.isArray(frame.message?.content)) return;
                     for (const block of frame.message.content) {
                         if (block?.type !== "tool_use" || block.name !== "Bash") continue;
-                        cliCalls += 1;
-                        // The budget is enforced here, not just asked for in the
-                        // prompt: stream-json exposes every Bash call, so the
-                        // sixteenth kills the child before it can act again.
-                        if (cliCalls > limitSteps) {
-                            try {
-                                child.kill?.("SIGTERM");
-                            } catch {
-                                // Already gone.
-                            }
-                            fail(
-                                `El agente superó el límite de ${limitSteps} pasos.`,
-                                "PHONE_TURN_STEP_BUDGET",
-                            );
-                            return;
-                        }
                         const command = typeof block.input?.command === "string"
                             ? block.input.command
                             : "";

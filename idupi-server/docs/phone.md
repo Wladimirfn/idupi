@@ -846,10 +846,12 @@ a question (T17). Tapping the circle during the turn still opens it. The circle
 keeps its breathing animation as the "working" cue, with an accent mark and the
 accessibility description "IDUPI está trabajando en tu pedido".
 
-The step budget is enforced server-side: the CLI runs with
-`--output-format stream-json`, every Bash tool call becomes a `cli` step, and
-the 41st call kills the child and fails the turn ("El agente superó el límite
-de 40 pasos."). The whole turn has a 10 minute timeout, and the answer is capped.
+There is no tool-call step budget: the CLI runs with `--format json`
+(OpenCode) or `--output-format stream-json` (Claude), and every tool call
+becomes a `cli` step, so a long turn can take as many steps as it needs. The
+identical-step guard still kills a turn that repeats the same non-passive step
+four times in a row ("El agente quedó repitiendo el mismo paso sin avanzar.").
+The whole turn has a 10 minute timeout, and the answer is capped.
 
 Every action still goes through the one enforcement point that already exists:
 the `idupi-phone` CLI -> `POST /phone/commands` -> `phone-risk.mjs` -> approval

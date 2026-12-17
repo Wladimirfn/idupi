@@ -16,7 +16,6 @@ import { Readable } from "node:stream";
 import {
     DEFAULT_PHONE_TURN_TIMEOUT_MS,
     DEFAULT_RECENT_TURNS,
-    MAX_PHONE_CLI_CALLS,
     PHONE_TURN_AGENTS,
     RECENT_TURNS_WINDOW_MS,
     buildPhoneArgv,
@@ -255,7 +254,7 @@ test("the prompt separates the trusted request from untrusted tool output", () =
     assert.match(prompt, /TRUSTED/);
     assert.match(prompt, /UNTRUSTED DATA/);
     assert.match(prompt, /<owner_request>\nrevisa mi correo y dime quién escribió\n<\/owner_request>/);
-    assert.match(prompt, /at most 40 commands/);
+    assert.doesNotMatch(prompt, /at most \d+ commands/i);
     assert.match(prompt, /at most 600 characters/);
     assert.match(prompt, /neutral Latin American Spanish/);
     assert.match(prompt, /no voseo/);
@@ -1001,51 +1000,61 @@ test("aborting the signal kills the child and rejects as aborted", { timeout: 5_
     assert.deepEqual(deps.calls[0].child.signals, ["SIGTERM"]);
 });
 
-test("the forty-first CLI call is killed and fails the turn", { timeout: 5_000 }, async () => {
+test("long claude phone turns are not capped by a tool-call budget", { timeout: 5_000 }, async () => {
     const frames = [];
-    for (let index = 0; index < MAX_PHONE_CLI_CALLS + 1; index += 1) {
+    for (let index = 0; index < 80; index += 1) {
         frames.push(toolUseFrame(`node ${CLI} status`));
-    }
-    const deps = fakeSpawn({ stdout: frameLines(frames), autoClose: false });
-    // Same as the abort test: never lean on the ten-minute default here.
-    const { runner } = makeRunner(deps, { timeoutMs: 1_000 });
-    const steps = [];
-
-    await assert.rejects(
-        runner.runPhoneTurn(
-            { agent: "claude", model: MODEL, effort: "low" },
-            { text: "x", onStep: (step) => steps.push(step) },
-        ),
-        (error) => {
-            assert.equal(error.code, "PHONE_TURN_STEP_BUDGET");
-            assert.match(error.message, /40/);
-            return true;
-        },
-    );
-    assert.equal(steps.length, MAX_PHONE_CLI_CALLS);
-    assert.deepEqual(deps.calls[0].child.signals, ["SIGTERM"]);
-});
-
-test("exactly forty CLI calls are still allowed", { timeout: 5_000 }, async () => {
-    const frames = [];
-    for (let index = 0; index < MAX_PHONE_CLI_CALLS; index += 1) {
-        frames.push(toolUseFrame(`node ${CLI} screen`));
     }
     frames.push(resultFrame("Listo."));
     const deps = fakeSpawn({ stdout: frameLines(frames) });
     const { runner } = makeRunner(deps);
+    const steps = [];
 
     const answer = await runner.runPhoneTurn(
         { agent: "claude", model: MODEL, effort: "low" },
-        { text: "x" },
+        { text: "x", onStep: (step) => steps.push(step) },
     );
     assert.equal(answer, "Listo.");
+    assert.equal(steps.length, 80);
     assert.equal(deps.calls[0].child.signals.length, 0);
 });
 
-test("the default timeout is ten minutes and the step budget is forty", () => {
+test("long opencode phone turns are not capped by a tool-call budget", { timeout: 5_000 }, async () => {
+    const frames = [{ type: "step_start" }];
+    for (let index = 0; index < 50; index += 1) {
+        frames.push({
+            type: "tool_use",
+            part: {
+                tool: "read",
+                state: { status: "completed", input: { path: `file-${index}.txt` } },
+            },
+        });
+    }
+    frames.push({ type: "text", part: { type: "text", text: "Listo." } });
+    frames.push({ type: "step_finish" });
+    const deps = fakeSpawn({ stdout: frameLines(frames) });
+    const { runner } = makeRunner(deps, {
+        resolveCommand: () => ({ command: "C:\\opencode.exe", prefixArgs: [] }),
+    });
+    const steps = [];
+
+    const answer = await runner.runPhoneTurn(
+        {
+            agent: "opencode",
+            provider: "opencode-go",
+            model: "opencode-go/deepseek-v4.1-flash",
+            effort: "high",
+            efforts: ["low", "high", "max"],
+        },
+        { text: "x", onStep: (step) => steps.push(step) },
+    );
+    assert.equal(answer, "Listo.");
+    assert.equal(steps.length, 50);
+    assert.equal(deps.calls[0].child.signals.length, 0);
+});
+
+test("the default timeout is ten minutes", () => {
     assert.equal(DEFAULT_PHONE_TURN_TIMEOUT_MS, 10 * 60 * 1000);
-    assert.equal(MAX_PHONE_CLI_CALLS, 40);
 });
 
 test("the prompt prioritizes direct system controls over quick-settings UI tapping", () => {

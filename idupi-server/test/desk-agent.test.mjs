@@ -12,7 +12,6 @@ import { Readable } from "node:stream";
 
 import {
     DEFAULT_DESK_TURN_TIMEOUT_MS,
-    MAX_DESK_CLI_CALLS,
     buildDeskArgv,
     buildDeskPrompt,
     createDeskAgentRunner,
@@ -287,6 +286,7 @@ test("desk prompt carries the project, attachments and approval contract", () =>
     assert.match(prompt, /idupi-desk add-project/);
     assert.match(prompt, /needs no approval/);
     assert.match(prompt, /neutral Latin American Spanish/);
+    assert.doesNotMatch(prompt, /helper commands in this turn/i);
     assert.match(prompt, /<owner_request>\nabre mi proyecto y mira el logo\n<\/owner_request>/);
 });
 
@@ -462,22 +462,55 @@ test("opencode desk turns carry the owner permission profile", { timeout: 5_000 
     assert.ok(config.permissions.some((rule) => rule.action === "edit" && rule.resource === "*" && rule.effect === "allow"));
 });
 
-test("runner enforces the step budget from the stream", async () => {
+test("long claude desk turns are not capped by a tool-call budget", async () => {
     const frames = [];
-    for (let index = 0; index <= MAX_DESK_CLI_CALLS; index += 1) {
-        frames.push(bashFrame(`node C:/x/idupi-desk.mjs run "echo ${index}"`));
+    for (let index = 0; index < 80; index += 1) {
+        frames.push(bashFrame("node C:/x/idupi-desk.mjs status"));
     }
-    frames.push(resultFrame("nunca"));
+    frames.push(resultFrame("Listo."));
     const deps = fakeSpawn({ stdout: frameLines(frames) });
-    const runner = makeRunner(deps, { maxSteps: 2 });
+    const runner = makeRunner(deps);
 
-    await assert.rejects(
-        () => runner.runDeskTurn(
-            { agent: "claude", model: MODEL, effort: "medium" },
-            { text: "x", cwd: process.cwd() },
-        ),
-        /límite de 2 pasos/,
+    const answer = await runner.runDeskTurn(
+        { agent: "claude", model: MODEL, effort: "medium" },
+        { text: "x", cwd: process.cwd() },
     );
+    assert.equal(answer, "Listo.");
+    assert.equal(deps.calls[0].child.signals.length, 0);
+});
+
+test("long opencode desk turns are not capped by a tool-call budget", { timeout: 5_000 }, async () => {
+    const frames = [{ type: "step_start" }];
+    for (let index = 0; index < 70; index += 1) {
+        frames.push({
+            type: "tool_use",
+            part: {
+                tool: "read",
+                state: { status: "completed", input: { path: `file-${index}.txt` } },
+            },
+        });
+    }
+    frames.push({ type: "text", part: { type: "text", text: "Listo." } });
+    frames.push({ type: "step_finish" });
+    const deps = fakeSpawn({ stdout: frameLines(frames) });
+    const runner = makeRunner(deps, {
+        resolveCommand: () => ({ command: "C:\\opencode.exe", prefixArgs: [] }),
+    });
+    const steps = [];
+
+    const answer = await runner.runDeskTurn(
+        {
+            agent: "opencode",
+            provider: "opencode-go",
+            model: "opencode-go/deepseek-v4.1-flash",
+            effort: "high",
+            efforts: ["low", "high", "max"],
+        },
+        { text: "revisa", cwd: process.cwd(), onStep: (step) => steps.push(step) },
+    );
+    assert.equal(answer, "Listo.");
+    assert.equal(steps.length, 70);
+    assert.equal(deps.calls[0].child.signals.length, 0);
 });
 
 test("runner fails closed when the agent produces no answer", async () => {
@@ -507,6 +540,5 @@ test("runner refuses an unavailable working directory", async () => {
 
 test("desk constants keep the phone liveness contract", () => {
     assert.equal(DEFAULT_DESK_TURN_TIMEOUT_MS, 10 * 60 * 1000);
-    assert.equal(MAX_DESK_CLI_CALLS, 60);
     assert.equal(MAX_TURN_ANSWER_CHARS, 1200);
 });
