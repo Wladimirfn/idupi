@@ -240,6 +240,21 @@ func deskNavigationURL(deskURL, token string) string {
 	return deskURL + "#token=" + url.QueryEscape(token)
 }
 
+// deskNavigationURLForTurn adds the finished turn id to the same fragment the
+// token already uses. It stays in the fragment so neither the server nor a
+// proxy log ever sees the token or the turn id.
+func deskNavigationURLForTurn(deskURL, token, turnID string) string {
+	base := deskNavigationURL(deskURL, token)
+	if base == "" || strings.TrimSpace(turnID) == "" {
+		return base
+	}
+	separator := "#"
+	if strings.Contains(base, "#") {
+		separator = "&"
+	}
+	return base + separator + "turn=" + url.QueryEscape(strings.TrimSpace(turnID))
+}
+
 // redactURL removes the fragment and any userinfo so a URL is safe to log.
 func redactURL(raw string) string {
 	u, err := url.Parse(raw)

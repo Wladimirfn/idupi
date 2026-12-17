@@ -31,6 +31,7 @@ type notificationHint struct {
 	IsNotification bool
 	Unread         int
 	HasUnread      bool
+	TurnFinish     turnFinishHint
 }
 
 // readSSE parses an SSE stream and calls emit for every complete event. It

@@ -164,6 +164,23 @@ func (a *app) balloon(title, text string, flags uint32) {
 	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 
+// dismissBalloon clears a balloon the tray still shows. It carries no text of
+// its own and never touches the tray tooltip or the badge.
+func (a *app) dismissBalloon() {
+	if !a.tray.present {
+		return
+	}
+	nid := notifyIconData{
+		CbSize: uint32(unsafe.Sizeof(notifyIconData{})),
+		HWnd:   a.tray.hwnd,
+		UID:    1,
+		UFlags: nifInfo,
+	}
+	copyUTF16(nid.SzInfo[:], "")
+	copyUTF16(nid.SzInfoTitle[:], "")
+	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+}
+
 func (a *app) registerHotkey() {
 	a.registerOneHotkey(hotkeyID, a.cfg.Hotkey)
 	a.registerOneHotkey(stopHotkeyID, a.cfg.StopHotkey)
@@ -258,8 +275,12 @@ func trayWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		case wmRButtonUp, wmContextMenu:
 			a.showTrayMenu()
 		case ninBalloonUserClick:
+			turnID := a.pendingTurnNoticeID()
 			a.noteOwnerPanel(true)
 			a.showPanel()
+			if turnID != "" && a.panel != nil {
+				a.panel.openTurn(turnID)
+			}
 		}
 		return 0
 	case wmHotkey:

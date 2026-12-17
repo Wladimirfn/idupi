@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -95,6 +96,131 @@ func decodeObject(data string) map[string]any {
 		return nil
 	}
 	return payload
+}
+
+// --- finished-turn announcements ------------------------------------------
+
+const (
+	// turnNoticeGrace outlives the 1.5 s auto-retract debounce, so the panel
+	// that reappears on its own is not followed by a late balloon.
+	turnNoticeGrace = 1800 * time.Millisecond
+
+	turnNoticeDoneText   = "Terminó una respuesta de IDUPI. Ábrela para verla."
+	turnNoticeFailedText = "Falló una respuesta de IDUPI. Ábrela para ver el detalle."
+)
+
+var deskTurnIDPattern = regexp.MustCompile(`^dst-[0-9a-fA-F]{12}$`)
+
+func validTurnID(id string) bool {
+	return deskTurnIDPattern.MatchString(strings.TrimSpace(id))
+}
+
+// turnFinishHint is the only owner-visible fact extracted from a finished
+// turn: its id and whether it succeeded. No answer text, step, path or raw
+// error is ever carried here.
+type turnFinishHint struct {
+	Announce bool
+	ID       string
+	Outcome  string // "done" or "failed" only when Announce
+}
+
+// classifyTurnFinish announces only a persisted done/failed turn while the
+// panel is hidden. Cancelled turns, in-flight turns, unsafe ids and a visible
+// panel are always refused. A new turn frame never replaces this decision.
+func classifyTurnFinish(f sseFrame, panelVisible bool) turnFinishHint {
+	if panelVisible || !strings.EqualFold(strings.TrimSpace(f.Event), "turn_finished") {
+		return turnFinishHint{}
+	}
+	turn, ok := decodeObject(f.Data)["turn"].(map[string]any)
+	if !ok {
+		return turnFinishHint{}
+	}
+	id, ok := turn["id"].(string)
+	if !ok || !validTurnID(id) {
+		return turnFinishHint{}
+	}
+	status, ok := turn["status"].(string)
+	if !ok {
+		return turnFinishHint{}
+	}
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "done", "failed":
+		return turnFinishHint{Announce: true, ID: strings.TrimSpace(id), Outcome: status}
+	}
+	return turnFinishHint{}
+}
+
+// classifyNotificationForPanel extends the badge hint with the panel-aware
+// finished-turn decision. The badge logic itself is unchanged.
+func classifyNotificationForPanel(f sseFrame, panelVisible bool) notificationHint {
+	hint := classifyNotification(f)
+	hint.TurnFinish = classifyTurnFinish(f, panelVisible)
+	return hint
+}
+
+// classifySnapshotTurn reads snapshot.activeTurn. ok is true for a snapshot
+// frame that carries the field, including an explicit null, so a reconnect can
+// replace a stale working state instead of leaving the bubble "ready" mid-turn.
+func classifySnapshotTurn(f sseFrame) (working bool, ok bool) {
+	if !strings.EqualFold(strings.TrimSpace(f.Event), "snapshot") {
+		return false, false
+	}
+	payload := decodeObject(f.Data)
+	raw, exists := payload["activeTurn"]
+	if !exists {
+		return false, false
+	}
+	if raw == nil {
+		return false, true
+	}
+	turn, isMap := raw.(map[string]any)
+	if !isMap {
+		return false, false
+	}
+	status, isString := turn["status"].(string)
+	if !isString {
+		return false, false
+	}
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "running", "queued":
+		return true, true
+	}
+	return false, true
+}
+
+// turnNotice is one pending announcement. An existing pending notice is never
+// replaced by another finished turn; showPanel is the only cancellation path.
+type turnNotice struct {
+	ID      string
+	At      time.Time
+	Outcome string // generic outcome only, never answer text
+}
+
+func (n *turnNotice) queue(id string, now time.Time) bool {
+	if n.ID != "" || !validTurnID(id) {
+		return false
+	}
+	n.ID, n.At = strings.TrimSpace(id), now
+	return true
+}
+
+func (n *turnNotice) cancel() bool {
+	if n.ID == "" {
+		return false
+	}
+	n.ID, n.At, n.Outcome = "", time.Time{}, ""
+	return true
+}
+
+func (n *turnNotice) due(now time.Time) bool {
+	return n.ID != "" && !now.Before(n.At.Add(turnNoticeGrace))
+}
+
+func turnNoticeText(outcome string) string {
+	if strings.EqualFold(outcome, "failed") {
+		return turnNoticeFailedText
+	}
+	return turnNoticeDoneText
 }
 
 // classifyBootID reads the server process boot id carried by the desk

@@ -667,6 +667,28 @@ func (p *panel) reloadDesk() {
 	w.Dispatch(func() { w.Navigate(url) })
 }
 
+// openTurn navigates the already-open panel to the desk page with the finished
+// turn id in the fragment. The page focuses that turn after it loads; the id is
+// never sent to the server as a query parameter.
+func (p *panel) openTurn(turnID string) {
+	if !validTurnID(turnID) {
+		return
+	}
+	p.mu.Lock()
+	w := p.webview
+	p.mu.Unlock()
+	if w == nil {
+		return
+	}
+	url := deskNavigationURLForTurn(p.app.cfg.DeskURL, p.app.token(), turnID)
+	p.app.logf("panel: abriendo turno terminado")
+	p.mu.Lock()
+	p.desired = "desk"
+	p.mu.Unlock()
+	w.Dispatch(func() { w.Navigate(url) })
+	p.armLoadWatch()
+}
+
 // onServerBoot compares a desk stream snapshot's boot id with the one the
 // loaded page reported. A different id means the page kept the previous
 // process's JS: the shell reloads it. The same id (a brief reconnect) never

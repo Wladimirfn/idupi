@@ -59,6 +59,8 @@ type app struct {
 
 	uiMu        sync.Mutex
 	unread      int
+	notice      turnNotice
+	noticeTimer *time.Timer
 	controlling bool
 	accent      rgba // shared theme accent, indigo until the server answers
 	status      serverState
@@ -326,6 +328,79 @@ func (a *app) bumpUnread() {
 	a.logf("notificación: sin leer %d", n)
 	a.requestRedraw()
 	a.updateTrayTip()
+}
+
+// panelVisible reports whether a finished turn is already on screen. The SSE
+// loop uses it before queuing a balloon: an open panel is the answer, so no
+// notification is needed.
+func (a *app) panelVisible() bool {
+	return a.panel != nil && a.panel.visibleNow()
+}
+
+// setTurnWorking hydrates the bubble from a snapshot's activeTurn. A reconnect
+// or a shell restart must not leave the bubble "ready" while a turn runs.
+func (a *app) setTurnWorking(working bool) {
+	a.uiMu.Lock()
+	changed := a.working != working
+	a.working = working
+	a.uiMu.Unlock()
+	if changed {
+		a.requestRedraw()
+	}
+}
+
+// queueTurnNotice keeps one finished-turn announcement for the grace window.
+// A second finish never replaces it; only showPanel cancels it.
+func (a *app) queueTurnNotice(finish turnFinishHint) {
+	if !finish.Announce || !validTurnID(finish.ID) {
+		return
+	}
+	a.uiMu.Lock()
+	now := time.Now()
+	if !a.notice.queue(finish.ID, now) {
+		a.uiMu.Unlock()
+		return
+	}
+	a.notice.Outcome = finish.Outcome
+	a.noticeTimer = time.AfterFunc(turnNoticeGrace, func() { a.deliverTurnNotice(now) })
+	a.uiMu.Unlock()
+	a.logf("desk: aviso de turno en gracia")
+}
+
+// cancelTurnNotice drops the pending announcement and returns its turn id, so
+// the tray click can open that exact turn. It never logs answer text.
+func (a *app) cancelTurnNotice() string {
+	a.uiMu.Lock()
+	id := a.notice.ID
+	a.notice.cancel()
+	if a.noticeTimer != nil {
+		a.noticeTimer.Stop()
+		a.noticeTimer = nil
+	}
+	a.uiMu.Unlock()
+	if id != "" {
+		a.dismissBalloon()
+	}
+	return id
+}
+
+func (a *app) pendingTurnNoticeID() string {
+	a.uiMu.Lock()
+	defer a.uiMu.Unlock()
+	return a.notice.ID
+}
+
+func (a *app) deliverTurnNotice(queuedAt time.Time) {
+	a.uiMu.Lock()
+	if a.notice.ID == "" || !a.notice.At.Equal(queuedAt) || a.panelVisible() {
+		a.uiMu.Unlock()
+		return
+	}
+	outcome := a.notice.Outcome
+	a.notice.cancel()
+	a.noticeTimer = nil
+	a.uiMu.Unlock()
+	a.balloon("IDUPI Desk", turnNoticeText(outcome), niifInfo)
 }
 
 func (a *app) setHover(v bool) {
@@ -688,6 +763,9 @@ func (a *app) showPanel() {
 	if a.panel == nil {
 		return
 	}
+	// An opened panel is the result: nothing may arrive later from a queued
+	// finished-turn balloon, and its badge has no meaning any more.
+	a.cancelTurnNotice()
 	if !a.panel.active() {
 		if reason := a.panel.failureReason(); reason != "" {
 			a.explainMissingPanel()
@@ -1020,12 +1098,20 @@ func (a *app) runSSE() {
 					a.retract.computer(active)
 				}
 			}
+			// A snapshot is authoritative after a reconnect or a shell restart:
+			// never show a "ready" bubble in the middle of a running turn.
+			if working, ok := classifySnapshotTurn(f); ok {
+				a.setTurnWorking(working)
+			}
 			// Turn/approval/trust frames move the liquid; the notification
 			// frames move the badge. Both are classified independently.
 			if sig := classifyDeskSignal(f); sig.Kind != deskSignalNone {
 				a.applyDeskSignal(sig)
 			}
-			hint := classifyNotification(f)
+			hint := classifyNotificationForPanel(f, a.panelVisible())
+			if hint.TurnFinish.Announce {
+				a.queueTurnNotice(hint.TurnFinish)
+			}
 			if !hint.IsNotification {
 				return
 			}

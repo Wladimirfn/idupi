@@ -503,6 +503,13 @@ import { createWaterAnimation } from "./water.mjs";
     return (params.get("token") || "").trim();
   }
 
+  function turnFromHash() {
+    var raw = window.location.hash || "";
+    if (raw.length < 2) return "";
+    var params = new URLSearchParams(raw.slice(1));
+    return (params.get("turn") || "").trim();
+  }
+
   function storedToken() {
     try {
       return (window.sessionStorage.getItem(TOKEN_KEY) || "").trim();
@@ -3238,6 +3245,21 @@ import { createWaterAnimation } from "./water.mjs";
     startStream();
   }
 
+  function focusTurnWhenReady(turnId, attempts) {
+    if (!turnId) return;
+    var target = Array.from(document.querySelectorAll("article[data-turn-id]")).find(function (node) {
+      return node.dataset.turnId === turnId;
+    });
+    if (target) {
+      target.scrollIntoView({block: "center"});
+      target.setAttribute("tabindex", "-1");
+      target.focus({preventScroll: true});
+      return;
+    }
+    if (attempts <= 0) return;
+    window.setTimeout(function () { focusTurnWhenReady(turnId, attempts - 1); }, 250);
+  }
+
   function boot() {
     installIcons();
     renderSharedSettings();
@@ -3250,6 +3272,7 @@ import { createWaterAnimation } from "./water.mjs";
     selectTab(activeTab);
     // A forced reload keeps what the owner had typed but had not sent.
     restoreDraft();
+    var focusTurnId = turnFromHash();
     var fromHash = tokenFromHash();
     if (fromHash) {
       token = fromHash;
@@ -3260,8 +3283,10 @@ import { createWaterAnimation } from "./water.mjs";
     if (window.location.hash) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }
-    if (token) showApp();
-    else showTokenForm("");
+    if (token) {
+      showApp();
+      if (focusTurnId) focusTurnWhenReady(focusTurnId, 12);
+    } else showTokenForm("");
   }
 
   boot();
