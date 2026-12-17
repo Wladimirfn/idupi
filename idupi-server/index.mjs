@@ -1821,12 +1821,15 @@ const deskComputerHelper = {
         cmd: "input",
         ...payload,
     }),
-    screenshot: async ({ path, maxLongSide, mode, monitor }) => (await ensureDeskComputerReady()).request({
+    screenshot: async ({ path, maxLongSide, mode, monitor, region }) => (await ensureDeskComputerReady()).request({
         cmd: "screenshot",
         text: path,
         width: maxLongSide,
         mode,
         ...(Number.isInteger(monitor) ? { monitor } : {}),
+        ...(region && typeof region === "object"
+            ? { rx: region.x, ry: region.y, rw: region.width, rh: region.height }
+            : {}),
     }),
 };
 

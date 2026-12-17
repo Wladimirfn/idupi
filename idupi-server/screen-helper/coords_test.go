@@ -134,3 +134,29 @@ func TestProcessBaseNameNormalisesPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestRegionBoundsIntersectsAndRefuses(t *testing.T) {
+	source := Bounds{X: -1920, Y: 0, W: 3840, H: 1080}
+	got, reason := RegionBounds(source, nil)
+	if reason != "" || got != source {
+		t.Fatalf("nil region = %+v %q", got, reason)
+	}
+	region := Bounds{X: -900, Y: 100, W: 400, H: 300}
+	got, reason = RegionBounds(source, &region)
+	if reason != "" || got != region {
+		t.Fatalf("inside region = %+v %q", got, reason)
+	}
+	edge := Bounds{X: -100, Y: 1000, W: 400, H: 300}
+	got, reason = RegionBounds(source, &edge)
+	if reason != "" || got != (Bounds{X: -100, Y: 1000, W: 400, H: 80}) {
+		t.Fatalf("clipped region = %+v %q", got, reason)
+	}
+	outside := Bounds{X: 5000, Y: 5000, W: 10, H: 10}
+	if _, reason = RegionBounds(source, &outside); reason == "" {
+		t.Fatal("outside region must be refused")
+	}
+	empty := Bounds{X: 0, Y: 0, W: 0, H: 10}
+	if _, reason = RegionBounds(source, &empty); reason == "" {
+		t.Fatal("empty region must be refused")
+	}
+}

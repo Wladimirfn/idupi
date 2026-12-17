@@ -17,7 +17,7 @@
 // travel to the owner's own panel and are never written to the server log. Log
 // lines carry only the opaque turn id and a fixed outcome word.
 
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 import {
@@ -50,6 +50,7 @@ import {
 import {
     COMPUTER_ACTIONS,
     createDeskComputer,
+    validateCaptureRegion,
 } from "./desk-computer.mjs";
 import { decorateTerminals } from "./pty-view.mjs";
 
@@ -1305,6 +1306,76 @@ export function createDeskRoutes({
         }
     }
 
+    // --- on-demand capture --------------------------------------------------
+
+    /**
+     * Captures the screen (or a region) for the composer without starting a
+     * turn. It reuses the computer service, so the same blocklist and the same
+     * screen helper apply; the temporary PNG is deleted once the attachment
+     * store has its bytes.
+     */
+    async function postCapture(req, res) {
+        if (!attachments) {
+            sendError(res, 503, "attachments are not available", "ATTACHMENTS_UNAVAILABLE");
+            return;
+        }
+        if (!computerService) {
+            sendError(res, 503, "computer use is not available", "COMPUTER_UNAVAILABLE");
+            return;
+        }
+        let body;
+        try {
+            body = await readJsonBody(req, maxJsonBytes);
+        } catch (err) {
+            if (err && err.code === "TOO_LARGE") {
+                sendError(res, 413, err.message, "TOO_LARGE");
+            } else {
+                sendError(res, 400, (err && err.message) || "invalid body", "BAD_REQUEST");
+            }
+            return;
+        }
+        if (body === null || typeof body !== "object" || Array.isArray(body)) {
+            sendError(res, 400, "body must be a JSON object", "INVALID_CAPTURE");
+            return;
+        }
+        let region;
+        try {
+            region = validateCaptureRegion(body.region);
+        } catch (err) {
+            sendError(res, 400, (err && err.message) || "invalid region", err?.code || "INVALID_CAPTURE");
+            return;
+        }
+
+        let shot = null;
+        try {
+            shot = await computerService.captureOnce({ region });
+            const bytes = readFileSync(shot.path);
+            const info = attachments.save({
+                name: region
+                    ? `captura-${region.width}x${region.height}-${Date.now()}.png`
+                    : `captura-pantalla-${Date.now()}.png`,
+                bytes,
+                contentType: "image/png",
+            });
+            // Ready for the composer; nothing is sent or uploaded anywhere else.
+            sendJson(res, 201, { attachment: info });
+        } catch (err) {
+            const status = err?.code === "BLOCKED_TARGET" ? 403
+                : err?.code === "INVALID_CAPTURE" ? 400
+                    : 503;
+            sendError(res, status, (err && err.message) || "capture failed", err?.code || "SCREEN_UNAVAILABLE");
+        } finally {
+            if (shot && typeof shot.path === "string") {
+                try {
+                    unlinkSync(shot.path);
+                } catch {
+                    // Already gone, or the store failed and the file is the
+                    // only copy left; never mask the real error.
+                }
+            }
+        }
+    }
+
     // --- attachments --------------------------------------------------------
 
     async function postAttachment(req, res) {
@@ -1599,6 +1670,15 @@ export function createDeskRoutes({
                 return true;
             }
             sendJson(res, 200, { projects: publicProjects() });
+            return true;
+        }
+
+        if (parts[0] === "capture" && parts.length === 1) {
+            if (method !== "POST") {
+                methodNotAllowed(res, "POST");
+                return true;
+            }
+            await postCapture(req, res);
             return true;
         }
 

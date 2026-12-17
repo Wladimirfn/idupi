@@ -147,6 +147,22 @@ func screenshotCommand(out *bufio.Writer, req *request) {
 		monitor = monitors[idx]
 	}
 
+	// Optional region: the caller already checked the blocklist; here it only
+	// narrows the pixels to the owner's selection.
+	var region *Bounds
+	if req.RX != nil || req.RY != nil || req.RW != nil || req.RH != nil {
+		if req.RX == nil || req.RY == nil || req.RW == nil || req.RH == nil {
+			writeError(out, req.ID, fmt.Errorf("region needs rx, ry, rw and rh"))
+			return
+		}
+		region = &Bounds{X: int32(*req.RX), Y: int32(*req.RY), W: int32(*req.RW), H: int32(*req.RH)}
+	}
+	source, reason := RegionBounds(source, region)
+	if reason != "" {
+		writeError(out, req.ID, fmt.Errorf("%s", reason))
+		return
+	}
+
 	shotW, shotH := ShotSize(source.W, source.H, int32(maxLong))
 	if shotW <= 0 || shotH <= 0 {
 		writeError(out, req.ID, fmt.Errorf("degenerate screenshot size"))

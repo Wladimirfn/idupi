@@ -645,6 +645,42 @@ export function validateComputerStep(step) {
 }
 
 /** Validates a whole `screen batch` array. */
+/** Largest accepted capture region side, in virtual-desktop pixels. */
+export const MAX_CAPTURE_REGION_SIDE = 10000;
+
+/**
+ * Validates a requested capture region. Null/undefined means the whole
+ * screen. Coordinates may be negative (a monitor left of the primary one) but
+ * must be integers, and the region must have a positive, bounded size.
+ *
+ * @param {unknown} raw
+ * @returns {{ x: number, y: number, width: number, height: number } | null}
+ */
+export function validateCaptureRegion(raw) {
+    if (raw === undefined || raw === null) return null;
+    if (typeof raw !== "object" || Array.isArray(raw)) {
+        throw typedError("INVALID_CAPTURE", "region must be an object with x, y, width and height.");
+    }
+    const values = {};
+    for (const key of ["x", "y", "width", "height"]) {
+        const value = raw[key];
+        if (!Number.isInteger(value)) {
+            throw typedError("INVALID_CAPTURE", `region.${key} must be an integer.`);
+        }
+        values[key] = value;
+    }
+    if (Math.abs(values.x) > 100000 || Math.abs(values.y) > 100000) {
+        throw typedError("INVALID_CAPTURE", "region origin is out of range.");
+    }
+    if (
+        values.width < 1 || values.height < 1 ||
+        values.width > MAX_CAPTURE_REGION_SIDE || values.height > MAX_CAPTURE_REGION_SIDE
+    ) {
+        throw typedError("INVALID_CAPTURE", `region must be between 1x1 and ${MAX_CAPTURE_REGION_SIDE}x${MAX_CAPTURE_REGION_SIDE}.`);
+    }
+    return values;
+}
+
 export function validateBatchSteps(steps) {
     if (!Array.isArray(steps) || steps.length === 0) {
         return { ok: false, code: "INVALID_BATCH", error: "batch necesita una lista de pasos." };
@@ -985,6 +1021,7 @@ export function createDeskComputer({
     const sessions = new Map();
     /** @type {Set<string>} */ const halted = new Set();
     let keepCache = null;
+    let captureCounter = 0;
 
     function clockMs() {
         const value = typeof now === "function" ? now() : now;
@@ -1411,6 +1448,56 @@ export function createDeskComputer({
         };
     }
 
+    /**
+     * Captures the screen (or one region) for an attachment outside any
+     * computer turn: no session, no grant, no limiter, no approval card. The
+     * blocklist still runs first and fails closed, and the caller owns the
+     * returned temporary file (it must delete it after storing the bytes).
+     */
+    async function captureOnce({ region = null } = {}) {
+        await guardBlocklist();
+        const monitors = await monitorList();
+        const virtual = virtualBounds(monitors);
+        if (!virtual && !region) {
+            throw typedError("SCREEN_UNAVAILABLE", "No pude leer los monitores de la PC.");
+        }
+        mkdirSync(computerDir, { recursive: true });
+        captureCounter += 1;
+        const path = join(computerDir, `captura-ruta-${process.pid}-${captureCounter}.png`);
+        let shot;
+        try {
+            shot = await helper.screenshot({
+                path,
+                maxLongSide: MAX_SCREENSHOT_LONG_SIDE,
+                mode: "desktop",
+                ...(region ? { region } : {}),
+            });
+        } catch (err) {
+            try {
+                rmSync(path, { force: true });
+            } catch {
+                // Nothing was written.
+            }
+            throw typedError("SCREEN_UNAVAILABLE", "No pude tomar la captura de pantalla.", {
+                cause: err?.message,
+            });
+        }
+        if (!shot || shot.ok === false || !Number.isFinite(Number(shot.width))) {
+            try {
+                rmSync(path, { force: true });
+            } catch {
+                // Nothing was written.
+            }
+            throw typedError("SCREEN_UNAVAILABLE", "No pude tomar la captura de pantalla.");
+        }
+        return {
+            path,
+            width: Number(shot.width),
+            height: Number(shot.height),
+            source: shot.source ?? virtual,
+        };
+    }
+
     async function pointFor(turnId, x, y) {
         const session = sessionFor(turnId);
         if (!session.screenshot) {
@@ -1670,6 +1757,7 @@ export function createDeskComputer({
         endTurn,
         stopAll,
         screenshot: screenshotAndRemember,
+        captureOnce,
         act,
         batch,
     };

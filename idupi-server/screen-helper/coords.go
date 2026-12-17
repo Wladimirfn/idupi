@@ -36,6 +36,23 @@ func VirtualBounds(all []Bounds) Bounds {
 	return Bounds{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}
 }
 
+// RegionBounds intersects a capture source with an optional requested region.
+// The reason is empty when the result is usable; a region outside the source
+// is refused instead of producing an empty PNG.
+func RegionBounds(source Bounds, region *Bounds) (Bounds, string) {
+	if region == nil {
+		return source, ""
+	}
+	if region.W <= 0 || region.H <= 0 {
+		return Bounds{}, "region needs a positive width and height"
+	}
+	cut := intersectBounds(source, *region)
+	if cut.W <= 0 || cut.H <= 0 {
+		return Bounds{}, "region is outside the captured screen"
+	}
+	return cut, ""
+}
+
 // SelectBounds picks one monitor rect for a per-monitor screenshot: the index
 // is clamped to the available list (older callers may send nothing) and a
 // degenerate rect is refused instead of producing an empty PNG. The returned

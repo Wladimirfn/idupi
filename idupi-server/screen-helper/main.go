@@ -47,6 +47,11 @@ type request struct {
 	// mode switches the screenshot command between the whole virtual desktop
 	// ("desktop", default) and the foreground window ("window").
 	Mode string `json:"mode"`
+	// Optional capture region in virtual-desktop pixels (screenshot only).
+	RX *int `json:"rx"`
+	RY *int `json:"ry"`
+	RW *int `json:"rw"`
+	RH *int `json:"rh"`
 }
 
 type tileRef struct {
