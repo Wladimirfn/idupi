@@ -1502,10 +1502,13 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
 
   // --- rendering: notifications ------------------------------------------
 
+  var clearNotificationsButton = document.getElementById("clear-notifications");
+
   function renderNotifications() {
     clear(notificationsEl);
     var list = sortNotifications(Array.from(notifications.values()));
     notificationsEmpty.hidden = list.length > 0;
+    if (clearNotificationsButton) clearNotificationsButton.disabled = list.length === 0;
     updatePresence();
     list.forEach(function (item) {
       var card = el("article", "notification");
@@ -1586,8 +1589,7 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
     noticesClear.hidden = notifications.size === 0 || !noticesClearConfirm.hidden;
     noticesClear.focus();
   });
-  noticesClearConfirmButton.addEventListener("click", async function () {
-    noticesClearConfirmButton.disabled = true;
+  async function clearAllNotifications() {
     try {
       var res = await api("/api/v1/inbox", { method: "DELETE" });
       if (res.status === 404) return;
@@ -1600,10 +1602,25 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
       renderNotifications();
     } catch (err) {
       if (String(err.message) !== "unauthorized") showNotice("No se pudieron borrar los avisos.", "error");
+    }
+  }
+
+  noticesClearConfirmButton.addEventListener("click", async function () {
+    noticesClearConfirmButton.disabled = true;
+    try {
+      await clearAllNotifications();
     } finally {
       noticesClearConfirmButton.disabled = false;
     }
   });
+
+  // Header trash (next to minimize): one tap clears every accumulated
+  // notification without opening the Avisos tab or its confirm step.
+  if (clearNotificationsButton) {
+    clearNotificationsButton.addEventListener("click", function () {
+      void clearAllNotifications();
+    });
+  }
 
   // --- updates (S6/S8/S9) --------------------------------------------------
 

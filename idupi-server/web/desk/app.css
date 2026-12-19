@@ -277,6 +277,9 @@ i[data-icon] {
 }
 .window-button:hover { color: var(--text); background: rgba(var(--text-rgb), 0.09); }
 .window-button.close:hover { color: var(--red); background: rgba(244, 63, 94, 0.14); }
+.window-button:disabled { opacity: 0.35; cursor: default; }
+.window-button:disabled:hover { color: var(--muted); background: transparent; }
+#clear-notifications:hover { color: var(--red); background: rgba(244, 63, 94, 0.14); }
 .window-button svg { display: block; width: 15px; height: 15px; }
 
 .presence {

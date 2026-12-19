@@ -29,6 +29,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -614,7 +615,32 @@ class RemoteScreenViewModel(
         if (audioJob?.isActive == true) return
         _uiState.value = _uiState.value.copy(audioEnabled = true)
         audioJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            var track: android.media.AudioTrack? = null
+            // Jitter queue between network and speaker: the collect loop
+            // only enqueues (dropping the OLDEST chunk when full, so audio
+            // stays realtime), and a player coroutine drains it into the
+            // AudioTrack after a ~250ms prebuffer. Writing network chunks
+            // straight into the track starved whenever a chunk arrived
+            // late -- the crackle/gaps heard as "fatal" sound.
+            val queue = java.util.concurrent.LinkedBlockingQueue<ByteArray>(64)
+            val queuedBytes = java.util.concurrent.atomic.AtomicInteger(0)
+            val trackHolder = java.util.concurrent.atomic.AtomicReference<android.media.AudioTrack?>()
+            val player = launch(kotlinx.coroutines.Dispatchers.IO) {
+                var track: android.media.AudioTrack? = null
+                while (track == null && coroutineContext.isActive) {
+                    track = trackHolder.get()
+                    if (track == null) delay(20)
+                }
+                val activeTrack = track ?: return@launch
+                val prebufferBytes = 48000 * 2 * 2 / 4 // ~250ms at 48kHz stereo
+                while (queuedBytes.get() < prebufferBytes && coroutineContext.isActive) delay(20)
+                while (coroutineContext.isActive) {
+                    val chunk = queue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                    queuedBytes.addAndGet(-chunk.size)
+                    if (chunk.isNotEmpty()) {
+                        activeTrack.write(chunk, 0, chunk.size, android.media.AudioTrack.WRITE_BLOCKING)
+                    }
+                }
+            }
             try {
                 val headerBuffer = StringBuilder()
                 var headerDone = false
@@ -645,7 +671,7 @@ class RemoteScreenViewModel(
                         val minBuffer = android.media.AudioTrack.getMinBufferSize(
                             sampleRate, channelMask, android.media.AudioFormat.ENCODING_PCM_16BIT,
                         ).coerceAtLeast(8192)
-                        track = android.media.AudioTrack.Builder()
+                        val newTrack = android.media.AudioTrack.Builder()
                             .setAudioAttributes(
                                 android.media.AudioAttributes.Builder()
                                     .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
@@ -653,16 +679,20 @@ class RemoteScreenViewModel(
                                     .build(),
                             )
                             .setAudioFormat(format)
-                            .setBufferSizeInBytes(minBuffer * 2)
+                            .setBufferSizeInBytes(minBuffer * 4)
                             .setTransferMode(android.media.AudioTrack.MODE_STREAM)
                             .build()
-                            .also { it.play() }
+                        trackHolder.set(newTrack)
+                        newTrack.play()
                         headerDone = true
                         data = chunk.copyOfRange(newline + 1, chunk.size)
                     }
-                    val active = track
-                    if (active != null && data.isNotEmpty()) {
-                        active.write(data, 0, data.size, android.media.AudioTrack.WRITE_BLOCKING)
+                    if (data.isNotEmpty()) {
+                        if (!queue.offer(data)) {
+                            queue.poll()?.let { queuedBytes.addAndGet(-it.size) }
+                            queue.offer(data)
+                        }
+                        queuedBytes.addAndGet(data.size)
                     }
                 }
             } catch (e: Exception) {
@@ -670,6 +700,8 @@ class RemoteScreenViewModel(
                     Log.w(TAG, "screen audio stopped: ${e.message}")
                 }
             } finally {
+                player.cancel()
+                val track = trackHolder.get()
                 try {
                     track?.stop()
                 } catch (_: Exception) {
