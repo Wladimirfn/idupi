@@ -3695,7 +3695,8 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
           text: text,
           attachmentIds: attachments.map(function (attachment) { return attachment.id; }),
           projectId: project ? project.id : null,
-          dictated: dictated
+          dictated: dictated,
+          live: live.active
         })
       });
       if (res.status !== 202) {

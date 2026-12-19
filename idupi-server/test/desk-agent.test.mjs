@@ -290,6 +290,22 @@ test("desk prompt carries the project, attachments and approval contract", () =>
     assert.match(prompt, /<owner_request>\nabre mi proyecto y mira el logo\n<\/owner_request>/);
 });
 
+test("desk prompt tells Live turns to read the automatic screenshot", () => {
+    const prompt = buildDeskPrompt({
+        text: "que ves en mi pantalla",
+        live: true,
+        attachments: [
+            { name: "pantalla-live-123.png", kind: "image", path: "C:\\data\\desk\\computer\\captura-ruta-1.png" },
+        ],
+        now: "2026-12-19T12:00:00.000Z",
+    });
+    assert.match(prompt, /Live mode/);
+    assert.match(prompt, /captured automatically/);
+    assert.match(prompt, /C:\\data\\desk\\computer\\captura-ruta-1\.png/);
+    const normal = buildDeskPrompt({ text: "hola", now: "2026-12-19T12:00:00.000Z" });
+    assert.doesNotMatch(normal, /Live mode/);
+});
+
 test("desk prompt carries the computer-use protocol", () => {
     const prompt = buildDeskPrompt({
         text: "abre la calculadora y escribe 2+2",

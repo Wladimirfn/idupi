@@ -382,6 +382,7 @@ function buildHistoryLines(recentTurns, currentTurnId) {
  *   recentTurns?: Array<object>,
  *   currentTurnId?: string | null,
  *   profile?: "claude" | "opencode",
+ *   live?: boolean,
  *   now?: Date | number | string,
  * }} input
  * @returns {string}
@@ -398,6 +399,7 @@ export function buildDeskPrompt({
     currentTurnId = null,
     relayedFrom = null,
     profile = "claude",
+    live = false,
     now = new Date(),
 } = {}) {
     const ownerText = sanitizeDeskText(
@@ -501,6 +503,12 @@ export function buildDeskPrompt({
         "",
         ...projectLines,
         ...attachmentLines,
+        ...(live
+            ? [
+                "Live mode: the owner is talking to you in a continuous voice conversation. A screenshot of the owner's screen was captured automatically when the owner finished speaking and is listed in <attachments>. Read that image before answering or acting: it is your current view of the desktop (it may include the small IDUPI panel; ignore that part). In Live you may use the screen tools whenever the request needs them, and take a fresh screenshot with the screen tool after changing the screen or to verify a result.",
+                "",
+            ]
+            : []),
         ...historyLines,
         "<owner_request>",
         ...(fromPhone ? ["(relayed from the owner's phone)"] : []),
@@ -622,6 +630,7 @@ export function createDeskAgentRunner({
      *   recentTurns?: Array<object>,
      *   currentTurnId?: string | null,
      *   relayedFrom?: string | null,
+     *   live?: boolean,
      *   signal?: AbortSignal | null,
      *   onDelta?: ((text: string) => void) | null,
      *   onActivity?: (() => void) | null,
@@ -640,6 +649,7 @@ export function createDeskAgentRunner({
         recentTurns = [],
         currentTurnId = null,
         relayedFrom = null,
+        live = false,
         signal = null,
         onDelta = null,
         onActivity = null,
@@ -671,6 +681,7 @@ export function createDeskAgentRunner({
             currentTurnId,
             relayedFrom,
             profile: agent,
+            live: live === true,
             now: now(),
         });
         const built = buildDeskArgv({

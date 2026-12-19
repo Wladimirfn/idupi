@@ -1454,12 +1454,31 @@ export function createDeskComputer({
      * blocklist still runs first and fails closed, and the caller owns the
      * returned temporary file (it must delete it after storing the bytes).
      */
-    async function captureOnce({ region = null, maxLongSide = MAX_SCREENSHOT_LONG_SIDE } = {}) {
-        await guardBlocklist();
+    async function captureOnce({ region = null, maxLongSide = MAX_SCREENSHOT_LONG_SIDE, monitor = null } = {}) {
+        const info = await guardBlocklist();
         const monitors = await monitorList();
         const virtual = virtualBounds(monitors);
         if (!virtual && !region) {
             throw typedError("SCREEN_UNAVAILABLE", "No pude leer los monitores de la PC.");
+        }
+        // monitor: "active" picks the foreground window's screen (what a
+        // live turn needs to see); an integer picks one monitor by index. The
+        // default stays the whole virtual desktop for the crop preview.
+        let mode = "desktop";
+        let monitorIndex = null;
+        if (monitor === "active") {
+            const picked = monitorForWindow(info?.foreground, monitors);
+            const index = monitorIndexOf(picked, monitors);
+            if (index !== null) {
+                mode = "monitor";
+                monitorIndex = index;
+            }
+        } else if (Number.isInteger(monitor)) {
+            if (monitor < 0 || monitor >= monitors.length) {
+                throw typedError("INVALID_MONITOR", `No hay un monitor ${monitor}.`);
+            }
+            mode = "monitor";
+            monitorIndex = monitor;
         }
         mkdirSync(computerDir, { recursive: true });
         captureCounter += 1;
@@ -1469,7 +1488,8 @@ export function createDeskComputer({
             shot = await helper.screenshot({
                 path,
                 maxLongSide,
-                mode: "desktop",
+                mode,
+                ...(monitorIndex !== null ? { monitor: monitorIndex } : {}),
                 ...(region ? { region } : {}),
             });
         } catch (err) {

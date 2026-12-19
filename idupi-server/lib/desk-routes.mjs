@@ -741,6 +741,22 @@ export function createDeskRoutes({
             .catch(() => {});
     }
 
+    // Drops one turn context and deletes any ephemeral capture it owns (the
+    // automatic Live screenshot), so per-turn screen frames never pile up.
+    function dropTurnContext(id) {
+        const context = turnContexts.get(id);
+        if (context && Array.isArray(context.cleanupPaths)) {
+            for (const path of context.cleanupPaths) {
+                try {
+                    unlinkSync(path);
+                } catch {
+                    // Already gone or never written.
+                }
+            }
+        }
+        turnContexts.delete(id);
+    }
+
     async function runTurnJob(id) {
         const context = turnContexts.get(id) ?? null;
         try {
@@ -748,7 +764,7 @@ export function createDeskRoutes({
             // Cancelled while waiting behind another turn: never spawn.
             if (!queued || queued.status !== "queued" || !context) {
                 turnGrants?.revoke(id);
-                turnContexts.delete(id);
+                dropTurnContext(id);
                 return;
             }
 
@@ -771,6 +787,7 @@ export function createDeskRoutes({
                     recentTurns: store.list({ limit: 20 }),
                     currentTurnId: id,
                     relayedFrom: context.relayedFrom ?? null,
+                    live: context.live === true,
                     signal: controller.signal,
                     onDelta: (delta) => {
                         publish("turn_delta", { turnId: id, text: delta });
@@ -814,18 +831,27 @@ export function createDeskRoutes({
                 turnGrants?.revoke(id);
                 computerService?.endTurn(id);
                 controllers.delete(id);
-                turnContexts.delete(id);
+                dropTurnContext(id);
             }
         } catch {
             turnGrants?.revoke(id);
             approvals.cancelForTurn(id);
             computerService?.endTurn(id);
             controllers.delete(id);
-            turnContexts.delete(id);
+            dropTurnContext(id);
         }
     }
 
-    function beginTurn({ text, attachmentIds = [], projectId = null, relayedFrom = null, dictated = false } = {}) {
+    function beginTurn({
+        text,
+        attachmentIds = [],
+        projectId = null,
+        relayedFrom = null,
+        dictated = false,
+        live = false,
+        extraAttachments = [],
+        cleanupPaths = [],
+    } = {}) {
         const normalized = typeof text === "string" ? text.trim() : "";
         if (normalized.length === 0) {
             throw typedError("INVALID_TEXT", "text is required");
@@ -845,7 +871,8 @@ export function createDeskRoutes({
         const ids = Array.isArray(attachmentIds)
             ? attachmentIds.filter((id) => typeof id === "string" && id.length > 0)
             : [];
-        if (ids.length > MAX_DESK_ATTACHMENTS_PER_TURN) {
+        const extras = Array.isArray(extraAttachments) ? extraAttachments : [];
+        if (ids.length + extras.length > MAX_DESK_ATTACHMENTS_PER_TURN) {
             throw typedError(
                 "INVALID_ATTACHMENT",
                 `at most ${MAX_DESK_ATTACHMENTS_PER_TURN} attachments per turn`,
@@ -862,6 +889,16 @@ export function createDeskRoutes({
             const found = attachments ? attachments.get(id) : null;
             if (!found) throw typedError("UNKNOWN_ATTACHMENT", "attachment not found");
             attachmentList.push({ name: found.name, kind: found.kind, path: found.path });
+        }
+        for (const extra of extras) {
+            if (!extra || typeof extra !== "object") continue;
+            const path = typeof extra.path === "string" ? extra.path.trim() : "";
+            if (path.length === 0) continue;
+            attachmentList.push({
+                name: typeof extra.name === "string" ? extra.name : "pantalla-live.png",
+                kind: typeof extra.kind === "string" ? extra.kind : "image",
+                path,
+            });
         }
 
         let project = null;
@@ -885,7 +922,7 @@ export function createDeskRoutes({
         if (active) {
             const wasRunning = active.status === "running";
             approvals.cancelForTurn(active.id);
-            turnContexts.delete(active.id);
+            dropTurnContext(active.id);
             try {
                 store.cancel(active.id);
             } finally {
@@ -911,6 +948,10 @@ export function createDeskRoutes({
                 : null,
             attachments: attachmentList,
             relayedFrom: origin,
+            live: live === true,
+            cleanupPaths: Array.isArray(cleanupPaths)
+                ? cleanupPaths.filter((path) => typeof path === "string" && path.length > 0)
+                : [],
         });
         enqueueTurn(turn.id);
         log?.info?.(`[desk] turn ${turn.id} created`);
@@ -982,6 +1023,32 @@ export function createDeskRoutes({
             sendError(res, 400, "dictated must be a boolean", "INVALID_TEXT");
             return;
         }
+        if (body.live !== undefined && typeof body.live !== "boolean") {
+            sendError(res, 400, "live must be a boolean", "INVALID_TEXT");
+            return;
+        }
+        // Live turns see the screen automatically: the active monitor is
+        // captured when the owner finishes speaking and travels as an
+        // ephemeral image attachment, deleted when the turn ends.
+        let liveShot = null;
+        if (body.live === true && computerService && typeof computerService.captureOnce === "function") {
+            const requested = Array.isArray(body.attachmentIds)
+                ? body.attachmentIds.filter((id) => typeof id === "string" && id.length > 0)
+                : [];
+            if (requested.length < MAX_DESK_ATTACHMENTS_PER_TURN) {
+                try {
+                    const shot = await computerService.captureOnce({ monitor: "active" });
+                    liveShot = {
+                        name: `pantalla-live-${Date.now()}.png`,
+                        kind: "image",
+                        path: shot.path,
+                    };
+                    log?.info?.("[desk] live screen captured");
+                } catch (err) {
+                    log?.info?.(`[desk] live screen skipped kind=${err?.code || "unknown"}`);
+                }
+            }
+        }
         try {
             const turn = beginTurn({
                 text: body.text,
@@ -989,9 +1056,20 @@ export function createDeskRoutes({
                 projectId: typeof body.projectId === "string" ? body.projectId : null,
                 relayedFrom,
                 dictated: body.dictated === true,
+                live: body.live === true,
+                extraAttachments: liveShot ? [liveShot] : [],
+                cleanupPaths: liveShot ? [liveShot.path] : [],
             });
+            liveShot = null;
             sendJson(res, 202, { turn });
         } catch (err) {
+            if (liveShot) {
+                try {
+                    unlinkSync(liveShot.path);
+                } catch {
+                    // Nothing was written.
+                }
+            }
             const status = err?.code === "AGENT_UNAVAILABLE" ? 503
                 : err?.code === "WORKSPACE_UNAVAILABLE" ? 500
                     : 400;

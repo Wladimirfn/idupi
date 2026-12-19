@@ -9,6 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,6 +85,7 @@ async function startHarness(t, {
     projects = null,
     registerProject = null,
     updates = null,
+    computer = null,
 } = {}) {
     const dir = await mkdtemp(join(tmpdir(), "idupi-desk-routes-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
@@ -150,6 +152,7 @@ async function startHarness(t, {
         terminalsPollMs,
         approvalTimeoutMs,
         trustFile,
+        computer,
         log: silentLog,
     });
 
@@ -368,6 +371,68 @@ test("a normal turn has no origin and an unknown relay source is refused", async
     await waitFor(() => runner.calls.length === 1);
     assert.equal(runner.calls[0].input.relayedFrom, null);
     runner.calls[0].resolve("Listo.");
+});
+
+test("a live turn captures the active screen automatically and cleans it up", async (t) => {
+    const runner = controlledRunner();
+    const shotCalls = [];
+    const helper = {
+        monitors: async () => [
+            { id: 0, name: "primary", primary: true, x: 0, y: 0, width: 1920, height: 1080, scaleFactor: 1 },
+            { id: 1, name: "left", primary: false, x: -1920, y: 0, width: 1920, height: 1080, scaleFactor: 1 },
+        ],
+        window: async () => ({
+            foreground: { title: "Brave", process: "brave.exe", pid: 1, x: -1800, y: 100, width: 1200, height: 800 },
+            window: { title: "Brave", process: "brave.exe", pid: 1, x: -1800, y: 100, width: 1200, height: 800 },
+        }),
+        screenshot: async (options) => {
+            shotCalls.push(options);
+            await writeFile(options.path, "fake-png");
+            return { ok: true, width: 1280, height: 720, source: { x: -1920, y: 0, width: 1920, height: 1080 } };
+        },
+        input: async () => ({ ok: true }),
+    };
+    const h = await startHarness(t, { runner, computer: { helper } });
+
+    const bad = await postJson(h.base, "/api/v1/desk/turns", { text: "hola", live: "yes" });
+    assert.equal(bad.status, 400);
+
+    const res = await postJson(h.base, "/api/v1/desk/turns", { text: "que ves", live: true, dictated: true });
+    assert.equal(res.status, 202);
+    const { turn } = await res.json();
+    await waitFor(() => runner.calls.length === 1);
+    const input = runner.calls[0].input;
+    assert.equal(input.live, true);
+    const shot = input.attachments.find((entry) => entry.name.startsWith("pantalla-live-"));
+    assert.ok(shot, "live screenshot attachment missing");
+    assert.equal(shot.kind, "image");
+    assert.equal(existsSync(shot.path), true);
+    assert.equal(shotCalls.length, 1);
+    assert.equal(shotCalls[0].mode, "monitor");
+    assert.equal(shotCalls[0].monitor, 1);
+    assert.equal(shotCalls[0].maxLongSide, 1280);
+
+    runner.calls[0].resolve("Veo Brave.");
+    await waitFor(() => h.store.get(turn.id)?.status === "done");
+    await waitFor(() => !existsSync(shot.path));
+});
+
+test("a live turn still runs when the screen cannot be captured", async (t) => {
+    const runner = controlledRunner();
+    const helper = {
+        monitors: async () => [{ id: 0, name: "primary", primary: true, x: 0, y: 0, width: 1920, height: 1080, scaleFactor: 1 }],
+        window: async () => ({ foreground: { title: "Banco", process: "bank.exe", pid: 1 } }),
+        screenshot: async () => { throw new Error("must not be called"); },
+        input: async () => ({ ok: true }),
+    };
+    const h = await startHarness(t, { runner, computer: { helper } });
+    const res = await postJson(h.base, "/api/v1/desk/turns", { text: "que ves", live: true });
+    assert.equal(res.status, 202);
+    await waitFor(() => runner.calls.length === 1);
+    const input = runner.calls[0].input;
+    assert.equal(input.live, true);
+    assert.equal(input.attachments.length, 0);
+    runner.calls[0].resolve("No pude ver la pantalla.");
 });
 
 test("a dictated turn is marked as its origin and an invalid flag is refused", async (t) => {
