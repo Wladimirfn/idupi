@@ -3,10 +3,10 @@ import { adjacentPanelTab, mergeTerminalLines, nextUnreadCount, normalizePanelTa
 import { applyTheme, DEFAULT_APP_SETTINGS, mergeAppSettings, normalizeAppSettings, PRESET_COLORS } from "./theme.mjs";
 import { filterModels, modelEffort, modelsForProvider, providersWithActiveKeys, shouldRefetchCatalog } from "./agent-catalog.mjs";
 import { createWaterAnimation } from "./water.mjs";
-import { planTurnSpeech, sanitizeForSpeech, shouldPreempt, SPEECH_PRIORITY, toggleMessagePlayback } from "./voice.mjs";
+import { planTurnSpeech, sanitizeForSpeech, shouldPreempt, speechChunkEnd, SPEECH_PRIORITY, toggleMessagePlayback } from "./voice.mjs";
 import { QUICK_SUGGESTIONS, captureFileName, captureKeyAction, imagePoint, normalizeSelection, screenRectToImage } from "./capture.mjs";
-import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictationPartial, dictationPermission, dictationStop, initialDictation } from "./dictation.mjs";
-import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, liveFinal, liveListening, liveSpeechEnded, liveTurnFinished, startLive, stopLive } from "./live.mjs";
+import { beginDictation, dictationBusy, dictationFail, dictationFinal, dictationHoldClear, dictationHoldFinal, dictationPartial, dictationPermission, dictationStop, initialDictation } from "./dictation.mjs";
+import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, liveFinal, liveListening, liveSpeechEnded, liveTurnFinished, startLive, stopLive } from "./live.mjs";
 
 /*
  * IDUPI Desk: a thin, streaming client with a liquid-glass shell.
@@ -193,12 +193,17 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
   var notifications = new Map();
   var turns = new Map(); // id -> turn record from the server
   var streamText = new Map(); // id -> live assistant text
-  // One spoken utterance at a time; the id is the turn (or approval) it reads.
+  // One spoken sequence at a time; the id is the turn (or approval) it reads.
+  // pending counts queued utterances so Live can speak an answer sentence by
+  // sentence as it streams and only reopen the mic when the last one ends.
   var speech = {
     supported: typeof window !== "undefined" && "speechSynthesis" in window,
     utterance: null,
     id: null,
-    priority: null
+    priority: null,
+    pending: 0,
+    gen: 0,
+    onDrained: null
   };
   var lastTurnStatus = new Map();
   // Set by dictation (or window.idupiSetDictated) so the next turn carries
@@ -210,6 +215,14 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
   // and only then does the microphone reopen (see live.mjs).
   var live = initialLive();
   var liveReopenTimer = null;
+  // After the answer stops speaking, ignore echo for a short guard window.
+  var liveListenAfter = 0;
+  // Streaming speech for the live turn: deltas are spoken sentence by sentence.
+  var liveStream = { turnId: null, text: "", spoken: 0, queued: false, done: false };
+
+  function resetLiveStream() {
+    liveStream = { turnId: null, text: "", spoken: 0, queued: false, done: false };
+  }
   var attachments = [];
   var streamGeneration = 0;
   var streamAbort = null;
@@ -2166,9 +2179,12 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
   function stopSpeech() {
     if (!speech.supported) return;
     window.speechSynthesis.cancel();
+    speech.gen += 1;
     speech.utterance = null;
     speech.id = null;
     speech.priority = null;
+    speech.pending = 0;
+    speech.onDrained = null;
     updateSpeechButtons();
   }
 
@@ -2177,28 +2193,60 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
     if (speech.priority === SPEECH_PRIORITY.ANSWER) stopSpeech();
   }
 
+  // Queues one utterance behind the ones already speaking. A cancel bumps the
+  // generation, so stale onend callbacks from the cancelled queue are ignored.
+  function enqueueSpeech(text, id, priority, onDrained) {
+    if (!speech.supported || !text) return false;
+    if (speech.pending === 0) {
+      speech.id = id;
+      speech.priority = priority;
+      speech.onDrained = onDrained || null;
+    }
+    speech.pending += 1;
+    var gen = speech.gen;
+    var utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "es-419";
+    var finished = false;
+    var finish = function () {
+      if (finished || gen !== speech.gen) return;
+      finished = true;
+      speech.pending = Math.max(0, speech.pending - 1);
+      if (speech.pending > 0) return;
+      var drained = speech.onDrained;
+      speech.utterance = null;
+      speech.id = null;
+      speech.priority = null;
+      speech.onDrained = null;
+      updateSpeechButtons();
+      if (drained) drained();
+    };
+    utterance.onend = finish;
+    utterance.onerror = finish;
+    if (speech.utterance === null) speech.utterance = utterance;
+    window.speechSynthesis.speak(utterance);
+    updateSpeechButtons();
+    return true;
+  }
+
   function speakNow(text, id, priority) {
     if (!speech.supported || !text) return false;
     if (!shouldPreempt(speech.priority, priority)) return false;
     window.speechSynthesis.cancel();
-    var utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = "es-419";
-    utterance.onend = function () {
-      // A cancel (barge-in, new turn, panic) clears speech.utterance first;
-      // only a natural end may reopen the Live microphone.
-      if (speech.utterance !== utterance) return;
-      stopSpeech();
+    speech.gen += 1;
+    speech.utterance = null;
+    speech.id = null;
+    speech.priority = null;
+    speech.pending = 0;
+    speech.onDrained = null;
+    return enqueueSpeech(text, id, priority, function () {
       live = liveSpeechEnded(live);
       renderLiveButton();
-      if (liveListening(live)) scheduleLiveListen(250);
-    };
-    utterance.onerror = utterance.onend;
-    speech.utterance = utterance;
-    speech.id = id;
-    speech.priority = priority;
-    window.speechSynthesis.speak(utterance);
-    updateSpeechButtons();
-    return true;
+      if (liveListening(live)) {
+        // The microphone stays open during speech; ignore its echo briefly.
+        liveListenAfter = Date.now() + 500;
+        scheduleLiveListen(250);
+      }
+    });
   }
 
   function toggleTurnSpeech(turn) {
@@ -2714,7 +2762,7 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
     // The shell's local recognizer needs no page permission prompt; the
     // machine is the permission boundary.
     dictation = dictationPermission(beginDictation(dictation), true);
-    sendPanelControl("dictate_start");
+    sendPanelControl("dictate_start", { continuous: live.active });
     updateDictationButton();
   }
 
@@ -2726,21 +2774,25 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
   }
 
   function toggleDictation() {
-    if (dictationBusy(dictation)) {
-      // Stopping the microphone also ends the Live loop it belonged to.
-      if (live.active) {
-        live = stopLive(live);
-        cancelLiveListen();
+    if (live.active) {
+      // In Live the recognizer stays open; pressing the mic while the answer
+      // is being spoken cuts the voice and listens again.
+      if (live.phase === LIVE.SPEAKING) {
+        stopSpeech();
+        resetLiveStream();
+        live = liveBargeIn(live);
+        liveListenAfter = Date.now() + 250;
         renderLiveButton();
+        if (!dictationBusy(dictation)) startDictation();
+        return;
       }
-      stopDictation();
+      // While Live is listening or thinking, the mic button stops the loop.
+      endLive();
       return;
     }
-    // Pressing the mic while the answer speaks is the barge-in this machine
-    // can do honestly: cut the voice and listen, never while an approval waits.
-    if (live.active && approvals.size === 0) {
-      live = liveBargeIn(live);
-      renderLiveButton();
+    if (dictationBusy(dictation)) {
+      stopDictation();
+      return;
     }
     startDictation();
   }
@@ -2767,6 +2819,8 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
     liveReopenTimer = window.setTimeout(function () {
       liveReopenTimer = null;
       if (!liveListening(live) || approvals.size > 0 || speech.utterance !== null) return;
+      // In continuous Live the recognizer is still open; only start it when
+      // it was stopped (e.g. the first phrase of the loop).
       if (!dictationBusy(dictation)) startDictation();
     }, delay);
   }
@@ -2781,18 +2835,92 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
     if (!live.active) return;
     live = stopLive(live);
     cancelLiveListen();
+    stopSpeech();
+    resetLiveStream();
+    if (dictationBusy(dictation)) stopDictation();
     renderLiveButton();
   }
 
   function toggleLive() {
     if (live.active) {
       endLive();
-      stopDictation();
+      return;
+    }
+    resetLiveStream();
+    live = startLive(live);
+    if (dictationBusy(dictation)) {
+      // An open one-shot dictation upgrades to continuous for Live.
+      sendPanelControl("dictate_start", { continuous: true });
     } else {
-      live = startLive(live);
       startDictation();
     }
     renderLiveButton();
+  }
+
+  // --- Live streaming speech ----------------------------------------------
+  // While the agent streams an answer in Live, completed sentences are spoken
+  // as they arrive instead of waiting for the whole turn.
+
+  function liveSpeechDrained() {
+    if (!live.active || !liveStream.done) return;
+    live = liveSpeechEnded(live);
+    renderLiveButton();
+    if (liveListening(live)) {
+      liveListenAfter = Date.now() + 500;
+      scheduleLiveListen(250);
+    }
+  }
+
+  function queueLiveSpeech(turnId, text) {
+    var piece = sanitizeForSpeech(text);
+    if (!piece) return false;
+    return enqueueSpeech(piece, turnId, SPEECH_PRIORITY.ANSWER, liveSpeechDrained);
+  }
+
+  function liveStreamChunks(turnId) {
+    if (!live.active || live.phase !== LIVE.THINKING) return;
+    if (liveStream.turnId === null) liveStream.turnId = turnId;
+    if (liveStream.turnId !== turnId) return;
+    var cut;
+    while ((cut = speechChunkEnd(liveStream.text, liveStream.spoken)) !== -1) {
+      var piece = liveStream.text.slice(liveStream.spoken, cut);
+      liveStream.spoken = cut;
+      if (queueLiveSpeech(turnId, piece)) liveStream.queued = true;
+    }
+  }
+
+  function liveStreamDelta(turnId, chunk) {
+    if (!live.active || live.phase !== LIVE.THINKING) return;
+    if (liveStream.turnId === null) liveStream.turnId = turnId;
+    if (liveStream.turnId !== turnId) return;
+    liveStream.text += chunk;
+    liveStreamChunks(turnId);
+  }
+
+  function liveStreamFinish(turn) {
+    var full = bubbleText(turn);
+    if (full && liveStream.text.length === 0) {
+      liveStream.text = full;
+    } else if (full && full.length > liveStream.text.length && full.indexOf(liveStream.text) === 0) {
+      liveStream.text = full;
+    }
+    liveStreamChunks(turn.id);
+    var tail = liveStream.text.slice(liveStream.spoken);
+    if (tail.trim().length > 0) {
+      liveStream.spoken = liveStream.text.length;
+      if (queueLiveSpeech(turn.id, tail)) liveStream.queued = true;
+    }
+    liveStream.done = true;
+    var speaking = speech.pending > 0;
+    live = liveTurnFinished(live, {
+      willSpeak: speaking,
+      approvalActive: approvals.size > 0
+    });
+    renderLiveButton();
+    if (liveListening(live)) {
+      liveListenAfter = Date.now() + 500;
+      scheduleLiveListen(300);
+    }
   }
 
   // The shell streams the local recognizer here: partials only fill the
@@ -2801,19 +2929,37 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
     if (!payload || typeof payload !== "object") return;
     switch (payload.kind) {
       case "partial":
+        // While Live is thinking or speaking the open recognizer hears the
+        // answer; its echo must never touch the composer.
+        if (live.active && (live.phase !== LIVE.LISTENING || Date.now() < liveListenAfter)) return;
         dictation = dictationPartial(dictation, payload.text);
         applyDictationText();
         break;
       case "final": {
+        if (live.active) {
+          if (live.phase !== LIVE.LISTENING || Date.now() < liveListenAfter) return;
+          var spoken = String(payload.text || "").trim();
+          if (!spoken) return;
+          dictation = dictationHoldFinal(dictation, spoken);
+          applyDictationText();
+          composerDictated = true;
+          saveDraft();
+          var decision = liveFinal(live, spoken);
+          live = decision.live;
+          renderLiveButton();
+          if (decision.send) {
+            resetLiveStream();
+            void sendMessage();
+            // The recognizer keeps running; the next phrase starts clean.
+            dictation = dictationHoldClear(dictation);
+            dictationBase = "";
+          }
+          break;
+        }
         dictation = dictationFinal(dictation, payload.text);
         applyDictationText();
         composerDictated = dictation.partial.length > 0;
         saveDraft();
-        // Live sends the finished phrase once; the owner still owns approvals.
-        var decision = liveFinal(live, dictation.partial);
-        live = decision.live;
-        renderLiveButton();
-        if (decision.send) void sendMessage();
         break;
       }
       case "error":
@@ -3197,14 +3343,20 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
       lastTurnStatus.set(data.turn.id, data.turn.status);
       if (data.turn.status === "queued" || data.turn.status === "running") {
         stopAnswerSpeech();
-        stopDictation();
+        // Live keeps its continuous recognizer open; other modes stop here.
+        if (!live.active) stopDictation();
+        if (live.active && live.phase === LIVE.THINKING && liveStream.turnId === null) {
+          liveStream.turnId = data.turn.id;
+        }
       }
       applyTurn(data.turn);
       return;
     }
     if (event === "turn_delta" && data && data.turnId) {
-      streamText.set(data.turnId, (streamText.get(data.turnId) || "") + String(data.text || ""));
+      var deltaText = String(data.text || "");
+      streamText.set(data.turnId, (streamText.get(data.turnId) || "") + deltaText);
       touchTurn(data.turnId);
+      if (live.active) liveStreamDelta(data.turnId, deltaText);
       var current = turns.get(data.turnId);
       if (current) {
         current.lastActivityAt = new Date().toISOString();
@@ -3219,6 +3371,15 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
       streamText.delete(data.turn.id);
       applyTurn(data.turn, { resetLive: true });
       updateStall();
+      if (live.active && live.phase === LIVE.THINKING &&
+          (liveStream.turnId === null || liveStream.turnId === data.turn.id)) {
+        liveStreamFinish(data.turn);
+        return;
+      }
+      if (live.active && liveStream.turnId !== null && liveStream.turnId !== data.turn.id) {
+        // An older turn finished while Live already owns a newer one.
+        return;
+      }
       var speechPlan = planTurnSpeech({
         previousStatus: previousStatus,
         status: data.turn.status,
@@ -3235,7 +3396,10 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
         approvalActive: approvals.size > 0
       });
       renderLiveButton();
-      if (liveListening(live)) scheduleLiveListen(300);
+      if (liveListening(live)) {
+        liveListenAfter = Date.now() + 400;
+        scheduleLiveListen(300);
+      }
       return;
     }
     if (event === "approval" && data) {
@@ -3253,7 +3417,10 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
       renderApprovals();
       live = liveApprovalResolved(live);
       renderLiveButton();
-      if (liveListening(live) && speech.utterance === null) scheduleLiveListen(300);
+      if (liveListening(live) && speech.utterance === null) {
+        liveListenAfter = Date.now() + 400;
+        scheduleLiveListen(300);
+      }
       return;
     }
     if (event === "notification" && data && data.id) {
@@ -3513,7 +3680,8 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
     stopSpeech();
     var dictated = composerDictated || dictation.partial.length > 0;
     composerDictated = false;
-    if (dictationBusy(dictation)) stopDictation();
+    // Live keeps its continuous recognizer open across turns.
+    if (dictationBusy(dictation) && !live.active) stopDictation();
     try {
       var res = await api("/api/v1/desk/turns", {
         method: "POST",

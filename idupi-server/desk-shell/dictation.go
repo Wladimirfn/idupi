@@ -14,29 +14,72 @@ import (
 const dictationMaxChars = 2000
 
 // dictationScript runs the offline Windows recognizer (System.Speech) with the
-// installed Spanish culture. It writes only to stdout: no file, no network, no
-// audio saved anywhere. Lines are "P <partial>", "F <final>" or "E <reason>".
+// installed Spanish culture. The event loop lives in C#: PowerShell scriptblock
+// handlers never run while the pipeline sleeps, so the old add_* version
+// produced no partials or finals. It writes only to stdout: no file, no
+// network, no audio saved anywhere. Lines are "R" (ready), "P <partial>",
+// "F <final>" or "E <reason>".
 func dictationScript() string {
-	return `Add-Type -AssemblyName System.Speech
-$engine = $null
-try {
-  $culture = [System.Globalization.CultureInfo]::GetCultureInfo("es-ES")
-  $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($culture)
-} catch {
-  $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine
+	return `$ErrorActionPreference = "Stop"
+$source = @'
+using System;
+using System.Globalization;
+using System.Speech.Recognition;
+using System.Threading;
+
+public static class IDUPIDictation {
+    static readonly object Gate = new object();
+    static void Emit(string line) {
+        lock (Gate) {
+            Console.WriteLine(line);
+            Console.Out.Flush();
+        }
+    }
+    static string OneLine(string value) {
+        if (value == null) return "";
+        return value.Replace('\r', ' ').Replace('\n', ' ').Trim();
+    }
+    public static int Run() {
+        try {
+            SpeechRecognitionEngine engine;
+            try {
+                engine = new SpeechRecognitionEngine(new CultureInfo("es-ES"));
+            } catch {
+                engine = new SpeechRecognitionEngine();
+            }
+            engine.LoadGrammar(new DictationGrammar());
+            engine.SetInputToDefaultAudioDevice();
+            engine.InitialSilenceTimeout = TimeSpan.FromSeconds(15);
+            engine.BabbleTimeout = TimeSpan.FromSeconds(15);
+            engine.EndSilenceTimeout = TimeSpan.FromMilliseconds(650);
+            engine.EndSilenceTimeoutAmbiguous = TimeSpan.FromMilliseconds(850);
+            engine.SpeechHypothesized += (s, e) => {
+                try {
+                    if (e.Result != null && !string.IsNullOrEmpty(e.Result.Text)) Emit("P " + OneLine(e.Result.Text));
+                } catch { }
+            };
+            engine.SpeechRecognized += (s, e) => {
+                try {
+                    if (e.Result != null && !string.IsNullOrEmpty(e.Result.Text)) Emit("F " + OneLine(e.Result.Text));
+                } catch { }
+            };
+            engine.RecognizeCompleted += (s, e) => {
+                string reason = e.Error != null ? e.Error.GetType().Name : (e.Cancelled ? "cancelled" : "stopped");
+                Emit("E " + reason);
+            };
+            engine.RecognizeAsync(RecognizeMode.Multiple);
+            Emit("R");
+            Thread.Sleep(Timeout.Infinite);
+            return 0;
+        } catch (Exception ex) {
+            Emit("E " + ex.GetType().Name + ": " + OneLine(ex.Message));
+            return 1;
+        }
+    }
 }
-$engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
-$engine.SetInputToDefaultAudioDevice()
-$engine.add_SpeechHypothesized({ param($s, $e) [Console]::Out.WriteLine("P " + $e.Result.Text); [Console]::Out.Flush() })
-$engine.add_SpeechRecognized({ param($s, $e) [Console]::Out.WriteLine("F " + $e.Result.Text); [Console]::Out.Flush() })
-try {
-  $engine.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple)
-} catch {
-  [Console]::Out.WriteLine("E " + $_.Exception.GetType().Name)
-  [Console]::Out.Flush()
-  exit 1
-}
-while ($true) { Start-Sleep -Milliseconds 200 }`
+'@
+Add-Type -TypeDefinition $source -ReferencedAssemblies System.Speech
+exit ([IDUPIDictation]::Run())`
 }
 
 // encodedDictationScript is UTF-16LE base64, the only quoting-safe form for
@@ -72,6 +115,34 @@ func parseDictationLine(line string) (kind, text string, ok bool) {
 		return "", "", false
 	}
 	return kind, text, true
+}
+
+// dictationErrorReason extracts the last non-empty stderr line (a PowerShell
+// error or recognizer failure) as a short readable reason for the panel.
+func dictationErrorReason(raw string) string {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(raw, "\n")
+	for index := len(lines) - 1; index >= 0; index-- {
+		line := strings.TrimSpace(lines[index])
+		if marker := `<S S="Error">`; strings.Contains(line, marker) {
+			rest := line[strings.Index(line, marker)+len(marker):]
+			if end := strings.Index(rest, "</S>"); end >= 0 {
+				rest = rest[:end]
+			}
+			line = rest
+		}
+		line = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&", "&quot;", `"`, "&#39;", "'").Replace(line)
+		line = cleanDictationText(line)
+		if line == "" || strings.HasPrefix(line, "#< CLIXML") || strings.HasPrefix(line, "<Objs") {
+			continue
+		}
+		runes := []rune(line)
+		if len(runes) > 200 {
+			line = string(runes[:200])
+		}
+		return line
+	}
+	return ""
 }
 
 // cleanDictationText drops control characters and caps the length.

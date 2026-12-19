@@ -57,6 +57,20 @@ export function dictationFinal(current, text) {
     };
 }
 
+/** Live continuous mode: keep listening after a final, showing it in the composer. */
+export function dictationHoldFinal(current, text) {
+    if (current.state !== DICTATION.LISTENING) return current;
+    const finalText = String(text ?? "").trim();
+    if (finalText.length === 0) return current;
+    return { state: DICTATION.LISTENING, partial: finalText, error: null };
+}
+
+/** After a continuous phrase was sent, the same microphone keeps listening. */
+export function dictationHoldClear(current) {
+    if (current.state !== DICTATION.LISTENING) return current;
+    return { state: DICTATION.LISTENING, partial: "", error: null };
+}
+
 /** Detener, panic stop or a new turn: stop at once and keep what was heard. */
 export function dictationStop(current) {
     if (current.state === DICTATION.IDLE) return current;

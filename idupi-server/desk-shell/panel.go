@@ -183,7 +183,7 @@ func (p *panel) run() {
 			p.app.noteOwnerPanel(true)
 			p.app.showPanel()
 		case panelMessageDictateStart:
-			p.app.startDictation()
+			p.app.startDictation(msg.continuous)
 		case panelMessageDictateStop:
 			p.app.stopDictation()
 		case panelMessageCaptureBegin:

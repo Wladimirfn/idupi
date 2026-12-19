@@ -10,8 +10,21 @@ import {
     planTurnSpeech,
     sanitizeForSpeech,
     shouldPreempt,
+    speechChunkEnd,
     toggleMessagePlayback,
 } from "../web/desk/voice.mjs";
+
+test("streaming speech chunks complete sentences and long clauses", () => {
+    assert.equal(speechChunkEnd("Listo, abrí Brave. Ahora", 0), 18);
+    assert.equal(speechChunkEnd("Listo, abrí Brave. Ahora", 18), -1);
+    assert.equal(speechChunkEnd("¿Qué hago?\nSigo", 0), 10);
+    assert.equal(speechChunkEnd("3.14 es pi", 0), -1);
+    const long = "palabra ".repeat(40);
+    const cut = speechChunkEnd(long, 0);
+    assert.ok(cut > 120 && cut < long.length);
+    assert.equal(long[cut - 1], " ");
+    assert.equal(speechChunkEnd("", 0), -1);
+});
 
 test("a dictated finished turn speaks its answer", () => {
     const plan = planTurnSpeech({

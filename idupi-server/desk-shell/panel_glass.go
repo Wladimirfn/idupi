@@ -226,6 +226,8 @@ type panelMessageDetails struct {
 	// path is the frozen capture the native overlay paints; it is empty for
 	// every other message.
 	path string
+	// continuous asks the recognizer to stay open across finals (Live mode).
+	continuous bool
 }
 
 // parsePanelMessage accepts the native title-bar vocabulary. Unknown types,
@@ -243,9 +245,10 @@ func parsePanelMessageDetails(raw string) panelMessageDetails {
 		return panelMessageDetails{}
 	}
 	var msg struct {
-		Type string `json:"type"`
-		Boot string `json:"boot"`
-		Path string `json:"path"`
+		Type       string `json:"type"`
+		Boot       string `json:"boot"`
+		Path       string `json:"path"`
+		Continuous bool   `json:"continuous"`
 	}
 	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
 		return panelMessageDetails{}
@@ -262,7 +265,7 @@ func parsePanelMessageDetails(raw string) panelMessageDetails {
 	case "show":
 		return panelMessageDetails{kind: panelMessageShow}
 	case "dictate_start":
-		return panelMessageDetails{kind: panelMessageDictateStart}
+		return panelMessageDetails{kind: panelMessageDictateStart, continuous: msg.Continuous}
 	case "dictate_stop":
 		return panelMessageDetails{kind: panelMessageDictateStop}
 	case "capture_begin":

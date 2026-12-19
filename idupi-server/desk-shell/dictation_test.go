@@ -42,6 +42,20 @@ func TestCleanDictationTextCapsAndStripsControls(t *testing.T) {
 	}
 }
 
+func TestDictationErrorReasonTakesLastPlainLine(t *testing.T) {
+	raw := "#< CLIXML\r\n<Objs Version=\"1.1\">\r\nException calling \"Run\"\r\n   line two  \r\n\r\n"
+	if got := dictationErrorReason(raw); got != "line two" {
+		t.Fatalf("reason = %q", got)
+	}
+	if got := dictationErrorReason("#< CLIXML\n<Objs></Objs>\n"); got != "" {
+		t.Fatalf("clixml-only reason = %q", got)
+	}
+	long := strings.Repeat("y", 300)
+	if got := dictationErrorReason(long); len([]rune(got)) != 200 {
+		t.Fatalf("long reason length = %d", len([]rune(got)))
+	}
+}
+
 func TestDictationScriptIsOfflineAndWritesNoFiles(t *testing.T) {
 	script := dictationScript()
 	for _, want := range []string{

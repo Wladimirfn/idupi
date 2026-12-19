@@ -9,6 +9,8 @@ import {
     dictationBusy,
     dictationFail,
     dictationFinal,
+    dictationHoldClear,
+    dictationHoldFinal,
     dictationPartial,
     dictationPermission,
     dictationSend,
@@ -81,6 +83,21 @@ test("the send description marks dictated only when there is text", () => {
         dictationSend(dictationFinal(listening(), "llama a Ana")),
         { text: "llama a Ana", dictated: true },
     );
+});
+
+test("continuous mode keeps listening across finals", () => {
+    const live = listening();
+    const held = dictationHoldFinal(live, "  abre Brave  ");
+    assert.equal(held.state, DICTATION.LISTENING);
+    assert.equal(held.partial, "abre Brave");
+    assert.equal(dictationBusy(held), true);
+    const cleared = dictationHoldClear(held);
+    assert.equal(cleared.state, DICTATION.LISTENING);
+    assert.equal(cleared.partial, "");
+    // Empty finals never erase what is shown; non-listening is left alone.
+    assert.equal(dictationHoldFinal(held, "   ").partial, "abre Brave");
+    const idle = initialDictation();
+    assert.equal(dictationHoldFinal(idle, "hola"), idle);
 });
 
 test("a second begin while starting or listening is ignored", () => {

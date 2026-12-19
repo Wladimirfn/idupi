@@ -62,6 +62,17 @@ func TestParseCaptureOverlayPath(t *testing.T) {
 	}
 }
 
+func TestParseDictateContinuous(t *testing.T) {
+	oneShot := parsePanelMessageDetails(`{"type":"dictate_start"}`)
+	if oneShot.kind != panelMessageDictateStart || oneShot.continuous {
+		t.Fatalf("one-shot = %+v", oneShot)
+	}
+	live := parsePanelMessageDetails(`{"type":"dictate_start","continuous":true}`)
+	if live.kind != panelMessageDictateStart || !live.continuous {
+		t.Fatalf("continuous = %+v", live)
+	}
+}
+
 func TestParsePanelMessageDetailsReady(t *testing.T) {
 	tests := []struct {
 		name string

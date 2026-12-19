@@ -52,6 +52,31 @@ export function sanitizeForSpeech(raw) {
 }
 
 /**
+ * Finds where the next speakable chunk ends in a streaming answer. Returns the
+ * exclusive end index of the first complete sentence (or newline), or of a
+ * long clause without punctuation, or -1 when more text is needed.
+ */
+export function speechChunkEnd(text, from = 0) {
+    const source = String(text ?? "");
+    const start = Math.max(0, Number(from) || 0);
+    if (start >= source.length) return -1;
+    for (let index = start; index < source.length; index += 1) {
+        const char = source[index];
+        if (char === "\n") return index + 1;
+        if (char === "." || char === "!" || char === "?") {
+            const next = source[index + 1];
+            if (next === undefined || /\s/.test(next)) return index + 1;
+        }
+    }
+    if (source.length - start >= 220) {
+        const slice = source.slice(start, start + 260);
+        const space = slice.lastIndexOf(" ");
+        if (space > 120) return start + space + 1;
+    }
+    return -1;
+}
+
+/**
  * Auto-read plan for a finished turn. Only a dictated request speaks; repeated
  * status emissions and active approvals never do.
  */
