@@ -210,6 +210,8 @@ const (
 	panelMessageShow
 	panelMessageDictateStart
 	panelMessageDictateStop
+	panelMessageDictatePause
+	panelMessageDictateResume
 	panelMessageCaptureBegin
 	panelMessageCaptureEnd
 	panelMessageCaptureOverlay
@@ -268,6 +270,10 @@ func parsePanelMessageDetails(raw string) panelMessageDetails {
 		return panelMessageDetails{kind: panelMessageDictateStart, continuous: msg.Continuous}
 	case "dictate_stop":
 		return panelMessageDetails{kind: panelMessageDictateStop}
+	case "dictate_pause":
+		return panelMessageDetails{kind: panelMessageDictatePause}
+	case "dictate_resume":
+		return panelMessageDetails{kind: panelMessageDictateResume}
 	case "capture_begin":
 		return panelMessageDetails{kind: panelMessageCaptureBegin}
 	case "capture_end":

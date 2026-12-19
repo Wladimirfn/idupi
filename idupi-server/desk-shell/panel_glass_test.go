@@ -71,6 +71,12 @@ func TestParseDictateContinuous(t *testing.T) {
 	if live.kind != panelMessageDictateStart || !live.continuous {
 		t.Fatalf("continuous = %+v", live)
 	}
+	if kind := parsePanelMessage(`{"type":"dictate_pause"}`); kind != panelMessageDictatePause {
+		t.Fatalf("pause = %v", kind)
+	}
+	if kind := parsePanelMessage(`{"type":"dictate_resume"}`); kind != panelMessageDictateResume {
+		t.Fatalf("resume = %v", kind)
+	}
 }
 
 func TestParsePanelMessageDetailsReady(t *testing.T) {

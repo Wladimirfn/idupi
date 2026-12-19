@@ -2783,7 +2783,8 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
         live = liveBargeIn(live);
         liveListenAfter = Date.now() + 250;
         renderLiveButton();
-        if (!dictationBusy(dictation)) startDictation();
+        if (dictationBusy(dictation)) sendPanelControl("dictate_resume");
+        else startDictation();
         return;
       }
       // While Live is listening or thinking, the mic button stops the loop.
@@ -2819,9 +2820,10 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
     liveReopenTimer = window.setTimeout(function () {
       liveReopenTimer = null;
       if (!liveListening(live) || approvals.size > 0 || speech.utterance !== null) return;
-      // In continuous Live the recognizer is still open; only start it when
-      // it was stopped (e.g. the first phrase of the loop).
-      if (!dictationBusy(dictation)) startDictation();
+      // In continuous Live the recognizer is still open, paused while the
+      // answer was prepared and spoken; resume it now.
+      if (dictationBusy(dictation)) sendPanelControl("dictate_resume");
+      else startDictation();
     }, delay);
   }
 
@@ -2949,6 +2951,9 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
           renderLiveButton();
           if (decision.send) {
             resetLiveStream();
+            // Pause the recognizer while the agent thinks and the answer is
+            // spoken, so it never transcribes the TTS from the speakers.
+            sendPanelControl("dictate_pause");
             void sendMessage();
             // The recognizer keeps running; the next phrase starts clean.
             dictation = dictationHoldClear(dictation);

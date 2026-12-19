@@ -1,0 +1,7 @@
+faster-whisper>=1.2
+sounddevice>=0.5
+webrtcvad-wheels>=2.0
+# Optional GPU acceleration on Windows (cuBLAS + cuDNN 9 for CTranslate2):
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
+nvidia-cuda-nvrtc-cu12

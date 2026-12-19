@@ -186,6 +186,10 @@ func (p *panel) run() {
 			p.app.startDictation(msg.continuous)
 		case panelMessageDictateStop:
 			p.app.stopDictation()
+		case panelMessageDictatePause:
+			p.app.pauseDictation()
+		case panelMessageDictateResume:
+			p.app.resumeDictation()
 		case panelMessageCaptureBegin:
 			p.expandForCapture()
 		case panelMessageCaptureEnd:
