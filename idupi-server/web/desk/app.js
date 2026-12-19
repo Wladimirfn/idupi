@@ -90,6 +90,7 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
   var captureStage = document.getElementById("capture-stage");
   var captureImage = document.getElementById("capture-image");
   var captureSelection = document.getElementById("capture-selection");
+  var slashMenu = document.getElementById("slash-menu");
   var dictationButton = document.getElementById("dictation-button");
   var liveButton = document.getElementById("live-button");
   var composer = document.getElementById("composer");
@@ -2206,6 +2207,90 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
     switchConversation("s-" + stamp + "-" + suffix);
   }
 
+  // Slash commands (OpenCode style): typing "/" opens a filtered menu,
+  // arrows move, Tab completes, Enter runs. Handled locally, never sent.
+  var SLASH_COMMANDS = [
+    { name: "nueva", aliases: ["nuevo", "new"], description: "Sesión nueva y limpia" },
+    { name: "sesiones", aliases: ["reanudar", "resume", "sessions"], description: "Ver y cambiar de sesión" },
+    { name: "ayuda", aliases: ["help", "comandos"], description: "Mostrar los comandos disponibles" },
+  ];
+  var slashMatches = [];
+  var slashIndex = 0;
+  var slashOpen = false;
+
+  function matchSlashCommand(text) {
+    var word = String(text || "").trim().toLowerCase();
+    if (!word.startsWith("/")) return null;
+    var name = word.slice(1);
+    for (var i = 0; i < SLASH_COMMANDS.length; i += 1) {
+      var cmd = SLASH_COMMANDS[i];
+      if (cmd.name === name || cmd.aliases.indexOf(name) !== -1) return cmd.name;
+    }
+    return null;
+  }
+
+  function runSlashCommand(canonical) {
+    hideSlashMenu();
+    inputEl.value = "";
+    autosize();
+    saveDraft();
+    if (canonical === "nueva") {
+      startNewConversation();
+      showNotice("Sesión nueva y limpia.");
+    } else if (canonical === "sesiones") {
+      showSessionPicker();
+    } else if (canonical === "ayuda") {
+      showNotice("Comandos: /nueva (sesión limpia) · /sesiones (ver y cambiar de sesión).");
+    }
+  }
+
+  function hideSlashMenu() {
+    if (slashMenu) slashMenu.hidden = true;
+    slashOpen = false;
+    slashMatches = [];
+    slashIndex = 0;
+  }
+
+  function renderSlashMenu() {
+    if (!slashMenu) return;
+    clear(slashMenu);
+    slashMatches.forEach(function (cmd, index) {
+      var item = el("button", "slash-item" + (index === slashIndex ? " selected" : ""));
+      item.type = "button";
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", String(index === slashIndex));
+      item.appendChild(el("strong", "slash-item-name", "/" + cmd.name));
+      item.appendChild(el("span", "slash-item-desc", cmd.description));
+      item.addEventListener("mousedown", function (event) {
+        event.preventDefault();
+        runSlashCommand(cmd.name);
+      });
+      slashMenu.appendChild(item);
+    });
+    slashMenu.hidden = false;
+    slashOpen = true;
+  }
+
+  function updateSlashMenu() {
+    if (!slashMenu) return;
+    var text = inputEl.value;
+    if (followedTerminalId || !text.startsWith("/") || text.indexOf(" ") !== -1 || text.indexOf("\n") !== -1) {
+      hideSlashMenu();
+      return;
+    }
+    var prefix = text.slice(1).toLowerCase();
+    slashMatches = SLASH_COMMANDS.filter(function (cmd) {
+      return cmd.name.indexOf(prefix) === 0
+        || cmd.aliases.some(function (alias) { return alias.indexOf(prefix) === 0; });
+    });
+    if (slashMatches.length === 0) {
+      hideSlashMenu();
+      return;
+    }
+    if (slashIndex >= slashMatches.length) slashIndex = 0;
+    renderSlashMenu();
+  }
+
   function sortedTurns() {
     return Array.from(turns.values())
       .filter(function (turn) { return turnConversationId(turn) === currentConversationId; })
@@ -2866,6 +2951,7 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
   function applyDictationText() {
     inputEl.value = (dictationBase ? dictationBase + " " : "") + dictation.partial;
     autosize();
+    updateSlashMenu();
   }
 
   /** Starts listening; any spoken answer stops at once. */
@@ -3792,24 +3878,9 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
     var text = inputEl.value.trim();
     // Session slash commands (OpenCode style), handled locally and never sent
     // as a turn: /nueva starts a clean session, /sesiones lists them to switch.
-    var command = text.toLowerCase();
-    if (command === "/nueva" || command === "/nuevo" || command === "/new") {
-      inputEl.value = "";
-      autosize();
-      startNewConversation();
-      showNotice("Sesión nueva y limpia.");
-      return;
-    }
-    if (command === "/sesiones" || command === "/reanudar" || command === "/resume" || command === "/sessions") {
-      inputEl.value = "";
-      autosize();
-      showSessionPicker();
-      return;
-    }
-    if (command === "/ayuda" || command === "/help" || command === "/comandos") {
-      inputEl.value = "";
-      autosize();
-      showNotice("Comandos: /nueva (sesión limpia) · /sesiones (ver y cambiar de sesión).");
+    var slashCanonical = matchSlashCommand(text);
+    if (slashCanonical) {
+      runSlashCommand(slashCanonical);
       return;
     }
     var project = selectedProject();
@@ -4027,7 +4098,9 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
   inputEl.addEventListener("input", function () {
     autosize();
     saveDraft();
+    updateSlashMenu();
   });
+  inputEl.addEventListener("blur", hideSlashMenu);
   fileInput.addEventListener("change", function () {
     void attachFiles(fileInput.files);
     fileInput.value = "";
@@ -4091,6 +4164,36 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
     void confirmCapture(action === "confirm" ? captureState.selection : null);
   });
   inputEl.addEventListener("keydown", function (event) {
+    if (slashOpen && !followedTerminalId && slashMatches.length > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        slashIndex = (slashIndex + 1) % slashMatches.length;
+        renderSlashMenu();
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        slashIndex = (slashIndex - 1 + slashMatches.length) % slashMatches.length;
+        renderSlashMenu();
+        return;
+      }
+      if (event.key === "Tab") {
+        event.preventDefault();
+        inputEl.value = "/" + slashMatches[slashIndex].name;
+        autosize();
+        updateSlashMenu();
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        runSlashCommand(slashMatches[slashIndex].name);
+        return;
+      }
+      if (event.key === "Escape") {
+        hideSlashMenu();
+        return;
+      }
+    }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       void sendMessage();
