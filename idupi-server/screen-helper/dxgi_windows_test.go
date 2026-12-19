@@ -97,7 +97,10 @@ func TestACaptureStillWorksWhileDXGIIsBackingOff(t *testing.T) {
 	}
 }
 
-func TestADownscaledCaptureNeverUsesDXGI(t *testing.T) {
+// Scaled captures used to take GDI HALFTONE StretchBlt (~30ms/frame at
+// 720p, the old stream-speed ceiling). They now grab natively via DXGI and
+// downscale in Go (area average), so a duplication must exist after one.
+func TestADownscaledCaptureGrabsDXGINativeThenScales(t *testing.T) {
 	resetDXGI(t)
 	m := primaryMonitor(t)
 	img, err := captureRGBA(m, int(m.Width)/2, int(m.Height)/2)
@@ -107,8 +110,31 @@ func TestADownscaledCaptureNeverUsesDXGI(t *testing.T) {
 	if img.Bounds().Dx() != int(m.Width)/2 {
 		t.Fatalf("unexpected size %v", img.Bounds())
 	}
-	if len(dxgiStates) != 0 {
-		t.Fatal("a resized capture keeps GDI's HALFTONE scaling, DXGI must stay out of it")
+	if len(dxgiStates) == 0 {
+		t.Fatal("a resized capture must grab natively via DXGI and downscale in Go")
+	}
+	// Pixels must be real content, not a blank frame.
+	nonZero := 0
+	for i := 3; i < len(img.Pix); i += 4 {
+		if img.Pix[i] != 0 {
+			nonZero++
+		}
+	}
+	if nonZero == 0 {
+		t.Fatal("downscaled capture is blank")
+	}
+}
+
+func TestADownscaledCaptureFallsBackToGDIDuringDXGIBackoff(t *testing.T) {
+	resetDXGI(t)
+	m := primaryMonitor(t)
+	dxgiRetryAt[rectOf(m)] = time.Now().Add(time.Hour)
+	img, err := captureRGBA(m, int(m.Width)/2, int(m.Height)/2)
+	if err != nil {
+		t.Fatalf("GDI must carry the scaled capture while DXGI backs off: %v", err)
+	}
+	if img.Bounds().Dx() != int(m.Width)/2 {
+		t.Fatalf("unexpected size %v", img.Bounds())
 	}
 }
 

@@ -79,12 +79,16 @@ textarea,
 select { outline: none; }
 button:focus-visible,
 input:focus-visible,
-textarea:focus-visible,
 select:focus-visible,
 a:focus-visible {
   outline: 2px solid var(--light);
   outline-offset: 2px;
 }
+/* The writing area never wears the white focus ring: the composer itself
+   shows focus with its border/shadow, and a 2px light outline around the
+   textarea reads as an ugly white frame (above all in window mode). */
+.composer textarea:focus,
+.composer textarea:focus-visible { outline: none; }
 button:disabled { opacity: 0.45; cursor: default; }
 [hidden] { display: none !important; }
 

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -207,6 +208,30 @@ func dispatch(out *bufio.Writer, req *request) {
 	}
 }
 
+// Monitor enumeration per capture frame cost real milliseconds (EnumDisplay
+// Monitors + per-monitor DPI queries); topology changes on a remote session
+// are rare and the phone's own display commands still enumerate fresh.
+var monitorCache struct {
+	sync.Mutex
+	at   time.Time
+	list []Monitor
+}
+
+func monitorsCached() ([]Monitor, error) {
+	monitorCache.Lock()
+	defer monitorCache.Unlock()
+	if monitorCache.list != nil && time.Since(monitorCache.at) < 2*time.Second {
+		return monitorCache.list, nil
+	}
+	list, err := enumerateMonitors()
+	if err != nil {
+		return nil, err
+	}
+	monitorCache.list = list
+	monitorCache.at = time.Now()
+	return list, nil
+}
+
 func captureCommand(out *bufio.Writer, req *request) {
 	if req.Monitor == nil || req.Width == nil || req.Height == nil {
 		writeError(out, req.ID, fmt.Errorf("capture needs monitor, width and height"))
@@ -217,7 +242,7 @@ func captureCommand(out *bufio.Writer, req *request) {
 		quality = clampInt(*req.Quality, 1, 100)
 	}
 
-	monitors, err := enumerateMonitors()
+	monitors, err := monitorsCached()
 	if err != nil {
 		writeError(out, req.ID, err)
 		return
