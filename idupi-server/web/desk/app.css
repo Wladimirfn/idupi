@@ -1257,6 +1257,9 @@ html.in-shell .app {
   .prompts { margin-top: 12px; }
   .notice { bottom: 82px; }
 }
+html.panel-hidden *,
+html.panel-hidden *::before,
+html.panel-hidden *::after { animation-play-state: paused !important; }
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

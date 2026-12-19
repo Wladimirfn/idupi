@@ -30,29 +30,28 @@ const (
 	vkEscape   = 0x1B
 	vkReturn   = 0x0D
 
-	wsExAppWindow = 0x00040000
-	srcCopy               = 0x00CC0020
-	dwmCloaked           = 14
-	dwmExtendedFrame     = 9
+	wsExAppWindow    = 0x00040000
+	srcCopy          = 0x00CC0020
+	dwmCloaked       = 14
+	dwmExtendedFrame = 9
 )
 
 var (
-	procStretchDIBits         = gdi32.NewProc("StretchDIBits")
-	procBitBlt                = gdi32.NewProc("BitBlt")
-	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
-	procEnumWindows           = user32.NewProc("EnumWindows")
-	procGetWindowTextW  = user32.NewProc("GetWindowTextW")
+	procStretchDIBits            = gdi32.NewProc("StretchDIBits")
+	procBitBlt                   = gdi32.NewProc("BitBlt")
+	procEnumWindows              = user32.NewProc("EnumWindows")
+	procGetWindowTextW           = user32.NewProc("GetWindowTextW")
 	procGetWindowThreadProcessID = user32.NewProc("GetWindowThreadProcessId")
-	procIsIconic        = user32.NewProc("IsIconic")
-	procSetFocus        = user32.NewProc("SetFocus")
-	procInvalidateRect  = user32.NewProc("InvalidateRect")
-	procBeginPaint      = user32.NewProc("BeginPaint")
-	procEndPaint        = user32.NewProc("EndPaint")
-	procCreateSolidBrush = gdi32.NewProc("CreateSolidBrush")
-	procDrawTextW       = user32.NewProc("DrawTextW")
-	procSetTextColor    = gdi32.NewProc("SetTextColor")
-	procSetBkMode       = gdi32.NewProc("SetBkMode")
-	procDwmGetWindowAttribute = dwmapi.NewProc("DwmGetWindowAttribute")
+	procIsIconic                 = user32.NewProc("IsIconic")
+	procSetFocus                 = user32.NewProc("SetFocus")
+	procInvalidateRect           = user32.NewProc("InvalidateRect")
+	procBeginPaint               = user32.NewProc("BeginPaint")
+	procEndPaint                 = user32.NewProc("EndPaint")
+	procCreateSolidBrush         = gdi32.NewProc("CreateSolidBrush")
+	procDrawTextW                = user32.NewProc("DrawTextW")
+	procSetTextColor             = gdi32.NewProc("SetTextColor")
+	procSetBkMode                = gdi32.NewProc("SetBkMode")
+	procDwmGetWindowAttribute    = dwmapi.NewProc("DwmGetWindowAttribute")
 )
 
 // paintStruct is PAINTSTRUCT, opaque except for the HDC the window uses.
@@ -75,6 +74,23 @@ type captureOverlayState struct {
 	dim  []byte // the same rows darkened
 	imgW int
 	imgH int
+
+	// Cached GDI surfaces, sized to the virtual desktop. They are built once
+	// so a mouse move is a couple of BitBlts instead of a full-screen
+	// StretchDIBits and a fresh bitmap allocation on every frame.
+	surfaces bool
+	baseDC   uintptr
+	baseBmp  uintptr
+	baseOld  uintptr
+	dimDC    uintptr
+	dimBmp   uintptr
+	dimOld   uintptr
+	backDC   uintptr
+	backBmp  uintptr
+	backOld  uintptr
+	// shown is the highlight currently composed in the back buffer. An
+	// invalid rect means the whole screen is shown bright (no hover/drag).
+	shown rect
 
 	windows []overlayWindow
 	hover   int
@@ -152,8 +168,12 @@ func runCaptureOverlay(path string) (rect, bool) {
 		windows: listOverlayWindows(bounds),
 		hover:   -1,
 	}
+	state.initSurfaces()
 	activeCaptureOverlay = state
-	defer func() { activeCaptureOverlay = nil }()
+	defer func() {
+		activeCaptureOverlay = nil
+		state.releaseSurfaces()
+	}()
 
 	captureClassOnce.Do(registerCaptureClass)
 	hinst, _, _ := procGetModuleHandleW.Call(0)
@@ -215,7 +235,7 @@ func captureOverlayProc(hwnd, msg, wp, lp uintptr) uintptr {
 		var ps paintStruct
 		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		if state != nil {
-			state.paint(hdc)
+			state.paint(hdc, ps.RcPaint)
 		}
 		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		return 0
@@ -258,20 +278,121 @@ func (s *captureOverlayState) finish() {
 	procPostMessageW.Call(s.hwnd, wmClose, 0, 0)
 }
 
-func (s *captureOverlayState) invalidate() {
-	procInvalidateRect.Call(s.hwnd, 0, 0)
+// --- cached surfaces --------------------------------------------------------
+
+// initSurfaces prepares the base, dim and back buffers once. Returns false and
+// leaves the slices in place so the slow paint path still works if GDI cannot
+// create a surface (e.g. memory pressure).
+func (s *captureOverlayState) initSurfaces() bool {
+	if s.origin.W <= 0 || s.origin.H <= 0 {
+		return false
+	}
+	create := func() (hdc, bmp, old uintptr, ok bool) {
+		hdc, _, _ = procCreateCompatibleDC.Call(0)
+		if hdc == 0 {
+			return 0, 0, 0, false
+		}
+		bmi := bitmapInfo{Header: bitmapInfoHeader{
+			BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+			BiWidth:       s.origin.W,
+			BiHeight:      -s.origin.H,
+			BiPlanes:      1,
+			BiBitCount:    32,
+			BiCompression: biRGB,
+		}}
+		var bits uintptr
+		bmp, _, _ = procCreateDIBSection.Call(hdc, uintptr(unsafe.Pointer(&bmi)), dibRGBColors, uintptr(unsafe.Pointer(&bits)), 0, 0)
+		if bmp == 0 {
+			procDeleteDC.Call(hdc)
+			return 0, 0, 0, false
+		}
+		old, _, _ = procSelectObject.Call(hdc, bmp)
+		return hdc, bmp, old, true
+	}
+
+	var ok bool
+	s.baseDC, s.baseBmp, s.baseOld, ok = create()
+	if !ok {
+		return false
+	}
+	s.dimDC, s.dimBmp, s.dimOld, ok = create()
+	if !ok {
+		s.releaseSurfaces()
+		return false
+	}
+	s.backDC, s.backBmp, s.backOld, ok = create()
+	if !ok {
+		s.releaseSurfaces()
+		return false
+	}
+	// Paint the two static images into their surfaces once (scaling only if
+	// the frozen image size differs from the virtual desktop).
+	s.stretchInto(s.baseDC, s.base)
+	s.stretchInto(s.dimDC, s.dim)
+	// Start showing the full bright image.
+	s.bitBlt(s.backDC, s.baseDC, 0, 0, s.origin.W, s.origin.H, 0, 0)
+	s.surfaces = true
+	s.shown = rect{}
+	s.base = nil
+	s.dim = nil
+	return true
 }
+
+func (s *captureOverlayState) releaseSurfaces() {
+	release := func(hdc, old, bmp uintptr) {
+		if hdc == 0 {
+			return
+		}
+		if old != 0 {
+			procSelectObject.Call(hdc, old)
+		}
+		if bmp != 0 {
+			procDeleteObject.Call(bmp)
+		}
+		procDeleteDC.Call(hdc)
+	}
+	release(s.baseDC, s.baseOld, s.baseBmp)
+	release(s.dimDC, s.dimOld, s.dimBmp)
+	release(s.backDC, s.backOld, s.backBmp)
+	s.baseDC, s.baseBmp, s.baseOld = 0, 0, 0
+	s.dimDC, s.dimBmp, s.dimOld = 0, 0, 0
+	s.backDC, s.backBmp, s.backOld = 0, 0, 0
+	s.surfaces = false
+}
+
+func (s *captureOverlayState) stretchInto(hdc uintptr, pixels []byte) {
+	if hdc == 0 || len(pixels) == 0 || s.imgW <= 0 || s.imgH <= 0 {
+		return
+	}
+	bmi := s.bitmapInfo()
+	procStretchDIBits.Call(
+		hdc,
+		0, 0, uintptr(s.origin.W), uintptr(s.origin.H),
+		0, 0, uintptr(s.imgW), uintptr(s.imgH),
+		uintptr(unsafe.Pointer(&pixels[0])),
+		uintptr(unsafe.Pointer(&bmi)), dibRGBColors, srcCopy,
+	)
+}
+
+func (s *captureOverlayState) bitBlt(dst, src uintptr, x, y, w, h, sx, sy int32) {
+	if dst == 0 || src == 0 || w <= 0 || h <= 0 {
+		return
+	}
+	procBitBlt.Call(dst, uintptr(x), uintptr(y), uintptr(w), uintptr(h), src, uintptr(sx), uintptr(sy), srcCopy)
+}
+
+// --- selection state --------------------------------------------------------
 
 func (s *captureOverlayState) onMove(x, y int32) {
 	if s.dragging {
 		s.dragEnd = screenPoint(s.origin, overlayPoint{X: x, Y: y})
-		s.invalidate()
+		s.refreshHighlight()
 		return
 	}
 	hover := windowAt(s.windows, s.origin.X+x, s.origin.Y+y)
 	if hover != s.hover {
 		s.hover = hover
-		s.invalidate()
+		s.refreshHighlight()
 	}
 }
 
@@ -281,7 +402,7 @@ func (s *captureOverlayState) onDown(x, y int32) {
 	s.dragStart = screenPoint(s.origin, overlayPoint{X: x, Y: y})
 	s.dragEnd = s.dragStart
 	s.hover = -1
-	s.invalidate()
+	s.refreshHighlight()
 }
 
 func (s *captureOverlayState) onUp(x, y int32) {
@@ -343,6 +464,8 @@ func (s *captureOverlayState) highlightRect() rect {
 	return rect{}
 }
 
+// --- painting ---------------------------------------------------------------
+
 func (s *captureOverlayState) bitmapInfo() bitmapInfo {
 	return bitmapInfo{Header: bitmapInfoHeader{
 		BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
@@ -354,8 +477,122 @@ func (s *captureOverlayState) bitmapInfo() bitmapInfo {
 	}}
 }
 
+// clientRectOf maps a screen rectangle to client pixels, clamped to the window.
+func (s *captureOverlayState) clientRectOf(r rect) (winRect, bool) {
+	x1 := clampI32(r.X-s.origin.X, 0, s.origin.W)
+	y1 := clampI32(r.Y-s.origin.Y, 0, s.origin.H)
+	x2 := clampI32(r.X-s.origin.X+r.W, 0, s.origin.W)
+	y2 := clampI32(r.Y-s.origin.Y+r.H, 0, s.origin.H)
+	if x2 <= x1 || y2 <= y1 {
+		return winRect{}, false
+	}
+	return winRect{Left: x1, Top: y1, Right: x2, Bottom: y2}, true
+}
+
+func (s *captureOverlayState) invalidateFull() {
+	procInvalidateRect.Call(s.hwnd, 0, 0)
+}
+
+func (s *captureOverlayState) invalidateScreen(r rect) {
+	cr, ok := s.clientRectOf(r)
+	if !ok {
+		return
+	}
+	procInvalidateRect.Call(s.hwnd, uintptr(unsafe.Pointer(&cr)), 0)
+}
+
+// refreshHighlight updates only the changed region of the cached back buffer
+// and invalidates only that region of the window.
+func (s *captureOverlayState) refreshHighlight() {
+	next := s.highlightRect()
+	if next == s.shown {
+		return
+	}
+	if !s.surfaces {
+		s.shown = next
+		s.invalidateFull()
+		return
+	}
+	old := s.shown
+	switch {
+	case !old.valid() && !next.valid():
+		// Nothing to change.
+	case !old.valid() && next.valid():
+		// Full bright -> dim everywhere, bright selection.
+		s.bitBlt(s.backDC, s.dimDC, 0, 0, s.origin.W, s.origin.H, 0, 0)
+		s.drawHighlight(next)
+		s.invalidateFull()
+	case old.valid() && next.valid():
+		if oc, ok := s.clientRectOf(old); ok {
+			s.bitBlt(s.backDC, s.dimDC, oc.Left, oc.Top, oc.Right-oc.Left, oc.Bottom-oc.Top, oc.Left, oc.Top)
+		}
+		s.drawHighlight(next)
+		// Invalidate the union of the old and new highlights.
+		union := rect{
+			X: minI32(old.X, next.X),
+			Y: minI32(old.Y, next.Y),
+		}
+		union.W = maxI32(old.X+old.W, next.X+next.W) - union.X
+		union.H = maxI32(old.Y+old.H, next.Y+next.H) - union.Y
+		s.invalidateScreen(union)
+	case old.valid() && !next.valid():
+		// Back to the full bright image.
+		s.bitBlt(s.backDC, s.baseDC, 0, 0, s.origin.W, s.origin.H, 0, 0)
+		s.invalidateFull()
+	}
+	s.shown = next
+}
+
+func (s *captureOverlayState) drawHighlight(r rect) {
+	cr, ok := s.clientRectOf(r)
+	if !ok {
+		return
+	}
+	s.bitBlt(s.backDC, s.baseDC, cr.Left, cr.Top, cr.Right-cr.Left, cr.Bottom-cr.Top, cr.Left, cr.Top)
+	s.frame(s.backDC, r, 0x00FF867C)
+	label := fmt.Sprintf("%d × %d", r.W, r.H)
+	if !s.dragging && s.hover >= 0 && s.windows[s.hover].Title != "" {
+		label = s.windows[s.hover].Title
+	}
+	s.text(s.backDC, label, r)
+}
+
+func (s *captureOverlayState) paint(hdc uintptr, rc winRect) {
+	if hdc == 0 {
+		return
+	}
+	if !s.surfaces {
+		s.paintSlow(hdc)
+		return
+	}
+	w := rc.Right - rc.Left
+	h := rc.Bottom - rc.Top
+	if w <= 0 || h <= 0 {
+		return
+	}
+	s.bitBlt(hdc, s.backDC, rc.Left, rc.Top, w, h, rc.Left, rc.Top)
+}
+
+// paintSlow is the uncached fallback when GDI surfaces could not be created.
+func (s *captureOverlayState) paintSlow(hdc uintptr) {
+	bmi := s.bitmapInfo()
+	highlight := s.highlightRect()
+	if !highlight.valid() {
+		s.blit(hdc, s.base, rect{X: 0, Y: 0, W: int32(s.imgW), H: int32(s.imgH)}, s.origin, &bmi)
+		return
+	}
+	s.blit(hdc, s.dim, rect{X: 0, Y: 0, W: int32(s.imgW), H: int32(s.imgH)}, s.origin, &bmi)
+	s.blit(hdc, s.base, s.imageRect(highlight), highlight, &bmi)
+	s.frame(hdc, highlight, 0x00FF867C)
+	label := fmt.Sprintf("%d × %d", highlight.W, highlight.H)
+	if !s.dragging && s.hover >= 0 && s.windows[s.hover].Title != "" {
+		label = s.windows[s.hover].Title
+	}
+	s.text(hdc, label, highlight)
+}
+
 func (s *captureOverlayState) blit(hdc uintptr, source []byte, sourceRect rect, dest rect, bmi *bitmapInfo) {
-	if !dest.valid() || !sourceRect.valid() {
+	if !dest.valid() || !sourceRect.valid() || len(source) == 0 {
 		return
 	}
 	procStretchDIBits.Call(
@@ -376,45 +613,6 @@ func (s *captureOverlayState) imageRect(screen rect) rect {
 	w := screen.W * int32(s.imgW) / s.origin.W
 	h := screen.H * int32(s.imgH) / s.origin.H
 	return rect{X: x, Y: y, W: w, H: h}
-}
-
-func (s *captureOverlayState) paint(hdc uintptr) {
-	// Double-buffer: compose into memory, then present in one blit. Without
-	// this the dim-then-bright sequence is visible as a "loading" flash while
-	// dragging over a large/high-DPI desktop.
-	memDC, _, _ := procCreateCompatibleDC.Call(hdc)
-	if memDC == 0 {
-		s.paintScene(hdc)
-		return
-	}
-	defer procDeleteDC.Call(memDC)
-	bmp, _, _ := procCreateCompatibleBitmap.Call(hdc, uintptr(s.origin.W), uintptr(s.origin.H))
-	if bmp == 0 {
-		s.paintScene(hdc)
-		return
-	}
-	prev, _, _ := procSelectObject.Call(memDC, bmp)
-	s.paintScene(memDC)
-	procBitBlt.Call(hdc, 0, 0, uintptr(s.origin.W), uintptr(s.origin.H), memDC, 0, 0, srcCopy)
-	procSelectObject.Call(memDC, prev)
-	procDeleteObject.Call(bmp)
-}
-
-func (s *captureOverlayState) paintScene(hdc uintptr) {
-	bmi := s.bitmapInfo()
-	highlight := s.highlightRect()
-	if !highlight.valid() {
-		s.blit(hdc, s.base, rect{X: 0, Y: 0, W: int32(s.imgW), H: int32(s.imgH)}, s.origin, &bmi)
-		return
-	}
-	s.blit(hdc, s.dim, rect{X: 0, Y: 0, W: int32(s.imgW), H: int32(s.imgH)}, s.origin, &bmi)
-	s.blit(hdc, s.base, s.imageRect(highlight), highlight, &bmi)
-	s.frame(hdc, highlight, 0x00FF867C)
-	label := fmt.Sprintf("%d × %d", highlight.W, highlight.H)
-	if !s.dragging && s.hover >= 0 && s.windows[s.hover].Title != "" {
-		label = s.windows[s.hover].Title
-	}
-	s.text(hdc, label, highlight)
 }
 
 func (s *captureOverlayState) frame(hdc uintptr, r rect, color uint32) {
@@ -440,18 +638,24 @@ func (s *captureOverlayState) frame(hdc uintptr, r rect, color uint32) {
 }
 
 func (s *captureOverlayState) text(hdc uintptr, label string, r rect) {
-	if label == "" {
+	if label == "" || r.W < 24 || r.H < 24 {
 		return
 	}
-	if len(label) > 70 {
-		label = label[:70]
+	runes := []rune(label)
+	if len(runes) > 70 {
+		runes = runes[:70]
 	}
-	box := winRect{
-		Left:   r.X - s.origin.X + 4,
-		Top:    r.Y - s.origin.Y + 4,
-		Right:  r.X - s.origin.X + 4 + int32(len(label))*8 + 12,
-		Bottom: r.Y - s.origin.Y + 24,
+	label = string(runes)
+	left := r.X - s.origin.X + 4
+	top := r.Y - s.origin.Y + 4
+	right := left + int32(len(runes))*8 + 12
+	if maxRight := r.X - s.origin.X + r.W - 2; right > maxRight {
+		right = maxRight
 	}
+	if right-left < 24 {
+		return
+	}
+	box := winRect{Left: left, Top: top, Right: right, Bottom: top + 20}
 	brush, _, _ := procCreateSolidBrush.Call(0x00101010)
 	if brush != 0 {
 		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&box)), brush)
@@ -464,7 +668,7 @@ func (s *captureOverlayState) text(hdc uintptr, label string, r rect) {
 	procDrawTextW.Call(
 		hdc,
 		uintptr(unsafe.Pointer(utf16Ptr(label))),
-		uintptr(len([]rune(label))),
+		uintptr(len(runes)),
 		uintptr(unsafe.Pointer(&textRect)),
 		uintptr(0x24), // DT_SINGLELINE | DT_VCENTER
 	)

@@ -163,6 +163,15 @@ func bubbleWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 
 	switch msg {
 	case wmPaint:
+		// Validate the update region even though the layered content is
+		// uploaded with UpdateLayeredWindow. Returning without BeginPaint or
+		// ValidateRect leaves the window invalid and Windows re-posts
+		// WM_PAINT forever, spinning one core on the message loop.
+		var ps paintStruct
+		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		if hdc != 0 {
+			procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		}
 		return 0
 	case msgRedraw:
 		a.drawBubble()

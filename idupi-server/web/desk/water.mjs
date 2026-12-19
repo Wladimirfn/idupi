@@ -49,6 +49,9 @@ export function createWaterAnimation({ canvas, stateElement, orbs = [], win = wi
     let width = 0;
     let height = 0;
     let running = false;
+    let active = true;
+    let focused = true;
+    let cachedPalette = null;
     let currentState = stateElement.dataset.state || "unavailable";
     let shownLevel = waterProfile(currentState).level;
     let shownAmplitude = waterProfile(currentState).amplitude;
@@ -69,13 +72,15 @@ export function createWaterAnimation({ canvas, stateElement, orbs = [], win = wi
     }
 
     function colors() {
+        if (cachedPalette) return cachedPalette;
         const style = win.getComputedStyle(stateElement);
-        return {
+        cachedPalette = {
             back: cssRgb(style, "--wave-back", "165,180,252"),
             middle: cssRgb(style, "--wave-middle", "99,102,241"),
             front: cssRgb(style, "--wave-front", "99,102,241"),
             crest: cssRgb(style, "--wave-crest", "219,227,255"),
         };
+        return cachedPalette;
     }
 
     function paintLayer(profile, palette, layer) {
@@ -135,6 +140,11 @@ export function createWaterAnimation({ canvas, stateElement, orbs = [], win = wi
     function tick(now) {
         frame = 0;
         if (!running || doc.hidden || motionQuery.matches) return;
+        // The waves are slow; 30 fps looks the same and halves the paint cost.
+        if (previous !== null && now - previous < 33) {
+            frame = win.requestAnimationFrame(tick);
+            return;
+        }
         if (previous !== null) elapsed += Math.min(64, Math.max(0, now - previous));
         previous = now;
         draw();
@@ -142,8 +152,9 @@ export function createWaterAnimation({ canvas, stateElement, orbs = [], win = wi
     }
 
     function syncPlayback() {
-        running = !doc.hidden && !motionQuery.matches;
-        canvas.dataset.motion = motionQuery.matches ? "reduced" : doc.hidden ? "paused" : "running";
+        running = active && focused && !doc.hidden && !motionQuery.matches;
+        canvas.dataset.motion = !active || !focused || doc.hidden ? "paused"
+            : motionQuery.matches ? "reduced" : "running";
         if (frame) win.cancelAnimationFrame(frame);
         frame = 0;
         previous = null;
@@ -158,22 +169,33 @@ export function createWaterAnimation({ canvas, stateElement, orbs = [], win = wi
     if (typeof motionQuery.addEventListener === "function") motionQuery.addEventListener("change", syncPlayback);
     else motionQuery.addListener(syncPlayback);
     const mutation = new MutationObserver(function () {
+        cachedPalette = null;
         if (!running) draw();
     });
     mutation.observe(stateElement, { attributes: true, attributeFilter: ["data-state", "style"] });
     mutation.observe(doc.documentElement, { attributes: true, attributeFilter: ["style", "data-theme-mode", "data-theme-preset"] });
+    const onBlur = function () { focused = false; syncPlayback(); };
+    const onFocus = function () { focused = true; syncPlayback(); };
+    win.addEventListener("blur", onBlur);
+    win.addEventListener("focus", onFocus);
 
     resize();
     syncPlayback();
 
     return {
         redraw: draw,
+        setActive(visible) {
+            active = visible !== false;
+            syncPlayback();
+        },
         destroy() {
             running = false;
             if (frame) win.cancelAnimationFrame(frame);
             if (observer) observer.disconnect();
             mutation.disconnect();
             win.removeEventListener("resize", resize);
+            win.removeEventListener("blur", onBlur);
+            win.removeEventListener("focus", onFocus);
             doc.removeEventListener("visibilitychange", syncPlayback);
             if (typeof motionQuery.removeEventListener === "function") motionQuery.removeEventListener("change", syncPlayback);
             else motionQuery.removeListener(syncPlayback);

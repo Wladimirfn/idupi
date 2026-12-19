@@ -441,6 +441,7 @@ func (p *panel) show() {
 	p.app.placePanel(hwnd)
 	showWindow(hwnd, swShowNormal)
 	procSetForegroundWindow.Call(hwnd)
+	p.notifyPageVisibility(true)
 }
 
 // showAnchored reveals the panel at a rect the caller already computed, so the
@@ -463,6 +464,7 @@ func (p *panel) showAnchored(r rect) {
 	setWindowPos(hwnd, 0, r, swpNoZOrder|swpNoActivate)
 	showWindow(hwnd, swShowNormal)
 	procSetForegroundWindow.Call(hwnd)
+	p.notifyPageVisibility(true)
 }
 
 // handle returns the panel's window handle (0 while WebView2 is not ready).
@@ -482,6 +484,27 @@ func (p *panel) hide() {
 	}
 	p.app.persistPanelRect(hwnd)
 	showWindow(hwnd, swHide)
+	p.notifyPageVisibility(false)
+}
+
+// notifyPageVisibility tells the page whether its window is really on screen.
+// WebView2 keeps reporting a hidden window as visible, so its requestAnimationFrame
+// water animation would otherwise keep rendering at 60 fps while the panel is
+// hidden behind a capture or the bubble.
+func (p *panel) notifyPageVisibility(visible bool) {
+	p.mu.Lock()
+	w := p.webview
+	p.mu.Unlock()
+	if w == nil {
+		return
+	}
+	flag := "false"
+	if visible {
+		flag = "true"
+	}
+	w.Dispatch(func() {
+		w.Eval("window.idupiPanelVisibility && window.idupiPanelVisibility(" + flag + ")")
+	})
 }
 
 func (p *panel) persistRect() {
@@ -706,6 +729,7 @@ func (p *panel) notePageReady(boot string) {
 	}
 	p.mu.Unlock()
 	p.app.logf("panel: página lista")
+	p.notifyPageVisibility(p.visibleNow())
 }
 
 // disarmLoadWatch stops waiting without a handshake: the panel is showing the

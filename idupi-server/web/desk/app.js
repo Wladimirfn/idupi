@@ -2839,6 +2839,17 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
     return typeof window.idupiPanelMessage === "function";
   }
 
+  /** Pauses the page's animations while the shell keeps the window hidden. */
+  function setPanelVisible(visible) {
+    var shown = visible !== false;
+    document.documentElement.classList.toggle("panel-hidden", !shown);
+    if (waterAnimation && typeof waterAnimation.setActive === "function") {
+      waterAnimation.setActive(shown);
+    }
+  }
+
+  window.idupiPanelVisibility = setPanelVisible;
+
   /** One panel message; the bridge is optional in a plain browser. */
   function sendPanelControl(kind, extra) {
     if (!panelBridge()) return;
@@ -2847,6 +2858,8 @@ import { initialLive, liveApprovalPending, liveApprovalResolved, liveBargeIn, li
     } catch {
       /* the bridge is optional */
     }
+    if (kind === "hide") setPanelVisible(false);
+    else if (kind === "show") setPanelVisible(true);
   }
 
   function wait(ms) {

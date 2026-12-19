@@ -93,10 +93,41 @@ func clampSelection(r, bounds rect) rect {
 }
 
 // bgraOf converts a decoded capture to the top-down BGRA rows GDI expects,
-// and reports its size.
+// and reports its size. The common image types are copied row by row without
+// the per-pixel image.Image interface call.
 func bgraOf(img image.Image) ([]byte, int, int) {
 	bounds := img.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
+	switch src := img.(type) {
+	case *image.NRGBA:
+		out := make([]byte, width*height*4)
+		for y := 0; y < height; y++ {
+			row := src.Pix[src.PixOffset(bounds.Min.X, bounds.Min.Y+y):]
+			dst := out[y*width*4 : (y+1)*width*4]
+			for x := 0; x < width; x++ {
+				i := x * 4
+				dst[i] = row[i+2]
+				dst[i+1] = row[i+1]
+				dst[i+2] = row[i]
+				dst[i+3] = row[i+3]
+			}
+		}
+		return out, width, height
+	case *image.RGBA:
+		out := make([]byte, width*height*4)
+		for y := 0; y < height; y++ {
+			row := src.Pix[src.PixOffset(bounds.Min.X, bounds.Min.Y+y):]
+			dst := out[y*width*4 : (y+1)*width*4]
+			for x := 0; x < width; x++ {
+				i := x * 4
+				dst[i] = row[i+2]
+				dst[i+1] = row[i+1]
+				dst[i+2] = row[i]
+				dst[i+3] = row[i+3]
+			}
+		}
+		return out, width, height
+	}
 	out := make([]byte, 0, width*height*4)
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		for x := bounds.Min.X; x < bounds.Max.X; x++ {
