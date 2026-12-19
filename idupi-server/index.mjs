@@ -1817,6 +1817,9 @@ const deskComputerHelper = {
                 : {}),
         });
     },
+    windows: async () => (await ensureDeskComputerReady()).request({
+        cmd: "windows",
+    }),
     input: async (payload) => (await ensureDeskComputerReady()).request({
         cmd: "input",
         ...payload,

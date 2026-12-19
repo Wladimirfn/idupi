@@ -22,6 +22,7 @@ import {
     classifyBlockedWindow,
     classifyRiskText,
     classifyRiskWindow,
+    cleanBrowserTabTitle,
     createActionLimiter,
     createDefaultAppCatalog,
     createDeskComputer,
@@ -30,6 +31,7 @@ import {
     matchApp,
     monitorForWindow,
     parseAppCatalogJson,
+    parseBrowserTabsJson,
     parseKeyCombo,
     validateBatchSteps,
     validateComputerStep,
@@ -852,6 +854,49 @@ test("panic stop cancels a pending session grant", async (t) => {
 });
 
 // --- service: cleanup ------------------------------------------------------
+
+test("browser tab titles unwrap the memory-usage label", () => {
+    assert.equal(cleanBrowserTabTitle("Uso de memoria de (29) WhatsApp: 406 MB"), "(29) WhatsApp");
+    assert.equal(cleanBrowserTabTitle("Uso de memoria de Studio - Command Code: 282 MB"), "Studio - Command Code");
+    assert.equal(cleanBrowserTabTitle("ChatGPT"), "ChatGPT");
+    assert.equal(cleanBrowserTabTitle("  ACE-Music  x"), "ACE-Music x");
+    assert.equal(cleanBrowserTabTitle(""), "");
+    assert.equal(cleanBrowserTabTitle(null), "");
+    const rows = parseBrowserTabsJson(JSON.stringify({
+        window: "Studio - Brave",
+        tabs: ["Uso de memoria de WhatsApp: 406 MB", "ChatGPT"],
+    }));
+    assert.deepEqual(rows, [{ window: "Studio - Brave", tabs: ["WhatsApp", "ChatGPT"] }]);
+    assert.deepEqual(parseBrowserTabsJson(""), []);
+    assert.deepEqual(parseBrowserTabsJson("not json"), []);
+});
+
+test("listWindows drops blocked and IDUPI windows and flags the active one", async (t) => {
+    const helper = fakeHelper();
+    helper.windows = async () => ({
+        ok: true,
+        windows: [
+            { title: "Studio - Brave", process: "brave.exe", pid: 1, x: -1800, y: 0, width: 1200, height: 800, foreground: true },
+            { title: "1Password - Vault", process: "1Password.exe", pid: 2, x: 0, y: 0, width: 900, height: 700 },
+            { title: "IDUPI Desk", process: "idupi-desk.exe", pid: 3, x: 0, y: 0, width: 60, height: 60 },
+            { title: "", process: "explorer.exe", pid: 4, x: 0, y: 0, width: 100, height: 100 },
+        ],
+    });
+    const service = await makeService(t, { helper, trust: () => true });
+    const result = await service.listWindows(TURN);
+    assert.equal(result.ok, true);
+    assert.equal(result.action, "windows");
+    assert.equal(result.blockedOmitted, 1);
+    assert.deepEqual(result.windows, [{
+        title: "Studio - Brave",
+        process: "brave.exe",
+        x: -1800,
+        y: 0,
+        width: 1200,
+        height: 800,
+        foreground: true,
+    }]);
+});
 
 test("screenshots are deleted at turn end unless the owner keeps them", async (t) => {
     const service = await makeService(t, { trust: () => true });

@@ -443,12 +443,21 @@ func getCursorPos() point32 {
 	return pt
 }
 
+// packedPointArg packs a POINT the way the 64-bit ABI passes it by value:
+// x in the low 32 bits, y in the high 32. Passing a pointer instead makes
+// Windows read the address as coordinates, which resolves to whatever monitor
+// happens to contain that nonsense point (usually the primary one) — that bug
+// pinned the bubble's snap-back to the primary monitor after a drag.
+func packedPointArg(pt point32) uintptr {
+	return uintptr(uint32(pt.X)) | uintptr(uint32(pt.Y))<<32
+}
+
 // workAreaFor returns the work area (screen minus taskbar) of the monitor that
 // contains pt.
 func workAreaFor(pt point32) rect {
 	var mi monitorInfo
 	mi.CbSize = uint32(unsafe.Sizeof(mi))
-	hmon, _, _ := procMonitorFromPoint.Call(uintptr(unsafe.Pointer(&pt)), monitorDefaultToNearest)
+	hmon, _, _ := procMonitorFromPoint.Call(packedPointArg(pt), monitorDefaultToNearest)
 	if hmon == 0 {
 		return rect{}
 	}

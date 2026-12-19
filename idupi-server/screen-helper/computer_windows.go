@@ -29,25 +29,31 @@ var (
 	procQueryFullProcessImageName = kernel32.NewProc("QueryFullProcessImageNameW")
 	procCloseHandle               = kernel32.NewProc("CloseHandle")
 	procDwmGetWindowAttribute     = dwmapi.NewProc("DwmGetWindowAttribute")
+	procEnumWindows               = user32.NewProc("EnumWindows")
+	procIsWindowVisible           = user32.NewProc("IsWindowVisible")
+	procIsIconic                  = user32.NewProc("IsIconic")
 )
 
 const (
 	gaRoot                  = 2
 	processQueryLimitedInfo = 0x1000
-	dwmWindowExtendedBounds = 9 // DWMWA_EXTENDED_FRAME_BOUNDS
+	dwmWindowExtendedBounds = 9  // DWMWA_EXTENDED_FRAME_BOUNDS
+	dwmCloaked              = 14 // DWMWA_CLOAKED
+	maxListedWindows        = 150
 )
 
 // windowSnapshot is the privacy-minimal window descriptor the server needs for
 // the blocklist and the risk classifier. It is returned to the local CLI, and
 // it is never written to a log.
 type windowSnapshot struct {
-	Title   string `json:"title"`
-	Process string `json:"process"`
-	PID     uint32 `json:"pid"`
-	X       int32  `json:"x"`
-	Y       int32  `json:"y"`
-	Width   int32  `json:"width"`
-	Height  int32  `json:"height"`
+	Title      string `json:"title"`
+	Process    string `json:"process"`
+	PID        uint32 `json:"pid"`
+	X          int32  `json:"x"`
+	Y          int32  `json:"y"`
+	Width      int32  `json:"width"`
+	Height     int32  `json:"height"`
+	Foreground bool   `json:"foreground,omitempty"`
 }
 
 // windowCommand answers the foreground window, or the window under a physical
@@ -70,6 +76,53 @@ func windowCommand(out *bufio.Writer, req *request) {
 		"ok":         true,
 		"window":     target,
 		"foreground": foreground,
+	})
+}
+
+var (
+	enumWindowsCollector []windowSnapshot
+	enumForegroundHWND   uintptr
+	enumWindowsProc      = syscall.NewCallback(enumWindowCallback)
+)
+
+func enumWindowCallback(hwnd, _ uintptr) uintptr {
+	if len(enumWindowsCollector) >= maxListedWindows {
+		return 0
+	}
+	if visible, _, _ := procIsWindowVisible.Call(hwnd); visible == 0 {
+		return 1
+	}
+	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+		return 1
+	}
+	var cloaked uint32
+	if res, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmCloaked, uintptr(unsafe.Pointer(&cloaked)), unsafe.Sizeof(cloaked)); res == 0 && cloaked != 0 {
+		return 1
+	}
+	snapshot := snapshotWindow(hwnd)
+	if snapshot.Width <= 0 || snapshot.Height <= 0 {
+		return 1
+	}
+	snapshot.Foreground = hwnd == enumForegroundHWND
+	enumWindowsCollector = append(enumWindowsCollector, snapshot)
+	return 1
+}
+
+// windowsCommand lists the visible top-level windows in z-order: title,
+// process and rect for each, with the foreground window flagged. The server
+// applies its blocklist before anything reaches the agent.
+func windowsCommand(out *bufio.Writer, req *request) {
+	enumWindowsCollector = nil
+	enumForegroundHWND = foregroundWindow()
+	procEnumWindows.Call(enumWindowsProc, 0)
+	windows := enumWindowsCollector
+	enumWindowsCollector = nil
+	if windows == nil {
+		windows = []windowSnapshot{}
+	}
+	writeControl(out, req.ID, map[string]any{
+		"ok":      true,
+		"windows": windows,
 	})
 }
 

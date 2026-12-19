@@ -922,6 +922,118 @@ function appCatalog() {
     return createdCatalog;
 }
 
+// --- open windows & browser tabs (read-only inspection) --------------------
+
+/**
+ * Chromium names an inactive tab by its memory use ("Uso de memoria de
+ * \<title\>: 282 MB") in the accessibility tree; the page title is still
+ * inside. Clean that wrapper off so the agent reads real tab titles.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function cleanBrowserTabTitle(raw) {
+    const text = String(raw ?? "").replace(/\s+/g, " ").trim();
+    if (text.length === 0) return "";
+    const memory = text.match(/^(?:Uso de memoria de|Memory usage(?: of)?)\s+(.+):\s*[\d.,]+\s*(?:MB|KB)$/i);
+    if (memory) return memory[1].trim();
+    return text.length > 300 ? text.slice(0, 300) : text;
+}
+
+/**
+ * One PowerShell pass over UI Automation lists every Chromium-family browser
+ * window (Chrome_WidgetWin_1: Brave, Chrome, Edge) with its tab titles. The
+ * script is a constant — no model input ever reaches it. Inactive tab titles
+ * arrive wrapped in a memory-usage label; cleanBrowserTabTitle unwraps them.
+ */
+export const BROWSER_TABS_SCRIPT = [
+    "Add-Type -AssemblyName UIAutomationClient",
+    "Add-Type -AssemblyName UIAutomationTypes",
+    "$root = [System.Windows.Automation.AutomationElement]::RootElement",
+    "$winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)",
+    "$wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)",
+    "$tabCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)",
+    "$out = @()",
+    "foreach ($w in $wins) {",
+    "  if ($w.Current.ClassName -ne 'Chrome_WidgetWin_1') { continue }",
+    "  $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)",
+    "  if ($tabs.Count -eq 0) { continue }",
+    "  $names = @()",
+    "  foreach ($t in $tabs) { if ($t.Current.Name) { $names += $t.Current.Name } }",
+    "  $out += [pscustomobject]@{ window = $w.Current.Name; tabs = $names }",
+    "}",
+    "$out | ConvertTo-Json -Compress -Depth 3",
+].join("\n");
+
+/** Parses the tab script output (object, array, or empty) into clean rows. */
+export function parseBrowserTabsJson(stdout) {
+    const text = String(stdout ?? "").trim();
+    if (text.length === 0) return [];
+    let parsed;
+    try {
+        parsed = JSON.parse(text);
+    } catch {
+        return [];
+    }
+    const rows = Array.isArray(parsed) ? parsed : [parsed];
+    const windows = [];
+    for (const row of rows.slice(0, 10)) {
+        if (!row || typeof row !== "object") continue;
+        const title = String(row.window ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+        const tabs = (Array.isArray(row.tabs) ? row.tabs : [])
+            .map((name) => cleanBrowserTabTitle(name))
+            .filter((name) => name.length > 0)
+            .slice(0, 100);
+        if (title.length === 0 || tabs.length === 0) continue;
+        windows.push({ window: title, tabs });
+    }
+    return windows;
+}
+
+/** Runs the browser-tab listing script. Best effort: [] on any failure. */
+export function listBrowserTabsWith(optionalSpawn = null) {
+    const spawn = typeof optionalSpawn === "function" ? optionalSpawn : spawnProcess;
+    return new Promise((resolve) => {
+        let child;
+        try {
+            child = spawn("powershell.exe", [
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy", "Bypass",
+                "-Command", BROWSER_TABS_SCRIPT,
+            ]);
+        } catch {
+            resolve([]);
+            return;
+        }
+        let stdout = "";
+        let settled = false;
+        const finish = (windows) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(windows);
+        };
+        const timer = setTimeout(() => {
+            try {
+                child.kill?.();
+            } catch {
+                // Already gone.
+            }
+            finish([]);
+        }, 12_000);
+        timer.unref?.();
+        child.stdout?.on("data", (chunk) => {
+            if (stdout.length < 512 * 1024) stdout += String(chunk);
+        });
+        child.stderr?.on("data", () => {
+            // Best effort; stderr is never surfaced.
+        });
+        child.on?.("error", () => finish([]));
+        child.on?.("close", () => finish(parseBrowserTabsJson(stdout)));
+    });
+}
+
 /**
  * Picks the best Start-menu entry for a spoken name: exact, then prefix, then
  * substring, all case-insensitive. Ambiguous names pick the shortest match.
@@ -1734,6 +1846,64 @@ export function createDeskComputer({
         return { ...result, source: source ?? undefined };
     }
 
+    /**
+     * Read-only inspection: every visible top-level window (title, process,
+     * rect, active flag). Blocked windows (password managers, banking, UAC)
+     * are dropped by kind count only, so their titles never reach the agent.
+     */
+    async function listWindows(turnId) {
+        await ensureSession(turnId);
+        throwIfHalted(turnId);
+        const gate = limiter.allow(turnId);
+        if (!gate.ok) throw typedError(gate.code, gate.error);
+        if (typeof helper.windows !== "function") {
+            throw typedError("SCREEN_UNAVAILABLE", "No pude listar las ventanas de la PC.");
+        }
+        let result;
+        try {
+            result = await helper.windows();
+        } catch {
+            throw typedError("SCREEN_UNAVAILABLE", "No pude listar las ventanas de la PC.");
+        }
+        const rows = Array.isArray(result?.windows) ? result.windows : [];
+        const windows = [];
+        let blockedOmitted = 0;
+        for (const row of rows) {
+            if (!row || typeof row !== "object") continue;
+            const title = String(row.title ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+            const processName = String(row.process ?? "").trim();
+            if (title.length === 0) continue;
+            if (processName.toLowerCase().includes("idupi-desk")) continue;
+            if (classifyBlockedWindow(row)) {
+                blockedOmitted += 1;
+                continue;
+            }
+            windows.push({
+                title,
+                process: processName.slice(0, 80),
+                x: Number(row.x) || 0,
+                y: Number(row.y) || 0,
+                width: Number(row.width) || 0,
+                height: Number(row.height) || 0,
+                foreground: row.foreground === true,
+            });
+            if (windows.length >= 100) break;
+        }
+        log?.info?.(`[computer] windows listed=${windows.length} blockedOmitted=${blockedOmitted}`);
+        return { ok: true, action: "windows", windows, blockedOmitted };
+    }
+
+    /** Read-only inspection: browser tabs per browser window (UI Automation). */
+    async function listTabs(turnId) {
+        await ensureSession(turnId);
+        throwIfHalted(turnId);
+        const gate = limiter.allow(turnId);
+        if (!gate.ok) throw typedError(gate.code, gate.error);
+        const windows = await listBrowserTabsWith();
+        log?.info?.(`[computer] tabs windows=${windows.length}`);
+        return { ok: true, action: "tabs", windows };
+    }
+
     /** Turn end: revoke the grant, drop the halted state and clean shots. */
     function endTurn(turnId) {
         const session = sessions.get(turnId);
@@ -1778,6 +1948,8 @@ export function createDeskComputer({
         stopAll,
         screenshot: screenshotAndRemember,
         captureOnce,
+        listWindows,
+        listTabs,
         act,
         batch,
     };

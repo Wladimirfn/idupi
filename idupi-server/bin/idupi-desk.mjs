@@ -53,6 +53,8 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const TOKEN_PATH = resolvePath(SCRIPT_DIR, "..", "..", ".idupi-token");
 
 export const SCREEN_USAGE = `Comandos de idupi-desk screen:
+  windows                      Lista las ventanas abiertas (título, app, posición; la activa va marcada)
+  tabs                         Lista las pestañas abiertas de Brave/Chrome/Edge por ventana
   screenshot [--window|--desktop|--monitor <n>]
                                Captura en un PNG: por defecto el monitor de la
                                ventana activa; --desktop toda la pantalla virtual;
@@ -226,6 +228,11 @@ function parseScreenArgs(rest) {
             desktop,
             ...(monitor !== null ? { monitor } : {}),
         };
+    }
+
+    if (action === "windows" || action === "tabs") {
+        if (tail.length !== 0) return { command: "error", error: SCREEN_USAGE };
+        return { command: "screen", action };
     }
 
     if (action === "click") {
@@ -850,8 +857,41 @@ async function runScreen(parsed) {
         return;
     }
     const result = res.json ?? {};
-    // Arguments are never echoed: typed text and window titles stay out of the
-    // transcript the panel shows.
+    if (parsed.action === "windows") {
+        const rows = Array.isArray(result.windows) ? result.windows : [];
+        if (rows.length === 0) {
+            writeOut("Sin ventanas visibles.\n");
+            return;
+        }
+        const lines = rows.map((row) => {
+            const where = Number(row.width) > 0
+                ? ` (${Number(row.x) || 0},${Number(row.y) || 0} ${Number(row.width) || 0}x${Number(row.height) || 0})`
+                : "";
+            const active = row.foreground === true ? " [activa]" : "";
+            const proc = typeof row.process === "string" && row.process.length > 0 ? ` [${row.process}]` : "";
+            return `- ${row.title}${proc}${where}${active}`;
+        });
+        const omitted = Number(result.blockedOmitted) || 0;
+        writeOut(`${lines.join("\n")}\n`);
+        if (omitted > 0) writeOut(`(${omitted} ventana(s) omitidas por protección.)\n`);
+        return;
+    }
+    if (parsed.action === "tabs") {
+        const rows = Array.isArray(result.windows) ? result.windows : [];
+        if (rows.length === 0) {
+            writeOut("Sin pestañas de navegador detectadas.\n");
+            return;
+        }
+        const blocks = rows.map((row) => {
+            const tabs = (Array.isArray(row.tabs) ? row.tabs : []).map((name) => `  - ${name}`);
+            return [`Ventana: ${row.window}`, ...tabs].join("\n");
+        });
+        writeOut(`${blocks.join("\n\n")}\n`);
+        return;
+    }
+    // Arguments are never echoed: typed text stays out of the transcript the
+    // panel shows. (Window/tab titles above are the listing the owner asked
+    // this command for.)
     if (parsed.action === "batch") {
         writeOut(`Listo: ${Number(result.performed) || 0} pasos.\n`);
         return;

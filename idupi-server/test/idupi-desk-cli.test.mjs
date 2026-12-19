@@ -224,6 +224,16 @@ test("screen parses screenshot, pointer, keyboard and app commands", () => {
         parseDeskArgs(["screen", "open-app", "Bloc", "de", "notas"]),
         { command: "screen", action: "open-app", name: "Bloc de notas" },
     );
+    assert.deepEqual(
+        parseDeskArgs(["screen", "windows"]),
+        { command: "screen", action: "windows" },
+    );
+    assert.deepEqual(
+        parseDeskArgs(["screen", "tabs"]),
+        { command: "screen", action: "tabs" },
+    );
+    assert.equal(parseDeskArgs(["screen", "windows", "extra"]).command, "error");
+    assert.equal(parseDeskArgs(["screen", "tabs", "brave"]).command, "error");
 });
 
 test("screen batch takes up to twenty JSON steps and nothing malformed", () => {

@@ -1831,7 +1831,7 @@ export function createDeskRoutes({
                 sendJson(res, 200, { ok: true, ...computerService.setKeep(body.enabled) });
                 return true;
             }
-            if (!["screenshot", "batch", ...COMPUTER_ACTIONS].includes(action)) {
+            if (!["screenshot", "batch", "windows", "tabs", ...COMPUTER_ACTIONS].includes(action)) {
                 return false;
             }
             const owner = activeTurnContext(req);
@@ -1862,6 +1862,16 @@ export function createDeskRoutes({
                 }
                 if (action === "batch") {
                     const result = await computerService.batch(owner.id, body.steps);
+                    sendJson(res, 200, result);
+                    return true;
+                }
+                if (action === "windows") {
+                    const result = await computerService.listWindows(owner.id);
+                    sendJson(res, 200, result);
+                    return true;
+                }
+                if (action === "tabs") {
+                    const result = await computerService.listTabs(owner.id);
                     sendJson(res, 200, result);
                     return true;
                 }
