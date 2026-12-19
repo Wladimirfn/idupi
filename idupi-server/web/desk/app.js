@@ -68,10 +68,6 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
   var projectsEmpty = document.getElementById("projects-empty");
   var messagesEl = document.getElementById("messages");
   var chatEmpty = document.getElementById("chat-empty");
-  var sessionMenuButton = document.getElementById("session-menu-button");
-  var sessionNewButton = document.getElementById("session-new-button");
-  var sessionCurrentLabel = document.getElementById("session-current-label");
-  var sessionMenu = document.getElementById("session-menu");
   var followBar = document.getElementById("terminal-follow-bar");
   var followView = document.getElementById("terminal-follow-view");
   var followTitle = document.getElementById("terminal-follow-title");
@@ -2165,42 +2161,43 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
     return own && own.text ? String(own.text).replace(/\s+/g, " ").trim().slice(0, 70) : "Nueva sesión";
   }
 
-  function renderSessionBar() {
-    if (sessionCurrentLabel) sessionCurrentLabel.textContent = currentConversationTitle();
-    if (!sessionMenu || sessionMenu.hidden) return;
-    clear(sessionMenu);
-    if (conversations.length === 0) {
-      sessionMenu.appendChild(el("p", "session-menu-empty", "Sin sesiones todavía."));
+  // `/sesiones`: an in-chat picker (OpenCode /resume style). It is appended
+  // to the feed, so the next renderTurns clears it; picking a row switches.
+  function showSessionPicker() {
+    var existing = messagesEl.querySelector(".session-picker");
+    if (existing) {
+      existing.remove();
       return;
     }
-    conversations.forEach(function (entry) {
+    var picker = el("div", "session-picker glass");
+    picker.appendChild(el("strong", "session-picker-title", "Sesiones"));
+    var entries = conversations.slice();
+    if (!entries.some(function (entry) { return entry && entry.id === currentConversationId; })) {
+      entries.unshift({ id: currentConversationId, title: currentConversationTitle(), updatedAt: new Date().toISOString() });
+    }
+    if (entries.length === 0) {
+      picker.appendChild(el("p", "session-menu-empty", "Sin sesiones todavía."));
+    }
+    entries.forEach(function (entry) {
       if (!entry || !entry.id) return;
       var item = el("button", "session-menu-item");
       item.type = "button";
-      item.setAttribute("role", "menuitem");
       item.setAttribute("aria-current", String(entry.id === currentConversationId));
       item.title = entry.title || entry.id;
       item.appendChild(el("span", "session-menu-title", entry.title || entry.id));
       item.appendChild(el("span", "session-menu-time", relativeTimeLabel(entry.updatedAt || entry.createdAt)));
       item.addEventListener("click", function () { switchConversation(entry.id); });
-      sessionMenu.appendChild(item);
+      picker.appendChild(item);
     });
-  }
-
-  function setSessionMenuOpen(open) {
-    if (!sessionMenu || !sessionMenuButton) return;
-    sessionMenu.hidden = !open;
-    sessionMenuButton.setAttribute("aria-expanded", String(open));
-    if (open) renderSessionBar();
+    messagesEl.appendChild(picker);
+    picker.scrollIntoView({ block: "nearest" });
   }
 
   function switchConversation(id) {
     if (typeof id !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(id.trim())) return;
     currentConversationId = id.trim();
     try { window.localStorage.setItem(CONVERSATION_KEY, currentConversationId); } catch { /* private mode */ }
-    setSessionMenuOpen(false);
     renderTurns({ forceLatest: true });
-    renderSessionBar();
   }
 
   function startNewConversation() {
@@ -3445,7 +3442,6 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
     renderNotifications();
     renderApprovals();
     renderTerminals();
-    renderSessionBar();
     renderAttachments();
     renderTurns({ forceLatest: true });
     void loadAgents();
@@ -3794,6 +3790,28 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
       return;
     }
     var text = inputEl.value.trim();
+    // Session slash commands (OpenCode style), handled locally and never sent
+    // as a turn: /nueva starts a clean session, /sesiones lists them to switch.
+    var command = text.toLowerCase();
+    if (command === "/nueva" || command === "/nuevo" || command === "/new") {
+      inputEl.value = "";
+      autosize();
+      startNewConversation();
+      showNotice("Sesión nueva y limpia.");
+      return;
+    }
+    if (command === "/sesiones" || command === "/reanudar" || command === "/resume" || command === "/sessions") {
+      inputEl.value = "";
+      autosize();
+      showSessionPicker();
+      return;
+    }
+    if (command === "/ayuda" || command === "/help" || command === "/comandos") {
+      inputEl.value = "";
+      autosize();
+      showNotice("Comandos: /nueva (sesión limpia) · /sesiones (ver y cambiar de sesión).");
+      return;
+    }
     var project = selectedProject();
     if (text.length === 0 && attachments.length === 0) return;
     if (text.length === 0) {
@@ -4019,17 +4037,6 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
   });
   dictationButton.addEventListener("click", toggleDictation);
   if (liveButton) liveButton.addEventListener("click", toggleLive);
-  if (sessionMenuButton) {
-    sessionMenuButton.addEventListener("click", function () {
-      setSessionMenuOpen(sessionMenu ? sessionMenu.hidden : false);
-    });
-  }
-  if (sessionNewButton) sessionNewButton.addEventListener("click", startNewConversation);
-  document.addEventListener("click", function (event) {
-    if (!sessionMenu || sessionMenu.hidden) return;
-    var bar = document.getElementById("chat-session-bar");
-    if (bar && !bar.contains(event.target)) setSessionMenuOpen(false);
-  });
   // Ctrl+Shift+S captures; Ctrl+Shift+D dictates; Ctrl+Shift+L toggles Live.
   window.addEventListener("keydown", function (event) {
     if (!event.ctrlKey || !event.shiftKey) return;

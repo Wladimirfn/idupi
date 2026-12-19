@@ -1144,25 +1144,18 @@ i[data-icon] {
 [data-state="idle"] > .terminal-dot,
 .terminal-dot[data-state="idle"],
 .terminal-item[data-state="idle"] .terminal-dot { background: #9CA3AF; }
-.chat-session-bar { position: relative; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 2px 6px; }
-.chat-session-bar .text-button { display: inline-flex; align-items: center; gap: 6px; max-width: 65%; }
-.chat-session-bar .text-button svg { width: 13px; height: 13px; flex: 0 0 auto; }
-#session-current-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-menu {
-  position: absolute;
-  top: calc(100% + 2px);
-  left: 0;
-  right: 0;
-  z-index: 40;
-  max-height: 240px;
-  overflow-y: auto;
+.session-picker {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 2px 2px 8px;
   padding: 8px;
   border-radius: 14px;
 }
-.session-menu[hidden] { display: none; }
+.session-picker-title { padding: 2px 4px 4px; font-size: 10px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
 .session-menu-item {
   display: flex;
   align-items: baseline;
