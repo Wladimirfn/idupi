@@ -40,6 +40,13 @@ func clampI32(value, lo, hi int32) int32 {
 	return value
 }
 
+// screenPoint moves a window-client point into the physical desktop frame.
+// The overlay's client origin is the virtual desktop origin, which is negative
+// when a monitor sits left of or above the primary one.
+func screenPoint(origin rect, p overlayPoint) overlayPoint {
+	return overlayPoint{X: origin.X + p.X, Y: origin.Y + p.Y}
+}
+
 // normalizeDrag turns one drag, in any direction, into a rectangle clamped to
 // the captured desktop. A drag smaller than min in either axis is a click, not
 // a selection.

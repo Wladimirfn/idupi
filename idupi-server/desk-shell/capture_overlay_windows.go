@@ -262,7 +262,7 @@ func (s *captureOverlayState) invalidate() {
 
 func (s *captureOverlayState) onMove(x, y int32) {
 	if s.dragging {
-		s.dragEnd = overlayPoint{X: x, Y: y}
+		s.dragEnd = screenPoint(s.origin, overlayPoint{X: x, Y: y})
 		s.invalidate()
 		return
 	}
@@ -275,7 +275,8 @@ func (s *captureOverlayState) onMove(x, y int32) {
 
 func (s *captureOverlayState) onDown(x, y int32) {
 	s.dragging = true
-	s.dragStart = overlayPoint{X: x, Y: y}
+	// Mouse coordinates are client-relative; selections are screen-relative.
+	s.dragStart = screenPoint(s.origin, overlayPoint{X: x, Y: y})
 	s.dragEnd = s.dragStart
 	s.hover = -1
 	s.invalidate()
@@ -286,7 +287,7 @@ func (s *captureOverlayState) onUp(x, y int32) {
 		return
 	}
 	s.dragging = false
-	s.dragEnd = overlayPoint{X: x, Y: y}
+	s.dragEnd = screenPoint(s.origin, overlayPoint{X: x, Y: y})
 	if selection, ok := normalizeDrag(s.dragStart, s.dragEnd, s.origin, 6); ok {
 		s.selection = selection
 		s.hasSelection = true

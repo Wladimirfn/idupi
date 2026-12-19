@@ -6,6 +6,21 @@ import (
 	"testing"
 )
 
+func TestScreenPointKeepsNegativeOrigins(t *testing.T) {
+	// A monitor left of the primary makes the virtual origin negative.
+	origin := rect{X: -1920, Y: -200, W: 3840, H: 1280}
+	if got := screenPoint(origin, overlayPoint{X: 100, Y: 50}); got != (overlayPoint{X: -1820, Y: -150}) {
+		t.Fatalf("got %+v", got)
+	}
+	// A drag on the left monitor stays on the left monitor.
+	start := screenPoint(origin, overlayPoint{X: 10, Y: 10})
+	end := screenPoint(origin, overlayPoint{X: 500, Y: 300})
+	selection, ok := normalizeDrag(start, end, origin, 6)
+	if !ok || selection != (rect{X: -1910, Y: -190, W: 490, H: 290}) {
+		t.Fatalf("selection = %+v ok=%v", selection, ok)
+	}
+}
+
 func TestNormalizeDragClampsAndRejectsTiny(t *testing.T) {
 	bounds := rect{X: -100, Y: 0, W: 1000, H: 500}
 	got, ok := normalizeDrag(overlayPoint{X: 200, Y: 100}, overlayPoint{X: 50, Y: 300}, bounds, 6)
