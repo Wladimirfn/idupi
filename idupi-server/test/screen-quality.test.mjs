@@ -32,15 +32,28 @@ test("auto starts at ALTA by default", () => {
     assert.equal(c.preset().name, "alta");
 });
 
-test("one congested frame steps DOWN immediately and resets the streak", () => {
+test("two consecutive congested frames step DOWN; one jitter spike does not", () => {
     const c = createLadderController(); // alta
-    const decision = c.observe({ renderMs: 400 });
-    assert.equal(decision.direction, "down");
+    const first = c.observe({ renderMs: 400 });
+    assert.equal(first.direction, "stay");
+    assert.equal(c.preset().name, "alta");
+
+    const second = c.observe({ renderMs: 400 });
+    assert.equal(second.direction, "down");
     assert.equal(c.preset().name, "media");
 
     // The streak must be gone: one good frame after the fall does NOT climb.
     c.observe({ renderMs: 10 });
     assert.equal(c.preset().name, "media");
+});
+
+test("a good frame resets the bad streak", () => {
+    const c = createLadderController(); // alta
+    c.observe({ renderMs: 400 }); // bad #1
+    c.observe({ renderMs: 10 }); // resets
+    const again = c.observe({ renderMs: 400 }); // bad #1 again, not #2
+    assert.equal(again.direction, "stay");
+    assert.equal(c.preset().name, "alta");
 });
 
 test("stepping up requires several consecutive good frames", () => {
@@ -56,8 +69,10 @@ test("stepping up requires several consecutive good frames", () => {
 
 test("a very late ack is congestion even when the phone rendered fast", () => {
     const c = createLadderController();
-    const late = c.observe({ renderMs: 5, ackMs: c.BAD_ACK_MS + 1 });
-    assert.equal(late.direction, "down");
+    const late1 = c.observe({ renderMs: 5, ackMs: c.BAD_ACK_MS + 1 });
+    assert.equal(late1.direction, "stay"); // first strike: hysteresis
+    const late2 = c.observe({ renderMs: 5, ackMs: c.BAD_ACK_MS + 1 });
+    assert.equal(late2.direction, "down");
     assert.equal(c.preset().name, "media");
 
     // Just under the line is fine, and a missing ackMs is never congestion.
@@ -78,6 +93,7 @@ test("the threshold is what separates a good frame from a congested one", () => 
     const c = createLadderController();
     // Just under the line: good.
     assert.equal(c.observe({ renderMs: c.BAD_RENDER_MS - 1 }).direction, "stay");
-    // Just over it: congested.
+    // Just over it: congested (two in a row step down).
+    assert.equal(c.observe({ renderMs: c.BAD_RENDER_MS + 1 }).direction, "stay");
     assert.equal(c.observe({ renderMs: c.BAD_RENDER_MS + 1 }).direction, "down");
 });

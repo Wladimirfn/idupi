@@ -154,6 +154,10 @@ export async function handleScreenRoute(req, res, pathname) {
                 "Cache-Control": "no-cache, no-transform",
                 Connection: "keep-alive",
             });
+            // Frames/audio are small and latency-bound: Nagle would batch
+            // them behind the delayed-ACK clock (up to ~40ms), invisible on
+            // LAN but real on cellular. Push each chunk immediately.
+            res.socket?.setNoDelay?.(true);
             const child = spawn(exe, ["--audio-loopback"], {
                 stdio: ["ignore", "pipe", "pipe"],
                 windowsHide: true,
@@ -318,6 +322,10 @@ export async function handleScreenRoute(req, res, pathname) {
                 "Cache-Control": "no-cache, no-transform",
                 Connection: "keep-alive",
             });
+            // Frames/audio are small and latency-bound: Nagle would batch
+            // them behind the delayed-ACK clock (up to ~40ms), invisible on
+            // LAN but real on cellular. Push each chunk immediately.
+            res.socket?.setNoDelay?.(true);
             // "auto" hands the ladder the wheel; a preset name or a number
             // pins that choice manually. Anything else falls back to 55.
             const quality = qualityParam === "auto" || QUALITY_LADDER.some((p) => p.name === qualityParam)
@@ -393,6 +401,7 @@ export async function handleScreenRoute(req, res, pathname) {
                     frameId: parsed.frameId,
                     renderMs: parsed.renderMs,
                 });
+                req.socket?.setNoDelay?.(true);
                 res.writeHead(204);
                 res.end();
             } catch (err) {

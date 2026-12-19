@@ -12,13 +12,14 @@ export const QUALITY_LADDER = [
 ];
 
 /** Auto starts at ALTA: the helper and the link get to prove they cannot keep
- *  up (one congested frame steps down), instead of starting at 15fps and
+ *  up (two congested frames step down), instead of starting at 15fps and
  *  needing eight good frames before ever reaching a smooth rate. */
 export const DEFAULT_START_INDEX = 2;
 
 export function createLadderController({ startIndex = DEFAULT_START_INDEX } = {}) {
     let index = Math.min(Math.max(startIndex, 0), QUALITY_LADDER.length - 1);
     let goodStreak = 0;
+    let badStreak = 0;
 
     return {
         /** Render time over which a frame counts as congested. */
@@ -34,28 +35,37 @@ export function createLadderController({ startIndex = DEFAULT_START_INDEX } = {}
         /** Consecutive good frames required before trusting the link again. */
         GOOD_FRAMES_TO_STEP_UP: 8,
 
+        /** Consecutive congested frames required before stepping down. */
+        BAD_FRAMES_TO_STEP_DOWN: 2,
+
         preset() {
             return QUALITY_LADDER[index];
         },
 
         /**
          * Feeds one ack's telemetry and returns { direction }:
-         * "down" on the FIRST congested frame, "up" only after
-         * GOOD_FRAMES_TO_STEP_UP consecutive good ones, else "stay".
+         * "down" after BAD_FRAMES_TO_STEP_DOWN consecutive congested frames
+         * (one jitter spike on cellular must not tank the session), "up"
+         * only after GOOD_FRAMES_TO_STEP_UP consecutive good ones, else "stay".
          */
         observe({ renderMs, ackMs }) {
             const bad =
                 (typeof renderMs === "number" && renderMs > this.BAD_RENDER_MS) ||
                 (typeof ackMs === "number" && ackMs > this.BAD_ACK_MS);
             if (bad) {
+                goodStreak = 0;
+                badStreak += 1;
+                if (badStreak < this.BAD_FRAMES_TO_STEP_DOWN) {
+                    return { direction: "stay", to: this.preset().name };
+                }
+                badStreak = 0;
                 if (index > 0) {
                     index -= 1;
-                    goodStreak = 0;
                     return { direction: "down", to: this.preset().name };
                 }
-                goodStreak = 0;
                 return { direction: "stay", to: this.preset().name };
             }
+            badStreak = 0;
             goodStreak += 1;
             if (
                 goodStreak >= this.GOOD_FRAMES_TO_STEP_UP &&

@@ -19,11 +19,13 @@ import { EventEmitter } from "node:events";
 import { createLadderController, QUALITY_LADDER } from "./screen-quality.mjs";
 
 /**
- * Max frames sent without any ack returning before captures skip. Sized for a
- * ~30fps stream over a link with a few hundred ms of RTT: 4 capped it near
- * 25fps at 130ms and left no slack for a late ack.
+ * Minimum unacked window: frames sent without any ack returning before
+ * captures skip. On a high-RTT cellular link a fixed 8 caps the stream near
+ * 8/RTT fps no matter how fast capture is, so the live window grows with
+ * the measured ack round trip (bandwidth-delay product) up to the ceiling.
  */
 export const UNACKED_WINDOW = 8;
+export const UNACKED_WINDOW_MAX = 24;
 
 /**
  * Unacked frames older than this are assumed lost and their slot is
@@ -84,9 +86,31 @@ export function createScreenStream({
 
   // Instrumentation (optimization phase B): where do the milliseconds go?
   let framesEmitted = 0;
+  let framesSuppressed = 0;
   let helperMsTotal = 0;
   let acksSeen = 0;
   let ackMsTotal = 0;
+  let lastEmittedAt = 0;
+
+  function avgAckMs() {
+    return acksSeen > 0 ? ackMsTotal / acksSeen : 0;
+  }
+
+  /** Live unacked window: enough frames in flight to cover one ack RTT. */
+  function windowSize() {
+    const avg = avgAckMs();
+    if (avg <= 0) return UNACKED_WINDOW;
+    const fps = 1000 / Math.max(1, minIntervalMs);
+    const need = Math.ceil((fps * avg) / 1000) + 2;
+    return Math.min(UNACKED_WINDOW_MAX, Math.max(UNACKED_WINDOW, need));
+  }
+
+  /** Stale slot lifetime: ~3 average round trips, floored/capped. */
+  function staleTimeoutMs() {
+    const avg = avgAckMs();
+    if (avg <= 0) return STALE_ACK_TIMEOUT_MS;
+    return Math.min(5000, Math.max(STALE_ACK_TIMEOUT_MS, Math.round(3 * avg)));
+  }
 
   function applyPreset() {
     const p = ladder.preset();
@@ -112,6 +136,17 @@ export function createScreenStream({
         quality: currentQuality,
       });
       if (stopped) return false; // receiver left mid-capture: discard, never queue
+      // Unchanged screen (empty tile set): emitting it costs a helper
+      // round trip, wire bytes and an ack slot for zero new pixels — on
+      // cellular it also keeps the radio awake. Suppress it, but emit a
+      // keepalive at most once a second so ack telemetry (and the client's
+      // liveness expectations) stay fed.
+      const unchanged = frame.meta?.type === "tiles"
+        && !(Array.isArray(frame.meta.tiles) && frame.meta.tiles.length > 0);
+      if (unchanged && lastEmittedAt > 0 && now() - lastEmittedAt < 1000) {
+        framesSuppressed += 1;
+        return true;
+      }
       lastFrameId = frame.meta.id;
       // Per-frame latency of the Go helper round trip (capture+diff+encode),
       // surfaced in the frame meta and rolled into stats().
@@ -119,6 +154,7 @@ export function createScreenStream({
       framesEmitted += 1;
       helperMsTotal += frame.meta.helperMs;
       outstanding.set(frame.meta.id, now());
+      lastEmittedAt = now();
       events.emit("frame", frame);
       return true;
     } catch (err) {
@@ -163,7 +199,7 @@ export function createScreenStream({
    * freeze only a monitor switch could clear.
    */
   function pruneStale(at = now()) {
-    const cutoff = at - STALE_ACK_TIMEOUT_MS;
+    const cutoff = at - staleTimeoutMs();
     for (const [id, sentAt] of outstanding) {
       if (sentAt <= cutoff) outstanding.delete(id);
     }
@@ -175,7 +211,7 @@ export function createScreenStream({
     // link cannot sustain this rate -- skipping keeps content FRESH (the next
     // successful tick captures the screen as it is THEN).
     pruneStale();
-    const captured = outstanding.size < UNACKED_WINDOW
+    const captured = outstanding.size < windowSize()
       ? await captureOnce()
       : false;
     scheduleNext(captured);
@@ -266,8 +302,10 @@ export function createScreenStream({
     stats() {
       return {
         frames: framesEmitted,
+        suppressed: framesSuppressed,
+        window: windowSize(),
         avgHelperMs: framesEmitted > 0 ? helperMsTotal / framesEmitted : 0,
-        avgAckMs: acksSeen > 0 ? ackMsTotal / acksSeen : 0,
+        avgAckMs: avgAckMs(),
       };
     },
     stop() {

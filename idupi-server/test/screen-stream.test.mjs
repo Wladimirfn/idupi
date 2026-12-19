@@ -126,8 +126,11 @@ test("a congested ack steps down fast and announces it as a control", async (t) 
     await stream.start();
     while (frames.length === 0) await settle(10);
 
-    // One bad ack must fall one step (ALTA -> MEDIA) immediately...
+    // Two consecutive bad acks fall one step (ALTA -> MEDIA): a single
+    // jitter spike on a cellular link must not tank the session.
+    await settle(60);
     await stream.onAck({ frameId: frames[0].meta.id, renderMs: 400 });
+    await stream.onAck({ frameId: frames.at(-1).meta.id, renderMs: 400 });
     const changed = controls.filter((c) => c.type === "quality_changed").at(-1);
     assert.ok(changed, "a quality_changed control must be announced");
     assert.equal(changed.name, "media");
@@ -326,7 +329,61 @@ test("an ack that comes back very late counts as congestion", async (t) => {
 
     clock += 900; // the ack takes 900ms to come home; the phone rendered in 5ms
     await stream.onAck({ frameId: frames[0].meta.id, renderMs: 5 });
+    // One late ack is a strike; the second consecutive one steps down.
+    while (frames.length < 2) await settle(10);
+    clock += 900;
+    await stream.onAck({ frameId: frames.at(-1).meta.id, renderMs: 5 });
     const changed = controls.filter((c) => c.type === "quality_changed").at(-1);
     assert.equal(changed.name, "media", "a late ack must step the ladder down");
+    await stream.stop();
+});
+
+// --- High-RTT links (cellular): the unacked window grows with the measured
+// round trip instead of capping fps at WINDOW/RTT forever.
+
+test("the unacked window grows with the measured ack round trip", async (t) => {
+    let clock = 1_000_000;
+    const stream = streamFor(t, fakeHelper({ latencyMs: 1 }), { now: () => clock });
+    const frames = [];
+    stream.onFrame((f) => frames.push(f));
+    await stream.start();
+    assert.equal(stream.stats().window, UNACKED_WINDOW);
+    while (frames.length === 0) await settle(10);
+
+    clock += 600; // one ack comes home after a 600ms cellular-style RTT
+    await stream.onAck({ frameId: frames[0].meta.id, renderMs: 5 });
+    // paceIntervalMs is 15 (~66fps): 66 * 0.6s ≈ 40 frames of BDP, capped at 24.
+    assert.ok(stream.stats().window > UNACKED_WINDOW, `window must grow, got ${stream.stats().window}`);
+    assert.ok(stream.stats().avgAckMs >= 600 - 50, `avgAckMs=${stream.stats().avgAckMs}`);
+    await stream.stop();
+});
+
+// --- Unchanged screens: empty tile frames are suppressed (keepalive 1/s),
+// so a static desktop over cellular costs no wire bytes or ack slots.
+
+test("unchanged tile frames are suppressed instead of emitted", async (t) => {
+    let seq = 0;
+    const helper = {
+        calls: [],
+        async capture({ width, height }) {
+            this.calls.push({ width, height });
+            seq += 1;
+            if (seq === 1) {
+                return { meta: { id: seq, w: width, h: height }, jpeg: Buffer.from([1, 2, 3]) };
+            }
+            return {
+                meta: { id: seq, w: width, h: height, type: "tiles", tiles: [] },
+                jpeg: Buffer.alloc(0),
+            };
+        },
+    };
+    const stream = streamFor(t, helper);
+    const frames = [];
+    stream.onFrame((f) => frames.push(f));
+    await stream.start();
+    await settle(250);
+    assert.equal(frames.length, 1, "only the keyframe may be emitted");
+    assert.ok(stream.stats().suppressed > 0, "suppressed counter must move");
+    assert.ok(helper.calls.length > 3, "captures still run on the pace timer");
     await stream.stop();
 });
