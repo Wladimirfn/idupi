@@ -1005,7 +1005,7 @@ i[data-icon] {
 .attach-button,
 .send-button,
 .icon-button { display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 10px; }
-.attach-button { color: var(--muted); cursor: pointer; }
+.attach-button { color: var(--muted); cursor: pointer; background: none; }
 .attach-button:hover,
 .icon-button:hover { color: var(--light); background: rgba(var(--primary-rgb), 0.1); }
 .attach-button.active { color: var(--light); background: rgba(var(--primary-rgb), 0.18); }
