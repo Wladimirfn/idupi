@@ -15,11 +15,15 @@
 
 import {
     DEFAULT_TURN_LIST_LIMIT,
-    MAX_TURN_LIST_LIMIT,
     MAX_TURN_TEXT_CHARS,
     TURN_ID_PATTERN,
     TURN_TERMINAL_STATUSES,
 } from "./phone-agent-turns.mjs";
+
+// The phone API keeps its historic page cap even though the shared store now
+// allows larger internal listings (the desk snapshot reads up to 100 turns
+// to build its session switcher).
+const PHONE_TURNS_MAX_LIMIT = 20;
 import {
     DEFAULT_PHONE_TURN_TIMEOUT_MS,
     MAX_COMPACTED_SUMMARY_CHARS,
@@ -107,7 +111,7 @@ function parseLimit(raw) {
     if (raw === null || raw === "") return DEFAULT_TURN_LIST_LIMIT;
     if (!/^\d+$/.test(raw)) return null;
     const value = Number(raw);
-    if (!Number.isInteger(value) || value < 1 || value > MAX_TURN_LIST_LIMIT) return null;
+    if (!Number.isInteger(value) || value < 1 || value > PHONE_TURNS_MAX_LIMIT) return null;
     return value;
 }
 
@@ -554,7 +558,7 @@ export function createPhoneAgentRoutes({
             sendError(
                 res,
                 400,
-                `limit must be an integer between 1 and ${MAX_TURN_LIST_LIMIT}`,
+                `limit must be an integer between 1 and ${PHONE_TURNS_MAX_LIMIT}`,
                 "INVALID_LIMIT",
             );
             return;

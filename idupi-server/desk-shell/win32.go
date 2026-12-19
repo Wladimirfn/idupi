@@ -136,6 +136,7 @@ const (
 	wmNCLButtonDown    = 0x00A1
 	wmApp              = 0x8000 // jchv Dispatch uses WM_APP; our own messages start above it
 	msgRedraw          = wmApp + 10
+	msgAgentPointer    = wmApp + 12
 	trayCallbackMsg    = wmApp + 11
 
 	// Hit-test results returned from WM_NCHITTEST. htTransparent makes the

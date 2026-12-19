@@ -784,10 +784,11 @@ export function createDeskRoutes({
                     projects: publicProjects(),
                     turnId: id,
                     grant,
-                    recentTurns: store.list({ limit: 20 }),
+                    recentTurns: store.list({ limit: 100 }),
                     currentTurnId: id,
                     relayedFrom: context.relayedFrom ?? null,
                     live: context.live === true,
+                    conversationId: context.conversationId ?? "desk",
                     signal: controller.signal,
                     onDelta: (delta) => {
                         publish("turn_delta", { turnId: id, text: delta });
@@ -849,9 +850,20 @@ export function createDeskRoutes({
         relayedFrom = null,
         dictated = false,
         live = false,
+        conversationId = null,
         extraAttachments = [],
         cleanupPaths = [],
     } = {}) {
+        // Chat sessions: a named conversation scopes the panel feed and the
+        // agent's history. Absent means the legacy single "desk" session.
+        let normalizedConversationId = "desk";
+        if (conversationId !== null && conversationId !== undefined) {
+            const raw = typeof conversationId === "string" ? conversationId.trim() : "";
+            if (!/^[A-Za-z0-9-]{1,64}$/.test(raw)) {
+                throw typedError("INVALID_CONVERSATION", "invalid conversation id");
+            }
+            normalizedConversationId = raw;
+        }
         const normalized = typeof text === "string" ? text.trim() : "";
         if (normalized.length === 0) {
             throw typedError("INVALID_TEXT", "text is required");
@@ -937,7 +949,7 @@ export function createDeskRoutes({
         const turn = store.create({
             text: normalized,
             agent: String(config.agent ?? ""),
-            conversationId: "desk",
+            conversationId: normalizedConversationId,
             ...(origin ? { origin } : {}),
         });
         turnGrants?.issue?.(turn.id);
@@ -949,6 +961,7 @@ export function createDeskRoutes({
             attachments: attachmentList,
             relayedFrom: origin,
             live: live === true,
+            conversationId: normalizedConversationId,
             cleanupPaths: Array.isArray(cleanupPaths)
                 ? cleanupPaths.filter((path) => typeof path === "string" && path.length > 0)
                 : [],
@@ -1057,6 +1070,7 @@ export function createDeskRoutes({
                 relayedFrom,
                 dictated: body.dictated === true,
                 live: body.live === true,
+                conversationId: typeof body.conversationId === "string" ? body.conversationId : null,
                 extraAttachments: liveShot ? [liveShot] : [],
                 cleanupPaths: liveShot ? [liveShot.path] : [],
             });
@@ -1079,13 +1093,40 @@ export function createDeskRoutes({
 
     // --- SSE ----------------------------------------------------------------
 
+    // Chat sessions for the panel switcher: one entry per conversationId in
+    // the recent window, newest activity first. Titles are the first owner
+    // message of each session, clipped. Legacy turns read as "desk".
+    function conversationSummaries() {
+        const byId = new Map();
+        for (const turn of store.list({ limit: 100 })) {
+            const id = typeof turn.conversationId === "string" && turn.conversationId.trim().length > 0
+                ? turn.conversationId.trim()
+                : "desk";
+            const at = String(turn.updatedAt || turn.createdAt || "");
+            const text = String(turn.text || "").replace(/\s+/g, " ").trim().slice(0, 70);
+            let entry = byId.get(id);
+            if (!entry) {
+                entry = { id, title: text || "Sesión", updatedAt: at, turnCount: 0 };
+                byId.set(id, entry);
+            }
+            entry.turnCount += 1;
+            if (at > entry.updatedAt) entry.updatedAt = at;
+            // list() is newest-first: overwriting ends on the oldest text.
+            if (text.length > 0) entry.title = text;
+        }
+        return [...byId.values()]
+            .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+            .slice(0, 30);
+    }
+
     async function snapshotPayload() {
         return {
             bootId: typeof bootId === "string" ? bootId : "",
             trust: trustState(),
             projects: publicProjects(),
             activeTurn: store.findActive(),
-            recentTurns: store.list({ limit: 20 }),
+            recentTurns: store.list({ limit: 100 }),
+            conversations: conversationSummaries(),
             approvals: approvals.pending(),
             notifications: currentDeskNotifications(),
             terminals: await currentTerminalItems(),

@@ -435,6 +435,30 @@ test("a live turn still runs when the screen cannot be captured", async (t) => {
     runner.calls[0].resolve("No pude ver la pantalla.");
 });
 
+test("a turn carries its conversation session and the snapshot lists it", async (t) => {
+    const runner = controlledRunner();
+    const h = await startHarness(t, { runner });
+
+    const bad = await postJson(h.base, "/api/v1/desk/turns", { text: "hola", conversationId: "bad id!" });
+    assert.equal(bad.status, 400);
+
+    const res = await postJson(h.base, "/api/v1/desk/turns", { text: "tema nuevo", conversationId: "s-test-1" });
+    assert.equal(res.status, 202);
+    const { turn } = await res.json();
+    assert.equal(turn.conversationId, "s-test-1");
+    await waitFor(() => runner.calls.length === 1);
+    assert.equal(runner.calls[0].input.conversationId, "s-test-1");
+    runner.calls[0].resolve("Listo.");
+
+    const sse = createSseClient(h.base);
+    t.after(() => sse.close());
+    const snapshot = await sse.waitFor("snapshot");
+    const found = (snapshot.conversations ?? []).find((entry) => entry.id === "s-test-1");
+    assert.ok(found, "session missing from snapshot conversations");
+    assert.match(found.title, /tema nuevo/);
+    assert.equal(found.turnCount, 1);
+});
+
 test("a dictated turn is marked as its origin and an invalid flag is refused", async (t) => {
     const runner = controlledRunner();
     const h = await startHarness(t, { runner });

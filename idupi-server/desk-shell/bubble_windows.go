@@ -59,6 +59,7 @@ func (a *app) createBubble() error {
 		return fmt.Errorf("CreateWindowExW devolvió 0 (%v)", err)
 	}
 	a.bubbleHWND.Store(hwnd)
+	a.createAgentPointer()
 	procDragAcceptFiles.Call(hwnd, 1)
 	a.startDockTimer(hwnd)
 	a.startBubbleAnimator()
@@ -175,6 +176,9 @@ func bubbleWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case msgRedraw:
 		a.drawBubble()
+		return 0
+	case msgAgentPointer:
+		a.applyAgentPointer()
 		return 0
 	case wmTimer:
 		a.tickDock(hwnd)

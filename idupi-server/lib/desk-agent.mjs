@@ -345,10 +345,12 @@ function buildAttachmentLines(attachments) {
     return lines;
 }
 
-function buildHistoryLines(recentTurns, currentTurnId) {
+function buildHistoryLines(recentTurns, currentTurnId, conversationId = "desk") {
     const history = selectRecentTurns(recentTurns, {
         currentTurnId,
-        conversationId: "desk",
+        conversationId: typeof conversationId === "string" && conversationId.trim().length > 0
+            ? conversationId.trim()
+            : "desk",
         limit: MAX_DESK_RECENT_TURNS,
         windowMs: DESK_RECENT_TURNS_WINDOW_MS,
     });
@@ -400,6 +402,7 @@ export function buildDeskPrompt({
     relayedFrom = null,
     profile = "claude",
     live = false,
+    conversationId = "desk",
     now = new Date(),
 } = {}) {
     const ownerText = sanitizeDeskText(
@@ -414,7 +417,7 @@ export function buildDeskPrompt({
         : "";
     const projectLines = buildProjectLines(projects);
     const attachmentLines = buildAttachmentLines(attachments);
-    const historyLines = buildHistoryLines(recentTurns, currentTurnId);
+    const historyLines = buildHistoryLines(recentTurns, currentTurnId, conversationId);
 
     return [
         "You are the owner's PC desk assistant. You run on the owner's Windows computer. You can read files, open things on the PC, keep a terminal running in a project, and operate the owner's Android phone through a command-line tool.",
@@ -651,6 +654,7 @@ export function createDeskAgentRunner({
         currentTurnId = null,
         relayedFrom = null,
         live = false,
+        conversationId = "desk",
         signal = null,
         onDelta = null,
         onActivity = null,
@@ -683,6 +687,7 @@ export function createDeskAgentRunner({
             relayedFrom,
             profile: agent,
             live: live === true,
+            conversationId,
             now: now(),
         });
         const built = buildDeskArgv({

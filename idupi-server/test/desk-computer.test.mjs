@@ -33,6 +33,7 @@ import {
     parseAppCatalogJson,
     parseBrowserTabsJson,
     parseKeyCombo,
+    physicalToMonitorPoint,
     validateBatchSteps,
     validateComputerStep,
     virtualBounds,
@@ -854,6 +855,44 @@ test("panic stop cancels a pending session grant", async (t) => {
 });
 
 // --- service: cleanup ------------------------------------------------------
+
+test("physical points map back to their monitor for cursor restore", () => {
+    const monitors = [
+        { id: 0, name: "primary", primary: true, x: 0, y: 0, width: 1920, height: 1080 },
+        { id: 1, name: "left", primary: false, x: -1920, y: 0, width: 1920, height: 1080 },
+    ];
+    const left = physicalToMonitorPoint(monitors, -960, 540);
+    assert.equal(left.monitorIndex, 1);
+    assert.ok(Math.abs(left.nx - 0.5) < 0.01);
+    assert.ok(Math.abs(left.ny - 0.5) < 0.01);
+    const right = physicalToMonitorPoint(monitors, 960, 540);
+    assert.equal(right.monitorIndex, 0);
+    assert.equal(physicalToMonitorPoint(monitors, NaN, 0), null);
+    assert.equal(physicalToMonitorPoint([], 0, 0), null);
+});
+
+test("a click restores the owner's cursor and publishes the agent pointer", async (t) => {
+    const published = [];
+    const helper = fakeHelper();
+    helper.cursor = async () => ({ x: 1280, y: 720 });
+    const service = await makeService(t, {
+        helper,
+        trust: () => true,
+        publish: (event, data) => published.push({ event, data }),
+    });
+    await service.screenshot(TURN, {});
+    await service.act(TURN, "click", { x: 100, y: 100 });
+    const inputs = helper.calls.filter((call) => call.kind === "input").map((call) => call.payload);
+    const restore = inputs[inputs.length - 1];
+    assert.equal(restore.action, "move");
+    assert.equal(restore.monitor, 0);
+    assert.ok(Math.abs(restore.x - 0.5) < 0.01, `restore x=${restore.x}`);
+    assert.ok(Math.abs(restore.y - 0.5) < 0.01, `restore y=${restore.y}`);
+    const pointer = published.find((entry) => entry.event === "computer" && Number.isFinite(entry.data?.x));
+    assert.ok(pointer, "agent pointer was not published");
+    assert.equal(pointer.data.x, 201);
+    assert.equal(pointer.data.y, 201);
+});
 
 test("browser tab titles unwrap the memory-usage label", () => {
     assert.equal(cleanBrowserTabTitle("Uso de memoria de (29) WhatsApp: 406 MB"), "(29) WhatsApp");

@@ -28,6 +28,7 @@ var (
 	procDeleteDC           = gdi32.NewProc("DeleteDC")
 
 	procGetCursorInfo = user32.NewProc("GetCursorInfo")
+	procGetCursorPos  = user32.NewProc("GetCursorPos")
 	procGetIconInfo   = user32.NewProc("GetIconInfo")
 	procDrawIconEx    = user32.NewProc("DrawIconEx")
 	procSendInput     = user32.NewProc("SendInput")

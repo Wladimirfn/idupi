@@ -126,6 +126,22 @@ func windowsCommand(out *bufio.Writer, req *request) {
 	})
 }
 
+// cursorCommand reports the physical cursor position so the desk server can
+// hand the owner's mouse back after an agent action (the agent drives its own
+// pointer; the owner's hands stay where they were).
+func cursorCommand(out *bufio.Writer, req *request) {
+	pt := point{}
+	if ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); ok == 0 {
+		writeError(out, req.ID, fmt.Errorf("could not read the cursor position"))
+		return
+	}
+	writeControl(out, req.ID, map[string]any{
+		"ok": true,
+		"x":  pt.X,
+		"y":  pt.Y,
+	})
+}
+
 // screenshotCommand captures the virtual desktop (mode "desktop", default),
 // the foreground window ("window") or one monitor ("monitor"), downscales it
 // to at most req.Width on the longest edge and saves a PNG at req.Text. The

@@ -211,6 +211,9 @@ func (a *app) tickDock(hwnd uintptr) {
 	if hwnd == 0 {
 		return
 	}
+	// The agent pointer hides itself after a few idle seconds (enforced in
+	// applyAgentPointer); the 250 ms dock poll is the clock for it.
+	a.applyAgentPointer()
 	now := time.Now()
 	size := int32(a.bubbleSize.Load())
 

@@ -153,6 +153,28 @@ func classifyComputer(f sseFrame) (active bool, ok bool) {
 	return value, isBool
 }
 
+// classifyComputerPointer reads the agent pointer target from a `computer`
+// event ({active, x, y} in physical desktop pixels). ok is false unless the
+// event carries a usable point; active rides along so a hide needs no extra
+// frame. Coordinates are never logged.
+func classifyComputerPointer(f sseFrame) (x, y int32, active bool, ok bool) {
+	event := strings.ToLower(strings.TrimSpace(f.Event))
+	if event != "computer" {
+		return 0, 0, false, false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(f.Data), &payload); err != nil {
+		return 0, 0, false, false
+	}
+	xv, hasX := payload["x"].(float64)
+	yv, hasY := payload["y"].(float64)
+	if !hasX || !hasY {
+		return 0, 0, false, false
+	}
+	value, _ := payload["active"].(bool)
+	return int32(xv), int32(yv), value, true
+}
+
 func number(v any) (int, bool) {
 	switch n := v.(type) {
 	case float64:

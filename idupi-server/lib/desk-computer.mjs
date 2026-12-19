@@ -405,6 +405,32 @@ export function mapShotPoint(point, shot, monitors) {
     };
 }
 
+/**
+ * Maps one physical desktop point back to the monitor-relative normalised
+ * pair the helper's absolute input expects (the inverse of mapShotPoint's
+ * second half). Used to hand the owner's cursor back after an agent action.
+ *
+ * @param {Array<{ x: number, y: number, width: number, height: number, primary?: boolean }>} monitors
+ * @param {number} x physical desktop pixels
+ * @param {number} y physical desktop pixels
+ * @returns {{ monitorIndex: number, nx: number, ny: number } | null}
+ */
+export function physicalToMonitorPoint(monitors, x, y) {
+    const px = Number(x);
+    const py = Number(y);
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+    const list = Array.isArray(monitors) ? monitors.filter((m) => m && m.width > 0 && m.height > 0) : [];
+    if (list.length === 0) return null;
+    let monitor = list.find((m) =>
+        px >= m.x && px < m.x + m.width && py >= m.y && py < m.y + m.height);
+    if (!monitor) monitor = list.find((m) => m.primary === true) ?? list[0];
+    return {
+        monitorIndex: monitor.id ?? monitor.index ?? list.indexOf(monitor),
+        nx: clamp01((px - monitor.x) / Math.max(1, monitor.width - 1)),
+        ny: clamp01((py - monitor.y) / Math.max(1, monitor.height - 1)),
+    };
+}
+
 /** Virtual desktop rect unioning every monitor. */
 export function virtualBounds(monitors) {
     const list = Array.isArray(monitors) ? monitors.filter((m) => m && m.width > 0 && m.height > 0) : [];
@@ -1643,6 +1669,51 @@ export function createDeskComputer({
         return mapped;
     }
 
+    // The agent drives a virtual pointer: the physical cursor is saved
+    // before a pointer action and handed back right after, so the owner's
+    // mouse never jumps away ("me lo quita de las manos"). The shell draws
+    // the agent's pointer at the target from the `computer` SSE payload.
+    async function captureCursorPos() {
+        if (typeof helper.cursor !== "function") return null;
+        try {
+            const pos = await helper.cursor();
+            const x = Number(pos?.x);
+            const y = Number(pos?.y);
+            return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+        } catch {
+            return null;
+        }
+    }
+
+    async function restoreCursorPos(saved) {
+        if (!saved) return;
+        try {
+            const point = physicalToMonitorPoint(await monitorList(), saved.x, saved.y);
+            if (!point) return;
+            await helper.input({
+                action: "move",
+                monitor: point.monitorIndex,
+                x: point.nx,
+                y: point.ny,
+            });
+        } catch {
+            // Best effort: a failed restore leaves the cursor where the
+            // agent left it, never an error for the turn.
+        }
+    }
+
+    function notifyAgentPointer(turnId, mapped) {
+        if (!mapped || !Number.isFinite(mapped.physicalX) || !Number.isFinite(mapped.physicalY)) return;
+        notify("computer", {
+            active: true,
+            turnId,
+            x: mapped.physicalX,
+            y: mapped.physicalY,
+        });
+    }
+
+    const POINTER_ACTIONS = new Set(["click", "move", "drag"]);
+
     async function runInput(payload) {
         try {
             const response = await helper.input(payload);
@@ -1711,6 +1782,7 @@ export function createDeskComputer({
         switch (params.action) {
             case "move": {
                 const mapped = await pointFor(turnId, params.x, params.y);
+                notifyAgentPointer(turnId, mapped);
                 await guardBlocklist(mapped);
                 await runInput({
                     action: "move",
@@ -1722,6 +1794,7 @@ export function createDeskComputer({
             }
             case "click": {
                 const mapped = await pointFor(turnId, params.x, params.y);
+                notifyAgentPointer(turnId, mapped);
                 const windows = await guardBlocklist(mapped);
                 const matched = classifyRiskWindow(windows.window) ?? classifyRiskWindow(windows.foreground);
                 if (matched) await confirmRisk(turnId, session, "click", matched);
@@ -1742,6 +1815,7 @@ export function createDeskComputer({
             case "drag": {
                 const from = await pointFor(turnId, params.x1, params.y1);
                 const to = await pointFor(turnId, params.x2, params.y2);
+                notifyAgentPointer(turnId, from);
                 const windows = await guardBlocklist(from);
                 const matched = classifyRiskWindow(windows.window) ?? classifyRiskWindow(windows.foreground);
                 if (matched) await confirmRisk(turnId, session, "drag", matched);
@@ -1766,6 +1840,7 @@ export function createDeskComputer({
                     // mouse; the release always travels, even after a failure.
                     await runInput({ action: "up", button: "left" }).catch(() => {});
                 }
+                notifyAgentPointer(turnId, to);
                 log?.info?.("[computer] drag");
                 return { ok: true, action: "drag" };
             }
@@ -1813,20 +1888,34 @@ export function createDeskComputer({
         throwIfHalted(turnId);
         const gate = limiter.allow(turnId);
         if (!gate.ok) throw typedError(gate.code, gate.error);
-        return runOne(turnId, checked.params, session);
+        if (!POINTER_ACTIONS.has(checked.params.action)) {
+            return runOne(turnId, checked.params, session);
+        }
+        const saved = await captureCursorPos();
+        try {
+            return await runOne(turnId, checked.params, session);
+        } finally {
+            await restoreCursorPos(saved);
+        }
     }
 
     async function batch(turnId, steps) {
         const checked = validateBatchSteps(steps);
         if (!checked.ok) throw typedError(checked.code, checked.error);
         const session = await ensureSession(turnId);
+        const movesPointer = checked.steps.some((step) => POINTER_ACTIONS.has(step.action));
+        const saved = movesPointer ? await captureCursorPos() : null;
         let performed = 0;
-        for (const step of checked.steps) {
-            throwIfHalted(turnId);
-            const gate = limiter.allow(turnId);
-            if (!gate.ok) throw typedError(gate.code, gate.error);
-            await runOne(turnId, step, session);
-            performed += 1;
+        try {
+            for (const step of checked.steps) {
+                throwIfHalted(turnId);
+                const gate = limiter.allow(turnId);
+                if (!gate.ok) throw typedError(gate.code, gate.error);
+                await runOne(turnId, step, session);
+                performed += 1;
+            }
+        } finally {
+            if (movesPointer) await restoreCursorPos(saved);
         }
         log?.info?.(`[computer] batch steps=${performed}`);
         return { ok: true, performed };

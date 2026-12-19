@@ -161,6 +161,8 @@ func dispatch(out *bufio.Writer, req *request) {
 		windowCommand(out, req)
 	case "windows":
 		windowsCommand(out, req)
+	case "cursor":
+		cursorCommand(out, req)
 	case "clipboard_get":
 		text, err := getClipboardText()
 		if err != nil {

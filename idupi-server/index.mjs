@@ -1820,6 +1820,9 @@ const deskComputerHelper = {
     windows: async () => (await ensureDeskComputerReady()).request({
         cmd: "windows",
     }),
+    cursor: async () => (await ensureDeskComputerReady()).request({
+        cmd: "cursor",
+    }),
     input: async (payload) => (await ensureDeskComputerReady()).request({
         cmd: "input",
         ...payload,

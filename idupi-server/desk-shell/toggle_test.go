@@ -40,6 +40,24 @@ func TestPanelToggleLabelsAreStableLogTokens(t *testing.T) {
 	}
 }
 
+func TestToggleDebounceSwallowsImmediateSecondToggle(t *testing.T) {
+	if toggleDebounced(0, 1000) {
+		t.Fatal("the first toggle must never debounce")
+	}
+	if !toggleDebounced(1000, 1000) {
+		t.Fatal("a toggle in the same millisecond must debounce")
+	}
+	if !toggleDebounced(1000, 1000+toggleDebounceMillis-1) {
+		t.Fatal("a toggle inside the window must debounce")
+	}
+	if toggleDebounced(1000, 1000+toggleDebounceMillis) {
+		t.Fatal("a toggle after the window must pass")
+	}
+	if toggleDebounced(1000, 999) {
+		t.Fatal("a clock going backwards must not debounce forever")
+	}
+}
+
 // A tray double-click is LEFTUP, DBLCLK, LEFTUP. Toggling on both ups opens
 // and immediately closes the panel, which is the reported flicker.
 func TestTrayDoubleClickTogglesOnce(t *testing.T) {

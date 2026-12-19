@@ -49,6 +49,24 @@ type app struct {
 	bubbleSize atomic.Int32
 	dpi        uint32
 
+	// lastToggleMillis debounces togglePanel (see toggleDebounced): a second
+	// toggle inside the window is logged as "animacion" and ignored.
+	lastToggleMillis atomic.Int64
+
+	// Agent pointer (see agent_pointer_windows.go): target set by the SSE
+	// goroutine, drawn on the bubble window thread.
+	agentPtrHWND     atomic.Uintptr
+	agentPtrX        atomic.Int32
+	agentPtrY        atomic.Int32
+	agentPtrAtMillis atomic.Int64
+	agentPtrShow     atomic.Bool
+	agentPtrDC       uintptr
+	agentPtrBmp      uintptr
+	agentPtrVisible  bool
+	agentPtrApplied  bool
+	agentPtrLastX    int32
+	agentPtrLastY    int32
+
 	panel *panel
 	tray  trayIcon
 	// cell is the transient cell-division overlay; nil when it could not be
@@ -808,6 +826,14 @@ func (a *app) togglePanel(source string) {
 		a.logf("panel: alternar origen=%s resultado=sin-panel", source)
 		return
 	}
+	// Debounce first: an instant show/hide has no busy period, so a bouncing
+	// or doubled click would flash the panel open and shut again.
+	nowMillis := time.Now().UnixMilli()
+	if toggleDebounced(a.lastToggleMillis.Load(), nowMillis) {
+		a.logf("panel: alternar origen=%s resultado=animacion", source)
+		return
+	}
+	a.lastToggleMillis.Store(nowMillis)
 	// A transition is already moving the panel; a second toggle within its
 	// ~380 ms would race the reveal/hide half-way through.
 	decision := decidePanelToggle(a.panel.active(), a.cellBusy(), a.panel.visibleNow())
@@ -1165,6 +1191,12 @@ func (a *app) runSSE() {
 				if a.retract != nil {
 					a.retract.computer(active)
 				}
+				if !active {
+					a.hideAgentPointer()
+				}
+			}
+			if px, py, pActive, ok := classifyComputerPointer(f); ok && pActive {
+				a.showAgentPointer(px, py)
 			}
 			// A snapshot is authoritative after a reconnect or a shell restart:
 			// never show a "ready" bubble in the middle of a running turn.

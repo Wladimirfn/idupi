@@ -68,6 +68,10 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
   var projectsEmpty = document.getElementById("projects-empty");
   var messagesEl = document.getElementById("messages");
   var chatEmpty = document.getElementById("chat-empty");
+  var sessionMenuButton = document.getElementById("session-menu-button");
+  var sessionNewButton = document.getElementById("session-new-button");
+  var sessionCurrentLabel = document.getElementById("session-current-label");
+  var sessionMenu = document.getElementById("session-menu");
   var followBar = document.getElementById("terminal-follow-bar");
   var followView = document.getElementById("terminal-follow-view");
   var followTitle = document.getElementById("terminal-follow-title");
@@ -192,6 +196,18 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
   var approvals = new Map();
   var notifications = new Map();
   var turns = new Map(); // id -> turn record from the server
+  // Chat sessions (like the phone): every turn belongs to one conversation;
+  // the legacy single feed is "desk". The panel only renders the current one.
+  var CONVERSATION_KEY = "idupi-desk-conversation";
+  var conversations = [];
+  var currentConversationId = (function () {
+    try {
+      var saved = window.localStorage.getItem(CONVERSATION_KEY);
+      return typeof saved === "string" && /^[A-Za-z0-9-]{1,64}$/.test(saved.trim()) ? saved.trim() : "desk";
+    } catch {
+      return "desk";
+    }
+  })();
   var streamText = new Map(); // id -> live assistant text
   // One spoken sequence at a time; the id is the turn (or approval) it reads.
   // pending counts queued utterances so Live can speak an answer sentence by
@@ -2134,10 +2150,71 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
 
   // --- rendering: turns ---------------------------------------------------
 
-  function sortedTurns() {
-    return Array.from(turns.values()).sort(function (a, b) {
-      return String(a.createdAt || "").localeCompare(String(b.createdAt || ""));
+  function turnConversationId(turn) {
+    return turn && typeof turn.conversationId === "string" && turn.conversationId.trim().length > 0
+      ? turn.conversationId.trim()
+      : "desk";
+  }
+
+  function currentConversationTitle() {
+    var found = conversations.find(function (entry) { return entry && entry.id === currentConversationId; });
+    if (found && found.title) return found.title;
+    var own = Array.from(turns.values())
+      .filter(function (turn) { return turnConversationId(turn) === currentConversationId; })
+      .sort(function (a, b) { return String(a.createdAt || "").localeCompare(String(b.createdAt || "")); })[0];
+    return own && own.text ? String(own.text).replace(/\s+/g, " ").trim().slice(0, 70) : "Nueva sesión";
+  }
+
+  function renderSessionBar() {
+    if (sessionCurrentLabel) sessionCurrentLabel.textContent = currentConversationTitle();
+    if (!sessionMenu || sessionMenu.hidden) return;
+    clear(sessionMenu);
+    if (conversations.length === 0) {
+      sessionMenu.appendChild(el("p", "session-menu-empty", "Sin sesiones todavía."));
+      return;
+    }
+    conversations.forEach(function (entry) {
+      if (!entry || !entry.id) return;
+      var item = el("button", "session-menu-item");
+      item.type = "button";
+      item.setAttribute("role", "menuitem");
+      item.setAttribute("aria-current", String(entry.id === currentConversationId));
+      item.title = entry.title || entry.id;
+      item.appendChild(el("span", "session-menu-title", entry.title || entry.id));
+      item.appendChild(el("span", "session-menu-time", relativeTimeLabel(entry.updatedAt || entry.createdAt)));
+      item.addEventListener("click", function () { switchConversation(entry.id); });
+      sessionMenu.appendChild(item);
     });
+  }
+
+  function setSessionMenuOpen(open) {
+    if (!sessionMenu || !sessionMenuButton) return;
+    sessionMenu.hidden = !open;
+    sessionMenuButton.setAttribute("aria-expanded", String(open));
+    if (open) renderSessionBar();
+  }
+
+  function switchConversation(id) {
+    if (typeof id !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(id.trim())) return;
+    currentConversationId = id.trim();
+    try { window.localStorage.setItem(CONVERSATION_KEY, currentConversationId); } catch { /* private mode */ }
+    setSessionMenuOpen(false);
+    renderTurns({ forceLatest: true });
+    renderSessionBar();
+  }
+
+  function startNewConversation() {
+    var stamp = Date.now().toString(36);
+    var suffix = Math.random().toString(36).slice(2, 6);
+    switchConversation("s-" + stamp + "-" + suffix);
+  }
+
+  function sortedTurns() {
+    return Array.from(turns.values())
+      .filter(function (turn) { return turnConversationId(turn) === currentConversationId; })
+      .sort(function (a, b) {
+        return String(a.createdAt || "").localeCompare(String(b.createdAt || ""));
+      });
   }
 
   function bubbleText(turn) {
@@ -2510,25 +2587,65 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
       if (!terminal || !terminal.id) return;
       var state = terminalState(terminal);
       var title = terminal.title || terminal.id;
-      var button = el("button", "terminal-item" + (terminal.id === followedTerminalId ? " following" : ""));
-      button.type = "button";
-      button.dataset.terminalId = terminal.id;
-      button.dataset.state = state;
-      button.setAttribute("aria-pressed", String(terminal.id === followedTerminalId));
-      button.setAttribute("aria-label", "Seguir terminal " + title);
+      var item = el("div", "terminal-item" + (terminal.id === followedTerminalId ? " following" : ""));
+      item.dataset.terminalId = terminal.id;
+      item.dataset.state = state;
+      item.setAttribute("role", "button");
+      item.tabIndex = 0;
+      item.setAttribute("aria-pressed", String(terminal.id === followedTerminalId));
+      item.setAttribute("aria-label", "Seguir terminal " + title);
       var head = el("span", "terminal-item-head");
       head.appendChild(el("span", "terminal-dot"));
       head.appendChild(el("strong", "terminal-item-title", title));
       var activity = el("span", "terminal-item-time", relativeTimeLabel(terminal.lastActivityAt));
       activity.dataset.terminalTime = terminal.id;
       head.appendChild(activity);
-      button.appendChild(head);
+      var kill = el("button", "terminal-kill", "×");
+      kill.type = "button";
+      kill.title = "Cerrar terminal";
+      kill.setAttribute("aria-label", "Cerrar terminal " + title);
+      kill.addEventListener("click", function (event) {
+        event.stopPropagation();
+        void killTerminalById(terminal.id);
+      });
+      head.appendChild(kill);
+      item.appendChild(head);
       var context = terminalContext(terminal);
-      if (context) button.appendChild(el("span", "terminal-item-context", context));
-      button.addEventListener("click", function () { followTerminalById(terminal.id); });
-      terminalsEl.appendChild(button);
+      if (context) item.appendChild(el("span", "terminal-item-context", context));
+      item.addEventListener("click", function () { followTerminalById(terminal.id); });
+      item.addEventListener("keydown", function (event) {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          followTerminalById(terminal.id);
+        }
+      });
+      terminalsEl.appendChild(item);
     });
     renderFollowIdentity();
+  }
+
+  async function killTerminalById(id) {
+    var terminal = terminals.find(function (entry) { return entry && entry.id === id; });
+    var title = terminal ? (terminal.title || terminal.id) : id;
+    try {
+      var res = await api("/api/v1/pty/" + encodeURIComponent(id), { method: "DELETE" });
+      if (res.status === 404) {
+        // Already gone on the server: drop the stale row the same way.
+      } else if (!res.ok) {
+        showNotice("No se pudo cerrar la terminal.", "error");
+        return;
+      }
+    } catch (err) {
+      if (String(err.message) !== "unauthorized") {
+        showNotice("No se pudo cerrar la terminal.", "error");
+        return;
+      }
+      return;
+    }
+    if (followedTerminalId === id) stopTerminalFollow();
+    terminals = terminals.filter(function (entry) { return !entry || entry.id !== id; });
+    renderTerminals();
+    showNotice("Terminal cerrada: " + title + ".");
   }
 
   function updateTerminalTimes() {
@@ -3307,6 +3424,7 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
     (Array.isArray(data.notifications) ? data.notifications : []).forEach(function (item) {
       notifications.set(item.id, item);
     });
+    conversations = Array.isArray(data.conversations) ? data.conversations : conversations;
     turns.clear();
     (Array.isArray(data.recentTurns) ? data.recentTurns : []).forEach(function (turn) {
       if (turn && turn.id) turns.set(turn.id, turn);
@@ -3327,6 +3445,7 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
     renderNotifications();
     renderApprovals();
     renderTerminals();
+    renderSessionBar();
     renderAttachments();
     renderTurns({ forceLatest: true });
     void loadAgents();
@@ -3696,7 +3815,8 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
           attachmentIds: attachments.map(function (attachment) { return attachment.id; }),
           projectId: project ? project.id : null,
           dictated: dictated,
-          live: live.active
+          live: live.active,
+          conversationId: currentConversationId
         })
       });
       if (res.status !== 202) {
@@ -3899,6 +4019,17 @@ import { LIVE, initialLive, liveApprovalPending, liveApprovalResolved, liveBarge
   });
   dictationButton.addEventListener("click", toggleDictation);
   if (liveButton) liveButton.addEventListener("click", toggleLive);
+  if (sessionMenuButton) {
+    sessionMenuButton.addEventListener("click", function () {
+      setSessionMenuOpen(sessionMenu ? sessionMenu.hidden : false);
+    });
+  }
+  if (sessionNewButton) sessionNewButton.addEventListener("click", startNewConversation);
+  document.addEventListener("click", function (event) {
+    if (!sessionMenu || sessionMenu.hidden) return;
+    var bar = document.getElementById("chat-session-bar");
+    if (bar && !bar.contains(event.target)) setSessionMenuOpen(false);
+  });
   // Ctrl+Shift+S captures; Ctrl+Shift+D dictates; Ctrl+Shift+L toggles Live.
   window.addEventListener("keydown", function (event) {
     if (!event.ctrlKey || !event.shiftKey) return;

@@ -44,6 +44,24 @@ func (d panelToggle) label() string {
 	return "animacion"
 }
 
+// toggleDebounceMillis swallows a second toggle that lands within this
+// window of the previous one. The cell animation already shields its own
+// ~380 ms, but an instant (non-animated) show/hide has no busy period, so a
+// bouncing click, a DBLCLK that slips past as a second up, or a hotkey repeat
+// would flash the panel open and shut again ("se abre y se cierra de golpe").
+const toggleDebounceMillis = 450
+
+// toggleDebounced reports whether a toggle at nowMillis must be ignored
+// because the previous accepted toggle is still inside the debounce window.
+// A zero last time (never toggled) never debounces.
+func toggleDebounced(lastMillis, nowMillis int64) bool {
+	if lastMillis <= 0 {
+		return false
+	}
+	elapsed := nowMillis - lastMillis
+	return elapsed >= 0 && elapsed < toggleDebounceMillis
+}
+
 // trayClickTracker folds the notify-icon mouse sequence. Windows reports a
 // double-click as LEFTUP, DBLCLK, LEFTUP; toggling on both ups would open the
 // panel and immediately close it again. The DBLCLK arms the tracker and the

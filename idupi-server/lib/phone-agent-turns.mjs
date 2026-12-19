@@ -24,7 +24,7 @@ export const TURN_TERMINAL_STATUSES = ["done", "failed", "cancelled"];
 
 export const DEFAULT_MAX_TURNS = 20;
 export const DEFAULT_TURN_LIST_LIMIT = 20;
-export const MAX_TURN_LIST_LIMIT = 20;
+export const MAX_TURN_LIST_LIMIT = 100;
 
 // Owner text is one bubble message, not a document.
 export const MAX_TURN_TEXT_CHARS = 2000;

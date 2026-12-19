@@ -306,6 +306,22 @@ test("desk prompt tells Live turns to read the automatic screenshot", () => {
     assert.doesNotMatch(normal, /Live mode/);
 });
 
+test("desk prompt history only carries turns from the same conversation", () => {
+    const base = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const prompt = buildDeskPrompt({
+        text: "sigue",
+        conversationId: "s-2",
+        currentTurnId: "t3",
+        recentTurns: [
+            { id: "t1", text: "en otra sesion", answer: "ok", conversationId: "desk", createdAt: base },
+            { id: "t2", text: "en esta sesion", answer: "vale", conversationId: "s-2", createdAt: base },
+        ],
+        now: new Date(),
+    });
+    assert.match(prompt, /en esta sesion/);
+    assert.doesNotMatch(prompt, /en otra sesion/);
+});
+
 test("desk prompt carries the computer-use protocol", () => {
     const prompt = buildDeskPrompt({
         text: "abre la calculadora y escribe 2+2",
