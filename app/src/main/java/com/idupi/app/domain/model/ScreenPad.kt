@@ -26,14 +26,22 @@ const val PAD_SCROLL_LATCH_PX = 20f
 enum class PadMode { MOVE, SCROLL, PINCH }
 
 /**
+ * Gain applied while the left button is latched (text selection drags): the
+ * same finger travel moves the cursor at a third of the speed, so landing
+ * the selection edge on the exact character is reachable with a finger.
+ */
+const val PAD_FINE_GAIN = 0.35
+
+/**
  * Relative cursor deltas for one-finger pad drags: the pad's width maps to
  * PAD_CURSOR_TRAVEL_PX of screen travel regardless of how wide the pad is
  * rendered, so sensitivity feels the same on any phone. Signed -- dragging
- * left moves the cursor left.
+ * left moves the cursor left. [fine] (button latched) scales travel down by
+ * [PAD_FINE_GAIN] for precise selection work.
  */
-fun padCursorDelta(dxPx: Float, dyPx: Float, padWPx: Float): Pair<Double, Double> {
+fun padCursorDelta(dxPx: Float, dyPx: Float, padWPx: Float, fine: Boolean = false): Pair<Double, Double> {
     if (padWPx <= 0f) return 0.0 to 0.0
-    val scale = PAD_CURSOR_TRAVEL_PX / padWPx
+    val scale = PAD_CURSOR_TRAVEL_PX / padWPx * (if (fine) PAD_FINE_GAIN else 1.0)
     return (dxPx * scale) to (dyPx * scale)
 }
 

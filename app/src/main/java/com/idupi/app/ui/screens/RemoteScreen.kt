@@ -59,6 +59,12 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -511,23 +517,31 @@ fun RemoteScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                // Two FIXED rows (owner report): metrics on
+                                // row 1 with monospace fixed-width slots, and
+                                // input state + quality alone on row 2. One
+                                // wrapping Text reflowed and flickered every
+                                // time a number gained or lost a digit.
                                 Surface(
-                                    shape = RoundedCornerShape(50),
+                                    shape = RoundedCornerShape(16.dp),
                                     color = if (state.remoteInputEnabled)
                                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
                                     else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                                 ) {
-                                    Text(
-                                        text = buildString {
-                                            append("${state.fps} fps")
-                                            append(if (state.remoteInputEnabled) " · input activo" else " · input apagado")
-                                            state.activeQuality?.let { append(" · $it") }
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (state.remoteInputEnabled) MaterialTheme.colorScheme.onPrimaryContainer
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    )
+                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                        ScreenMetricsRow(state = state)
+                                        Text(
+                                            text = buildString {
+                                                append(if (state.remoteInputEnabled) "input activo" else "input apagado")
+                                                state.activeQuality?.let { append(" · $it") }
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (state.remoteInputEnabled) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                 }
                                 if (imageScale > 1f || panOffset != Offset.Zero) {
                                     Surface(
@@ -964,6 +978,11 @@ private fun ScreenControls(
                 },
                 label = { Text(if (state.streaming) "Detener" else "Ver pantalla") }
             )
+            FilterChip(
+                selected = state.audioEnabled,
+                onClick = { viewModel.toggleAudio() },
+                label = { Text(if (state.audioEnabled) "Sonido: sí" else "Sonido") }
+            )
             // Quality as a proper MENU (owner request): one compact chip
             // shows the current choice; opening it lists every preset in a
             // tidy, ordered dropdown instead of a row that overflows.
@@ -1004,11 +1023,9 @@ private fun ScreenControls(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = statusLine(state.lastRenderMs, state.lastFrameBytes, state.fps, state.frameMeta?.helperMs ?: 0, state.lastAckMs),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Box(modifier = Modifier.weight(1f)) {
+                ScreenMetricsRow(state = state)
+            }
             Surface(
                 shape = RoundedCornerShape(50),
                 color = if (state.remoteInputEnabled)
@@ -1133,6 +1150,12 @@ private fun ScreenControls(
                     ScreenInputEvent(type = "click", monitor = padMonitor, button = "right")
                 )
             },
+            onButtonDown = {
+                viewModel.sendInput(ScreenInputEvent(type = "down", monitor = padMonitor))
+            },
+            onButtonUp = {
+                viewModel.sendInput(ScreenInputEvent(type = "up", monitor = padMonitor))
+            },
             onScroll = { notches, axis ->
                 viewModel.sendInput(
                     ScreenInputEvent(
@@ -1201,7 +1224,10 @@ private fun MiniPad(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        // More translucent than before (owner: the card hid the picture) —
+        // and the close X is explicitly white: the inherited content tint
+        // rendered near-black over the dark remote desktop and vanished.
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
         shadowElevation = 8.dp,
         modifier = modifier.width(220.dp),
     ) {
@@ -1211,7 +1237,12 @@ private fun MiniPad(
                     onClick = onClose,
                     modifier = Modifier.align(Alignment.TopEnd).size(28.dp),
                 ) {
-                    Icon(Icons.Filled.Close, contentDescription = "Cerrar", modifier = Modifier.size(18.dp))
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Cerrar",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
             Trackpad(
@@ -1223,6 +1254,12 @@ private fun MiniPad(
                 onClick = { viewModel.sendInput(ScreenInputEvent(type = "click", monitor = padMonitor)) },
                 onRightClick = {
                     viewModel.sendInput(ScreenInputEvent(type = "click", monitor = padMonitor, button = "right"))
+                },
+                onButtonDown = {
+                    viewModel.sendInput(ScreenInputEvent(type = "down", monitor = padMonitor))
+                },
+                onButtonUp = {
+                    viewModel.sendInput(ScreenInputEvent(type = "up", monitor = padMonitor))
                 },
                 onScroll = { notches, axis ->
                     viewModel.sendInput(
@@ -1252,7 +1289,17 @@ private fun Trackpad(
     onZoom: (Float) -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    onButtonDown: () -> Unit = {},
+    onButtonUp: () -> Unit = {},
 ) {
+    // Left-button latch for text selection: hold the physical button down,
+    // slide on the pad at fine gain to select, release to finish. Leaving
+    // the pad mid-latch must release it or the PC mouse stays wedged down.
+    var held by remember { mutableStateOf(false) }
+    val heldNow by rememberUpdatedState(held)
+    DisposableEffect(Unit) {
+        onDispose { if (heldNow) onButtonUp() }
+    }
     OutlinedCard(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(10.dp),
@@ -1380,7 +1427,9 @@ private fun Trackpad(
                                         } else if (!sawSecondFinger) {
                                             val change = pressed[0]
                                             val pos = change.position
-                                            val (dx, dy) = padCursorDelta(pos.x - lastX, pos.y - lastY, padW)
+                                            val (dx, dy) = padCursorDelta(
+                                                pos.x - lastX, pos.y - lastY, padW, fine = heldNow,
+                                            )
                                             lastX = pos.x
                                             lastY = pos.y
                                             maxTravelFromDown = maxOf(
@@ -1395,7 +1444,7 @@ private fun Trackpad(
                                     // Release semantics for the cursor zone only:
                                     // single tap left-clicks, two-finger tap right-
                                     // clicks -- Windows precision-touchpad table.
-                                    if (maxTravelFromDown <= tapSlopPx) {
+                                    if (maxTravelFromDown <= tapSlopPx && !heldNow) {
                                         if (sawSecondFinger) onRightClick() else onClick()
                                     }
                                 }
@@ -1449,7 +1498,7 @@ private fun Trackpad(
                         )
                         if (enabled) {
                             Text(
-                                text = "tap = clic · bordes ⇕ ⇔ = scroll · 2 dedos = pellizco",
+                                text = "tap = clic · candado = mantener y arrastrar para seleccionar · bordes ⇕ ⇔ = scroll · 2 dedos = pellizco",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1461,13 +1510,35 @@ private fun Trackpad(
                 FilledTonalButton(
                     onClick = onClick,
                     enabled = enabled,
+                    modifier = Modifier.weight(1f).semantics { contentDescription = "Clic izquierdo" },
+                ) { Text("◀", style = MaterialTheme.typography.titleMedium) }
+                FilledTonalButton(
+                    onClick = {
+                        if (held) {
+                            held = false
+                            onButtonUp()
+                        } else {
+                            held = true
+                            onButtonDown()
+                        }
+                    },
+                    enabled = enabled,
                     modifier = Modifier.weight(1f),
-                ) { Text(if (compact) "◀" else "Clic") }
+                ) {
+                    Icon(
+                        if (held) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                        contentDescription = if (held) {
+                            "Soltar botón y terminar la selección"
+                        } else {
+                            "Mantener botón izquierdo para seleccionar texto"
+                        },
+                    )
+                }
                 FilledTonalButton(
                     onClick = onRightClick,
                     enabled = enabled,
-                    modifier = Modifier.weight(1f),
-                ) { Text(if (compact) "▶" else "Clic derecho") }
+                    modifier = Modifier.weight(1f).semantics { contentDescription = "Clic derecho" },
+                ) { Text("▶", style = MaterialTheme.typography.titleMedium) }
             }
         }
     }
@@ -1478,6 +1549,37 @@ private fun Trackpad(
  * seconds or ten minutes. The rate is what says whether the stream is healthy,
  * and it drops the moment the stream does.
  */
+/**
+ * One metrics row with FIXED monospace slots: a number gaining a digit
+ * (9 -> 10 fps, 99 -> 100 ms) must never reflow the layout around it. Each
+ * segment keeps its slot width; text never wraps.
+ */
+@Composable
+private fun ScreenMetricsRow(state: RemoteScreenUiState) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        MetricText("${state.fps} fps", 48.dp)
+        MetricText("${state.lastFrameBytes / 1024} KB", 52.dp)
+        MetricText("srv ${state.frameMeta?.helperMs ?: 0} ms", 64.dp)
+        MetricText("decode ${state.lastRenderMs} ms", 88.dp)
+        MetricText("ack ${if (state.lastAckMs >= 0) "${state.lastAckMs} ms" else "-"}", 68.dp)
+    }
+}
+
+@Composable
+private fun MetricText(value: String, slotWidth: androidx.compose.ui.unit.Dp) {
+    Text(
+        text = value,
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier.width(slotWidth),
+    )
+}
+
 private fun statusLine(renderMs: Long, bytes: Int, fps: Int, helperMs: Int, ackMs: Long): String =
     "$fps fps · ${bytes / 1024} KB · srv ${helperMs} ms · decode ${renderMs} ms · ack " +
         (if (ackMs >= 0) "$ackMs ms" else "-")

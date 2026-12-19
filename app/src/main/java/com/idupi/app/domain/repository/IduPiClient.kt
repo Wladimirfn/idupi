@@ -397,6 +397,13 @@ interface IduPiClient {
      */
     fun screenFrames(request: ScreenStreamRequest): Flow<ScreenWireMessage>
 
+    /**
+     * Opens the PC audio loopback stream: first chunk(s) carry one JSON
+     * header line (format/sampleRate/channels), then raw s16le PCM flows.
+     * The ViewModel owns the AudioTrack; this is only the pipe.
+     */
+    fun screenAudio(): Flow<ByteArray>
+
     /** Must be called AFTER a frame is rendered; the server paces on it. */
     suspend fun acknowledgeScreenFrame(sid: String, frameId: Int, bytes: Int, renderMs: Long)
 

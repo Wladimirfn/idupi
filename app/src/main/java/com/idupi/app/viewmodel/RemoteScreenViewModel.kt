@@ -67,6 +67,9 @@ data class RemoteScreenUiState(
      * keeps it. The server's activeQuality may differ under auto.
      */
     val selectedQuality: String = "auto",
+    /** PC sound playback (loopback stream -> AudioTrack). Off by default:
+     *  it costs data on cellular, so the owner opts in per session. */
+    val audioEnabled: Boolean = false,
     /** Last place the user tapped/dragged, normalised 0..1, for smart keyboard panning. */
     val lastInteractionFraction: Pair<Double, Double>? = null,
     /** Wall-clock ms when [lastInteractionFraction] was last set. The smart
@@ -116,6 +119,7 @@ class RemoteScreenViewModel(
     val uiState: StateFlow<RemoteScreenUiState> = _uiState.asStateFlow()
 
     private var streamJob: Job? = null
+    private var audioJob: Job? = null
     private var sid: String? = null
 
     /**
@@ -602,7 +606,89 @@ class RemoteScreenViewModel(
             next.takeLast(RemoteScreenUiState.KEYBOARD_PREVIEW_MAX)
         } else next
     }
+    fun toggleAudio() {
+        if (_uiState.value.audioEnabled) stopAudio() else startAudio()
+    }
+
+    private fun startAudio() {
+        if (audioJob?.isActive == true) return
+        _uiState.value = _uiState.value.copy(audioEnabled = true)
+        audioJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            var track: android.media.AudioTrack? = null
+            try {
+                val headerBuffer = StringBuilder()
+                var headerDone = false
+                client.screenAudio().collect { chunk ->
+                    var data = chunk
+                    if (!headerDone) {
+                        // The first line is the JSON format header; bytes may
+                        // split across chunks, so accumulate until '\n'.
+                        val newline = chunk.indexOf('\n'.code.toByte())
+                        if (newline < 0) {
+                            headerBuffer.append(chunk.decodeToString())
+                            return@collect
+                        }
+                        headerBuffer.append(chunk.copyOfRange(0, newline).decodeToString())
+                        val header = org.json.JSONObject(headerBuffer.toString())
+                        val sampleRate = header.optInt("sampleRate", 44100).coerceIn(8000, 192000)
+                        val channels = header.optInt("channels", 2).coerceIn(1, 2)
+                        val channelMask = if (channels == 1) {
+                            android.media.AudioFormat.CHANNEL_OUT_MONO
+                        } else {
+                            android.media.AudioFormat.CHANNEL_OUT_STEREO
+                        }
+                        val format = android.media.AudioFormat.Builder()
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(channelMask)
+                            .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                            .build()
+                        val minBuffer = android.media.AudioTrack.getMinBufferSize(
+                            sampleRate, channelMask, android.media.AudioFormat.ENCODING_PCM_16BIT,
+                        ).coerceAtLeast(8192)
+                        track = android.media.AudioTrack.Builder()
+                            .setAudioAttributes(
+                                android.media.AudioAttributes.Builder()
+                                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+                                    .build(),
+                            )
+                            .setAudioFormat(format)
+                            .setBufferSizeInBytes(minBuffer * 2)
+                            .setTransferMode(android.media.AudioTrack.MODE_STREAM)
+                            .build()
+                            .also { it.play() }
+                        headerDone = true
+                        data = chunk.copyOfRange(newline + 1, chunk.size)
+                    }
+                    val active = track
+                    if (active != null && data.isNotEmpty()) {
+                        active.write(data, 0, data.size, android.media.AudioTrack.WRITE_BLOCKING)
+                    }
+                }
+            } catch (e: Exception) {
+                if (e !is CancellationException) {
+                    Log.w(TAG, "screen audio stopped: ${e.message}")
+                }
+            } finally {
+                try {
+                    track?.stop()
+                } catch (_: Exception) {
+                    // Already stopped/released.
+                }
+                track?.release()
+                _uiState.value = _uiState.value.copy(audioEnabled = false)
+            }
+        }
+    }
+
+    private fun stopAudio() {
+        audioJob?.cancel()
+        audioJob = null
+        _uiState.value = _uiState.value.copy(audioEnabled = false)
+    }
+
     fun stopStreaming() {
+        stopAudio()
         streamJob?.cancel()
         streamJob = null
         // Invalidate the cancelled job's generation: its catch must not write

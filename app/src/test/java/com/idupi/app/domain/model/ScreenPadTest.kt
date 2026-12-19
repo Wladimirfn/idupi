@@ -140,6 +140,16 @@ class ScreenPadTest {
     }
 
     @Test
+    fun `fine gain scales cursor travel down for precise selection`() {
+        val (nx, ny) = padCursorDelta(dxPx = 100f, dyPx = 50f, padWPx = 1000f)
+        val (fx, fy) = padCursorDelta(dxPx = 100f, dyPx = 50f, padWPx = 1000f, fine = true)
+        assertEquals(nx * PAD_FINE_GAIN, fx, 0.001)
+        assertEquals(ny * PAD_FINE_GAIN, fy, 0.001)
+        // Default stays the historic full-speed mapping.
+        assertEquals(160.0, nx, 0.001)
+    }
+
+    @Test
     fun `ambiguous small movement keeps the previous mode`() {
         assertEquals(
             PadMode.SCROLL,

@@ -1233,6 +1233,15 @@ class FakeIduPiClient : IduPiClient {
         return screenMonitorsToReturn
     }
 
+    override fun screenAudio(): Flow<ByteArray> = flow {
+        screenAudioChunks.forEach { emit(it) }
+        if (hangScreenAudio) awaitCancellation()
+    }
+
+    /** Chunks the fake audio stream emits; empty by default (silent). */
+    var screenAudioChunks: List<ByteArray> = emptyList()
+    var hangScreenAudio: Boolean = false
+
     override fun screenFrames(request: ScreenStreamRequest): Flow<ScreenWireMessage> {
         maybeFail()
         lastScreenStreamRequest = request

@@ -612,6 +612,35 @@ class RealIduPiClient : IduPiClient {
         }
     }
 
+    /**
+     * PC loopback audio: one JSON header line (format/sampleRate/channels),
+     * then a continuous s16le PCM byte flow. Mirrors [screenFrames]: a
+     * streaming prepareGet so the body is consumed incrementally.
+     */
+    override fun screenAudio(): Flow<ByteArray> = flow {
+        val url = "$baseUrl/api/v1/screen/audio"
+        client.prepareGet(url) {
+            authorize()
+            timeout {
+                requestTimeoutMillis = HttpTimeout.INFINITE_TIMEOUT_MS
+                socketTimeoutMillis = 30_000
+            }
+        }.execute { response ->
+            if (!response.status.isSuccess()) {
+                Log.w(TAG, "GET /api/v1/screen/audio -> ${response.status.value}")
+                throw IduPiHttpException(response.status.value, url, describeHttpFailure(response.status.value))
+            }
+            val channel = response.bodyAsChannel()
+            val buf = ByteArray(64 * 1024)
+            while (!channel.isClosedForRead) {
+                val n = channel.readAvailable(buf, 0, buf.size)
+                if (n == -1) break
+                if (n <= 0) continue
+                emit(buf.copyOfRange(0, n))
+            }
+        }
+    }
+
     /** Called only AFTER the frame is rendered; the server paces captures on it. */
     override suspend fun acknowledgeScreenFrame(sid: String, frameId: Int, bytes: Int, renderMs: Long) {
         send(HttpMethod.Post, "/api/v1/screen/ack") {
