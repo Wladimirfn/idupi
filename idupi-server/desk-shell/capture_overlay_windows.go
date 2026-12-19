@@ -37,8 +37,10 @@ const (
 )
 
 var (
-	procStretchDIBits   = gdi32.NewProc("StretchDIBits")
-	procEnumWindows     = user32.NewProc("EnumWindows")
+	procStretchDIBits         = gdi32.NewProc("StretchDIBits")
+	procBitBlt                = gdi32.NewProc("BitBlt")
+	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
+	procEnumWindows           = user32.NewProc("EnumWindows")
 	procGetWindowTextW  = user32.NewProc("GetWindowTextW")
 	procGetWindowThreadProcessID = user32.NewProc("GetWindowThreadProcessId")
 	procIsIconic        = user32.NewProc("IsIconic")
@@ -144,7 +146,7 @@ func runCaptureOverlay(path string) (rect, bool) {
 	state := &captureOverlayState{
 		origin:  bounds,
 		base:    base,
-		dim:     dimBGRA(base, 55),
+		dim:     dimBGRA(base, 35),
 		imgW:    width,
 		imgH:    height,
 		windows: listOverlayWindows(bounds),
@@ -377,6 +379,28 @@ func (s *captureOverlayState) imageRect(screen rect) rect {
 }
 
 func (s *captureOverlayState) paint(hdc uintptr) {
+	// Double-buffer: compose into memory, then present in one blit. Without
+	// this the dim-then-bright sequence is visible as a "loading" flash while
+	// dragging over a large/high-DPI desktop.
+	memDC, _, _ := procCreateCompatibleDC.Call(hdc)
+	if memDC == 0 {
+		s.paintScene(hdc)
+		return
+	}
+	defer procDeleteDC.Call(memDC)
+	bmp, _, _ := procCreateCompatibleBitmap.Call(hdc, uintptr(s.origin.W), uintptr(s.origin.H))
+	if bmp == 0 {
+		s.paintScene(hdc)
+		return
+	}
+	prev, _, _ := procSelectObject.Call(memDC, bmp)
+	s.paintScene(memDC)
+	procBitBlt.Call(hdc, 0, 0, uintptr(s.origin.W), uintptr(s.origin.H), memDC, 0, 0, srcCopy)
+	procSelectObject.Call(memDC, prev)
+	procDeleteObject.Call(bmp)
+}
+
+func (s *captureOverlayState) paintScene(hdc uintptr) {
 	bmi := s.bitmapInfo()
 	highlight := s.highlightRect()
 	if !highlight.valid() {
