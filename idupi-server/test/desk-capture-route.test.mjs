@@ -157,6 +157,9 @@ test("a preview hands the shell the source and a file copy of the frozen image",
     assert.equal(preview.width, 320);
     assert.equal(preview.height, 180);
     assert.deepEqual(preview.source, { x: 0, y: 0, width: 1920, height: 1080 });
+    // A preview asks for native pixels, not the agent's 1280 px cap.
+    const call = h.helper.calls.find((entry) => entry.kind === "screenshot");
+    assert.equal(call.options.maxLongSide, 16384);
     // The native overlay reads the file; the base64 copy is the same image.
     assert.ok(existsSync(preview.imagePath));
     assert.equal(readFileSync(preview.imagePath).toString("base64"), preview.image);

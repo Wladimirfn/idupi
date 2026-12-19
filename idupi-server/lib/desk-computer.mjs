@@ -1454,7 +1454,7 @@ export function createDeskComputer({
      * blocklist still runs first and fails closed, and the caller owns the
      * returned temporary file (it must delete it after storing the bytes).
      */
-    async function captureOnce({ region = null } = {}) {
+    async function captureOnce({ region = null, maxLongSide = MAX_SCREENSHOT_LONG_SIDE } = {}) {
         await guardBlocklist();
         const monitors = await monitorList();
         const virtual = virtualBounds(monitors);
@@ -1468,7 +1468,7 @@ export function createDeskComputer({
         try {
             shot = await helper.screenshot({
                 path,
-                maxLongSide: MAX_SCREENSHOT_LONG_SIDE,
+                maxLongSide,
                 mode: "desktop",
                 ...(region ? { region } : {}),
             });

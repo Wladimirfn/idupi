@@ -1355,7 +1355,10 @@ export function createDeskRoutes({
 
         let shot = null;
         try {
-            shot = await computerService.captureOnce({ region });
+            // The shell paints the frozen image over the real desktop, so a
+            // preview keeps the screens' native pixels instead of the 1280 px
+            // the agent gets; the helper never upscales.
+            shot = await computerService.captureOnce({ region, maxLongSide: 16384 });
             const bytes = readFileSync(shot.path);
             if (preview) {
                 // The shell paints the selection over the real screen from a

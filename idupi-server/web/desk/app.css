@@ -998,6 +998,8 @@ i[data-icon] {
 #agent-chip-terminal { flex: 0 1 auto; }
 .agent-chip-separator { flex: 0 0 auto; opacity: 0.55; }
 .composer-row { display: flex; align-items: flex-end; gap: 4px; }
+.composer-tools { display: flex; align-items: center; gap: 2px; }
+.composer-tools .attach-button { width: 28px; height: 28px; }
 .composer textarea { flex: 1 1 auto; min-width: 0; min-height: 32px; max-height: 140px; padding: 7px 5px; resize: none; border: 0; background: transparent; font-size: 12.5px; line-height: 1.45; }
 .composer textarea::placeholder { color: var(--muted); }
 .attach-button,

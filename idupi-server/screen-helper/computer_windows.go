@@ -85,7 +85,9 @@ func screenshotCommand(out *bufio.Writer, req *request) {
 	}
 	maxLong := 1280
 	if req.Width != nil {
-		maxLong = clampInt(*req.Width, 320, 4096)
+		// 16384 covers a multi-monitor virtual desktop at native size; the
+		// capture never upscales, so a smaller screen stays untouched.
+		maxLong = clampInt(*req.Width, 320, 16384)
 	}
 
 	monitors, err := enumerateMonitors()
